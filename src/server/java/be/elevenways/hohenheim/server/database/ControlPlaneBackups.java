@@ -10,9 +10,13 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.zenit.server.ServerZenitRuntime;
+import be.elevenways.zenit.server.orm.DatabaseEngine;
+import be.elevenways.zenit.server.orm.DatasourceFactory;
 import be.elevenways.zenit.server.orm.backup.RecoveryArchive;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
@@ -312,9 +316,13 @@ public final class ControlPlaneBackups {
     }
 
     /**
-     * Restore a recovery archive onto the CONFIGURED database and keyring paths. Offline
-     * only: must run before the datasource is opened (the {@code --restore-control-plane}
-     * boot argument), never against a live server.
+     * Restore a recovery archive onto the CONFIGURED database and keyring. Offline only: must run before the
+     * datasource is opened (the {@code --restore-control-plane} boot argument), never against a live server.
+     *
+     * AIDEV-NOTE: on SQLite the archive REPLACES the database file ({@link #databaseFile}); on every other engine it
+     * fills the EMPTY database {@code database.url} names (zenit's {@code RecoveryArchive.restoreInto}, which refuses a
+     * database holding any table and a keyring lacking an archived key): a server database cannot be replaced from
+     * here, so its operator creates the empty database and points the url at it, as on a new install.
      *
      * @return the archive's manifest, and whether the keyring the restore wrote is readable by its owner only
      *         ({@link RecoveryArchive.Restored#keyringOwnerOnly}); false is no failure, the restore is whole, but its
@@ -340,7 +348,9 @@ public final class ControlPlaneBackups {
      *         given, or it cannot be opened; nothing is replaced then
      */
     public static RecoveryArchive.@NonNull Restored restore(@NonNull Path archive, char @Nullable [] passphrase) {
-        Path database = databaseFile();
+        DatasourceFactory.Resolution configured = HohenheimDatabase.resolution();
+        boolean file = DatabaseEngine.forUrl(configured.url()) == DatabaseEngine.SQLITE;
+        Path database = file ? databaseFile() : null;
         Path keyring = keyringFile();
         Path opened = null;
         Path source = archive;
@@ -370,16 +380,51 @@ public final class ControlPlaneBackups {
         }
         RecoveryArchive.Restored restored;
         try {
-            restored = RecoveryArchive.restore(source, database, keyring);
+            restored = database != null ? RecoveryArchive.restore(source, database, keyring)
+                : restoreInto(source, configured, keyring);
         } finally {
             deleteQuietly(opened);
         }
         RecoveryArchive.Manifest manifest = restored.manifest();
         Blast.log("Restored control-plane recovery archive", archive.toString(),
-            "-> database", database.toString(), "+ keyring", keyring.toString(),
+            "-> database", database != null ? database.toString() : "the empty one database.url names",
+            "+ keyring", keyring.toString(),
             "(created", manifest.created() + ", keys", String.join(",", manifest.keyIds())
                 + ", keyring owner-only", restored.keyringOwnerOnly() + ")");
         return restored;
+    }
+
+    /** Restores the archive into the empty database a resolution names, through a pool of its own. */
+    private static RecoveryArchive.@NonNull Restored restoreInto(@NonNull Path archive,
+                                                                 DatasourceFactory.@NonNull Resolution database,
+                                                                 @NonNull Path keyring) {
+        SqlDatasource target = database.create();
+        try {
+            return RecoveryArchive.restoreInto(archive, target, keyring);
+        } finally {
+            target.close();
+        }
+    }
+
+    /**
+     * Copies a live control-plane database into an EMPTY database of its engine: a fresh recovery archive of the
+     * live one, restored into the empty one, then removed. The live database is only read; its keyring file already
+     * holds every archived key, so it is left exactly as it is.
+     *
+     * @throws IllegalStateException in plain words when the copy cannot be made: the target holds tables, or is of
+     *         another engine, or the live database cannot be snapshotted; nothing was written to the target then
+     */
+    public static void copyInto(@NonNull Datasource live, @NonNull SqlDatasource empty) throws IOException {
+        Path staging = Files.createTempDirectory("hohenheim-control-plane-copy");
+        Path archive = staging.resolve("copy.zrec");
+        try {
+            EncryptionKeyring keyring = FieldEncryption.requireKeyring();
+            RecoveryArchive.write(live, keyring, archive);
+            RecoveryArchive.restoreInto(archive, empty, keyring.getFile());
+        } finally {
+            deleteQuietly(archive);
+            deleteQuietly(staging);
+        }
     }
 
     private static void deleteQuietly(@Nullable Path file) {
@@ -396,11 +441,9 @@ public final class ControlPlaneBackups {
     /**
      * The control-plane SQLite file the settings point at.
      *
-     * AIDEV-NOTE: the two lanes that need it (the restore, which REPLACES the file, and the migration rehearsal, which
-     * migrates a byte copy of it) are file operations, so on PostgreSQL they refuse here, naming what is missing: a
-     * backup works there (RecoveryArchive snapshots through pg_dump), but restoring one means filling an EMPTY database
-     * (zenit's RecoveryArchive.restoreInto), and rehearsing means migrating a copied database; neither lane drives that
-     * yet.
+     * AIDEV-NOTE: only SQLite's lanes are file operations (the restore REPLACES the file, the migration rehearsal
+     * migrates a byte copy of it); on any other engine the restore fills an empty database ({@link #restore}) and the
+     * rehearsal migrates a copy made by {@link #copyInto}, so nothing there asks for a file.
      *
      * @throws IllegalStateException when the resolved url is not a plain SQLite file URL
      *         (restore replaces a FILE; it cannot address URL extras)
@@ -413,8 +456,8 @@ public final class ControlPlaneBackups {
         if (!url.startsWith(prefix)) {
             throw new IllegalStateException(
                 "database.url is '" + url + "', which is not a jdbc:sqlite: file URL;"
-                + " the control-plane restore and the migration rehearsal work on the SQLite FILE and are not"
-                + " available on this engine yet (a restore there must fill an empty database instead)");
+                + " there is no database FILE on this engine: its restore fills an empty database and its"
+                + " rehearsal copies the live one into an empty scratch database");
         }
         String path = url.substring(prefix.length());
         int query = path.indexOf('?');
@@ -429,9 +472,13 @@ public final class ControlPlaneBackups {
         return Path.of(path);
     }
 
-    /** The keyring file the zenit encryption settings point at. */
+    /**
+     * The keyring file the zenit encryption settings point at, resolved against the settings root as zenit loads it
+     * (a relative path used to resolve against the working directory, another file under a rehearsal's settings root).
+     */
     public static @NonNull Path keyringFile() {
-        return Path.of(ServerSettings.VALUES.getValue(ServerSettings.Database.Encryption.KEY_FILE));
+        return ServerZenitRuntime.settingsFile(
+            ServerSettings.VALUES.getValue(ServerSettings.Database.Encryption.KEY_FILE));
     }
 
     /** @return whether a destination is configured at all (the dashboard's question) */

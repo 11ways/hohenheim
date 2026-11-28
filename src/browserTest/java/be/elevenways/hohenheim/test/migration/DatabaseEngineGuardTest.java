@@ -88,9 +88,9 @@ class DatabaseEngineGuardTest {
             assertThat(Models.get(SiteModel.class).find().count())
                 .as("step 4: the migrated schema answers a Hohenheim read").isZero();
             assertThatThrownBy(ControlPlaneBackups::databaseFile)
-                .as("step 4: the file lanes refuse in words on PostgreSQL")
+                .as("step 4: the file lanes say there is no file on PostgreSQL")
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("not available on this engine yet");
+                .hasMessageContaining("no database FILE on this engine");
             ServerSettings.VALUES.setValue(ServerSettings.Database.USERNAME, previousUsername);
             ServerSettings.VALUES.setValue(ServerSettings.Database.PASSWORD, previousPassword);
 
