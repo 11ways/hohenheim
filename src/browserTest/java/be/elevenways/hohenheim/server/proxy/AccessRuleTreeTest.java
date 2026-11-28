@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.auth.SiteAuthDecision;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
+import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.server.auth.BasicCredentials;
 import be.elevenways.hohenheim.server.auth.SiteAuthGate;
 import be.elevenways.hohenheim.server.proxy.auth.CredentialOwner;
@@ -580,12 +581,13 @@ class AccessRuleTreeTest {
             row.set(AccessRuleModel.DATA, new LinkedHashMap<>(fixture.data()));
             row.set(AccessRuleModel.ENABLED, fixture.enabled());
             row.set(AccessRuleModel.SORT, sort++);
-            if (AccessRuleModel.TYPE.isValidValue(fixture.type()) && !unparseableNetwork(fixture)) {
+            if (AccessRuleModel.TYPE.isValidValue(fixture.type()) && !unparseableNetwork(fixture)
+                    && !namesGoneProvider(fixture)) {
                 model.save(row);
             }
-            // An unknown type or unparseable network is deliberately NOT saved: validation
-            // refuses it, and the gate must still survive a row that reached the column another
-            // way (an older build's parser, a direct write).
+            // An unknown type, an unparseable network or a provider that is not stored is deliberately NOT saved:
+            // validation refuses it, and the gate must still survive a row that reached the column another way (an
+            // older build's parser, a direct write, a provider deleted before its delete guarded its rules).
             collected.add(row);
             persist(fixture.children(), row.get(AccessRuleModel.ID), collected);
         }
@@ -594,6 +596,12 @@ class AccessRuleTreeTest {
     private static boolean unparseableNetwork(Fixture fixture) {
         Object network = fixture.data().get(AccessRuleModel.NETWORK.getName());
         return network != null && AccessRuleModel.parseNetwork(network.toString()) == null;
+    }
+
+    private static boolean namesGoneProvider(Fixture fixture) {
+        Object provider = fixture.data().get(AccessRuleModel.PROVIDER_ID.getName());
+        return AccessRuleModel.TYPE_AUTH_PROVIDER.equals(fixture.type()) && provider instanceof Integer id
+            && Models.get(SiteAuthProviderModel.class).findById(id) == null;
     }
 
     // --- evaluation helpers ---------------------------------------------------------

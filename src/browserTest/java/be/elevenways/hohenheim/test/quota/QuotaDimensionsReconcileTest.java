@@ -96,8 +96,7 @@ class QuotaDimensionsReconcileTest {
         Quotas.reserve(OwnerBudget.NICS.bucketOf(STRANGER), 1, Long.MAX_VALUE);
         Quotas.reserve(OwnerBudget.DISK_GB.bucketOf(STRANGER), 20, Long.MAX_VALUE);
 
-        QuotaReconciler.Result result = QuotaReconciler.reconcile();
-        assertThat(result.abstained()).as("step 3: nothing moved under the scan").isFalse();
+        QuotaReconciler.reconcile();
         assertThat(Quotas.usedOf(OwnerBudget.DATABASES.bucketOf(STRANGER)))
             .as("step 3: a database bucket no record names goes to zero").isZero();
         assertThat(Quotas.usedOf(databaseBucket))

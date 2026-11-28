@@ -97,11 +97,20 @@ public final class SitePortMoves {
      * @throws Violations in plain words on {@link #INTO} when the target is no live stream site other than the
      *         source, or forwards to another address, behind another access list, or is switched the other way
      */
-    static @NonNull SitePortsMoved move(@NonNull Row source, @NonNull Input input, @NonNull Consumer<Row> trash) {
+    static @NonNull SitePortsMoved move(@NonNull Row given, @NonNull Input input, @NonNull Consumer<Row> trash) {
         SiteModel sites = Models.get(SiteModel.class);
         Integer targetId = RawValues.parsedInt(input.into());
-        Row target = targetId == null ? null : sites.findById(targetId);
-        Integer sourceId = Objects.requireNonNull(source.get(SiteModel.ID));
+        Integer sourceId = Objects.requireNonNull(given.get(SiteModel.ID));
+        // Both sites are read again under a row lock, in id order, inside the operation's transaction (on SQLite that
+        // write transaction is the lock): an edit of either that committed first is merged, one that comes later
+        // waits for the move, so neither side's ports are ever written over from a stale read.
+        Map<Integer, Row> locked = new LinkedHashMap<>();
+        for (Row site : sites.find().where(SiteModel.ID.in(targetId == null ? List.of(sourceId)
+                : List.of(sourceId, targetId))).orderBy(SiteModel.ID, SortOrder.ASC).forUpdateWhenLockable().all()) {
+            locked.put(site.get(SiteModel.ID), site);
+        }
+        Row source = locked.getOrDefault(sourceId, given);
+        Row target = targetId == null ? null : locked.get(targetId);
         if (target == null || !holdsPorts(target)) {
             throw refused(input.into(), "site_ports_move_no_stream", source, target);
         }

@@ -7,6 +7,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.quota.QuotaLedgerModel;
 import be.elevenways.zenit.common.orm.quota.Quotas;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -40,10 +41,10 @@ import java.util.Set;
  * unwinds its own moves when a later dimension refuses -- so the robbedoes shape of
  * 2026-09-01 ({@code owner_mem_mb} exactly 512 MB above the live bookings and
  * {@code instances} 15 against 14 live rows: an owner-side spend followed by a host-side
- * {@code host_capacity_reached}) no longer arises. What remains is a refusal after the hook
- * (a later hook, the insert itself) on a write with no ambient transaction -- an instance
- * save opens none -- plus the drift already sitting in a deployed ledger. This lane covers
- * both, and every future shape of them.
+ * {@code host_capacity_reached}) no longer arises, and since every charged save is one
+ * transaction no refusal after the hook leaves a move behind either. What remains is the drift
+ * already sitting in a deployed ledger and a hookless write that moves a charge outside one
+ * transaction (a set-based soft delete, ChargedModel's class note); this lane covers them.
  *
  * TRUTH, precisely: a bucket's expected value is the sum of the declared dimensions'
  * reconciled charges over LIVE rows only; a live row mid-migration also accounts for its
@@ -51,11 +52,15 @@ import java.util.Set;
  * are every ledger row under a declared prefix, so an owner whose last record is gone is
  * corrected to zero rather than left holding a leak no live row could name.
  *
- * AIDEV-NOTE: the reconcile is DOUBLE-SCANNED and abstains on disagreement. A create that
- * lands between the row scan and the ledger read would otherwise be released as a leak, and
- * an over-release is the shape that ZEROES a bucket and wipes every other live workload's
- * booking in it -- the failure this whole class exists to prevent, arriving through its own
- * fix. Abstaining costs nothing: the next boot reconciles.
+ * AIDEV-NOTE: a bucket is corrected in ONE transaction that first locks the bucket's ledger row
+ * (on SQLite the write transaction is the lock) and only then reads the rows again: a create
+ * charges its bucket and lands its row in one transaction (ChargedModel makes every charged
+ * save atomic), so it either committed before the lock, and the second read counts its row and
+ * its charge, or it waits on the lock until the correction committed, and then charges on top
+ * of it. The first read only names the candidates. Before, a reconcile read the rows, then the
+ * ledger, then wrote, none of it in one transaction: a create landing between the row read
+ * and the ledger read was released as a leak, on SQLite too, and an over-release is the shape
+ * that ZEROES a bucket and wipes every other live workload's booking in it.
  *
  * Localization: bucket keys are machine tokens and every line here is an operator log.
  */
@@ -71,9 +76,8 @@ public final class QuotaReconciler {
      * The outcome of one reconcile.
      *
      * @param corrections every bucket that was moved, in scan order
-     * @param abstained   true when the row set moved under the scan and NOTHING was written
      */
-    public record Result(@NonNull List<Correction> corrections, boolean abstained) {}
+    public record Result(@NonNull List<Correction> corrections) {}
 
     /**
      * Recompute every quota bucket from the rows and correct every one that disagrees.
@@ -84,30 +88,44 @@ public final class QuotaReconciler {
      * owner bucket, so reconciling either alone would "correct" the other half away.
      */
     public static @NonNull Result reconcile() {
-        Map<String, Long> expected = expectedBuckets();
-        if (!expected.equals(expectedBuckets())) {
-            Blast.log("QUOTA: reconcile abstained -- the rows moved under the scan;"
-                + " the next boot reconciles");
-            return new Result(List.of(), true);
-        }
+        Map<String, Long> candidates = expectedBuckets();
+        Map<String, Long> ledger = Quotas.usedOf(candidates.keySet());
         List<Correction> corrections = new ArrayList<>();
-        for (Map.Entry<String, Long> entry : expected.entrySet()) {
-            String bucket = entry.getKey();
-            long truth = entry.getValue();
+        for (Map.Entry<String, Long> entry : candidates.entrySet()) {
+            if (entry.getValue().equals(ledger.get(entry.getKey()))) {
+                continue;
+            }
+            Correction correction = correct(entry.getKey());
+            if (correction != null) {
+                corrections.add(correction);
+                Blast.log("QUOTA: reconciled bucket", correction.bucket(), "from", correction.was(), "to",
+                    correction.now(), "- the ledger disagreed with the rows");
+            }
+        }
+        return new Result(corrections);
+    }
+
+    /**
+     * Corrects one bucket under its ledger row's lock, judged on the rows read after the lock.
+     *
+     * @return the correction, null when the bucket agreed by then
+     */
+    private static @Nullable Correction correct(@NonNull String bucket) {
+        return Models.get(QuotaLedgerModel.class).getResolvedDatasource().inTransaction(() -> {
+            Models.get(QuotaLedgerModel.class).find().noCache().where(QuotaLedgerModel.BUCKET_KEY.eq(bucket))
+                .forUpdateWhenLockable().first();
+            long truth = expectedBuckets().getOrDefault(bucket, 0L);
             long used = Quotas.usedOf(bucket);
             if (used == truth) {
-                continue;
+                return null;
             }
             if (used > truth) {
                 Quotas.release(bucket, used - truth);
             } else {
                 Quotas.reserve(bucket, truth - used, Long.MAX_VALUE);
             }
-            corrections.add(new Correction(bucket, used, truth));
-            Blast.log("QUOTA: reconciled bucket", bucket, "from", used, "to", truth,
-                "- the ledger disagreed with the rows");
-        }
-        return new Result(corrections, false);
+            return new Correction(bucket, used, truth);
+        });
     }
 
     /** What every reachable bucket of every dimension SHOULD hold. */

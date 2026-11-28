@@ -1,9 +1,12 @@
 package be.elevenways.hohenheim.model;
 
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.zenit.common.orm.lease.LeaseKeys;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.hohenheim.ControlPlaneFences;
 import be.elevenways.hohenheim.HohenheimCounts;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -120,6 +123,43 @@ public class BackupTargetModel extends Model {
         });
     }
 
+    /** THE key every choice of a storage by id and every storage delete serialize on. */
+    private static final LeaseKeys.Singleton REFERENCES = LeaseKeys.singleton(HohenheimIds.id("storage_references"),
+        "hohenheim_storage_references");
+
+    /**
+     * Holds the storages' references until the write transaction ends: whether a storage is in use, and its delete,
+     * are then one step a concurrent choice of it waits for, or follows and finds the storage gone.
+     *
+     * AIDEV-NOTE: needed for {@code managed_databases.backup_target_id}, which has no foreign key (M009_StorageChoices);
+     * the referencing columns that have one are closed by the constraint. One key for all storages: a delete names its
+     * doomed rows only through its criteria, and choices and deletes of a storage are rare.
+     *
+     * @throws DomainRefusal {@code IN_PROGRESS} past the lease wait
+     */
+    public static void serializeReferences() {
+        ControlPlaneFences.hold(Models.get(BackupTargetModel.class), REFERENCES.key());
+    }
+
+    /**
+     * Refuses a write choosing a storage that is gone; the choice holds the storages' references first.
+     *
+     * @throws Violations {@code storage_gone} on the field
+     */
+    public static void refuseGoneChoice(@NonNull Row row, @NonNull IntegerField field) {
+        if (!row.isWritten(field)) {
+            return;
+        }
+        Integer chosen = row.get(field);
+        if (chosen == null) {
+            return;
+        }
+        serializeReferences();
+        if (Models.get(BackupTargetModel.class).find().noCache().where(ID.eq(chosen)).first() == null) {
+            throw Violations.ofField(field.getName(), chosen, HohenheimMicrocopy.VIOLATIONS.of("storage_gone"));
+        }
+    }
+
     /** @return who added the storage, null when it is older than the column or names no principal known here */
     public static @Nullable PrincipalRef addedByOf(@NonNull Row storage) {
         return PrincipalRef.fromKey(storage.get(ADDED_BY));
@@ -156,11 +196,10 @@ public class BackupTargetModel extends Model {
      * this note used to describe is closed by the constraint: a backup that starts between
      * the count and the delete makes the delete fail instead of orphaning the backup.
      *
-     * Row locking is deliberately not used to close the window either: this hook runs on
-     * delete paths with no ambient transaction to hold locks in, and on SQLite
-     * {@code forUpdate()} is a no-op. What this hook adds beyond the refusal itself is the
-     * ERROR: it names the target, counts the backups and instances that hold it, and says
-     * repair-do-not-delete, at the point of decision.
+     * The delete's transaction (a schema with remove hooks removes in one) holds the storages' references
+     * ({@link #serializeReferences}) before anything is counted, and so does every write choosing a storage for a
+     * database ({@link #refuseGoneChoice}), whose column has no foreign key: the count and the delete are one step a
+     * concurrent choice waits for. On SQLite the write transaction is that step already.
      *
      * AIDEV-NOTE: the control-plane comparison is by NAME because the setting stores a
      * name, and that is only deterministic because {@code backup_targets.name} carries the
@@ -179,6 +218,7 @@ public class BackupTargetModel extends Model {
      *                    (that column has no foreign key: M009_StorageChoices), {@code backup_target_database_own}
      */
     static void refuseRemovalWhileReferenced(@NonNull RemoveFromDatasource context) {
+        serializeReferences();
         String controlPlane = Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET);
         String dumps = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_TARGET);

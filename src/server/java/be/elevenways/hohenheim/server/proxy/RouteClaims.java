@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.proxy;
 
+import be.elevenways.hohenheim.ControlPlaneFences;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -8,7 +9,7 @@ import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
-import be.elevenways.zenit.common.orm.lease.Leases;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -52,9 +53,10 @@ import java.util.Set;
  * an overlap is a question about SETS (a wildcard against every exact host under it), so no
  * per-name key could put two overlapping claimants on the same lease. Claim writes are rare
  * (an operator editing a site or a domain), so serializing them all costs nothing measurable.
- * Known limit, the framework's: a holder stalled past the lease's TTL (30 s, renewed every
- * few seconds while the process runs) loses it before its commit, which no in-transaction
- * hold can see; the unique index still refuses an identical key then.
+ * The commit is FENCED: zenit pins the lease into the claiming transaction on PostgreSQL (its row stays locked
+ * until that transaction ends), so a holder stalled past the lease's TTL still keeps every rival claimant out
+ * until it committed or rolled back, and a lease lost before the pin refuses the claim.
+ *
  * AIDEV-NOTE: the port ledger (PortLedger/port_allocations) deliberately did NOT reuse
  * this claim-key-column shape: a managed-process port is owned by a process INSTANCE,
  * not a record, so there is no row to hang the column on -- the second spelling of an
@@ -82,14 +84,15 @@ public final class RouteClaims {
      * Holds the claim space until the calling thread's write transaction ends, so the claim decision and write that
      * follow exclude every rival claimant on every engine; reentrant, so each hook of one save may ask again.
      *
-     * @throws IllegalStateException when another claimant kept the space past the lease wait
+     * @throws DomainRefusal {@code IN_PROGRESS} when another claimant kept the space past the lease wait
      */
     public static void serializeClaims() {
-        if (!Leases.holdUntilTransactionEnds(Models.get(SiteDomainModel.class).getResolvedDatasource(),
-                CLAIM_SPACE.key(), Leases.DEFAULT_WAIT_SECONDS)) {
-            throw new IllegalStateException("Timed out after " + Leases.DEFAULT_WAIT_SECONDS
-                + " seconds waiting for another route claim to finish");
-        }
+        ControlPlaneFences.hold(Models.get(SiteDomainModel.class), CLAIM_SPACE.key());
+    }
+
+    /** @return the claim space's lease key, which a journey racing another process for it names */
+    public static @NonNull String claimSpaceKey() {
+        return CLAIM_SPACE.key();
     }
 
     /**

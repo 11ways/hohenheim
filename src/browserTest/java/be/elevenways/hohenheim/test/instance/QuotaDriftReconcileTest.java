@@ -1,8 +1,8 @@
 package be.elevenways.hohenheim.test.instance;
 
-import org.junit.jupiter.api.extension.RegisterExtension;
-import be.elevenways.zenit.test.support.ServedApp;
-import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.server.quota.ChargedModel;
+import be.elevenways.hohenheim.test.ParkedWrites;
+import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
@@ -22,13 +22,15 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.quota.Quotas;
 import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -53,13 +55,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * drift a deployed ledger from before the fix still carries, so step 4 still has something
  * real to repair.
  *
- * Its OWN datasource, so every bucket asserted here is this class's alone. No daemon is
- * contacted: every decision is over stored record state.
+ * Its OWN datasource, so every bucket asserted here is this class's alone, on every engine Hohenheim runs on (the
+ * {@code _Sqlite} and {@code _Postgres} classes). No daemon is contacted: every decision is over stored record state.
  */
-class QuotaDriftReconcileTest {
-
-    @RegisterExtension
-    static final ServedApp APP = HohenheimServedApp.app();
+abstract class QuotaDriftReconcileTest {
 
     private static final String PREFIX = "drift-";
     private static final String DOCKER_KIND = "hohenheim:docker_container";
@@ -70,15 +69,17 @@ class QuotaDriftReconcileTest {
     private static final String MEMORY_BUCKET = OwnerBudget.OWNER_MEMORY.bucketOf("");
     private static final String COUNT_BUCKET = OwnerBudget.INSTANCES.bucketOf("");
 
-    private static SqlDatasource datasource;
+    private static final Duration ENDS = Duration.ofSeconds(20);
+
+    private SqlDatasource datasource;
 
     private final List<Integer> instances = new ArrayList<>();
     private final List<Integer> hosts = new ArrayList<>();
     private Integer previousMemoryCap;
 
-    @BeforeAll
-    static void setUp() throws Exception {
-        datasource = APP.database();
+    @BeforeEach
+    void setUp() {
+        this.datasource = (SqlDatasource) Models.get(InstanceModel.class).getResolvedDatasource();
         Zenit.SETTINGS_VALUES.setValue(
             HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB, 0);
         Zenit.SETTINGS_VALUES.setValue(
@@ -87,7 +88,7 @@ class QuotaDriftReconcileTest {
 
     @AfterEach
     void cleanUp() {
-        Db.run(datasource, () -> {
+        Db.run(this.datasource, () -> {
             for (Integer id : this.instances) {
                 HardDeletes.byId(Models.get(InstanceModel.class), id);
             }
@@ -108,7 +109,7 @@ class QuotaDriftReconcileTest {
     void aRefusedCreateNeverLeavesAnOwnerChargedForAWorkloadThatDoesNotExist() {
         this.previousMemoryCap = Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Quota.MAX_MEMORY_MB_PER_OWNER);
-        Db.run(datasource, () -> {
+        Db.run(this.datasource, () -> {
             int roomy = host("roomy", 65536L);
             int tiny = host("tiny", 256L);
 
@@ -166,8 +167,6 @@ class QuotaDriftReconcileTest {
             //    are named and corrected. This is the lane that heals a control plane
             //    whose ledger already drifted, at its next boot.
             QuotaReconciler.Result result = QuotaReconciler.reconcile();
-            assertThat(result.abstained())
-                .as("step 4: nothing moved under the scan, so it really wrote").isFalse();
             assertThat(result.corrections())
                 .as("step 4: it named the two drifted buckets")
                 .extracting(QuotaReconciler.Correction::bucket)
@@ -200,6 +199,72 @@ class QuotaDriftReconcileTest {
                 .as("step 6: the soft delete had already handed the slot back honestly")
                 .isZero();
         });
+    }
+
+    @Test
+    void aReconcileOrAResettleRacingAChargedWriteLeavesTheLedgerEqualToTheRows() throws Exception {
+        this.previousMemoryCap = Zenit.SETTINGS_VALUES.getValue(
+            HohenheimSettings.Quota.MAX_MEMORY_MB_PER_OWNER);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Quota.MAX_MEMORY_MB_PER_OWNER, 0);
+        int roomy = host("race-roomy", 65536L);
+        QuotaReconciler.reconcile();
+        try (Racers racers = Racers.named("charged writes and the ledger's corrections")) {
+            // 1. A create is parked after its charge reserved the owner's slot and memory, before its row is
+            //    written. A reconcile meanwhile must not take that booking for a leak: the charge and the row commit
+            //    together, so it sees neither.
+            ParkedWrites.Parking creating = ParkedWrites.at(InstanceModel.SCHEMA, ParkedWrites.Tier.BEFORE_WRITE);
+            Racers.Running<Integer> create = racers.start("create", () -> {
+                creating.hold(Thread.currentThread());
+                return this.save(this.workload(roomy, "race-create", null));
+            });
+            creating.awaitParked();
+            assertThat(QuotaReconciler.reconcile().corrections())
+                .as("step 1: a reconcile racing the create corrects no bucket").isEmpty();
+            creating.release();
+            int created = Objects.requireNonNull(create.await(ENDS).value());
+            assertThat(QuotaReconciler.reconcile().corrections())
+                .as("step 1: and once the create landed the ledger equals the rows").isEmpty();
+            assertThat(Quotas.usedOf(MEMORY_BUCKET)).as("step 1: the workload's memory is booked once")
+                .isEqualTo(FOOTPRINT_MB);
+
+            // 2. A hookless write raises the memory the charge reads (as the release engine's role flip changes a
+            //    fact), so the row is due a resettle. A save raising it again is parked after its charge; the
+            //    resettle racing it waits for that save instead of moving the ledger from the row it replaces.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(created))
+                .assign(InstanceModel.SETTINGS, memorySettings(1024)).updateAll();
+            ParkedWrites.Parking saving = ParkedWrites.at(InstanceModel.SCHEMA, ParkedWrites.Tier.BEFORE_WRITE);
+            Racers.Running<Object> save = racers.start("save raising the memory", () -> {
+                saving.hold(Thread.currentThread());
+                Row row = StoredRows.byId(Models.get(InstanceModel.class), created);
+                row.set(InstanceModel.SETTINGS, memorySettings(2048));
+                Models.get(InstanceModel.class).save(row);
+                return null;
+            });
+            saving.awaitParked();
+            Racers.Running<Object> resettle = racers.start("resettle", () -> {
+                ChargedModel.INSTANCES.resettle(created);
+                return null;
+            });
+            ParkedWrites.awaitQueued(this.datasource, resettle.thread(), "step 2: the resettle queues behind the save");
+            saving.release();
+            assertThat(save.await(ENDS).failure()).as("step 2: the save commits").isNull();
+            assertThat(resettle.await(ENDS).failure()).as("step 2: the resettle commits after it").isNull();
+
+            // 3. THE invariant: the ledger books the memory the row asks for, once, and agrees with every row.
+            assertThat(Quotas.usedOf(MEMORY_BUCKET)).as("step 3: the owner's memory is the saved workload's")
+                .isEqualTo(2048);
+            assertThat(QuotaReconciler.reconcile().corrections())
+                .as("step 3: THE ASSERTION, no bucket disagrees with the rows").isEmpty();
+        } finally {
+            ParkedWrites.clear();
+        }
+    }
+
+    private static Map<String, Object> memorySettings(int memoryMb) {
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("image", "fake/image");
+        settings.put("memory_limit_mb", memoryMb);
+        return settings;
     }
 
     // -- helpers --------------------------------------------------------------

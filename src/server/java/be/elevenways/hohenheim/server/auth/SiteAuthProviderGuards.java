@@ -1,16 +1,22 @@
 package be.elevenways.hohenheim.server.auth;
 
-import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.ControlPlaneFences;
 import be.elevenways.hohenheim.HohenheimCounts;
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.cms.CmsSupport;
 import be.elevenways.hohenheim.server.orm.PendingDeletes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.validation.Violations;
@@ -41,25 +47,91 @@ import java.util.Set;
  * no backend correlates portably, so the rule half reads the provider-typed rules (a
  * handful) and asks the pending delete's OWN criteria whether any doomed row is among
  * the ids they name -- the dependents are read, the doomed rows never are.
+ *
+ * AIDEV-NOTE: the in-use decision and the delete are one step every CHOICE of a provider also takes: the delete's
+ * transaction and every site or rule write naming a provider hold the providers' references
+ * ({@link #serializeReferences}) before they judge, and a choice then refuses a provider that is gone. Neither
+ * reference has a foreign key (a rule names its provider inside JSON), so without it a site chosen while the delete
+ * counted would point at a deleted provider: an outage at the next route load. On SQLite the write transaction is
+ * that step already.
  */
 public final class SiteAuthProviderGuards {
+
+    /** THE key every provider delete and every choice of a provider serialize on. */
+    private static final LeaseKeys.Singleton REFERENCES = LeaseKeys.singleton(
+        HohenheimIds.id("auth_provider_references"), "hohenheim_auth_provider_references");
 
     private static volatile boolean installed;
 
     private SiteAuthProviderGuards() {
     }
 
-    /** Install the provider hook; idempotent, called at the MODULES boot stage. */
+    /** Install the provider hooks; idempotent, called at the MODULES boot stage. */
     public static synchronized void install() {
         if (installed) {
             return;
         }
         installed = true;
         SiteAuthProviderModel.SCHEMA.addBeforeRemoveHook(SiteAuthProviderGuards::refuseWhileReferenced);
+        SiteModel.SCHEMA.addBeforeValidateHook(SiteAuthProviderGuards::refuseGoneSiteChoice);
+        AccessRuleModel.SCHEMA.addBeforeValidateHook(SiteAuthProviderGuards::refuseGoneRuleChoice);
+    }
+
+    /**
+     * Holds the providers' references until the write transaction ends.
+     *
+     * @throws DomainRefusal {@code IN_PROGRESS} past the lease wait
+     */
+    private static void serializeReferences() {
+        ControlPlaneFences.hold(Models.get(SiteAuthProviderModel.class), REFERENCES.key());
+    }
+
+    /** @throws Violations {@code auth_provider_gone} when the site's write chooses a provider that is gone */
+    private static void refuseGoneSiteChoice(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || !row.isWritten(SiteModel.AUTH_PROVIDER_ID) || row.get(SiteModel.AUTH_PROVIDER_ID) == null) {
+            return;
+        }
+        Integer chosen = row.get(SiteModel.AUTH_PROVIDER_ID);
+        serializeReferences();
+        if (!exists(chosen)) {
+            throw Violations.ofField(SiteModel.AUTH_PROVIDER_ID.getName(), chosen,
+                HohenheimMicrocopy.VIOLATIONS.of("auth_provider_gone"));
+        }
+    }
+
+    /** @throws Violations {@code auth_provider_gone} when the rule's write names a provider that is gone */
+    private static void refuseGoneRuleChoice(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || !(row.isWritten(AccessRuleModel.DATA) || row.isWritten(AccessRuleModel.TYPE))) {
+            return;
+        }
+        Row stored = StoredRows.of(Models.get(AccessRuleModel.class), row);
+        Row judged = new Row(row);
+        judged.set(AccessRuleModel.TYPE, row.afterWrite(AccessRuleModel.TYPE, stored));
+        judged.set(AccessRuleModel.DATA, row.afterWrite(AccessRuleModel.DATA, stored));
+        if (!AccessRuleModel.TYPE_AUTH_PROVIDER.equals(judged.get(AccessRuleModel.TYPE))) {
+            return;
+        }
+        Integer chosen = providerIdOf(judged);
+        if (chosen == null) {
+            return;
+        }
+        serializeReferences();
+        if (!exists(chosen)) {
+            throw Violations.ofField("data." + AccessRuleModel.PROVIDER_ID.getName(), chosen,
+                HohenheimMicrocopy.VIOLATIONS.of("auth_provider_gone"));
+        }
+    }
+
+    private static boolean exists(int providerId) {
+        return Models.get(SiteAuthProviderModel.class).find().noCache()
+            .where(SiteAuthProviderModel.ID.eq(providerId)).first() != null;
     }
 
     /** @throws Violations {@code auth_provider_in_use} naming the provider, a site and the counts */
     private static void refuseWhileReferenced(@NonNull RemoveFromDatasource context) {
+        serializeReferences();
         QueryBuilder<Row> sites = liveSites()
             .where(PendingDeletes.dependents(SiteModel.AUTH_PROVIDER, context));
         long siteCount = sites.count();

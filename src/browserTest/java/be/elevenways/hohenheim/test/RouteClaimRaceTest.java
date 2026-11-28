@@ -2,9 +2,14 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.proxy.RouteClaims;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.lease.Lease;
+import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violation;
@@ -116,6 +121,56 @@ abstract class RouteClaimRaceTest {
             .isInstanceOf(Violations.class);
         assertThat(hasViolation((Violations) failureOfB, "hostname", "route_taken_other_site"))
             .as("step 6: the refusal names the route conflict on 'hostname'").isTrue();
+    }
+
+    @Test
+    void aClaimantStalledPastItsLeaseStillKeepsAnotherProcessOutOfTheClaimSpace() throws Exception {
+        String contested = "stalled.example.com";
+        Model domainModel = Models.get(SiteDomainModel.class);
+        Datasource datasource = domainModel.getResolvedDatasource();
+        Row siteAny = site("Stalled Any", "stalled-any");
+        // Another process's coordinator, its lease time anchored before the clock moves below.
+        Leases otherProcess = Leases.independent(datasource);
+        otherProcess.now();
+
+        // 1. Writer A is parked past its conflict scan inside its transaction, holding the claim space. It stalls
+        //    there: its heartbeat stops and the clock moves past the lease's TTL, so the lease reads expired.
+        SiteEnableWriteBarrier.Coordinator coordinator = new SiteEnableWriteBarrier.Coordinator();
+        SiteDomainWriteBarrier.install(coordinator);
+        Racers.Running<Object> writeA = this.racers.start("writer A stalling", () -> {
+            coordinator.holdWriteOf(Thread.currentThread());
+            domainModel.save(domain(domainModel, siteAny, contested, null));
+            return null;
+        });
+        assertThat(coordinator.awaitParked()).as("step 1: writer A reaches the barrier past its scan").isTrue();
+        // On SQLite no lease is held: the open write transaction is the exclusion, and a writer's wait there is no
+        // lease time to move.
+        boolean leased = !datasource.serializesWriteTransactions();
+        if (leased) {
+            assertThat(Leases.of(datasource).stallHeld(RouteClaims.claimSpaceKey()))
+                .as("step 1: A's heartbeat stops").isTrue();
+            Now.setOffset(Leases.DEFAULT_TTL.plusSeconds(5));
+        }
+        try {
+            // 2. Another process asks for the claim space: it is not granted while A's transaction is open, however
+            //    long A stalls (PostgreSQL: the lease is pinned into A's transaction; SQLite: A holds the writer).
+            Racers.Running<Lease> other = this.racers.start("another process claiming",
+                () -> otherProcess.acquire(RouteClaims.claimSpaceKey(), 60));
+            Poll.never("step 2: the other process is granted the claim space while A's claim is uncommitted",
+                Duration.ofSeconds(2), () -> !other.isRunning());
+
+            // 3. A commits; only then does the other process hold the space, and it reads A's claim.
+            coordinator.releaseHeldWriter();
+            assertThat(writeA.await(Duration.ofSeconds(15)).failure()).as("step 3: A's claim commits").isNull();
+            Lease taken = other.await(Duration.ofSeconds(30)).value();
+            assertThat(taken).as("step 3: the other process holds the claim space after A").isNotNull();
+            assertThat(domainModel.find().where(SiteDomainModel.HOSTNAME.eq(contested))
+                    .where(SiteDomainModel.LIVE_ROUTE_KEY.isNotNull()).count())
+                .as("step 3: and decides on A's committed claim").isEqualTo(1);
+            taken.release();
+        } finally {
+            Now.setOffset(Duration.ZERO);
+        }
     }
 
     /** Persist an enabled static site. */

@@ -65,10 +65,17 @@ import java.util.Set;
  * instance count, owner memory, host memory and root disk were four sibling hooks, and a hook
  * cannot see a sibling's throw: a host_capacity_reached (or a root_disk_invalid) left the
  * owner's slot and memory spent for a workload that never landed -- the drift production
- * robbedoes carried on 2026-09-01. What still cannot be unwound is a refusal AFTER this hook
- * (a later hook, the insert itself) on a write with no ambient transaction; the reconciler
- * covers that residue. Order matters within a model: {@link InstanceQuota#MEMORY} books into
- * the bucket {@link InstanceQuota#COUNT} just stamped.
+ * robbedoes carried on 2026-09-01. Order matters within a model: {@link InstanceQuota#MEMORY}
+ * books into the bucket {@link InstanceQuota#COUNT} just stamped.
+ *
+ * AIDEV-NOTE: every charged save is ONE transaction ({@link #install} declares it), and the
+ * stored row its charge is judged against is read LOCKED in it ({@link StoredRows#lockedOf}):
+ * the ledger moves (Quotas rides the ambient transaction) and the row commit or roll back
+ * together, so a refusal after this hook (a later hook, the insert itself) hands its moves
+ * back too, and the reconciler, which corrects a bucket under that bucket's ledger row lock,
+ * can never read a row without its charge or a charge without its row. Before, a save carried
+ * no transaction, and a reconcile landing between the reservation and the insert released
+ * the new booking as a leak, on SQLite as on any engine.
  *
  * Localization: bucket keys are machine tokens and every line here is an operator log.
  *
@@ -135,13 +142,15 @@ public enum ChargedModel {
 
     /**
      * Register the charge hook and the remove pairing on this model's write funnel
-     * (MODULES stage, at the position HohenheimWriteHooks gives it); idempotent.
+     * (MODULES stage, at the position HohenheimWriteHooks gives it), and make every save of the
+     * model one transaction (see the class note); idempotent.
      */
     public synchronized void install() {
         if (this.installed) {
             return;
         }
         this.installed = true;
+        this.schema.saveAtomically();
         this.schema.addBeforeWriteHook(this::charge);
         DoomedRows.handOverInDeletesDatasource(this.schema, this::doomedReleases, this::releaseDoomed);
     }
@@ -239,12 +248,20 @@ public enum ChargedModel {
      * the charge hook never sees a release retire; without this a retired release kept its memory booked for as long
      * as it was retained, and every application held twice its footprint between deploys.
      *
+     * AIDEV-NOTE: one transaction, the row read LOCKED in it: a save of the same row meanwhile (whose charge reads
+     * the stored row locked too) waits for the write-back, or the write-back waits for it, so neither moves the ledger
+     * from a stored row the other already changed.
+     *
      * @param id the row's primary key; an absent or trashed row holds nothing and is left alone
      */
-    @SuppressWarnings("unchecked")
     public void resettle(@NonNull Object id) {
         Model model = this.model();
-        Row stored = StoredRows.byId(model, id);
+        model.getResolvedDatasource().withTransaction(tx -> this.resettleLocked(model, id));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void resettleLocked(@NonNull Model model, @NonNull Object id) {
+        Row stored = StoredRows.lockedById(model, id);
         if (stored == null || !this.isLive(stored)) {
             return;
         }
@@ -333,9 +350,9 @@ public enum ChargedModel {
 
     // -- helpers --------------------------------------------------------------
 
-    /** The stored row a write targets, trashed included, or null on a create. */
+    /** The stored row a write targets, trashed included and locked for its transaction, or null on a create. */
     private @Nullable Row storedOf(@NonNull Row row) {
-        return StoredRows.of(this.model(), row);
+        return StoredRows.lockedOf(this.model(), row);
     }
 
     /** The model's soft delete, or null for a model that is only ever hard-deleted. */

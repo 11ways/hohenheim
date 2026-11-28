@@ -439,6 +439,16 @@ public class DatabaseModel extends Model {
                 row.set(PLACEMENT, PLACEMENT_DEDICATED);
             }
         });
+        // The storage a database chooses by id has no foreign key (M009_StorageChoices): the choice and a storage's
+        // delete serialize on the storages' references, so a delete never leaves a database pointing at nothing.
+        // Every save is one transaction so the hold lasts until the row is written.
+        SCHEMA.saveAtomically();
+        SCHEMA.addBeforeValidateHook(context -> {
+            Row row = context.getRow();
+            if (row != null) {
+                BackupTargetModel.refuseGoneChoice(row, BACKUP_TARGET_ID);
+            }
+        });
         // A database's published host port is recorded in the ledger after the container
         // hands it out (DatabaseService), so the record's death must release it -- see
         // PortLedger.parkClaimsOnRemove. Without this, deleting the record through ANY path

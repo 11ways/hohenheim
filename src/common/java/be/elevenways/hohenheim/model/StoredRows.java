@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.model;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -26,18 +27,33 @@ public final class StoredRows {
     }
 
     /** @return the stored row with this primary key, trashed included, or null when absent */
-    @SuppressWarnings("unchecked")
     public static @Nullable Row byId(@NonNull Model model, @Nullable Object id) {
-        if (id == null) {
-            return null;
-        }
-        Field<Object, ?> primaryKey = (Field<Object, ?>) model.getPrimaryKeyField();
-        return model.find().withTrashed().noCache().where(primaryKey.eq(id)).first();
+        return id == null ? null : stored(model, id).first();
     }
 
     /** @return the stored version of a row being written, trashed included, or null on a create */
     public static @Nullable Row of(@NonNull Model model, @NonNull Row row) {
         String key = model.getPrimaryKeyField().getName();
         return row.has(key) ? byId(model, row.get(key)) : null;
+    }
+
+    /**
+     * {@link #of}, the stored row locked for the caller's write transaction where the engine locks rows (on SQLite
+     * that transaction is the lock), so a decision read from it cannot go stale before the write.
+     */
+    public static @Nullable Row lockedOf(@NonNull Model model, @NonNull Row row) {
+        String key = model.getPrimaryKeyField().getName();
+        return row.has(key) ? lockedById(model, row.get(key)) : null;
+    }
+
+    /** {@link #byId}, locked like {@link #lockedOf}. */
+    public static @Nullable Row lockedById(@NonNull Model model, @Nullable Object id) {
+        return id == null ? null : stored(model, id).forUpdateWhenLockable().first();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static @NonNull QueryBuilder<Row> stored(@NonNull Model model, @NonNull Object id) {
+        Field<Object, ?> primaryKey = (Field<Object, ?>) model.getPrimaryKeyField();
+        return model.find().withTrashed().noCache().where(primaryKey.eq(id));
     }
 }

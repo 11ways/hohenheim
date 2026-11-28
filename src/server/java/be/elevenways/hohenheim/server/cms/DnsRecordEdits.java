@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.ControlPlaneFences;
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.DnsRecordModel;
@@ -9,7 +11,9 @@ import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DnsRecordCodec;
 import be.elevenways.hohenheim.server.dns.DnsValueException;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -17,6 +21,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import org.xbill.DNS.Name;
 import org.xbill.DNS.TextParseException;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -29,7 +35,31 @@ import java.util.Map;
  */
 public final class DnsRecordEdits {
 
+    /**
+     * One zone's name: every write judging what that name holds (a duplicate value, CNAME exclusivity) serializes on
+     * it. A leaf, so a writer holds it only after the zone record its operation named.
+     */
+    private static final LeaseKeys NAMES = LeaseKeys.declareLeaf(HohenheimIds.id("dns_names"), "hohenheim_dns_name_");
+
     private DnsRecordEdits() {}
+
+    /**
+     * Holds the zone's names until the write transaction ends, so the duplicate and CNAME judgement below and the
+     * write that follows it exclude every rival writer of the same names; reentrant.
+     *
+     * AIDEV-NOTE: dns_records has no unique index on (zone, name, type, value), and the published migrations may not
+     * gain one, so this fence is the whole guarantee for every writer that judges through {@link #validate}; a raw
+     * save or a set-based update bypassing it is not fenced.
+     *
+     * @throws DomainRefusal {@code IN_PROGRESS} when another writer kept a name past the lease wait
+     */
+    public static void serializeNames(int zoneId, @NonNull Collection<String> owners) {
+        List<String> keys = new ArrayList<>(owners.size());
+        for (String owner : owners) {
+            keys.add(NAMES.key(zoneId + "/" + owner));
+        }
+        ControlPlaneFences.holdAll(Models.get(DnsRecordModel.class), keys);
+    }
 
     /**
      * Validates one record write and normalizes its {@code name} and {@code data} in place.
@@ -59,6 +89,7 @@ public final class DnsRecordEdits {
             throw Violations.ofField("name", nameValue, HohenheimMicrocopy.VIOLATIONS.of("dns_name_format"));
         }
         coerced.put("name", owner);
+        serializeNames(zoneId, List.of(owner));
 
         Object typeValue = coerced.containsKey("type") ? coerced.get("type")
             : existing != null ? existing.get(DnsRecordModel.TYPE) : null;

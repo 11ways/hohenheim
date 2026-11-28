@@ -202,19 +202,17 @@ public class ServerMain {
         // daemon attribution so ownership can never stay split. Virtual thread:
         // it does live daemon work on up to two hosts per record.
         //
-        // The reservation ledger drifts whenever an instance write is refused AFTER
-        // the owner buckets were spent (the host-budget refusal is the reachable
-        // shape): a before-write hook cannot compensate a sibling hook's throw, and
-        // an instance save carries no transaction to roll one back. Recomputed from
-        // the live rows here, so a drifted control plane heals on the next boot
-        // instead of locking an owner out one refusal at a time.
+        // The reservation ledger drifted whenever an instance write was refused AFTER the
+        // owner buckets were spent, before charged saves became one transaction; a deployed
+        // ledger may still carry that drift. Recomputed from the live rows here, so a drifted
+        // control plane heals on the next boot instead of locking an owner out one refusal at
+        // a time.
         //
         // AIDEV-NOTE: the reconcile runs AFTER the migration settle, on the same
         // thread, never beside it. The settle moves host bookings (a completed handoff
-        // books the destination, a rollback closes the window), and the reconcile
-        // reads migrate_reserved_mb as truth: run concurrently, its double scan either
-        // abstained for the whole boot or corrected a bucket mid-move. Still off the
-        // boot thread, like every other daemon-touching settle here.
+        // books the destination, a rollback closes the window) with hookless writes, and the
+        // reconcile reads migrate_reserved_mb as truth: run concurrently, it could correct a
+        // bucket mid-move. Still off the boot thread, like every other daemon-touching settle here.
         BOOT_RECOVERY.get().fireAndForget(() -> {
             try {
                 InstanceMigrations.recoverInterrupted();

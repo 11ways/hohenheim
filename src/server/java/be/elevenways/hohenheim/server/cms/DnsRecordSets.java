@@ -279,6 +279,13 @@ public final class DnsRecordSets {
         List<String> tokens = new ArrayList<>();
         List<String> made = new ArrayList<>();
         boolean wrote = false;
+        // Every name the call sets, held before the first one is read: two sets of one name never both find a value
+        // missing and both add it (the panel's writers judge under the same names, DnsRecordEdits.validate).
+        List<String> owners = new ArrayList<>(records.size());
+        for (Object given : records) {
+            owners.add(ownerOf((Map<?, ?>) given));
+        }
+        DnsRecordEdits.serializeNames(zoneId, owners);
         for (Object given : records) {
             Map<?, ?> entry = (Map<?, ?>) given;
             String type = String.valueOf(entry.get(TYPE));

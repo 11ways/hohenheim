@@ -270,6 +270,9 @@ public class AccessRuleModel extends Model {
     public static final List<String> ALL_TYPES = List.copyOf(TYPE.getValues().keySet());
 
     static {
+        // One transaction per save: a rule naming an auth provider holds the providers' references until its row is
+        // written (SiteAuthProviderGuards), so a provider deleted meanwhile is refused rather than left named.
+        SCHEMA.saveAtomically();
         // AIDEV-NOTE: enforcement lives on the model pipeline, never on a form spec, so
         // the row cannot hold a type outside the vocabulary however it was written (an
         // EnumField does NOT enforce membership on save). The type-specific data is

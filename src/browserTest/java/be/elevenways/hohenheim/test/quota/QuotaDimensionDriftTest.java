@@ -105,7 +105,6 @@ class QuotaDimensionDriftTest {
                 Quotas.reserve(bucket, 3, Long.MAX_VALUE);
             }
             QuotaReconciler.Result result = QuotaReconciler.reconcile();
-            assertThat(result.abstained()).as("step 4: nothing moved under the scan").isFalse();
             List<String> corrected = new ArrayList<>();
             for (QuotaReconciler.Correction correction : result.corrections()) {
                 corrected.add(correction.bucket());
