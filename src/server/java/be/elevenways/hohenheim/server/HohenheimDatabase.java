@@ -9,6 +9,8 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.orm.DatabaseEngine;
 import be.elevenways.zenit.server.orm.DatasourceFactory;
+import be.elevenways.zenit.server.orm.PostgresDatasource;
+import be.elevenways.zenit.server.orm.SqliteDatasource;
 import be.elevenways.zenit.server.orm.migration.MigrationRunner;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -20,10 +22,8 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Database initialization and datasource management. SQLite only: the whole control
- * plane is written against one embedded engine (single-writer serialization is what
- * makes the route-claim registry correct), so {@code init()} refuses to construct
- * anything but a SQLite datasource.
+ * Database initialization and datasource management, on SQLite or PostgreSQL: {@code init()} refuses to construct
+ * a datasource of any other engine, which no Hohenheim suite proves.
  *
  * AIDEV-NOTE: the datasource is zenit's DEFAULT datasource, resolved by the framework:
  * {@code database.url} (settings/local.dry, or ZENIT__DATABASE__URL) wins, and the
@@ -64,17 +64,17 @@ public class HohenheimDatabase {
     }
 
     /**
-     * Builds the SQLite datasource and registers it as the framework default, without
+     * Builds the datasource and registers it as the framework default, without
      * migrating: the migration-CLI path supplies it to ServerZenitRuntime, which owns
      * the run and closes it afterwards.
      *
      * @return the registered default datasource
-     * @throws IllegalStateException when the resolved url is not SQLite; nothing was built
+     * @throws IllegalStateException when the resolved url is neither SQLite nor PostgreSQL; nothing was built
      */
     public static SqlDatasource openDatasource() {
         String fallback = fallbackUrl();
         DatasourceFactory.Resolution resolved = resolution(fallback);
-        requireSqlite(DatabaseEngine.forUrl(resolved.url()), resolved.url());
+        requireProvenEngine(DatabaseEngine.forUrl(resolved.url()), resolved.url());
         // Make this the framework's default datasource so model singletons resolve it. Done here
         // (not just at boot) so test classes that re-init with a fresh DB stay in sync. The
         // framework resolves the SAME inputs again, so what it opens is what was checked.
@@ -157,8 +157,23 @@ public class HohenheimDatabase {
         return foreignKeyViolations(datasource);
     }
 
-    /** {@link #foreignKeyViolations()} over an explicit datasource. */
+    /**
+     * {@link #foreignKeyViolations()} over an explicit datasource.
+     *
+     * AIDEV-NOTE: only SQLite can HOLD a violating row (its enforcement is a connection switch, and the production
+     * database ran with it off until 2026-09-22); PostgreSQL checks every declared key on each write and no Hohenheim
+     * migration adds one NOT VALID, so there the answer is empty without a read. Any other engine fails closed.
+     *
+     * @throws IllegalStateException on an engine other than SQLite or PostgreSQL
+     */
     public static @NonNull List<ForeignKeyViolation> foreignKeyViolations(@NonNull SqlDatasource source) {
+        if (source instanceof PostgresDatasource) {
+            return List.of();
+        }
+        if (!(source instanceof SqliteDatasource)) {
+            throw new IllegalStateException("Foreign-key violations can be listed on SQLite and PostgreSQL only, not on "
+                + source.getClass().getSimpleName());
+        }
         List<ForeignKeyViolation> violations = new ArrayList<>();
         for (Row row : source.rawQuery("PRAGMA foreign_key_check")) {
             Object rowId = row.get("rowid");
@@ -208,30 +223,24 @@ public class HohenheimDatabase {
     }
 
     /**
-     * Refuses any non-SQLite engine before a datasource exists.
+     * Refuses any engine but SQLite and PostgreSQL before a datasource exists.
      *
-     * @throws IllegalStateException when the resolved engine is not SQLite
+     * @throws IllegalStateException when the resolved engine is neither
      */
-    // AIDEV-NOTE: This guard is deliberately ABSOLUTE (no settings override). It used to be
-    // justified by SQLite-only raw SQL inside the migration chain; that chain is gone (one
-    // consolidated migration, portable operations only) but the guard is NOT, because the
-    // reason that outlives it is stronger: RouteClaims' overlap refusal is guaranteed by
-    // SQLite's single-writer transaction serialization, not by any index -- overlapping
-    // (not equal) route claims spell DIFFERENT keys, so only a serialized scan can refuse
-    // them. On a concurrent-writer engine two operators could both be handed the same
-    // hostname. Every control-plane boot path (ServerMain, tests) funnels through init(),
-    // so refusing here cannot be bypassed. Lifting this needs a real cross-writer claim
-    // arbiter first, never a config flag.
-    private static void requireSqlite(DatabaseEngine engine, String url) {
-        if (engine == DatabaseEngine.SQLITE) {
+    // AIDEV-NOTE: this guard used to refuse everything but SQLite, because RouteClaims' overlap refusal rode SQLite's
+    // single-writer transaction serialization (overlapping, not equal, route claims spell different keys, so no
+    // unique index can refuse them). The claim space is now serialized by a zenit lease held until the claiming
+    // transaction ends (RouteClaims.serializeClaims), which holds with concurrent writers too, and the migration
+    // chain applies on PostgreSQL (zenit's CreationOrder), so PostgreSQL is a supported engine; both are what the
+    // suites prove. Every other engine stays refused until a suite proves it: fail closed, never a config flag.
+    private static void requireProvenEngine(DatabaseEngine engine, String url) {
+        if (engine == DatabaseEngine.SQLITE || engine == DatabaseEngine.POSTGRES) {
             return;
         }
         throw new IllegalStateException(
-            "Hohenheim's own database must be SQLite, but database.url resolved to "
-            + engine + " (" + url + "). The control plane depends on SQLite's single-writer "
-            + "transaction serialization: RouteClaims refuses OVERLAPPING route claims inside one "
-            + "serialized write transaction, and no unique index can express that overlap, so a "
-            + "concurrent-writer engine would silently hand two sites the same hostname. "
-            + "Point database.url at a jdbc:sqlite: file instead. There is deliberately no override.");
+            "Hohenheim's own database must be SQLite or PostgreSQL, but database.url resolved to "
+            + engine + " (" + url + "). Only those two engines are proven to keep the control plane's"
+            + " guarantees, the route-claim registry's overlap refusal among them."
+            + " Point database.url at a jdbc:sqlite: file or a jdbc:postgresql: database instead.");
     }
 }

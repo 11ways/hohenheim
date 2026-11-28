@@ -20,7 +20,8 @@ import be.elevenways.zenit.test.support.ServedAppBinding;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
- * THE Hohenheim app a test class runs on: zenit's served app over a migrated SQLite file of the class, booted through
+ * THE Hohenheim app a test class runs on: zenit's served app over a migrated database of the class (a SQLite file
+ * unless the class names another backend), booted through
  * the {@link HohenheimHost} main hands the runtime, with every role declared and the task service stopped.
  *
  * AIDEV-NOTE: the task service stays stopped on every class database: a service reconciles and boot-fires (~1s) as it
@@ -40,7 +41,12 @@ public final class HohenheimServedApp {
 
     /** @return the app of a test class, booted the way ServerMain boots */
     public static @NonNull ServedApp app() {
-        return AuthServedApp.awaitingSetup(MigratedDatabase.sqliteFile("hohenheim.db"), SessionStoreKind.DATASOURCE)
+        return app(MigratedDatabase.sqliteFile("hohenheim.db"));
+    }
+
+    /** @return the app of a test class on a migrated database of its own of {@code database}'s backend */
+    public static @NonNull ServedApp app(@NonNull MigratedDatabase database) {
+        return AuthServedApp.awaitingSetup(database, SessionStoreKind.DATASOURCE)
             .bootedBy(new HohenheimHost())
             .withTaskServiceStopped()
             // Defaults ON and fails CLOSED (503) without a loaded certificate, which every cleartext test proxy lacks;

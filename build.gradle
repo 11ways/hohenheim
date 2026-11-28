@@ -158,8 +158,9 @@ dependencies {
     serverImplementation libs.spamservice.client
     spamserviceDistribution libs.spamservice.server
 
-    // Database
+    // Database: SQLite or PostgreSQL (HohenheimDatabase admits both; zenit declares the drivers compileOnly).
     serverImplementation libs.jdbc.sqlite
+    serverImplementation libs.jdbc.postgresql
 
     // ACME / Let's Encrypt
     serverImplementation libs.acme4j.client
@@ -214,6 +215,9 @@ dependencies {
     // The storages journeys: an SFTP server and a Garage store started in the test, as the storage modules prove.
     browserTestImplementation libs.zenit.storage.sftp.test.support
     browserTestImplementation libs.zenit.storage.s3.test.support
+    // The engine dimension's PostgreSQL cases (MigratedDatabase.postgres, EmptyDatabases): zenit's shared container.
+    browserTestImplementation platform(libs.testcontainers.bom)
+    browserTestImplementation libs.testcontainers.postgresql
 }
 
 // The runtime-image build contexts ride the SERVER resources, so a host that has to

@@ -396,6 +396,12 @@ public final class ControlPlaneBackups {
     /**
      * The control-plane SQLite file the settings point at.
      *
+     * AIDEV-NOTE: the two lanes that need it (the restore, which REPLACES the file, and the migration rehearsal, which
+     * migrates a byte copy of it) are file operations, so on PostgreSQL they refuse here, naming what is missing: a
+     * backup works there (RecoveryArchive snapshots through pg_dump), but restoring one means filling an EMPTY database
+     * (zenit's RecoveryArchive.restoreInto), and rehearsing means migrating a copied database; neither lane drives that
+     * yet.
+     *
      * @throws IllegalStateException when the resolved url is not a plain SQLite file URL
      *         (restore replaces a FILE; it cannot address URL extras)
      */
@@ -407,7 +413,8 @@ public final class ControlPlaneBackups {
         if (!url.startsWith(prefix)) {
             throw new IllegalStateException(
                 "database.url is '" + url + "', which is not a jdbc:sqlite: file URL;"
-                + " a control-plane restore replaces the SQLite file and cannot address this");
+                + " the control-plane restore and the migration rehearsal work on the SQLite FILE and are not"
+                + " available on this engine yet (a restore there must fill an empty database instead)");
         }
         String path = url.substring(prefix.length());
         int query = path.indexOf('?');

@@ -1,0 +1,142 @@
+package be.elevenways.hohenheim.test.migration;
+
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.HohenheimDatabase;
+import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.orm.SharedPostgres;
+import be.elevenways.zenit.server.orm.PostgresDatasource;
+import be.elevenways.zenit.server.orm.SqliteDatasource;
+import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.test.support.EmptyDatabases;
+import be.elevenways.zenit.test.support.ServedApp;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Boot accepts SQLite and PostgreSQL and refuses every other engine, whichever key names it, and the url is resolved
+ * ONCE, by the framework's precedence (zenit's database.url, else hohenheim's deprecated path/url fallback), for the
+ * server and for the restore lane alike.
+ *
+ * AIDEV-NOTE: until 2026-11-28 boot refused everything but SQLite, because the route-claim registry's overlap refusal
+ * rode SQLite's single-writer serialization; the claim space now holds a zenit lease on both engines
+ * (RouteClaimRaceTest proves the race on each). The other engines stay refused: no suite proves them.
+ */
+class DatabaseEngineGuardTest {
+
+    @RegisterExtension
+    static final ServedApp APP = HohenheimServedApp.app();
+
+    @RegisterExtension
+    static final EmptyDatabases POSTGRES = EmptyDatabases.postgres();
+
+    @Test
+    void bootAcceptsSqliteAndPostgresRefusesOtherEnginesAndResolvesOneUrlForEveryLane() throws Exception {
+        String previousUrl = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.URL);
+        String previousZenitUrl = ServerSettings.VALUES.getValue(ServerSettings.Database.URL);
+        String previousUsername = ServerSettings.VALUES.getValue(ServerSettings.Database.USERNAME);
+        String previousPassword = ServerSettings.VALUES.getValue(ServerSettings.Database.PASSWORD);
+        String previousPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.PATH);
+        var datasourceBefore = HohenheimDatabase.datasource();
+        SqlDatasource bootedOnPostgres = null;
+
+        try {
+            // The served class database's address (zenit's database.url) is put back below; step 1 names none.
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL, null);
+            // 1. A MySQL URL in the deprecated hohenheim key is refused, naming the engines that are proven.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.URL, "jdbc:mysql://localhost/hohenheim");
+            assertThatThrownBy(HohenheimDatabase::init)
+                .as("step 1: a mysql fallback url must be refused at boot")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("MYSQL")
+                .hasMessageContaining("SQLite or PostgreSQL");
+
+            // 2. zenit's own database.url is guarded just the same -- it WINS over the hohenheim fallback, so a guard
+            //    reading only the hohenheim key would be bypassed by the key that actually decides.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.URL, "");
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL, "jdbc:firebirdsql://localhost/hohenheim");
+            assertThatThrownBy(HohenheimDatabase::init)
+                .as("step 2: a firebird database.url must be refused at boot")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("FIREBIRD");
+
+            // 3. The guard fired before any datasource was constructed or registered.
+            assertThat(HohenheimDatabase.datasource())
+                .as("step 3: a refused boot must not have swapped the datasource")
+                .isSameAs(datasourceBefore);
+
+            // 4. A PostgreSQL database.url boots: an empty database takes the whole chain, and Hohenheim's models
+            //    read through it. The lanes that replace or copy the SQLite FILE say they are not available there.
+            SharedPostgres.Address address = POSTGRES.address(POSTGRES.fresh());
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL, address.url());
+            ServerSettings.VALUES.setValue(ServerSettings.Database.USERNAME, address.username());
+            ServerSettings.VALUES.setValue(ServerSettings.Database.PASSWORD, address.password());
+            HohenheimDatabase.init();
+            bootedOnPostgres = HohenheimDatabase.datasource();
+            assertThat(bootedOnPostgres).as("step 4: the booted datasource is PostgreSQL")
+                .isInstanceOf(PostgresDatasource.class);
+            assertThat(Models.get(SiteModel.class).find().count())
+                .as("step 4: the migrated schema answers a Hohenheim read").isZero();
+            assertThatThrownBy(ControlPlaneBackups::databaseFile)
+                .as("step 4: the file lanes refuse in words on PostgreSQL")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("not available on this engine yet");
+            ServerSettings.VALUES.setValue(ServerSettings.Database.USERNAME, previousUsername);
+            ServerSettings.VALUES.setValue(ServerSettings.Database.PASSWORD, previousPassword);
+
+            // 5. Precedence, and ONE resolution: a SQLite database.url wins over the hohenheim path, and the restore
+            //    lane names exactly that file.
+            Path chosen = Files.createTempFile("hohenheim-precedence", ".db");
+            Files.deleteIfExists(chosen);
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL, "jdbc:sqlite:" + chosen);
+            assertThat(HohenheimDatabase.resolution().url())
+                .as("step 5: zenit's database.url wins over hohenheim's database.path")
+                .isEqualTo("jdbc:sqlite:" + chosen);
+            assertThat(ControlPlaneBackups.databaseFile())
+                .as("step 5: the file a control-plane restore replaces is the one the server opens")
+                .isEqualTo(chosen);
+
+            // 6. Unset, the deprecated hohenheim path is still honoured as the fallback, so an upgraded production
+            //    install opens the same file it always did. The path is a plain file, as the installer wrote it until
+            //    2026-09-24 (a fresh install now writes zenit's database.url; an existing host is never re-pointed),
+            //    while a test database's path also carries its URL parameters.
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL, null);
+            Path fallback = Files.createTempFile("hohenheim-fallback", ".db");
+            Files.deleteIfExists(fallback);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.PATH, fallback.toString());
+            assertThat(HohenheimDatabase.resolution().url())
+                .as("step 6: without database.url the hohenheim path is the url")
+                .isEqualTo("jdbc:sqlite:" + fallback);
+            assertThat(ControlPlaneBackups.databaseFile())
+                .as("step 6: and the restore lane agrees")
+                .isEqualTo(fallback);
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.URL, previousUrl);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.PATH, previousPath);
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL, previousZenitUrl);
+            ServerSettings.VALUES.setValue(ServerSettings.Database.USERNAME, previousUsername);
+            ServerSettings.VALUES.setValue(ServerSettings.Database.PASSWORD, previousPassword);
+            // The class's SQLite database comes back whatever failed above, and the PostgreSQL boot's pool closes.
+            APP.renewDatabase();
+            if (bootedOnPostgres != null) {
+                bootedOnPostgres.close();
+            }
+        }
+
+        // 7. The class's SQLite database boots again after the refusals and the PostgreSQL boot.
+        assertThat(HohenheimDatabase.datasource())
+            .as("step 7: a sqlite database boots normally after the refusals")
+            .isInstanceOf(SqliteDatasource.class)
+            .isNotSameAs(datasourceBefore);
+    }
+}

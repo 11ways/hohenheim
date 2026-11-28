@@ -21,10 +21,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * before reach private addresses as it did and keeps every storage a customer held from them; its rollback drops
  * exactly those columns and keeps every row.
  *
- * AIDEV-NOTE: SQLite alone, as the hosts run (SqliteOnlyDatabaseGuardTest): the published M001_HohenheimBaseline
- * cannot be applied on PostgreSQL (it creates managed_databases with its foreign key to database_engines before that
- * table exists), so no Hohenheim install reaches M009 there; the journey reads the backend only through
- * {@link #columnsOf}, ready for the day the baseline runs elsewhere.
+ * AIDEV-NOTE: SQLite alone, as the hosts run: the older installs it upgrades are SQLite files ({@link InstallsAt});
+ * the chain on PostgreSQL, M009's down and up included, is MigrationChainEnginesTest's. The journey reads the backend
+ * only through {@link #columnsOf}.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

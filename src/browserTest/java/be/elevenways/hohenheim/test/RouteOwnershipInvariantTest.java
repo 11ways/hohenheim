@@ -56,7 +56,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * The three route-ownership invariants that the CMS read-then-write checks cannot hold on
  * their own: a simultaneous enable must leave exactly one owner and TELL the loser, a
  * deleted site must own nothing, and the domain refusal must fire for writers that never
- * touch a domain resource.
+ * touch a domain resource. The listener-OVERLAP race of two domain writers is
+ * RouteClaimRaceTest's, on every engine.
  */
 class RouteOwnershipInvariantTest extends HohenheimTestBase {
 
@@ -83,7 +84,6 @@ class RouteOwnershipInvariantTest extends HohenheimTestBase {
     void cleanUp() {
         SiteEnableWriteBarrier.clear();
         this.racers.close();
-        SiteDomainWriteBarrier.clear();
         SiteWriteFault.disarm();
         Model siteModel = Models.get(SiteModel.class);
         Model domainModel = Models.get(SiteDomainModel.class);
@@ -370,79 +370,6 @@ class RouteOwnershipInvariantTest extends HohenheimTestBase {
         assertThat((String) domainModel.findById(allowed.get(SiteDomainModel.ID))
                 .get(SiteDomainModel.LIVE_ROUTE_KEY))
             .as("step 4: an accepted route on a live site claims its key").isNotNull();
-    }
-
-    /**
-     * The listener-OVERLAP race the unique index alone can never refuse: an all-interfaces
-     * row and a single-address row spell DIFFERENT claim keys, so if the conflict scan and
-     * the row write are not one serialized transaction, two simultaneous writers both pass
-     * their scan and the storage ends up holding two claims routing considers one route.
-     */
-    @Test
-    void anAllInterfacesRowAndASingleAddressRowCannotBothClaimOneHostname() throws Exception {
-        String contested = "overlap.example.com";
-        Model domainModel = Models.get(SiteDomainModel.class);
-
-        // 1. Two LIVE sites, no domains yet. One will claim the hostname on every
-        //    interface, the other on a single pinned address -- overlapping listener
-        //    sets, therefore ONE route, but two DIFFERENT unique keys.
-        Row siteAny = site("Overlap Any", "overlap-any", true);
-        Row sitePinned = site("Overlap Pinned", "overlap-pinned", true);
-
-        // 2. Writer A (all interfaces) starts and is parked AFTER its conflict scan
-        //    passed and BEFORE its row reaches the datasource.
-        SiteEnableWriteBarrier.Coordinator coordinator = new SiteEnableWriteBarrier.Coordinator();
-        SiteDomainWriteBarrier.install(coordinator);
-        Racers.Running<Object> writeA = this.racers.start("writer A on every interface", () -> {
-            coordinator.holdWriteOf(Thread.currentThread());
-            Row row = domainModel.createEmptyRow();
-            row.set(SiteDomainModel.SITE_ID, siteAny.get(SiteModel.ID));
-            row.set(SiteDomainModel.HOSTNAME, contested);
-            row.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
-            domainModel.save(row);
-            return null;
-        });
-        assertThat(coordinator.awaitParked())
-            .as("step 2: writer A must reach the barrier past its conflict scan").isTrue();
-
-        // 3. Writer B (pinned address) races in while A is parked. Its scan cannot see
-        //    A's unwritten row, so only write-transaction serialization can save the
-        //    invariant: B must queue behind A's held write lock.
-        Racers.Running<Object> writeB = this.racers.start("writer B on one address", () -> {
-            Row row = domainModel.createEmptyRow();
-            row.set(SiteDomainModel.SITE_ID, sitePinned.get(SiteModel.ID));
-            row.set(SiteDomainModel.HOSTNAME, contested);
-            row.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
-            row.set(SiteDomainModel.LISTEN_ON, "127.0.0.1");
-            domainModel.save(row);
-            return null;
-        });
-        awaitQueuedOnWriteLock(writeB.thread(),
-            "step 3: writer B must be contending for the write lock A holds, not arrive late");
-        assertThat(writeB.isRunning())
-            .as("step 3: writer B is still waiting while A holds the write lock").isTrue();
-
-        // 4. Release A and let both writers finish (promptly: a queued writer times out
-        //    on SQLite's busy_timeout if the winner parks too long).
-        coordinator.releaseHeldWriter();
-        Throwable failureOfA = writeA.await(Duration.ofSeconds(15)).failure();
-        Throwable failureOfB = writeB.await(Duration.ofSeconds(15)).failure();
-
-        // 5. THE invariant: the storage never holds two claims routing considers one
-        //    route, no matter how the two writes interleaved.
-        assertThat(storedClaimsOn(contested))
-            .as("step 5: exactly one stored claim on the contested route -- an "
-                + "all-interfaces and a single-address claim must never coexist")
-            .isEqualTo(1);
-
-        // 6. A entered first and holds the write lock across scan+write, so A wins and
-        //    B is refused with the readable cross-site route conflict.
-        assertThat(failureOfA).as("step 6: the first writer's claim must succeed").isNull();
-        assertThat(failureOfB)
-            .as("step 6: the loser is TOLD, never silently accepted")
-            .isInstanceOf(Violations.class);
-        assertThat(hasViolation((Violations) failureOfB, "hostname", "route_taken_other_site"))
-            .as("step 6: the refusal names the route conflict on 'hostname'").isTrue();
     }
 
     /**

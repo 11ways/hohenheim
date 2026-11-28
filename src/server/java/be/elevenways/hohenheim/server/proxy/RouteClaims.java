@@ -1,11 +1,14 @@
 package be.elevenways.hohenheim.server.proxy;
 
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.lease.LeaseKeys;
+import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -26,21 +29,32 @@ import java.util.Set;
  * AIDEV-NOTE: route ownership is a transactionally SERIALIZED claim registry. Every
  * claim-writing path runs its conflict scan and its claim write inside ONE write
  * transaction (SiteModel.save and SiteDomainModel.save declare the wrap; restamp runs
- * inside the site save's transaction), and hohenheim's engine -- SQLite only, enforced by
- * HohenheimDatabase.requireSqlite, BEGIN IMMEDIATE single-writer since the datasource
- * rework -- serializes write transactions, so a scan can never go stale between read and
- * write. That serialization is what refuses OVERLAPPING claims, in BOTH dimensions a key
+ * inside the site save's transaction), and every claim decision first takes THE claim
+ * space's lease until that transaction ends ({@link #serializeClaims}): zenit's
+ * {@code Leases.holdUntilTransactionEnds}, which on PostgreSQL makes a rival claim wait
+ * until the holder committed (its scan then reads the holder's rows, READ COMMITTED) and
+ * on SQLite is the engine's own single-writer transaction. So a scan can never go stale
+ * between read and write on either engine. That serialization is what refuses OVERLAPPING
+ * claims, in BOTH dimensions a key
  * cannot spell: listener sets (an empty restriction listens everywhere) and hostname sets
  * (an exact host falling under another row's wildcard -- see HostnamePatterns). Overlap-
  * but-not-equal claims spell DIFFERENT keys, so no unique index can refuse them, only the
  * serialized scan can; that is the WHOLE guarantee, and it is why the scan may never move
- * out of the write transaction. The UNIQUE index on this
+ * out of the write transaction or ahead of the lease. The UNIQUE index on this
  * column stays as the equality backstop: identical keys are
  * refused by storage itself even if a future writer bypasses the transaction discipline.
- * Queued rivals wait for a route-claim transaction as long as it makes progress (zenit's
- * SQLite writer gate). The scans also produce the specific, localized refusal an
- * operator can act on: they are diagnosis AND, under serialization, the overlap guarantee.
+ * The releases (ReleasedClaims' three paths) take the same lease, so a quarantine is
+ * written before any rival can judge the released name. The scans also produce the
+ * specific, localized refusal an operator can act on: they are diagnosis AND, under
+ * serialization, the overlap guarantee.
  *
+ * AIDEV-NOTE: the claim space is ONE key for the whole installation, not one per hostname:
+ * an overlap is a question about SETS (a wildcard against every exact host under it), so no
+ * per-name key could put two overlapping claimants on the same lease. Claim writes are rare
+ * (an operator editing a site or a domain), so serializing them all costs nothing measurable.
+ * Known limit, the framework's: a holder stalled past the lease's TTL (30 s, renewed every
+ * few seconds while the process runs) loses it before its commit, which no in-transaction
+ * hold can see; the unique index still refuses an identical key then.
  * AIDEV-NOTE: the port ledger (PortLedger/port_allocations) deliberately did NOT reuse
  * this claim-key-column shape: a managed-process port is owned by a process INSTANCE,
  * not a record, so there is no row to hang the column on -- the second spelling of an
@@ -57,7 +71,25 @@ public final class RouteClaims {
      */
     private static final String SEPARATOR = "\n";
 
+    /** THE claim space every route-claim decision and release serializes on. */
+    private static final LeaseKeys.Singleton CLAIM_SPACE = LeaseKeys.singleton(HohenheimIds.id("route_claims"),
+        "hohenheim_route_claims");
+
     private RouteClaims() {
+    }
+
+    /**
+     * Holds the claim space until the calling thread's write transaction ends, so the claim decision and write that
+     * follow exclude every rival claimant on every engine; reentrant, so each hook of one save may ask again.
+     *
+     * @throws IllegalStateException when another claimant kept the space past the lease wait
+     */
+    public static void serializeClaims() {
+        if (!Leases.holdUntilTransactionEnds(Models.get(SiteDomainModel.class).getResolvedDatasource(),
+                CLAIM_SPACE.key(), Leases.DEFAULT_WAIT_SECONDS)) {
+            throw new IllegalStateException("Timed out after " + Leases.DEFAULT_WAIT_SECONDS
+                + " seconds waiting for another route claim to finish");
+        }
     }
 
     /**
@@ -151,6 +183,7 @@ public final class RouteClaims {
      * @throws ClaimConflict when another live site already holds one of the routes
      */
     public static void restamp(int siteId, boolean live) {
+        serializeClaims();
         Model domains = Models.get(SiteDomainModel.class);
         if (!live) {
             // RELEASE PATH 1 of 3 (the other two are in SiteDomainRouteInvariant): the site stops

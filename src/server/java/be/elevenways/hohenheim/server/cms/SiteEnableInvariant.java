@@ -54,17 +54,19 @@ public final class SiteEnableInvariant {
         }
         installed = true;
         // The scan: produces the specific, localized refusal an operator can act on. It
-        // runs inside the one write transaction SiteModel.save declares, so on the
-        // serialized SQLite engine it cannot go stale and is the authoritative refusal
-        // for overlapping listener sets (see RouteClaims); the claim stamp below feeds
-        // the unique index that backstops identical keys.
-        //
+        // runs inside the one write transaction SiteModel.save declares, after the claim
+        // space's lease (RouteClaims.serializeClaims), so on every engine it cannot go stale
+        // and is the authoritative refusal for overlapping listener and hostname sets (see
+        // RouteClaims); the claim stamp below feeds the unique index that backstops
+        // identical keys.
         // AIDEV-NOTE: beforeVALIDATE, not beforeWrite. Both tiers run inside the same
         // Schema.beforeWrite pass on EVERY save path (there is no way to reach the
         // datasource past one but not the other), so the bypass argument above is
         // unchanged; the split exists so the diagnosis runs before the row is judged and
         // the authoritative claim runs last, immediately before the datasource write.
         SiteModel.SCHEMA.addBeforeValidateHook(context -> {
+            // The lease comes before the stored row is read: whether this write is a transition is a claim decision.
+            RouteClaims.serializeClaims();
             Row stored = storedSiteOf(context.getRow());
             if (stored != null && willBeLive(context.getRow(), stored) && !RouteClaims.isLive(stored)) {
                 refuseConflictingEnable(stored);
@@ -76,6 +78,7 @@ public final class SiteEnableInvariant {
         // the site is live re-claims under its new key.
         SiteModel.SCHEMA.addBeforeWriteHook(context -> {
             Row row = context.getRow();
+            RouteClaims.serializeClaims();
             Row stored = storedSiteOf(row);
             if (stored == null) {
                 return;

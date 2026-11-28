@@ -57,7 +57,8 @@ public final class SiteDomainRouteInvariant {
      *
      * The refusal lives on the beforeVALIDATE tier and the claim stamp on the beforeWRITE
      * tier of the SAME Schema.beforeWrite pass, and BOTH run inside the one write
-     * transaction SiteDomainModel.save declares. That is deliberate: the serialized scan
+     * transaction SiteDomainModel.save declares, after the claim space's lease
+     * (RouteClaims.serializeClaims). That is deliberate: the serialized scan
      * is the authoritative refusal (it alone can judge listener-set OVERLAP, which no
      * unique key can spell -- see RouteClaims), and the claim stamp feeds the unique
      * index that refuses identical keys as the storage-level backstop.
@@ -70,6 +71,7 @@ public final class SiteDomainRouteInvariant {
         SiteDomainModel.SCHEMA.addBeforeValidateHook(context -> {
             Row row = context.getRow();
             if (row != null) {
+                RouteClaims.serializeClaims();
                 canonicalizePath(row);
                 refuseRouteConflicts(row);
             }
@@ -79,6 +81,7 @@ public final class SiteDomainRouteInvariant {
             if (row == null) {
                 return;
             }
+            RouteClaims.serializeClaims();
             Row stored = StoredRows.of(Models.get(SiteDomainModel.class), row);
             Integer siteId = row.afterWrite(SiteDomainModel.SITE_ID, stored);
             Row site = Models.get(SiteModel.class).findById(siteId);
@@ -97,7 +100,10 @@ public final class SiteDomainRouteInvariant {
         // and abandoning one hostname while keeping the site is the most ordinary way a
         // tenant releases a name. A ledger written at only SOME release points is worse
         // than none: it would quarantine some hostnames and silently free others.
-        SiteDomainModel.SCHEMA.addBeforeRemoveHook(ReleasedClaims::recordReleaseOfDoomedRows);
+        SiteDomainModel.SCHEMA.addBeforeRemoveHook(context -> {
+            RouteClaims.serializeClaims();
+            ReleasedClaims.recordReleaseOfDoomedRows(context);
+        });
     }
 
     /**

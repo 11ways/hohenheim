@@ -286,13 +286,14 @@ public class SiteDomainModel extends Model {
      * AIDEV-NOTE: derived, never operator-editable, and backed by a UNIQUE index
      * (M045_SiteDomainRouteClaims). Concurrency is handled by the serialized write
      * transaction that this model's save() declares (see RouteClaims): the conflict scan
-     * in SiteDomainRouteInvariant runs inside the same transaction as the claim write, so it
-     * cannot go stale, and it is what refuses OVERLAPPING listener sets whose keys
+     * in SiteDomainRouteInvariant runs inside the same transaction as the claim write, after
+     * the claim space's lease, so it cannot go stale on either engine, and it is what refuses
+     * OVERLAPPING listener sets whose keys
      * differ; the index refuses identical keys even for writers that dodge the
      * transaction. NULL means "no claim", so staged duplicates on disabled sites stay
      * legal and a soft-deleted site owns nothing. Backend note: this rides
-     * NULLs-are-distinct unique-index semantics (SQLite -- hohenheim's only backend --
-     * plus PostgreSQL/MySQL/Firebird); MongoDB would need a partial index for the same
+     * NULLs-are-distinct unique-index semantics (SQLite and PostgreSQL, hohenheim's two
+     * engines, plus MySQL/Firebird); MongoDB would need a partial index for the same
      * shape.
      */
     public static final StringField LIVE_ROUTE_KEY = SCHEMA.addField(
