@@ -268,9 +268,12 @@ class AppDeploysJourneyTest extends HohenheimTestBase {
         HttpResponse<String> page = adminGet(pageUrl());
         assertThat(page.statusCode()).as("step 1: the Deploys tab renders").isEqualTo(200);
         String body = page.body();
-        int overview = body.indexOf("/page/overview\"");
-        int deploys = body.indexOf("/page/" + HohenheimSlugs.Tab.DEPLOYMENTS + "\"");
-        int console = body.indexOf("/page/console\"");
+        // The strip's links are the record's own subpages; the record's actions carry a return to this very tab (an
+        // input dialog's lane too), so the order is read from the overview link on.
+        String record = "/admin/instances/" + applicationId + "/page/";
+        int overview = body.indexOf(record + "overview\"");
+        int deploys = body.indexOf(record + HohenheimSlugs.Tab.DEPLOYMENTS + "\"", overview);
+        int console = body.indexOf(record + "console\"", overview);
         assertThat(overview).as("step 1: the strip links the overview").isGreaterThan(0);
         assertThat(deploys).as("step 1: Deploys follows the overview").isGreaterThan(overview);
         assertThat(console).as("step 1: and comes before the console").isGreaterThan(deploys);

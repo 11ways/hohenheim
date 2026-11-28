@@ -89,7 +89,7 @@ public final class SiteOperations {
                 + " certificate")
             .verb(HohenheimVerbs.STOP_FORCING_HTTPS)
             .gate(OperationGate.open())
-            .facts(OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .command(COMMAND)
             .register();
 
@@ -156,7 +156,7 @@ public final class SiteOperations {
             .one(SITE)
             .verb(HohenheimVerbs.ROLL_BACK)
             .gate(HohenheimSources.OPERATOR)
-            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
             .rateLimit(HohenheimEndpoints.DEPLOY_LIMIT)
             .description(HohenheimMicrocopy.HOHENHEIM.of("rollback_release_description"))

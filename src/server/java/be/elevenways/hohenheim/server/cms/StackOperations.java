@@ -106,7 +106,7 @@ public final class StackOperations {
             .one(STACK)
             .verb(HohenheimVerbs.PURGE_VOLUMES)
             .gate(HohenheimSources.OPERATOR)
-            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .command(CmsCommands.EXTERNAL)
             .register();
 
@@ -120,7 +120,7 @@ public final class StackOperations {
         .verb(HohenheimVerbs.REFRESH)
         .gate(HohenheimSources.OPERATOR)
         .result(String.class)
-        .facts(OperationFact.REACHES_OUTSIDE)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
         .command(CmsCommands.EXTERNAL)
         .register();
 

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
@@ -930,6 +931,84 @@ class LinkedServersJourneyTest {
                 .isEqualTo(Integer.parseInt(fewCounts[4]) + 38);
             assertThat(manyCounts[6]).as("step 11d: no entry tells nothing").isEqualTo("0");
 
+            // 11e. Snapshot pressed on the master's page with a note (its dialog's field, the form the master draws
+            //      from the operation itself) takes the snapshot ON Kuifje with that note, typed there.
+            assertThat(kuifje.ask("snapshots " + appKey)).as("step 11e: none yet").isEqualTo("snapshots 0");
+            PanelResourceCalls.Answer snapshot = PanelResourceCalls.invoke(HohenheimSlugs.ADMIN,
+                HohenheimSlugs.INSTANCES, InstanceOperations.SNAPSHOT.id(), listKey,
+                Map.of(InstanceOperations.NOTE.getName(), "before-the-carried-change"), CmsConfirmation.PLAIN_PROOF,
+                TenantConduits.operator());
+            assertThat(snapshot.result()).as("step 11e: the page's Snapshot answered (%s)", snapshot.status())
+                .isNotNull();
+            assertThat(kuifje.ask("snapshots " + appKey)).as("step 11e: taken on Kuifje with the note")
+                .isEqualTo("snapshots 1 before-the-carried-change");
+            settle(kuifje);
+
+            // 11f. A console command asked with no line is refused BY KUIFJE on the dialog's line field, in the words
+            //      a call about the master's own app is refused in, and nothing is sent to its workload.
+            Row ownApp = Models.get(InstanceModel.class).createEmptyRow();
+            ownApp.set(InstanceModel.NAME, "carried-own-app");
+            ownApp.set(InstanceModel.KIND, "hohenheim:docker_container");
+            ownApp.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine")));
+            ownApp.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+            Models.get(InstanceModel.class).save(ownApp);
+            try {
+                Violations ownRefused = assertThrows(Violations.class, () -> OperationPipeline.invoke(
+                    OperationRequest.of(InstanceOperations.CONSOLE_COMMAND, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(TenantConduits.operator()).subjectKeys(List.of(String.valueOf((Object) ownApp.get(
+                        InstanceModel.ID)))).form(Map.of(InstanceOperations.COMMAND.getName(), ""))));
+                int beforeLine = relay.accepted();
+                Violations there = assertThrows(Violations.class, () -> OperationPipeline.invoke(OperationRequest
+                    .of(InstanceOperations.CONSOLE_COMMAND, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(TenantConduits.operator()).subjectKeys(List.of(listKey))
+                    .form(Map.of(InstanceOperations.COMMAND.getName(), ""))));
+                assertThat(relay.accepted()).as("step 11f: asked of Kuifje").isGreaterThan(beforeLine);
+                assertThat(there.all()).as("step 11f: on the line field").extracting(Violation::path)
+                    .containsExactly(InstanceOperations.COMMAND.getName());
+                assertThat(words(there)).as("step 11f: in the master's own words for its own app")
+                    .isEqualTo(words(ownRefused));
+                assertThat(PanelResourceCalls.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES,
+                        InstanceOperations.CONSOLE_COMMAND.id(), listKey, Map.of(InstanceOperations.COMMAND.getName(),
+                        ""), CmsConfirmation.PLAIN_PROOF, TenantConduits.operator()).status())
+                    .as("step 11f: the page's dialog shows it again, refused").isEqualTo(422);
+            } finally {
+                HardDeletes.where(Models.get(InstanceModel.class), InstanceModel.ID.eq(ownApp.get(InstanceModel.ID)));
+            }
+
+            // 11g. Back up, which Kuifje refuses while the app names no backup target there, reads on the master as
+            //      the master refuses its own: the same reason and words.
+            DomainRefusal backup = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
+                .of(InstanceOperations.BACKUP, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjectKeys(List.of(listKey))));
+            assertThat(backup.reason()).as("step 11g: unavailable there")
+                .isEqualTo(ZenitRefusalReason.OPERATION_UNAVAILABLE);
+            assertThat(english(backup.shown())).as("step 11g: in the words of a local refusal").isEqualTo(english(
+                HohenheimMicrocopy.VIOLATIONS.of("instance_backup_target_none").withArg("name", "carried-app")));
+
+            // 11h. Delete pressed on the master's page of another of Kuifje's apps: its dialog names the app and
+            //      Kuifje from what the master keeps, the app is deleted ON Kuifje, and the master's list loses the
+            //      row by the ordinary sync.
+            String[] doomed = after("app ", kuifje.ask("fake-app carried-delete")).split(" ");
+            settle(kuifje);
+            awaitSyncs();
+            String doomedKey = peer + "-" + doomed[0];
+            String doomedPage = asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + doomedKey + "/page/"
+                + RecordOverview.SLUG).body();
+            assertThat(doomedPage).as("step 11h: Delete is offered").contains(InstanceOperations.DELETE.id().getPath());
+            assertThat(rowOf(masterApps("carried-delete"), "carried-delete")).as("step 11h: listed").isNotNull();
+            assertThat(PanelResourceCalls.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES,
+                    InstanceOperations.DELETE.id(), doomedKey, Map.of(), CmsConfirmation.PLAIN_PROOF,
+                    TenantConduits.operator()).result())
+                .as("step 11h: the page's Delete answered").isNotNull();
+            assertThat(kuifje.ask("gone " + doomed[0])).as("step 11h: deleted on Kuifje").isEqualTo("gone true");
+            settle(kuifje);
+            awaitSyncs();
+            assertThat(titled(masterApps("carried-delete"), "carried-delete"))
+                .as("step 11h: the master's list lost it").isNull();
+            //      The dialog's body rode its page as its words, or as its copy for the browser to word.
+            assertThat(doomedPage.contains("from Kuifje but keeps its data") || doomedPage.contains(
+                "delete_confirm_held")).as("step 11h: the dialog names the app and its server").isTrue();
+
             // 12. Kuifje does not answer: its app's page says so once, since when, offers Try again (the Servers list's
             //     re-check of Kuifje's link) and none of Kuifje's verbs, and shows what the master remembers of it.
             relay.retarget(closedPort());
@@ -944,10 +1023,10 @@ class LinkedServersJourneyTest {
             assertThat(silentPage).as("step 12: and offers no verb").doesNotContain("deploy_instance")
                 .doesNotContain("restart_instance").doesNotContain("stop_instance");
             //     An operation that does not run where its subject lives is refused on Kuifje's app, sending nothing.
-            DomainRefusal backup = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
-                .of(InstanceOperations.BACKUP, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+            DomainRefusal update = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
+                .of(InstanceOperations.APP_UPDATE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
                 .subjectKeys(List.of(listKey))));
-            assertThat(backup.reason()).as("step 12: a backup of Kuifje's app is no record here")
+            assertThat(update.reason()).as("step 12: an app update of Kuifje's app is no record here")
                 .isEqualTo(ZenitRefusalReason.NOT_FOUND);
             LinkedServers.sweep();
             awaitSyncs();

@@ -983,10 +983,27 @@ public final class InstanceParts {
      * @param instance the instance, null for the record-less fallback
      */
     private static @NonNull ConfirmationSpec deleteBody(@Nullable Row instance) {
+        Microcopy held = instance == null ? null : heldConfirmation(instance, "delete_confirm_held");
+        if (held != null) {
+            return DeleteConfirmation.body(held);
+        }
         String sites = instance == null ? null : strandedSites(instance);
         return DeleteConfirmation.body(sites == null
             ? HohenheimMicrocopy.INSTANCE.of("delete_confirm")
             : HohenheimMicrocopy.INSTANCE.of("delete_confirm_stranding").withArg("sites", sites));
+    }
+
+    /**
+     * A linked server's app's confirmation in its own words: the app and its server named from what this server keeps
+     * of it, never from this server's records of its id (its sites, its template), which are another app's.
+     *
+     * @param key the instance copy taking {@code name} and {@code server}
+     * @return null for this server's own app
+     */
+    static @Nullable Microcopy heldConfirmation(@NonNull Row instance, @NonNull String key) {
+        HeldRecords.Holder server = ClusterLists.holderOf(instance);
+        return server == null ? null : HohenheimMicrocopy.INSTANCE.of(key)
+            .withArg("name", instance.get(InstanceModel.NAME)).withArg("server", server.name());
     }
 
     /**

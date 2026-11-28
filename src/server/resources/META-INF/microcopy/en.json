@@ -13297,6 +13297,18 @@
     "text": "This removes the app from its host but keeps its data. These sites expose it and will be DISABLED so they stop answering: {$sites}. Their hostnames, certificates and access rules are kept -- point them at another app and enable them again.",
     "scope": "instance"
   },
+  "delete_confirm_held": {
+    "text": "This removes the app '{$name}' from {$server} but keeps its data. The sites on {$server} that expose it are disabled there.",
+    "scope": "instance"
+  },
+  "delete_with_data_confirm_held": {
+    "text": "This removes '{$name}' on {$server}, every named volume it owns and every host directory mounted into it. The files are gone for good. Type the name to confirm.",
+    "scope": "instance"
+  },
+  "reinstall_confirm_held": {
+    "text": "Reinstall '{$name}' on {$server}? Its template's policy on {$server} decides whether its data volumes are wiped first. Type the app name to confirm.",
+    "scope": "instance"
+  },
   "delete_with_data_confirm_stranding": [
     {
       "text": "This removes the container of '{$name}', every named volume it owns and every host directory mounted into it. The files are gone for good. These sites expose it and will be DISABLED: {$sites}. Type the name to confirm.",

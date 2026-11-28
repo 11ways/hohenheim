@@ -145,7 +145,7 @@ public final class InstanceOperations {
         .gate(gate(HohenheimCapabilities.BACKUPS))
         .result(Integer.class)
         .command(COMMAND_FACET)
-        .facts(OperationFact.REACHES_OUTSIDE)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
         .register();
 
     /**
@@ -164,7 +164,7 @@ public final class InstanceOperations {
             .gate(gate(HohenheimCapabilities.CONFIG).and(HohenheimSources.OPERATOR))
             .result(Boolean.class)
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.IDEMPOTENT)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.IDEMPOTENT, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /** The snapshot's optional note. */
@@ -187,7 +187,7 @@ public final class InstanceOperations {
                 values -> new SnapshotInput(values.get(NOTE))))
             .result(Integer.class)
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.IDEMPOTENT)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.IDEMPOTENT, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /** The snapshot's input. */
@@ -218,7 +218,7 @@ public final class InstanceOperations {
                 values -> new ConsoleCommandInput(values.get(COMMAND))))
             .result(String.class)
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /** The console command's input. */
@@ -297,7 +297,7 @@ public final class InstanceOperations {
             .verb(HohenheimVerbs.DROP_KEPT_RELEASE)
             .gate(gate(HohenheimCapabilities.POWER))
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /**
@@ -314,7 +314,7 @@ public final class InstanceOperations {
             .verb(HohenheimVerbs.INSTALL)
             .gate(HohenheimSources.OPERATOR)
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /**
@@ -331,7 +331,7 @@ public final class InstanceOperations {
             .verb(HohenheimVerbs.REINSTALL)
             .gate(HohenheimSources.OPERATOR)
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /**
@@ -366,7 +366,7 @@ public final class InstanceOperations {
             .verb(HohenheimVerbs.DELETE_WITH_DATA)
             .gate(HohenheimSources.OPERATOR)
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /**
@@ -385,7 +385,7 @@ public final class InstanceOperations {
         .verb(OperationVerb.DELETE)
         .gate(OperationGate.open())
         .result(Integer.class)
-        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
         .command(COMMAND_FACET)
         .register();
 

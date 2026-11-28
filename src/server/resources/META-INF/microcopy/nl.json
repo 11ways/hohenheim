@@ -13297,6 +13297,18 @@
     "text": "Dit verwijdert de app van zijn host maar behoudt de gegevens. Deze sites stellen hem beschikbaar en worden UITGESCHAKELD zodat ze niet langer antwoorden: {$sites}. Hun hostnamen, certificaten en toegangsregels blijven behouden -- richt ze op een andere app en schakel ze opnieuw in.",
     "scope": "instance"
   },
+  "delete_confirm_held": {
+    "text": "Dit verwijdert de app '{$name}' van {$server} maar behoudt de gegevens. De sites op {$server} die hem beschikbaar stellen, worden daar uitgeschakeld.",
+    "scope": "instance"
+  },
+  "delete_with_data_confirm_held": {
+    "text": "Dit verwijdert '{$name}' op {$server}, elk benoemd volume dat het bezit en elke hostmap die erin gekoppeld is. De bestanden zijn voorgoed weg. Typ de naam om te bevestigen.",
+    "scope": "instance"
+  },
+  "reinstall_confirm_held": {
+    "text": "'{$name}' op {$server} herinstalleren? Het beleid van zijn sjabloon op {$server} bepaalt of de datavolumes eerst gewist worden. Typ de app-naam om te bevestigen.",
+    "scope": "instance"
+  },
   "delete_with_data_confirm_stranding": [
     {
       "text": "Dit verwijdert de container van '{$name}', elk benoemd volume dat erbij hoort en elke hostmap die erin gemonteerd is. De bestanden zijn definitief weg. Deze sites stellen hem beschikbaar en worden UITGESCHAKELD: {$sites}. Typ de naam om te bevestigen.",

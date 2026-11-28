@@ -7,6 +7,8 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.PrincipalKind;
+import be.elevenways.zenit.common.security.ZenitPrincipalKind;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -105,7 +107,13 @@ final class OperationGates {
      */
     private static @Nullable Microcopy destroyRefusal(@NonNull AccessContext ctx, int instanceId,
                                                       boolean memoized) {
-        if (!ctx.isAccount()) {
+        // System work passes, as the write gate passes it (requireDestroyPermitted): a holder judging what each thing
+        // offers the master it tells. A person the master speaks for holds what the master's word says, as an account.
+        PrincipalKind kind = ctx.principal().kind();
+        if (kind == ZenitPrincipalKind.SYSTEM) {
+            return null;
+        }
+        if (!ctx.isAccount() && !kind.signedInElsewhere()) {
             return instanceNotPermitted();
         }
         boolean holds = memoized

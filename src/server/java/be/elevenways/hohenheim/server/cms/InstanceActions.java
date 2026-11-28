@@ -162,8 +162,8 @@ final class InstanceActions {
     }
 
     /**
-     * Cold capture: a running instance is stopped for the copy and redeployed after. The admin asks no note (preset
-     * empty), as before; note editing waits for the operation input forms (F.16).
+     * Cold capture: a running instance is stopped for the copy and redeployed after. Its dialog asks the optional note
+     * the operation's form declares, the input a linked server's app's snapshot carries there as posted.
      */
     private static @NonNull PanelAction<Row> snapshotAction() {
         return PanelAction.<Row, Integer>places(InstanceOperations.SNAPSHOT, ActionPlacement.ROW,
@@ -173,7 +173,6 @@ final class InstanceActions {
             .icon(Icon.of("camera"))
             .inlineOnRecord(false)
             .inlineInRow(false)
-            .preset(row -> new InstanceOperations.SnapshotInput(null))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("snapshot"),
                 HohenheimMicrocopy.INSTANCE.of("snapshot_confirm"), ActionStyle.DEFAULT))
             .build();
@@ -317,12 +316,16 @@ final class InstanceActions {
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("reinstall"),
                 HohenheimMicrocopy.INSTANCE.of("reinstall_confirm"), ActionStyle.DEFAULT))
             .dynamicConfirmation(row -> {
-                boolean clears = templateClearsOnReinstall(row);
+                // A linked server's app: its template is that server's, which enforces the policy; the dialog names
+                // the app and its server and asks the stricter typed name either way.
+                Microcopy held = InstanceParts.heldConfirmation(row, "reinstall_confirm_held");
+                boolean clears = held == null && templateClearsOnReinstall(row);
                 ConfirmationSpec spec = ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("reinstall"),
-                    HohenheimMicrocopy.INSTANCE.of(clears ? "reinstall_clear_confirm" : "reinstall_confirm")
-                        .withArg("name", row.get(InstanceModel.NAME)),
-                    clears ? ActionStyle.DESTRUCTIVE : ActionStyle.DEFAULT);
-                return clears ? spec.withTypedConfirmation(String.valueOf((Object) row.get(InstanceModel.NAME))) : spec;
+                    held != null ? held : HohenheimMicrocopy.INSTANCE.of(clears ? "reinstall_clear_confirm"
+                        : "reinstall_confirm").withArg("name", row.get(InstanceModel.NAME)),
+                    clears || held != null ? ActionStyle.DESTRUCTIVE : ActionStyle.DEFAULT);
+                return clears || held != null
+                    ? spec.withTypedConfirmation(String.valueOf((Object) row.get(InstanceModel.NAME))) : spec;
             })
             .build();
     }
@@ -447,9 +450,14 @@ final class InstanceActions {
 
     /**
      * The delete-with-data body, naming the sites the destroy will disable when any do, and worded for what the
-     * record's kind runs (its isolation: a container, a virtual machine). The typed-name gate is unchanged either way.
+     * record's kind runs (its isolation: a container, a virtual machine). A linked server's app is named with its
+     * server from what this server keeps; the sites it strands are that server's. The typed-name gate is unchanged.
      */
     private static @NonNull Microcopy withDataBody(@NonNull Row row) {
+        Microcopy held = InstanceParts.heldConfirmation(row, "delete_with_data_confirm_held");
+        if (held != null) {
+            return held;
+        }
         String sites = InstanceParts.strandedSites(row);
         Microcopy body = sites == null
             ? HohenheimMicrocopy.INSTANCE.of("delete_with_data_confirm")

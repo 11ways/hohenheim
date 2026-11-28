@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.ProjectModel;
@@ -521,6 +522,19 @@ final class ForkedHohenheim implements AutoCloseable {
                     yield app == null ? "none" : "started " + app.get(InstanceModel.STATUS) + " "
                         + app.get(InstanceModel.STARTED_AT);
                 }
+                // "snapshots ID": "snapshots <count> <notes>" of the app's snapshot records here, oldest first.
+                case "snapshots" -> {
+                    List<String> notes = new ArrayList<>();
+                    for (Row snapshot : Models.get(InstanceSnapshotModel.class).find().noCache()
+                            .where(InstanceSnapshotModel.INSTANCE_ID.eq(Integer.parseInt(words[1])))
+                            .orderBy(InstanceSnapshotModel.ID, SortOrder.ASC).all()) {
+                        notes.add(String.valueOf((Object) snapshot.get(InstanceSnapshotModel.NOTE)));
+                    }
+                    yield ("snapshots " + notes.size() + " " + String.join(";", notes)).trim();
+                }
+                // "gone ID": "gone <true|false>", whether the app's record here is deleted.
+                case "gone" -> "gone " + (Models.get(InstanceModel.class).find().noCache()
+                    .where(InstanceModel.ID.eq(Integer.parseInt(words[1]))).first() == null);
                 // "hold-start": the next start on the fake runtime waits there until "release-start".
                 case "hold-start" -> {
                     CountDownLatch latch = new CountDownLatch(1);
