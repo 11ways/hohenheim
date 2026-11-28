@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.dns.DnsClaimReleases;
 import be.elevenways.hohenheim.server.dns.DnsPeerMirrors;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.files.SiteStorageGuards;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.instance.ContainerFileRules;
 import be.elevenways.hohenheim.server.instance.GeneratedInstanceFiles;
@@ -144,6 +145,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A site auth provider still gating a live site or named by an access rule refuses
         // to go: a dangling reference fails the whole site closed at the next route load.
         SiteAuthProviderGuards.install();
+        // A storage a live site keeps its own files in refuses to go, and a site choosing a gone storage is refused.
+        SiteStorageGuards.install();
         // The system user the Spamservice installation runs as refuses to go.
         SystemUserGuards.install();
         // A tenant-originated instance write may only run an APPROVED template's image;

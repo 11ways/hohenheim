@@ -87,10 +87,23 @@ public final class DatabaseDumpTargetSeeder implements Seeder {
         Blast.log("DUMP: managed-database dumps now go to the folder storage", TARGET_NAME, "at", root);
     }
 
-    /** Names the upgrade's target in the dump setting while no source set a value and the target exists. */
+    /**
+     * Names the upgrade's target in the dump setting while no source set a value and the target exists.
+     *
+     * AIDEV-NOTE: the setting names the target by name, with no key to hold it: the check and the value are one step
+     * under the storages' references (BackupTargetModel.serializeReferences), so a delete of the target deciding
+     * meanwhile is waited for and the target then found gone, or refuses because the setting now names it.
+     */
     public static void adoptUpgradeTarget() {
-        if (DatabaseBackups.configuredTargetName() == null && DatabaseBackups.targetRow(TARGET_NAME) != null) {
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET, TARGET_NAME);
+        if (DatabaseBackups.configuredTargetName() != null) {
+            return;
         }
+        Models.get(BackupTargetModel.class).getResolvedDatasource().inTransaction(() -> {
+            BackupTargetModel.serializeReferences();
+            if (DatabaseBackups.targetRow(TARGET_NAME) != null) {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET, TARGET_NAME);
+            }
+            return null;
+        });
     }
 }

@@ -16,9 +16,9 @@ import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -93,11 +93,7 @@ public final class SiteAuthProviderGuards {
             return;
         }
         Integer chosen = row.get(SiteModel.AUTH_PROVIDER_ID);
-        serializeReferences();
-        if (!exists(chosen)) {
-            throw Violations.ofField(SiteModel.AUTH_PROVIDER_ID.getName(), chosen,
-                HohenheimMicrocopy.VIOLATIONS.of("auth_provider_gone"));
-        }
+        requireChosen(chosen, SiteModel.AUTH_PROVIDER_ID.getName());
     }
 
     /** @throws Violations {@code auth_provider_gone} when the rule's write names a provider that is gone */
@@ -117,16 +113,14 @@ public final class SiteAuthProviderGuards {
         if (chosen == null) {
             return;
         }
-        serializeReferences();
-        if (!exists(chosen)) {
-            throw Violations.ofField("data." + AccessRuleModel.PROVIDER_ID.getName(), chosen,
-                HohenheimMicrocopy.VIOLATIONS.of("auth_provider_gone"));
-        }
+        requireChosen(chosen, "data." + AccessRuleModel.PROVIDER_ID.getName());
     }
 
-    private static boolean exists(int providerId) {
-        return Models.get(SiteAuthProviderModel.class).find().noCache()
-            .where(SiteAuthProviderModel.ID.eq(providerId)).first() != null;
+    /** @throws Violations {@code auth_provider_gone} on the field when the chosen provider is gone */
+    private static void requireChosen(int providerId, @NonNull String field) {
+        ControlPlaneFences.requireChosen(Models.get(SiteAuthProviderModel.class), REFERENCES.key(),
+            SiteAuthProviderModel.ID.eq(providerId),
+            () -> Violations.ofField(field, providerId, HohenheimMicrocopy.VIOLATIONS.of("auth_provider_gone")));
     }
 
     /** @throws Violations {@code auth_provider_in_use} naming the provider, a site and the counts */

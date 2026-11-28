@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -118,6 +119,29 @@ public final class SiteFiles {
             }
         }
         return names;
+    }
+
+    /** @return the live static sites serving their own files */
+    public static @NonNull List<Row> liveFileSites() {
+        List<Row> serving = new ArrayList<>();
+        for (Row site : Models.get(SiteModel.class).find()
+                .where(SiteModel.UPSTREAM_KIND.eq(StaticUpstreamKind.ID.toString())).all()) {
+            if (servesOwnFiles(site)) {
+                serving.add(site);
+            }
+        }
+        return serving;
+    }
+
+    /** @return how many live sites keep or still read their own files in each storage, by its name; one read */
+    public static @NonNull Map<String, Long> sitesByStorage() {
+        Map<String, Long> sites = new HashMap<>();
+        for (Row site : liveFileSites()) {
+            for (String name : readStorageNamesOf(RawValues.map(site.get(SiteModel.SETTINGS)))) {
+                sites.merge(name, 1L, Long::sum);
+            }
+        }
+        return sites;
     }
 
     /**

@@ -14,4 +14,9 @@ class ConcurrentWritersTest_Postgres extends ConcurrentWritersTest {
 
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app(MigratedDatabase.postgres());
+
+    @Override
+    protected ServedApp app() {
+        return APP;
+    }
 }

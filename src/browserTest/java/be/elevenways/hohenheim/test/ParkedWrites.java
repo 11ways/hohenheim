@@ -12,11 +12,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Test-only interleaving: parks ONE designated thread inside its write's open transaction, at a schema's before-write
- * or after-save tier, so a rival writer can be raced against a decision that has not committed yet.
+ * Test-only interleaving: parks ONE designated thread inside its write's open transaction, at a schema's before-write,
+ * after-save or before-remove tier, so a rival writer can be raced against a decision that has not committed yet.
  *
  * AIDEV-NOTE: Schema has no removal API for a before-write hook and the schemas are static, so each tier hook is
  * installed once per JVM, on first use (after the app's boot registered its own hooks, so a before-write park runs
@@ -34,7 +35,9 @@ public final class ParkedWrites {
         /** After the before-write hooks registered at boot (the charge, the claim), before the statement. */
         BEFORE_WRITE,
         /** After the statement and the after-save hooks registered at boot, before the commit. */
-        AFTER_SAVE
+        AFTER_SAVE,
+        /** After the before-remove hooks registered at boot (the in-use decision), before the delete statement. */
+        BEFORE_REMOVE
     }
 
     private static final Map<Schema, Set<Tier>> INSTALLED = new ConcurrentHashMap<>();
@@ -50,6 +53,7 @@ public final class ParkedWrites {
             switch (tier) {
                 case BEFORE_WRITE -> schema.addBeforeWriteHook(context -> park(schema, tier));
                 case AFTER_SAVE -> schema.addAfterSaveHook(context -> park(schema, tier));
+                case BEFORE_REMOVE -> schema.addBeforeRemoveHook(context -> park(schema, tier));
             }
         }
         Parking parking = new Parking(schema, tier);
@@ -116,6 +120,8 @@ public final class ParkedWrites {
         private final CountDownLatch parked = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private volatile @Nullable Thread held;
+        private volatile boolean firstArriving;
+        private final AtomicBoolean arrived = new AtomicBoolean();
 
         private Parking(@NonNull Schema schema, @NonNull Tier tier) {
             this.schema = schema;
@@ -125,6 +131,11 @@ public final class ParkedWrites {
         /** Designates the thread whose next save parks; call it on that thread before the save. */
         public void hold(@NonNull Thread thread) {
             this.held = thread;
+        }
+
+        /** Designates whichever thread first reaches the park: a thread the test does not run, a request's. */
+        public void holdFirstArriving() {
+            this.firstArriving = true;
         }
 
         /** @throws AssertionError when the held thread did not park within ten seconds */
@@ -140,7 +151,9 @@ public final class ParkedWrites {
         }
 
         private void onSave() {
-            if (Thread.currentThread() != this.held) {
+            boolean designated = this.firstArriving ? this.arrived.compareAndSet(false, true)
+                : Thread.currentThread() == this.held;
+            if (!designated) {
                 return;
             }
             this.held = null;

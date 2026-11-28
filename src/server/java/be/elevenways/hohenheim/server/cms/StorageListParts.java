@@ -258,7 +258,7 @@ public final class StorageListParts {
         List<Listed> rows = new ArrayList<>();
         boolean admin = HohenheimAccess.isAdmin(access);
         if (admin) {
-            Map<String, Long> sites = StorageUsage.sitesByStorage();
+            Map<String, Long> sites = SiteFiles.sitesByStorage();
             for (Map.Entry<DeclaredStorage, @Nullable Microcopy> declared : declared().entrySet()) {
                 rows.add(declaredRow(declared.getKey(), declared.getValue(), sites, access));
             }

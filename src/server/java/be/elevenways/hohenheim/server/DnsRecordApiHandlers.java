@@ -119,13 +119,17 @@ final class DnsRecordApiHandlers {
             Row row = model.createEmptyRow();
             try {
                 String managedBy = declaredManagedBy(form);
-                DnsRecordEdits.validate(values, null, model);
-                row.set(DnsRecordModel.ZONE_ID, zoneId);
-                if (managedBy != null) {
-                    row.set(DnsRecordModel.MANAGED_BY, managedBy);
-                }
-                applyRecordValues(row, values);
-                model.save(row);
+                // One transaction: the name fence validate takes is held until the save commits (DnsRecordEdits).
+                model.getResolvedDatasource().inTransaction(() -> {
+                    DnsRecordEdits.validate(values, null, model);
+                    row.set(DnsRecordModel.ZONE_ID, zoneId);
+                    if (managedBy != null) {
+                        row.set(DnsRecordModel.MANAGED_BY, managedBy);
+                    }
+                    applyRecordValues(row, values);
+                    model.save(row);
+                    return null;
+                });
             }
             catch (Violations violations) {
                 return validationError(conduit, violations);
@@ -147,9 +151,13 @@ final class DnsRecordApiHandlers {
             // Only submitted fields change; absent keys keep their stored value.
             Map<String, Object> values = recordValues(HandlerSupport.formMap(conduit));
             try {
-                DnsRecordEdits.validate(values, record, model);
-                applyRecordValues(record, values);
-                model.save(record);
+                // One transaction, as the create's: the name judgement and the save are one step for rival writers.
+                model.getResolvedDatasource().inTransaction(() -> {
+                    DnsRecordEdits.validate(values, record, model);
+                    applyRecordValues(record, values);
+                    model.save(record);
+                    return null;
+                });
             }
             catch (Violations violations) {
                 return validationError(conduit, violations);

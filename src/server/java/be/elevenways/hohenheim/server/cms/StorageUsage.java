@@ -11,7 +11,6 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.files.SiteFiles;
-import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
@@ -109,7 +108,7 @@ final class StorageUsage {
         if (names.isEmpty()) {
             return counts;
         }
-        Map<String, Long> sites = sitesByStorage();
+        Map<String, Long> sites = SiteFiles.sitesByStorage();
         // A database counts once whether it has dumps there, chose it for its own, or both.
         Map<Integer, Set<Integer>> databaseSets = new HashMap<>();
         for (Row dump : Models.get(DatabaseDumpModel.class).find()
@@ -156,7 +155,7 @@ final class StorageUsage {
             facts.add(WidgetFact.of(access.text(HohenheimMicrocopy.BACKUP_TARGET.of("used_by_database_dumps")),
                 access.text(HohenheimMicrocopy.BACKUP_TARGET.of("keeps_database_dumps"))));
         }
-        for (Row site : liveFileSites()) {
+        for (Row site : SiteFiles.liveFileSites()) {
             Map<String, Object> settings = RawValues.map(site.get(SiteModel.SETTINGS));
             if (!SiteFiles.readStorageNamesOf(settings).contains(name)) {
                 continue;
@@ -208,28 +207,5 @@ final class StorageUsage {
                 access.text(HohenheimMicrocopy.BACKUP_TARGET.of("used_by_none_detail"))));
         }
         return facts;
-    }
-
-    /** @return how many live sites keep or still read their own files in each storage, by its name; one read */
-    static @NonNull Map<String, Long> sitesByStorage() {
-        Map<String, Long> sites = new HashMap<>();
-        for (Row site : liveFileSites()) {
-            for (String name : SiteFiles.readStorageNamesOf(RawValues.map(site.get(SiteModel.SETTINGS)))) {
-                sites.merge(name, 1L, Long::sum);
-            }
-        }
-        return sites;
-    }
-
-    /** @return the live static sites serving their own files */
-    private static @NonNull List<Row> liveFileSites() {
-        List<Row> serving = new ArrayList<>();
-        for (Row site : Models.get(SiteModel.class).find()
-                .where(SiteModel.UPSTREAM_KIND.eq(StaticUpstreamKind.ID.toString())).all()) {
-            if (SiteFiles.servesOwnFiles(site)) {
-                serving.add(site);
-            }
-        }
-        return serving;
     }
 }

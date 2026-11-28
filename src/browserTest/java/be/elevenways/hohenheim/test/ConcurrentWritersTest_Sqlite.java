@@ -13,4 +13,9 @@ class ConcurrentWritersTest_Sqlite extends ConcurrentWritersTest {
 
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
+
+    @Override
+    protected ServedApp app() {
+        return APP;
+    }
 }

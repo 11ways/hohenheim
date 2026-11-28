@@ -154,8 +154,9 @@ public final class DatabaseBackups {
             ? HohenheimMicrocopy.DATABASE.of("back_up_target_missing").withArg("target", name) : null;
     }
 
+    /** @return the backup target under the name, read past any query cache: a delete may just have removed it */
     static @Nullable Row targetRow(@NonNull String name) {
-        return Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).first();
+        return Models.get(BackupTargetModel.class).find().noCache().where(BackupTargetModel.NAME.eq(name)).first();
     }
 
     /**

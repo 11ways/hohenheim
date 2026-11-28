@@ -2,11 +2,14 @@ package be.elevenways.hohenheim;
 
 import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.Collection;
+import java.util.function.Supplier;
 
 /**
  * Holds a control-plane decision's lease keys until the calling thread's write transaction ends, so a decide-then-write
@@ -46,6 +49,22 @@ public final class ControlPlaneFences {
             Leases.DEFAULT_WAIT_SECONDS);
         if (busy != null) {
             throw busy(busy);
+        }
+    }
+
+    /**
+     * Holds the key until the transaction ends, then refuses a choice of a row that is gone: the choice and a delete
+     * holding the same key before it decides are then one step, so the choice never names a deleted row.
+     *
+     * @param chosen the row the write chooses, as criteria on the model
+     * @param gone   the choice's refusal when no row matches
+     * @throws DomainRefusal {@code IN_PROGRESS} when another writer kept the key past the lease wait
+     */
+    public static void requireChosen(@NonNull Model model, @NonNull String key, @NonNull Criteria chosen,
+                                     @NonNull Supplier<Violations> gone) {
+        hold(model, key);
+        if (model.find().noCache().where(chosen).first() == null) {
+            throw gone.get();
         }
     }
 

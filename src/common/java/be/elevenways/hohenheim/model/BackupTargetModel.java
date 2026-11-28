@@ -1,36 +1,37 @@
 package be.elevenways.hohenheim.model;
 
-import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
-import be.elevenways.zenit.common.orm.lease.LeaseKeys;
-import be.elevenways.zenit.common.refusal.DomainRefusal;
-import be.elevenways.protoblast.common.i18n.wording.Noun;
-import be.elevenways.protoblast.common.i18n.wording.NounFact;
-import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.hohenheim.ControlPlaneFences;
 import be.elevenways.hohenheim.HohenheimCounts;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.protoblast.common.i18n.wording.Noun;
+import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.field.*;
+import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
-import be.elevenways.zenit.common.storage.StorageKindRegistry;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PrincipalRef;
+import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * A storage a person declared (board FO128 "Hohenheim: storages"): its name, its kind and that kind's settings, the
@@ -123,7 +124,7 @@ public class BackupTargetModel extends Model {
         });
     }
 
-    /** THE key every choice of a storage by id and every storage delete serialize on. */
+    /** THE key every choice of a storage and every storage delete serialize on. */
     private static final LeaseKeys.Singleton REFERENCES = LeaseKeys.singleton(HohenheimIds.id("storage_references"),
         "hohenheim_storage_references");
 
@@ -131,9 +132,10 @@ public class BackupTargetModel extends Model {
      * Holds the storages' references until the write transaction ends: whether a storage is in use, and its delete,
      * are then one step a concurrent choice of it waits for, or follows and finds the storage gone.
      *
-     * AIDEV-NOTE: needed for {@code managed_databases.backup_target_id}, which has no foreign key (M009_StorageChoices);
-     * the referencing columns that have one are closed by the constraint. One key for all storages: a delete names its
-     * doomed rows only through its criteria, and choices and deletes of a storage are rare.
+     * AIDEV-NOTE: needed for {@code managed_databases.backup_target_id}, which has no foreign key (M009_StorageChoices),
+     * for a site's "Files kept in" and for the dump setting the upgrade seeder adopts, which name a storage by its
+     * name; the referencing columns that have one are closed by the constraint. One key for all storages: a delete
+     * names its doomed rows only through its criteria, and choices and deletes of a storage are rare.
      *
      * @throws DomainRefusal {@code IN_PROGRESS} past the lease wait
      */
@@ -142,7 +144,18 @@ public class BackupTargetModel extends Model {
     }
 
     /**
-     * Refuses a write choosing a storage that is gone; the choice holds the storages' references first.
+     * Refuses a write choosing a storage that is gone, under the storages' references ({@link #serializeReferences}).
+     *
+     * @param chosen the storage the write chooses, as criteria on this model
+     * @param gone   the choice's refusal when no storage matches
+     * @throws Violations {@code gone}'s refusal
+     */
+    public static void requireChosen(@NonNull Criteria chosen, @NonNull Supplier<Violations> gone) {
+        ControlPlaneFences.requireChosen(Models.get(BackupTargetModel.class), REFERENCES.key(), chosen, gone);
+    }
+
+    /**
+     * Refuses a write choosing a storage by id that is gone; the choice holds the storages' references first.
      *
      * @throws Violations {@code storage_gone} on the field
      */
@@ -154,10 +167,8 @@ public class BackupTargetModel extends Model {
         if (chosen == null) {
             return;
         }
-        serializeReferences();
-        if (Models.get(BackupTargetModel.class).find().noCache().where(ID.eq(chosen)).first() == null) {
-            throw Violations.ofField(field.getName(), chosen, HohenheimMicrocopy.VIOLATIONS.of("storage_gone"));
-        }
+        requireChosen(ID.eq(chosen),
+            () -> Violations.ofField(field.getName(), chosen, HohenheimMicrocopy.VIOLATIONS.of("storage_gone")));
     }
 
     /** @return who added the storage, null when it is older than the column or names no principal known here */
@@ -221,7 +232,9 @@ public class BackupTargetModel extends Model {
         serializeReferences();
         String controlPlane = Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET);
-        String dumps = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_TARGET);
+        // Read as the dumps read it (DatabaseBackups.configuredTargetName): a padded name still names the storage.
+        String dumpsSetting = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_TARGET);
+        String dumps = dumpsSetting == null ? null : dumpsSetting.trim();
         context.eachDoomedRow(doomed -> {
             Integer targetId = doomed.get(ID);
             if (targetId == null) {
