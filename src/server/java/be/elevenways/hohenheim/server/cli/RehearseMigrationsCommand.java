@@ -131,7 +131,7 @@ public final class RehearseMigrationsCommand implements OfflineCommand {
         try {
             ControlPlaneBackups.copyInto(source, scratch);
             return scratch;
-        } catch (IOException | IllegalStateException refused) {
+        } catch (IOException | RuntimeException refused) {
             scratch.close();
             throw new OfflineCommandException("The live database could not be copied into the scratch database: "
                 + refused.getMessage() + " -- the live database was not touched.");
