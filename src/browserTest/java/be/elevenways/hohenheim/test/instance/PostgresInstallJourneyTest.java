@@ -9,7 +9,9 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.HohenheimHost;
 import be.elevenways.hohenheim.server.cli.RehearseMigrationsCommand;
+import be.elevenways.hohenheim.server.cli.RestoreControlPlaneCommand;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -29,11 +31,11 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.orm.SharedPostgres;
 import be.elevenways.zenit.server.cli.OfflineCommandContext;
 import be.elevenways.zenit.server.cli.OfflineCommandException;
+import be.elevenways.zenit.server.cli.OfflineCommands;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.orm.PostgresDatasource;
-import be.elevenways.zenit.server.orm.backup.RecoveryArchive;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
@@ -179,7 +181,8 @@ class PostgresInstallJourneyTest {
             .isInstanceOf(OfflineCommandException.class).hasMessageContaining("already holds");
 
         // 5. The control database's recovery archive goes to a storage and restores into an EMPTY database with a
-        //    new keyring file, as a rebuilt install does; restoring into that database again is refused.
+        //    new keyring file through the break-glass command line, as a rebuilt install runs it: the lane opens its
+        //    datasource on that database before the command runs. Restoring into that database again is refused.
         Path workspace = Files.createTempDirectory("hh-pg-journey-backup");
         StorageAdapter storage = new LocalDiskStorageAdapter(Files.createDirectories(workspace.resolve("elsewhere")));
         ControlPlaneBackups.Archive archive = ControlPlaneBackups.backupNow(APP.database(),
@@ -199,12 +202,14 @@ class PostgresInstallJourneyTest {
             ServerSettings.VALUES.setValue(ServerSettings.Database.USERNAME, address.username());
             ServerSettings.VALUES.setValue(ServerSettings.Database.PASSWORD, address.password());
             ServerSettings.VALUES.setValue(ServerSettings.Database.Encryption.KEY_FILE, newKeyring.toString());
-            RecoveryArchive.Restored restored = ControlPlaneBackups.restore(fetched);
-            assertThat(restored.manifest().keyIds()).as("step 5: the archive's keys")
-                .isEqualTo(archive.manifest().keyIds());
+            List<String> restored = new ArrayList<>();
+            assertThat(restoreCommand(fetched, restored)).as("step 5: the restore command claims the run").isTrue();
+            assertThat(String.join("\n", restored)).as("step 5: it restored the archive's keys")
+                .contains("encryption keys " + String.join(",", archive.manifest().keyIds()));
+            assertThat(restored).as("step 5: and left the keyring readable by its owner only")
+                .noneMatch(line -> line.startsWith("WARNING: "));
             assertThat(Files.exists(newKeyring)).as("step 5: the keyring is written where the settings say").isTrue();
-            assertThat(restored.keyringOwnerOnly()).as("step 5: readable by its owner only").isTrue();
-            assertThatThrownBy(() -> ControlPlaneBackups.restore(fetched))
+            assertThatThrownBy(() -> restoreCommand(fetched, restored))
                 .as("step 5: a database already restored into is refused").hasMessageContaining("already holds");
         } finally {
             ServerSettings.VALUES.setValue(ServerSettings.Database.URL, previousUrl);
@@ -229,5 +234,11 @@ class PostgresInstallJourneyTest {
     private static void rehearse(String pointer, List<String> said) {
         new RehearseMigrationsCommand().run(OfflineCommandContext.parse(
             new String[] {RehearseMigrationsCommand.FLAG, pointer}, said::add));
+    }
+
+    /** Runs {@code --restore-control-plane} through the host's offline lane, as the entry point dispatches it. */
+    private static boolean restoreCommand(Path archive, List<String> said) {
+        return OfflineCommands.runIfRequested(new String[] {RestoreControlPlaneCommand.FLAG, archive.toString()},
+            said::add, new HohenheimHost());
     }
 }
