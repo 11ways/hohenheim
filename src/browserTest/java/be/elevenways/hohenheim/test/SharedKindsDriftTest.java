@@ -26,13 +26,17 @@ import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.SystemUserModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.FieldRedaction;
+import be.elevenways.zenit.common.orm.field.SchemaField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.orm.migration.Migration;
 import be.elevenways.zenit.server.orm.migration.MigrationChecksum;
 import be.elevenways.zenit.server.orm.migration.MigrationRunner;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -41,6 +45,7 @@ import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
@@ -57,7 +62,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * AIDEV-NOTE: the rule (docs/cluster.md): a kind is shared when a person or an assistant declares it, never when the
  * system produces it or when it belongs to the install itself. A shared model's title is kept in clear on the master,
- * so a shared model may override its title only when that title is reviewed here as reading no secret field.
+ * so a shared model may override its title only when that title is reviewed here as reading no secret field. A
+ * shared model's secrets never leave its owner: every one its fields declare is probed against the document sent.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -103,6 +109,7 @@ class SharedKindsDriftTest {
     void everyModelIsSharedOrNamedAsNotSharedWithItsReason() throws Exception {
         List<String> shared = new ArrayList<>();
         List<String> problems = new ArrayList<>();
+        List<String> secrets = new ArrayList<>();
         TreeSet<String> found = new TreeSet<>();
         StringBuilder births = new StringBuilder();
         for (Supplier<Migration> supplier : MigrationRunner.discoverMigrations("default")) {
@@ -151,6 +158,19 @@ class SharedKindsDriftTest {
                 problems.add(type.getSimpleName() + " is shared, but no migration births " + modelId
                     + "'s generation: add StoredGenerations.birthStep to the open migration");
             }
+
+            // 6. No secret of it travels: each field its own facts call secret (a secret, encrypted or opaque value,
+            //    a list of secret items) and each secret sub-field of a JSON field's schemas is left out of the
+            //    document a linked master is sent, by StoredDocumentValues.withoutSecrets alone, never by a list.
+            for (Field<?, ?> field : schema.getFields().values()) {
+                secretProbes(field).forEach((secret, probe) -> {
+                    String sent = String.valueOf(StoredDocumentValues.withoutSecrets(schema, probe));
+                    if (sent.contains(PROBE)) {
+                        problems.add(type.getSimpleName() + "'s secret " + secret + " would travel: " + sent);
+                    }
+                    secrets.add(modelId + "." + secret);
+                });
+            }
         }
 
         // 5. Nothing named here is gone or unknown.
@@ -159,8 +179,37 @@ class SharedKindsDriftTest {
                 problems.add(type.getSimpleName() + " is named as not shared but is no model of the package");
             }
         }
+        assertThat(secrets).as("the probe reaches the shared kinds' secrets").contains(
+            "hohenheim:database_engine.root_password", "hohenheim:database.db_password",
+            "hohenheim:instance_variable.secret_value", "hohenheim:git_provider.access_token");
         assertThat(problems).as("the split of shared and not shared kinds").isEmpty();
         assertThat(shared).as("the shared kinds").hasSize(41);
+    }
+
+    /** What a probe document carries in place of a secret value. */
+    private static final String PROBE = "travel-probe";
+
+    /**
+     * @return per secret the field holds (itself, or a secret sub-field of one of its schemas), a document holding
+     *         {@link #PROBE} there in each shape a value of it may take
+     */
+    private static @NonNull Map<String, Map<String, Object>> secretProbes(@NonNull Field<?, ?> field) {
+        Map<String, Map<String, Object>> probes = new LinkedHashMap<>();
+        String name = field.getName();
+        if (FieldRedaction.redactsWholeValue(field)) {
+            probes.put(name, Map.of(name, field.isLocalized() ? Map.of("en", PROBE) : PROBE));
+        } else if (field instanceof SchemaField json) {
+            for (Schema candidate : json.possibleSchemas()) {
+                for (Field<?, ?> sub : candidate.getFields().values()) {
+                    if (FieldRedaction.redactsWholeValue(sub)) {
+                        probes.put(name + "." + sub.getName(), Map.of(name, Map.of(sub.getName(), PROBE)));
+                        probes.put(name + "[]." + sub.getName(),
+                            Map.of(name, List.of(Map.of(sub.getName(), PROBE))));
+                    }
+                }
+            }
+        }
+        return probes;
     }
 
     /** @return every concrete model class of the model package, from its sources */

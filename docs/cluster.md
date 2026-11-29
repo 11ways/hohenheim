@@ -173,8 +173,10 @@ state. Nothing is taken in for that kind, nothing kept changes and nothing is re
 (`linked_server_restored`), once. Kinds one version shares and the other does not are named on the server's page
 and never guessed.
 
-The master's database now holds the full definitions of the servers it manages, their secrets included (encrypted
-at rest with the master's keyring). Its backups matter as much as theirs.
+The master's database now holds the full definitions of the servers it manages (encrypted at rest with the master's
+keyring), never their secrets: a password, key or token a field declares secret or encrypted, and a secret value
+inside a JSON field, stays on the server that owns it, and whatever needs one (a database server's superuser, a
+provider's token) runs there. Its backups still matter as much as theirs.
 
 A shared kind that the system rewrites on a schedule makes the master read that whole kind again after each such
 write. Known today, left as they are: hosts (the host probe stamps `last_seen_at` and the last error at every

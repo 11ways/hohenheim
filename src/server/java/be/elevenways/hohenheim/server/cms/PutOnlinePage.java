@@ -42,6 +42,9 @@ import be.elevenways.zenit.common.routing.MalformedQuery;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.peer.HeldRow;
+import be.elevenways.zenit.server.operation.CarriedOperations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -290,7 +293,8 @@ public final class PutOnlinePage extends PanelPage {
             vars.put("chooseAction", CmsRoutes.list(request.panelSlug(), HohenheimSlugs.PUT_ONLINE).toUrl());
             // The chooser asks where first, and its pick names that server again (a GET form drops its action's
             // query).
-            vars.put("placeChoice", atDoor ? null : PlacedCreateWrites.choice(PLACED, request.access(), place));
+            vars.put("placeChoice", atDoor ? null : PlacedCreateWrites.choice(PLACED, request.access(), place,
+                install -> offeredTemplates().containsKey(install.key())));
             vars.put("placeParam", PlacedCreateWrites.PLACE.getName());
             vars.put("place", place == null ? "" : place.key());
         }
@@ -301,10 +305,11 @@ public final class PutOnlinePage extends PanelPage {
      * The chooser's groups in {@link PutOnlineGroup} order, each with its cards; every card's flow is recorded in
      * {@code targets} under the card's value, so the pick is resolved from the same list it was drawn from.
      *
-     * AIDEV-NOTE: on a linked server only its templates are offered (and its catalogue): a template's operation runs
-     * where its template lives (RUNS_WHERE_SUBJECT_LIVES), carried there by the one carrier. Every other card puts a
-     * thing online with no subject (an address, a stream, a workload or machine of a kind): nothing carries an
-     * operation without a subject to another server yet, so those cards are not offered there.
+     * AIDEV-NOTE: on a linked server only its templates are offered (and its catalogue), the ones it told it offers
+     * to put online ({@link #offeredTemplates}): a template's operation runs where its template lives
+     * (RUNS_WHERE_SUBJECT_LIVES), carried there by the one carrier. Every other card puts a thing online with no
+     * subject (an address, a stream, a workload or machine of a kind): nothing carries an operation without a subject
+     * to another server yet, so those cards are not offered there.
      *
      * @param place the linked server the chooser is drawn for, null for this one
      */
@@ -312,7 +317,8 @@ public final class PutOnlinePage extends PanelPage {
                                                              @NonNull Map<String, RouteTarget> targets,
                                                              PeerCalls.@Nullable Install place) {
         Map<PutOnlineGroup, List<Map<String, Object>>> cards = new EnumMap<>(PutOnlineGroup.class);
-        for (TemplateFamily family : place == null ? TemplateFamily.of(request) : TemplateFamily.heldOf(place.key())) {
+        for (TemplateFamily family : place == null ? TemplateFamily.of(request)
+                : TemplateFamily.heldOf(offeredTemplates().getOrDefault(place.key(), List.of()))) {
             card(cards, targets, PutOnlineGroup.TEMPLATE, "template:" + family.name(), family.icon().name(),
                 family.name(), resolve(family.cardLine(), request), templateTarget(request, family.current(), place));
         }
@@ -461,6 +467,38 @@ public final class PutOnlinePage extends PanelPage {
     }
 
     /**
+     * The linked servers' templates the chooser offers, per server: the readable templates it keeps whose holder told
+     * it offers the flow that puts each online ({@link CarriedOperations#toldOffers}, available or not). A server
+     * with none is not offered at all, so one told state decides both the server choice and its cards.
+     *
+     * @return per linked server's key, its offered templates; one read of the kept templates and one of the told
+     *         offers per flow, once per request whatever the servers
+     */
+    private static @NonNull Map<String, List<Row>> offeredTemplates() {
+        return ClusterLists.perRequest("put_online_templates", InstanceTemplateModel.MODEL_ID, () -> {
+            Map<PanelAction<Row>, List<HeldRow>> byFlow = new LinkedHashMap<>();
+            for (KeptRow template : ClusterLists.rows(Models.get(InstanceTemplateModel.class),
+                    InstanceTemplateModel.MODEL_ID)) {
+                if (template.readable()) {
+                    byFlow.computeIfAbsent(templateAction(template), flow -> new ArrayList<>()).add(template);
+                }
+            }
+            Map<String, List<Row>> offered = new HashMap<>();
+            byFlow.forEach((flow, templates) -> {
+                List<OperationPipeline.Offer> told = CarriedOperations.toldOffers(Objects.requireNonNull(
+                    flow.operation(), "a template's flow runs an operation"), templates);
+                for (int at = 0; at < templates.size(); at++) {
+                    if (!(told.get(at) instanceof OperationPipeline.Offer.Hidden)) {
+                        KeptRow template = (KeptRow) templates.get(at);
+                        offered.computeIfAbsent(template.peer(), server -> new ArrayList<>()).add(template);
+                    }
+                }
+            });
+            return offered;
+        });
+    }
+
+    /**
      * @param place the linked server the template lives on, null for this one
      * @return the wizard over the template: by its id here, by the key this server keeps it under for a linked one
      */
@@ -480,7 +518,8 @@ public final class PutOnlinePage extends PanelPage {
             @NonNull Row chosen, PeerCalls.@Nullable Install place) {
         List<Map<String, Object>> versions = new ArrayList<>();
         Object chosenId = chosen.get(InstanceTemplateModel.ID);
-        for (TemplateFamily family : place == null ? TemplateFamily.of(request) : TemplateFamily.heldOf(place.key())) {
+        for (TemplateFamily family : place == null ? TemplateFamily.of(request)
+                : TemplateFamily.heldOf(offeredTemplates().getOrDefault(place.key(), List.of()))) {
             if (!family.contains(chosenId)) {
                 continue;
             }

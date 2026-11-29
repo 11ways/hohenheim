@@ -206,8 +206,8 @@ final class ClusterLists {
     }
 
     /** @return what {@code read} answers, read once per request of a kind (each time outside a request) */
-    private static <V> @NonNull V perRequest(@NonNull String what, @NonNull Identifier kind,
-                                             @NonNull Supplier<V> read) {
+    static <V> @NonNull V perRequest(@NonNull String what, @NonNull Identifier kind,
+                                     @NonNull Supplier<V> read) {
         Conduit conduit = RouteScope.currentConduit();
         return conduit == null ? read.get() : conduit.memo(IdentifierKey.of("hohenheim", "cluster_" + what + "_"
             + kind.toString().replaceAll("[^a-z0-9_]", "_")), read);

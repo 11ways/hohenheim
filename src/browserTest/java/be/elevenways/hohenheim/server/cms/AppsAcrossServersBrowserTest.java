@@ -342,9 +342,10 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                             new Locator.FilterOptions().setHasText(create[1].startsWith("databases") ? "kuifje-shop-db"
                                 : "kuifje-pg"))).isVisible();
                     }
-                    if (create[1].startsWith("new-database")) {
+                    if (create[1].startsWith("new-database") || create[1].startsWith("put-online")) {
                         assertThat(page.locator("[data-cms-place='" + peerOf(gaston) + "']").count())
-                            .as("step 10: Gaston never told it makes databases, so it is not offered").isZero();
+                            .as("step 10: Gaston never told it makes databases or offers a template, so it is not"
+                                + " offered").isZero();
                     }
                     if (create[1].equals("database-servers") && width == 1280) {
                         assertThat(page.locator("pl-table-body pl-table-row").filter(new Locator.FilterOptions()
@@ -378,6 +379,10 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         template.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
         template.set(InstanceTemplateModel.DESCRIPTION, "A Ghost blog with its own database.");
         keep(server, InstanceTemplateModel.MODEL_ID, "501", "Ghost", portable(templates, template));
+        // Kuifje offers putting its template online, as its told offers say.
+        keep(server, CarriedOperations.OFFERS, CarriedOperations.offerKey(InstanceTemplateModel.MODEL_ID, "501"), "501",
+            Zenit.DRY.toJson(Map.of(PutOnline.PUT_ONLINE.id().toString(), Map.of(),
+                PutOnline.PUT_SERVICE_ONLINE.id().toString(), Map.of())));
         HostModel hosts = Models.get(HostModel.class);
         Row host = hosts.createEmptyRow();
         host.set(HostModel.ID, 502);

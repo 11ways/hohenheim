@@ -12,7 +12,6 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.ui.Icon;
-import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -46,17 +45,11 @@ record TemplateFamily(@NonNull String name, @NonNull List<Row> members) {
     }
 
     /**
-     * @return the templates a linked server keeps, as this server last heard of them, folded into families in name
-     *         order; one it could not read is none (it names no family)
+     * @param templates the templates of one linked server, as this server last heard of them, every one readable
+     * @return them folded into families in name order
      */
-    static @NonNull List<TemplateFamily> heldOf(@NonNull String server) {
-        List<Row> kept = new ArrayList<>();
-        for (KeptRow template : ClusterLists.rows(Models.get(InstanceTemplateModel.class),
-                InstanceTemplateModel.MODEL_ID)) {
-            if (template.peer().equals(server) && template.readable()) {
-                kept.add(template);
-            }
-        }
+    static @NonNull List<TemplateFamily> heldOf(@NonNull List<Row> templates) {
+        List<Row> kept = new ArrayList<>(templates);
         kept.sort(Comparator.comparing(template -> String.valueOf((Object) template.get(InstanceTemplateModel.NAME))));
         return folded(kept);
     }

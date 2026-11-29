@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -534,14 +535,16 @@ class LinkedServersJourneyTest {
             assertThat(paged).as("step 3: every site once, the ones the master keeps").doesNotHaveDuplicates()
                 .containsExactlyInAnyOrderElementsOf(keptKeys(peer, SiteModel.MODEL_ID));
 
-            // 4. A secret value of an app variable is readable through the master's record and not in its table.
+            // 4. A secret value of an app variable stays on Kuifje: the master keeps the variable, never its value,
+            //    neither in its record nor in its table.
             String secret = "kept-secret-" + SecureTokens.randomToken(8);
             String variable = after("variable ", kuifje.ask("secret " + secret));
             settle(kuifje);
-            assertThat(PeerRecords.read(peer, InstanceVariableModel.MODEL_ID, variable).document())
-                .as("step 4: readable through the record").contains(secret);
-            assertThat(storedDocument(peer, InstanceVariableModel.MODEL_ID, variable))
-                .as("step 4: encrypted in the master's table").doesNotContain(secret);
+            String keptVariable = PeerRecords.read(peer, InstanceVariableModel.MODEL_ID, variable).document();
+            assertThat(keptVariable).as("step 4: the variable is kept").contains("KEPT_SECRET");
+            assertThat(keptVariable.contains(secret)).as("step 4: its value is not").isFalse();
+            assertThat(storedDocument(peer, InstanceVariableModel.MODEL_ID, variable).contains(secret))
+                .as("step 4: nor in the master's table").isFalse();
 
             // 4b. The master stops answering Kuifje: an app made there still gets a code, from a block the master
             //     granted it at the join; the master names Kuifje as where that code lives.
@@ -1493,13 +1496,18 @@ class LinkedServersJourneyTest {
             // 11w. The master's Database servers list shows Kuifje's beside its own, under Kuifje's name, its host
             //      by the name Kuifje keeps for it, its state as Kuifje told it (board FO136 Database-Engines), read
             //      as often for three servers as for one.
-            assertThat(kuifje.ask("engine kuifje-pg")).as("step 11w: Kuifje holds the database server")
-                .startsWith("engine ");
+            String engineKey = after("engine ", kuifje.ask("engine kuifje-pg"));
             settle(kuifje);
             awaitSyncs();
             String engines = masterList(HohenheimSlugs.DATABASE_ENGINES, "kuifje-pg");
             assertThat(rowOf(engines, "kuifje-pg")).as("step 11w: Kuifje's database server, under Kuifje, on its host")
                 .contains("Kuifje").contains(ForkedHohenheim.FAKE_HOST);
+            //      What the master keeps of it is what it IS, never its superuser password: that stays on Kuifje,
+            //      where everything needing it runs.
+            String keptEngine = PeerRecords.read(peer, DatabaseEngineModel.MODEL_ID, engineKey).document();
+            assertThat(keptEngine).as("step 11w: the engine is kept").contains("kuifje-pg");
+            assertThat(keptEngine.contains("kuifje-root-secret") || keptEngine.contains(
+                DatabaseEngineModel.ROOT_PASSWORD.getName())).as("step 11w: its password is not").isFalse();
             String enginesPath = "/admin/" + HohenheimSlugs.DATABASE_ENGINES;
             DatasourceProbe.Statements enginesOne = formProbe.statementsOf(() -> asAdministrator(enginesPath));
             List<UUID> enginePlants = new ArrayList<>();
@@ -1526,6 +1534,18 @@ class LinkedServersJourneyTest {
                 .contains("data-cms-place-choice").contains("data-cms-place=\"" + peer + "\"")
                 .contains("On which server").contains("data-hh-put-online-group=\""
                     + PutOnlineGroup.ADDRESS.token() + "\"");
+            //      A linked server that told it offers none of its templates to be put online (an older build, or
+            //      none it keeps may be) is not offered, as New database leaves out one that makes no databases.
+            UUID offersNothing = plant("gaston", "https://gaston.cluster.test");
+            try {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(offersNothing))
+                    .assign(LinkedServerModel.BUILD, LinkedServers.ownVersion()).updateAll();
+                assertThat(asAdministrator(putOnline).body()).as("step 11x: offered only where a template is")
+                    .contains("data-cms-place=\"" + peer + "\"")
+                    .doesNotContain("data-cms-place=\"" + offersNothing + "\"");
+            } finally {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(offersNothing)).delete();
+            }
             String onKuifje = putOnline + "?" + PlacedCreates.PARAM + "=" + peer;
             String kuifjeChooser = asAdministrator(onKuifje).body();
             assertThat(kuifjeChooser).as("step 11x: drawn for Kuifje, its templates").contains("carried-template")
