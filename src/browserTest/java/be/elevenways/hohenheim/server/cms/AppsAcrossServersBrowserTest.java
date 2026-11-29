@@ -384,7 +384,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         host.set(HostModel.NAME, "kuifje-host");
         keep(server, HostModel.MODEL_ID, "502", "kuifje-host", portable(hosts, host));
         Map<String, Object> engine = new LinkedHashMap<>(Map.of("id", 503, "name", "kuifje-pg", "engine", "postgres",
-            "host_id", 502, "memory_limit_mb", 512, "status", DatabaseModel.STATUS_ACTIVE));
+            DatabaseEngineModel.HOST_ID.getName(), 502, "memory_limit_mb", 512, "status", DatabaseModel.STATUS_ACTIVE));
         DatabaseVerdict running = new DatabaseVerdict(DatabaseVerdict.State.RUNNING, null);
         engine.put("state", ToldFacts.line(running.cell()));
         engine.put("health", ToldFacts.health(running.health()));
