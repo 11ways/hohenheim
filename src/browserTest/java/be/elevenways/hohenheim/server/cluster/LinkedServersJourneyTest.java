@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.cms.AppKindWrites;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.ClusterAttention;
 import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
@@ -1132,10 +1133,11 @@ class LinkedServersJourneyTest {
                 .contains(peer + "-" + madeThere[0]);
             settle(kuifje);
 
-            // 11l. The master's assistant creates from the same template by its code: the call is carried to Kuifje,
-            //      which makes the app there.
-            McpHttpSession.Answer tooled = master.call("app_create_from_template", Map.of("code", templateCode,
-                "name", "tooled-on-kuifje", InstanceTemplateOperations.HOST_ID.getName(), kuifjeHost));
+            // 11l. The master's assistant creates from the same template by its code, naming Kuifje's host by its code
+            //      as every creating tool names a host: the call is carried to Kuifje, which makes the app there.
+            String kuifjeHostCode = after("code ", kuifje.ask("code " + HostModel.MODEL_ID + " " + kuifjeHost));
+            McpHttpSession.Answer tooled = master.call("app_create_from_template", Map.of("template", templateCode,
+                "name", "tooled-on-kuifje", AppKindWrites.HOST, kuifjeHostCode));
             assertThat(tooled.error()).as("step 11l: " + tooled.text()).isFalse();
             assertThat(kuifje.ask("named tooled-on-kuifje")).as("step 11l: made on Kuifje").startsWith("named ");
             settle(kuifje);
