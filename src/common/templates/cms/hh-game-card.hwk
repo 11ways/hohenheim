@@ -1,0 +1,71 @@
+{% tag HhGameCard {
+    /* One card of a game package on the Play tab: its title, the count beside it, the players with each one's menu of
+       the package's actions, and its other facts as label and value lines. Showing it is a viewer of the live figure
+       hub, like hh-live-figure: it joins the page's ONE instance-figure link in @mount, so however many cards a page
+       shows, the app is asked once per round. While the app does not answer (stopped, starting, silent) the card
+       keeps its title and shows nothing else: absence, never a state badge. */
+    public required card: GameCardView
+
+    private transient latest: Map = null
+
+    private computed now = latest{:} ?? card{:}.seed
+
+    @mount
+    function connect() {
+        InstanceFigure.connect(this, card.instanceId, (figure) => { apply(figure) })
+    }
+
+    function apply(figure: Map) {
+        if InstanceStats.newer(figure, latest ?? card.seed) {
+            latest = figure
+        }
+    }
+
+    template {
+        <pl-card class="hh-game-card" data-game-card={% card{:}.title %}>
+            <pl-card-header>
+                <pl-card-title>{{ card{:}.title }}</pl-card-title>
+                {% if card{:}.count != null and InstanceFigure.answering(now{:}) %}
+                <pl-card-description data-game-count>{{ InstanceFigure.online(now{:}, card{:}.count) }}</pl-card-description>
+                {% /if %}
+                {% if card{:}.allPlayers != null %}
+                <pl-card-header-actions>
+                    <a class="hh-game-all-players" href={% card{:}.allPlayers %} data-game-all-players>{{ t("game_all_players", scope: "instance_play") }}</a>
+                </pl-card-header-actions>
+                {% /if %}
+            </pl-card-header>
+            {% if InstanceFigure.answering(now{:}) %}
+            <pl-card-content>
+                {% if card{:}.players != null %}
+                {% let names = InstanceFigure.players(now{:}, card{:}.players) %}
+                {% if names %}
+                <ul class="hh-game-players" data-game-players>
+                    {% each names as player %}
+                    <li class="hh-game-player" data-game-player={% player %}>
+                        <pl-avatar size="xs" name={% player %}></pl-avatar>
+                        <span class="hh-game-player-name">{{ player }}</span>
+                        {% if card{:}.menu != null %}
+                        <hh-game-player-menu player={% player %} menu={% card{:}.menu %}></hh-game-player-menu>
+                        {% /if %}
+                    </li>
+                    {% /each %}
+                </ul>
+                {% else %}
+                <p class="hh-game-none" data-game-players-none>{{ t("game_players_none", scope: "instance_play") }}</p>
+                {% /if %}
+                {% /if %}
+                {% if card{:}.facts %}
+                <dl class="hh-game-facts" data-game-facts>
+                    {% each card{:}.facts as fact %}
+                    <div class="hh-game-fact" data-game-fact={% fact.name %}>
+                        <dt>{{ fact.label }}</dt>
+                        <dd>{{ InstanceFigure.fact(now{:}, fact.name) }}</dd>
+                    </div>
+                    {% /each %}
+                </dl>
+                {% /if %}
+            </pl-card-content>
+            {% /if %}
+        </pl-card>
+    }
+} %}

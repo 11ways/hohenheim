@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -166,6 +167,56 @@ class InstanceConsoleCrashRestartTest {
                 servers.find().where(HostModel.ID.eq(hostId)).assign(HostModel.ADMISSION, admission)
                     .bypassBehaviours().updateAll();
             }
+        });
+    }
+
+    /**
+     * An app made from no template stops as gracefully as a template-made one: its own stop command on the console,
+     * then the daemon's stop with its own grace, or the default grace where it sets none; and that command typed on its
+     * console is a stop someone asked for, never a crash its restart policy brings back.
+     */
+    @Test
+    void anAppWithoutATemplateStopsGracefullyAndItsTypedStopIsNoCrash() {
+        Db.run(datasource, () -> {
+            // 1. An app that says nothing of its stop gets the default grace from the daemon's stop.
+            int plain = instanceRecord("stop-default");
+            new InstanceService().deploy(plain);
+            new InstanceService().stop(plain);
+            assertThat(FakeNativeDaemons.STOP_GRACES.get(FakeNativeDaemons.handleOf(plain)))
+                .as("step 1: the stop gave it the default grace").isEqualTo(InstanceKindFields.STOP_GRACE_SECONDS);
+
+            // 2. An app with its own stop command and grace, restarted on a crash: a Stop sends the command, the
+            //    workload exits on it, and the daemon's stop carries its grace.
+            int own = instanceRecord("stop-own");
+            Row row = Models.get(InstanceModel.class).findById(own);
+            row.set(InstanceModel.SETTINGS, Map.of("image", "fake/image", InstanceKindFields.STOP_COMMAND, "stop",
+                InstanceKindFields.STOP_GRACE, 45));
+            row.set(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART);
+            Models.get(InstanceModel.class).save(row);
+            new InstanceService().deploy(own);
+            String handle = FakeNativeDaemons.handleOf(own);
+            FakeNativeDaemons.ScriptedStream first = FakeNativeDaemons.CONSOLE_STREAMS.get(handle);
+            assertThat(first).as("step 2: its stop command opened a console watch at deploy").isNotNull();
+            first.exitOn("stop");
+            new InstanceService().stop(own);
+            assertThat(first.stdinWrites()).as("step 2: the Stop sent its own stop command").containsExactly("stop\n");
+            assertThat(FakeNativeDaemons.STOP_GRACES.get(handle)).as("step 2: and the daemon's stop its own grace")
+                .isEqualTo(45);
+            assertThat((String) Models.get(InstanceModel.class).findById(own).get(InstanceModel.STATUS))
+                .as("step 2: it reads stopped").isEqualTo(InstanceModel.STATUS_STOPPED);
+
+            // 3. Started again, "stop" typed on its console: the workload exits, and the exit is the stop asked for.
+            new InstanceService().deploy(own);
+            FakeNativeDaemons.ScriptedStream second = FakeNativeDaemons.CONSOLE_STREAMS.get(handle);
+            FakeNativeDaemons.FakeWorkload workload = FakeNativeDaemons.daemonOf(hostId).get(handle);
+            int deploysBefore = deploys(own).size();
+            workload.running = false;
+            InstanceConsoles.sendCommand(own, "stop");
+            second.endFromDaemon();
+            Poll.until("step 3: the typed stop settles as stopped", WAIT, () -> InstanceModel.STATUS_STOPPED.equals(
+                Models.get(InstanceModel.class).findById(own).get(InstanceModel.STATUS)));
+            Poll.never("step 3: and its restart policy never brings it back", Duration.ofMillis(1500),
+                () -> deploys(own).size() > deploysBefore || workload.running);
         });
     }
 

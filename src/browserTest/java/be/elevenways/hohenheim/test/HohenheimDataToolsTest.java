@@ -155,6 +155,14 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .as("step 5b: nothing created").isNull();
             HostFixtures.makeLocalPlaceable(16L * 1024);
 
+            // 5c. A database's code loads a dump file into it in place only: without in_place it is refused naming
+            //     the choice, and no run starts.
+            McpHttpSession.Answer notInPlace = admin.call("database_dump_restore", Map.of("code", databaseCode,
+                "app", appCode, "path", "/data/ledger.sql.gz"));
+            assertThat(notInPlace.error()).as("step 5c: refused " + notInPlace.text()).isTrue();
+            assertThat(notInPlace.text()).as("step 5c: naming the choice").contains("in_place");
+            assertThat(RUN_CODE.matcher(notInPlace.text()).find()).as("step 5c: no run started").isFalse();
+
             // 6. A backup target on a folder of this machine is tested by its code.
             Path folder = Files.createTempDirectory("hh-data-tools");
             cleanUp.push(() -> folder.toFile().delete());

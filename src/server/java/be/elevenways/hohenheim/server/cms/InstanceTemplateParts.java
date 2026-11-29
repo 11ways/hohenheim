@@ -1,7 +1,5 @@
 package be.elevenways.hohenheim.server.cms;
 
-import be.elevenways.hohenheim.instance.StarterTemplate;
-import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -9,10 +7,12 @@ import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
+import be.elevenways.hohenheim.instance.StarterTemplate;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
-import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -98,7 +98,8 @@ public final class InstanceTemplateParts {
             .writes(ResourceMutations.rows().create().update().delete(DELETE).build())
             .actions(List.of(createInstance(HohenheimIds.id("template_create_instance"), null), export(),
                 approve(), unapprove()))
-            .tabs(ResourceTabs.<Row>of(List.of(contentsTab())).withHistory().withContributions())
+            .tabs(ResourceTabs.<Row>of(List.of(contentsTab(), new TemplateGamePage())).withHistory()
+                .withContributions())
             .relatedPages(RelatedPage.toPeer(HohenheimSlugs.INSTANCE_TEMPLATES_IMPORT))
             .build();
     }
@@ -204,8 +205,11 @@ public final class InstanceTemplateParts {
 
     private static @NonNull TableSpec<Row> adminTable() {
         return TableSpec.<Row>builder()
-            .column(ColumnSpec.fromField(InstanceTemplateModel.NAME).filterable().subtext("version").build())
-            .column(ColumnSpec.fromField(InstanceTemplateModel.VERSION).hidden().build())
+            // Its description under its name, as the manage list words it; the version a column of its own, named,
+            // never a bare number under the name.
+            .column(ColumnSpec.fromField(InstanceTemplateModel.NAME).filterable().subtext("description").build())
+            .column(ColumnSpec.fromField(InstanceTemplateModel.DESCRIPTION).hidden().build())
+            .column(ColumnSpec.fromField(InstanceTemplateModel.VERSION).build())
             .column(ColumnSpec.fromField(InstanceTemplateModel.KIND).filterable().build())
             .column(ColumnSpec.fromField(InstanceTemplateModel.INSTALL_IMAGE).copyable().build())
             .column(ColumnSpec.fromField(InstanceTemplateModel.REINSTALL_POLICY).build())

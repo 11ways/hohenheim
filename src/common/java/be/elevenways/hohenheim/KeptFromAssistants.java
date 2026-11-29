@@ -21,6 +21,10 @@ public final class KeptFromAssistants {
     public static final String BAN = "a ban has no code, as a never-reused number per ban would be wasted;"
         + " ban_set names it by its address and lifts every ban of it in force";
 
+    /** A project's person, who carries no code: project_person_set names him by the project and his address. */
+    public static final String PROJECT_PERSON = "a project's person has no code; project_person_set names him by the"
+        + " project's code and his address, removal included";
+
     /**
      * A background operation whose run another tenant could read: a run is read by every reader of its subject, and
      * this subject is read beyond its owner (a site, a backup or a dump states no readers of its own; a template is
@@ -33,6 +37,14 @@ public final class KeptFromAssistants {
     /** A deploy or a build, listed per app by its deploy list rather than across every app. */
     public static final String DEPLOY_HISTORY = "deploys and builds are listed per app, newest first, by the app's"
         + " deploy list, which names each by its code for a read";
+
+    /** How a page's cards stand on one person's screen, which an assistant neither sees nor arranges. */
+    public static final String SCREEN_ARRANGEMENT = "arranging a page's cards is a matter of the screen they are drawn"
+        + " on, which an assistant neither sees nor uses";
+
+    /** Joining a project the person was invited to, or declining it: his own word. */
+    public static final String PROJECT_INVITATION = "joining a project one was invited to, or declining it, is the"
+        + " person's own word, never an assistant's";
 
     private KeptFromAssistants() {
     }

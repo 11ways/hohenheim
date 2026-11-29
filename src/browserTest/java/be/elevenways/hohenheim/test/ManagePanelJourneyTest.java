@@ -136,11 +136,14 @@ class ManagePanelJourneyTest extends HohenheimTestBase {
     @Test
     void aTenantSeesTheirAppsTheirProblemsAndOnlyTheDoorsTheirGrantOpens() throws Exception {
         // 1. The sidebar is the admin's flat shape cut to what this tenant holds: Overview, Apps and the Domains
-        //    cluster (certificates are readable to any signed-in tenant); no Instances or Sites row, no groups.
+        //    cluster (an app's addresses); no Instances or Sites row, no groups. An account holding nothing at all
+        //    has no Domains cluster: none of its members lists anything for it.
         String home = page("/manage/dashboard");
         assertThat(navLinks(home))
             .as("step 1: the tenant's sidebar rows, in order")
             .containsExactly("/manage/dashboard", "/manage/apps", "/manage/domain-names");
+        assertThat(domainsTabs(UUID.randomUUID()))
+            .as("step 1: nothing of the Domains cluster for an account holding nothing").isEmpty();
 
         // 2. The attention band carries the app's own verdict, never "All clear" while the app cannot serve: with no
         //    admitted host the placement gate speaks first, in the host-free words the app's page leads with.
@@ -263,12 +266,12 @@ class ManagePanelJourneyTest extends HohenheimTestBase {
             .as("step 8: an operator is offered Put something online")
             .contains("/manage/put-online");
 
-        // 9. The Domains cluster offers Access lists only where a list can guard something: a tenant of an app alone
-        //    reads Certificates there, never an empty Access lists tab; managing a site, it gets the tab.
+        // 9. The Domains cluster offers what the tenant holds there: a tenant of an app alone reads its app's names,
+        //    never Certificates its scope would list empty, nor an empty Access lists tab; managing a site, it gets
+        //    the Access lists tab.
         assertThat(domainsTabs())
-            .as("step 9: no Access lists tab for a tenant holding no site and no list")
-            .contains(HohenheimSlugs.CERTIFICATES)
-            .doesNotContain(HohenheimSlugs.ACCESS_LISTS);
+            .as("step 9: no Certificates or Access lists tab for a tenant holding no certificate, site or list")
+            .contains(HohenheimSlugs.DOMAINS).doesNotContain(HohenheimSlugs.CERTIFICATES, HohenheimSlugs.ACCESS_LISTS);
         PanelCluster domains = (PanelCluster) Objects.requireNonNull(Objects.requireNonNull(
             PanelRegistry.getBySlug(HohenheimSlugs.MANAGE)).entryBySlug(HohenheimSlugs.Cluster.DOMAIN_NAMES));
         assertThat(Objects.requireNonNull(domains.description()).resolve(LocaleChain.ofTags("en"),
@@ -284,11 +287,16 @@ class ManagePanelJourneyTest extends HohenheimTestBase {
 
     /** @return the slugs of the Domains cluster's tabs the tenant sees, read afresh (the scope memo is per conduit) */
     private List<String> domainsTabs() {
+        return domainsTabs(this.tenantId);
+    }
+
+    /** @return the slugs of the Domains cluster's tabs this account sees */
+    private static List<String> domainsTabs(UUID accountId) {
         Panel manage = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.MANAGE));
         PanelCluster domains = (PanelCluster) Objects.requireNonNull(
             manage.entryBySlug(HohenheimSlugs.Cluster.DOMAIN_NAMES));
         AccessContext tenantAccess = AccessContext.of(TenantConduits.stubFor(
-            new UserPrincipal(this.tenantId, "Survival Tenant")));
+            new UserPrincipal(accountId, "Survival Tenant")));
         return PanelNav.clusterMembers(manage, domains, tenantAccess).stream().map(PanelEntry::slug).toList();
     }
 

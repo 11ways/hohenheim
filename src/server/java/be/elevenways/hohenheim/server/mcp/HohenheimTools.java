@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceScheduleOperations;
 import be.elevenways.hohenheim.instance.InstanceSnapshotOperations;
+import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.preview.PreviewOperations;
@@ -60,6 +61,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Hohenheim's hand-declared tools: one act over every kind of record it applies to, routed by the code's kind
@@ -82,6 +84,7 @@ public final class HohenheimTools extends McpToolCollection {
     private static final String OWNER = "owner";
     private static final String DNS_ZONE = "dns_zone";
     private static final String ADDRESS = "address";
+    private static final String TEMPLATE = "template";
 
     private HohenheimTools() {
         for (McpHostTool tool : declared()) this.addTool(tool);
@@ -208,10 +211,18 @@ public final class HohenheimTools extends McpToolCollection {
             .route(InstanceOperations.EXEC, HohenheimMcpAnswers::exec, CONSOLE, "false")
             .route(InstanceOperations.CONSOLE_COMMAND, HohenheimMcpAnswers::output, CONSOLE, "true")
             .build();
-        // The record whose variables are set is their owner: later an app, an environment or a template.
+        // A game's actions are its package's data: a read of the app names each with what it asks, and the figures it
+        // last read. Some destroy (a ban), so the one tool is marked as destroying.
+        McpHostTool game = McpCodeTool.builder("game_command", words("mcp_tool_game_command"), destroys())
+            .code(words("mcp_code_game_command"))
+            .route(InstanceOperations.GAME_ACTION, HohenheimMcpAnswers::output)
+            .build();
+        // The record whose variables are set is their owner: an app's runtime variables, or a template's baseline ones
+        // an app made from it starts with (plain values only: a template's secret is a question it asks).
         McpHostTool variables = McpCodeTool.builder("variable_set", words("mcp_tool_variable_set"), writes())
             .subject(OWNER, words("mcp_code_variables"))
             .route(InstanceVariableOperations.SET_VARIABLES, HohenheimMcpAnswers::variableWritten)
+            .route(InstanceVariableOperations.SET_TEMPLATE_VARIABLES, HohenheimMcpAnswers::templateVariableWritten)
             .build();
         McpHostTool test = McpCodeTool.builder("test", words("mcp_tool_test"), writes())
             .code(words("mcp_code_test"))
@@ -281,8 +292,18 @@ public final class HohenheimTools extends McpToolCollection {
             .route(SiteFileMoves.MOVE, null)
             .build();
         List<McpHostTool> tools = new ArrayList<>(List.of(logs, delete, deploy, rollBack, restore, power, backUp,
-            exec, variables, test, recordList, recordSet, zoneSet, address, order, renew, gitConnection, movePorts,
-            moveFiles));
+            exec, game, variables, test, recordList, recordSet, zoneSet, address, order, renew, gitConnection,
+            movePorts, moveFiles));
+        // An app made from a template named by its own argument; its host and project by their codes, as every
+        // creating tool names them. The answer names the new app and its host.
+        tools.add(McpCodeTool.builder("app_create_from_template", words("mcp_tool_app_create_from_template"),
+                writes())
+            .subject(TEMPLATE, words("mcp_code_app_create_from_template"))
+            .argument(InstanceTemplateOperations.HOST_ID.getName(), AppKindWrites.HOST)
+            .argument(InstanceTemplateOperations.PROJECT_ID.getName(), AppKindWrites.PROJECT)
+            .leavesOut(InstanceTemplateOperations.ENVIRONMENT_ID.getName())
+            .route(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE, HohenheimMcpAnswers::appMade)
+            .build());
         for (KindSettingsWrites.Kind kind : AppKindWrites.all()) {
             tools.add(McpCodeTool.builder(kind.tool(), words("mcp_tool_" + kind.tool()), writes())
                 .code(words("mcp_code_set"))
@@ -290,6 +311,11 @@ public final class HohenheimTools extends McpToolCollection {
                 .route(kind.change(), HohenheimMcpAnswers::changed)
                 // describe code=AP12 names its own kind's tool only; a call still turns another kind (change_kind).
                 .describedFor(kind::holds)
+                // A template of the kind (template=TP3) takes the same settings; describe code=TP3 names this tool
+                // for a template of this kind only.
+                .routeBy(TEMPLATE, words("mcp_template_kind_settings"), Objects.requireNonNull(kind.template(),
+                    "an app kind writes its templates"), HohenheimMcpAnswers::changed)
+                .describedFor(kind::makes)
                 .build());
         }
         for (KindSettingsWrites.Kind kind : SiteKindWrites.all()) {

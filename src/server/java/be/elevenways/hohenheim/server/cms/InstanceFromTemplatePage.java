@@ -104,7 +104,11 @@ public final class InstanceFromTemplatePage extends PanelPage {
         if (!HohenheimAccess.isAdmin(access)) {
             fixed.put(InstanceTemplateOperations.HOST_ID.getName(), null);
         }
-        if (Projects.visibleTo(access).isEmpty()) {
+        // At a project's address the project is given: the address's own.
+        Integer doorProject = Projects.doorProjectId(access);
+        if (doorProject != null) {
+            fixed.put(InstanceTemplateOperations.PROJECT_ID.getName(), doorProject);
+        } else if (Projects.visibleTo(access).isEmpty()) {
             fixed.put(InstanceTemplateOperations.PROJECT_ID.getName(), null);
         }
         return fixed;

@@ -40,6 +40,7 @@ final class HohenheimDataTools {
     private static final String CLEANUP_ONLY = "cleanup_only";
     private static final String IN_PLACE = "in_place";
     private static final String FOLDER = "folder";
+    private static final String ARCHIVE = "archive";
 
     private HohenheimDataTools() {
     }
@@ -53,13 +54,15 @@ final class HohenheimDataTools {
             .route(DatabaseParts.MOVE_TO_SHARED, null, CLEANUP_ONLY, "false")
             .route(DatabaseParts.FINISH_OLD_ENGINE, null, CLEANUP_ONLY, "true")
             .build();
-        // One effect per tool: in_place destroys, a restore into a new database only writes; the tool says destroy.
+        // One effect per tool: in_place destroys, a restore into a new database only writes; the tool says destroy. A
+        // database's code (DB12) restores a dump file made elsewhere into it, in place: from an app's or a site's files.
         McpHostTool dumpRestore = McpCodeTool.builder("database_dump_restore",
                 HohenheimTools.words("mcp_tool_database_dump_restore"), HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_database_dump"))
             .flag(IN_PLACE, HohenheimTools.words("mcp_in_place_dump"))
             .route(DatabaseDumpParts.RESTORE_TO_NEW, null, IN_PLACE, "false")
             .route(DatabaseDumpParts.RESTORE_IN_PLACE, null, IN_PLACE, "true")
+            .route(DatabaseDumpParts.RESTORE_FILE, null, IN_PLACE, "true")
             .build();
         // An app's code (AP12) takes a snapshot of it; a snapshot's code (SN14) changes the note kept with it.
         McpHostTool snapshotSet = McpCodeTool.builder("snapshot_set",
@@ -95,11 +98,17 @@ final class HohenheimDataTools {
             .route(InstanceFileOperations.DELETE, HohenheimDataTools::fileDone)
             .route(InstanceFileOperations.DELETE_SITE, HohenheimDataTools::fileDone)
             .build();
+        // An archive is unpacked or packed by the same two paths a move takes: what is read, and where it goes.
         McpHostTool fileMove = McpCodeTool.builder("file_move", HohenheimTools.words("mcp_tool_file_move"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_file_move"))
+            .optionalChoice(ARCHIVE, HohenheimTools.words("mcp_archive"), List.of("extract", "pack"))
             .route(InstanceFileOperations.MOVE, HohenheimDataTools::fileDone)
             .route(InstanceFileOperations.MOVE_SITE, HohenheimDataTools::fileDone)
+            .route(InstanceFileOperations.EXTRACT, null, ARCHIVE, "extract")
+            .route(InstanceFileOperations.PACK, null, ARCHIVE, "pack")
+            .route(InstanceFileOperations.EXTRACT_SITE, null, ARCHIVE, "extract")
+            .route(InstanceFileOperations.PACK_SITE, null, ARCHIVE, "pack")
             .build();
         McpHostTool move = McpCodeTool.builder("app_move", HohenheimTools.words("mcp_tool_app_move"),
                 HohenheimTools.writes())

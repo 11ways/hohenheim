@@ -1,16 +1,17 @@
 package be.elevenways.hohenheim.server.instance;
 
-import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.instance.InstanceKindFields;
-import be.elevenways.hohenheim.app.PutOnlineGroup;
-import be.elevenways.hohenheim.app.PutOnlineReach;
-import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.app.PutOnlineGroup;
+import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.ConsoleKind;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
+import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -18,12 +19,14 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.MapEntries;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.StringMapField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
@@ -136,8 +139,8 @@ public final class DockerContainerKind implements InstanceKindHandler {
 
     public static final StringField SRV_SERVICE = SETTINGS_SCHEMA.addField(InstanceKindFields.srvService());
 
-    /** How the controller asks the service for its live figure (the players online), on its published game port. */
-    public static final EnumField STATUS_PROBE = SETTINGS_SCHEMA.addField(InstanceKindFields.statusProbe());
+    /** The app's own game package ({@link GamePackages}); absent, it draws from its template's. */
+    public static final TextField GAME_PACKAGE = SETTINGS_SCHEMA.addField(GamePackages.field());
 
     // secret(): redacted on derived surfaces, masked in forms, kept on blank submit.
     public static final StringMapField ENVIRONMENT_VARIABLES = SETTINGS_SCHEMA.addField(
@@ -160,19 +163,29 @@ public final class DockerContainerKind implements InstanceKindHandler {
     /** Which console the primary process gets; {@link ConsoleKind} is the vocabulary's home. */
     public static final EnumField CONSOLE_KIND = SETTINGS_SCHEMA.addField(InstanceKindFields.consoleKind());
 
+    /** Whether the app opens on its Play page ({@link InstanceKindFields#PLAY_PAGE}), a game template's declaration. */
+    public static final BooleanField PLAY_PAGE = SETTINGS_SCHEMA.addField(InstanceKindFields.playPage());
+
+    /** How the app stops gracefully, set on the app ({@link WorkloadStop} reads it before its template's). */
+    public static final StringField STOP_COMMAND = SETTINGS_SCHEMA.addField(InstanceKindFields.stopCommand());
+
+    public static final IntegerField STOP_GRACE = SETTINGS_SCHEMA.addField(InstanceKindFields.stopGrace());
+
     // Image, tag, command, port and what the container carries are the create decisions;
     // HOW the port is published and what it may consume have safe defaults and fold.
     // AIDEV-NOTE: after the fields -- Schema.addSection validates membership eagerly.
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
             List.of(PORT_PROTOCOL.getName(), PORT_EXPOSURE.getName(), HOST_PORT.getName(), PUBLISHED_PORTS.getName(),
-                SRV_SERVICE.getName(), STATUS_PROBE.getName())));
+                SRV_SERVICE.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
             HohenheimFormSections.limitsNote(),
             List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
-        // The console shape has a working default (plain); a TUI workload opts in.
+        // The console shape has a working default (plain); a TUI workload opts in. A game opens on its Play page. How
+        // it stops has a working default too (its stop signal, then the default grace).
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
-            List.of(CONSOLE_KIND.getName())));
+            List.of(CONSOLE_KIND.getName(), PLAY_PAGE.getName(), GAME_PACKAGE.getName(), STOP_COMMAND.getName(),
+                STOP_GRACE.getName())));
     }
 
     @Override

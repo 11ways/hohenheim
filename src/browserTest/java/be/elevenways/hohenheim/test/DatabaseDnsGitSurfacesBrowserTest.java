@@ -330,7 +330,6 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
         row.set(GameDomainModel.SITE_DOMAIN_ID, domain);
         row.set(GameDomainModel.BACKEND_INSTANCE_ID, backend);
         row.set(GameDomainModel.PROXY_INSTANCE_ID, proxy);
-        row.set(GameDomainModel.BACKEND_PORT, 25565);
         row.set(GameDomainModel.ENABLED, false);
         mappings.save(row);
         return row.get(GameDomainModel.ID);

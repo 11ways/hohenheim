@@ -25,7 +25,6 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
-import be.elevenways.zenit.cms.common.render.table.HealthCellState;
 import be.elevenways.zenit.cms.common.resource.ActivitySources;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
@@ -398,7 +397,13 @@ final class AppOverview {
 
     /** One resource under its label, for {@link #resources}; without usage it is a gauge a live element fills. */
     static @NonNull WidgetInstance gauge(@NonNull Microcopy label, @Nullable UsageData usage) {
-        WidgetInstance gauge = new WidgetInstance(UsageBarWidget.ID, Map.of("label", label));
+        return gauge(label, usage, false);
+    }
+
+    /** @param compact whether it draws as one line over its bar, a strip of gauges side by side (UsageBarWidget) */
+    static @NonNull WidgetInstance gauge(@NonNull Microcopy label, @Nullable UsageData usage, boolean compact) {
+        WidgetInstance gauge = new WidgetInstance(UsageBarWidget.ID, compact
+            ? Map.of("label", label, UsageBarWidget.COMPACT, true) : Map.of("label", label));
         return usage == null ? gauge : gauge.withData(usage);
     }
 
@@ -438,8 +443,21 @@ final class AppOverview {
             .withArg("app", Models.get(InstanceModel.class).getDisplayTitle(instance)).asString(conduit);
     }
 
-    /** The lead line under an instance's heading: what it runs and (for the operator) where. */
+    /**
+     * The lead line under an instance's heading: what it is, in its own words when it has them, else as the template
+     * it was made from describes it; else what it runs and (for the operator) where, which its Details card says too.
+     */
     static @NonNull String instanceLead(@NonNull Row instance, @NonNull Conduit conduit) {
+        String own = instance.get(InstanceModel.DESCRIPTION);
+        if (own != null && !own.isBlank()) {
+            return own.strip();
+        }
+        Object templateId = instance.get(InstanceModel.TEMPLATE_ID);
+        Row template = templateId instanceof Integer id ? Models.get(InstanceTemplateModel.class).findById(id) : null;
+        String described = template == null ? null : template.get(InstanceTemplateModel.DESCRIPTION);
+        if (described != null && !described.isBlank()) {
+            return described.strip();
+        }
         Object kind = instance.get(InstanceModel.KIND);
         String what = kind == null ? ""
             : WidgetBadge.of(InstanceModel.KIND, kind, conduit.getLocales(), conduit.getMessageResolver()).label();
@@ -480,8 +498,12 @@ final class AppOverview {
     // -- the facts every app page leads with ------------------------------------------
 
     /**
-     * The Details lines every app page leads with, drawn from the app's facts alone: its state in its verdict's one
-     * word, its kind, the host it runs on, the linked server it lives on, and since when what runs started.
+     * The Details lines every app page leads with, drawn from the app's facts alone: its kind, the host it runs on, the
+     * linked server it lives on, and since when what runs started.
+     *
+     * AIDEV-NOTE: no state line: the app's state is its verdict's headline, said once on its page (the band, and on a
+     * workload's every tab the pill beside its title, ResourceHealth.besideTitle). A second word here ("Working"
+     * under a band saying "Running") was a second vocabulary for the same fact.
      *
      * @param hostUrl the host's page, null where the reader opens none here (a linked server's host, a tenant)
      * @param server  the name of the linked server it lives on, null for this server's own
@@ -489,13 +511,6 @@ final class AppOverview {
     static @NonNull List<WidgetFact> identity(AppDirectory.@NonNull Cells cells, @Nullable String hostUrl,
                                               @Nullable String server, @NonNull AccessContext access) {
         List<WidgetFact> facts = new ArrayList<>();
-        // The verdict's one word ("Working"), never its headline: the band above says the sentence ("Live at
-        // https://..."), which as a pill outgrew this narrow card. An unknown tone has no word of its own, so its
-        // short headline ("Not deployed yet") speaks, agreeing with the band (AppParts.stateWord).
-        HealthCellState verdict = HealthCellState.of(cells.health(), access);
-        facts.add(WidgetFact.badge(access.text(HohenheimMicrocopy.APP_OVERVIEW.of("state")),
-            new WidgetBadge(access.text(AppParts.stateWord(cells.health())), verdict.variant(), null, verdict.icon(),
-                true)));
         if (!cells.kind().isEmpty()) {
             facts.add(WidgetFact.of(access.text(HohenheimMicrocopy.APP_OVERVIEW.of("kind")), cells.kind()));
         }

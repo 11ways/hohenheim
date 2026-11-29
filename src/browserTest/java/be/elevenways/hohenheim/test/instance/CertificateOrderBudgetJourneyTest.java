@@ -16,6 +16,8 @@ import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
+import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -51,11 +53,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Every way to order a certificate spends one hourly budget of the caller's: the certificate list's order, an
- * address row's, address_set, the panel's "Add address" form and the "Put online" wizard. Once it is spent, the orders
- * are refused, while an address is still made and its answer, toast or outcome says why it has no certificate.
+ * address row's, address_set, the panel's "Add address" form and the "Put online" wizard. Only an order that reaches
+ * the certificate authority spends it: one Hohenheim refuses itself costs nothing. Once it is spent, the orders are
+ * refused, while an address is still made and its answer, toast or outcome says why it has no certificate.
  *
- * AIDEV-NOTE: the fake CA stands in for Let's Encrypt only so that an order the budget failed to stop would show in
- * its trace; the five spending orders are refused for their email after spending, so the CA is never asked at all.
+ * AIDEV-NOTE: the hour is spent by manual DNS-01 orders, the one order the fake CA answers at once without any
+ * challenge being met: each asks it for an order and waits for its records. Nothing after them reaches the CA.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -76,6 +79,10 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
         Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
         String ipv4 = local.get(HostModel.PUBLIC_IPV4);
         String ipv6 = local.get(HostModel.PUBLIC_IPV6);
+        ProxyServer previousProxy = ServerMain.getProxyServer();
+        // An order reaches the CA through the running proxy's ACME service, as on a host.
+        ProxyServer proxy = ProxyTestSupport.startProxy();
+        ServerMain.adoptProxyServer(proxy);
         try (FakeAcmeServer ca = new FakeAcmeServer()) {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, true);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, ca.directoryUrl());
@@ -96,14 +103,30 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
-            // 1. The hour's orders, spent by the certificate list's order: each is refused for its email, never yet
-            //    for the budget.
-            for (int order = 1; order <= HohenheimEndpoints.LE_REQUEST_LIMIT.requests(); order++) {
+            // 1. Orders Hohenheim refuses itself spend nothing: one more than the hour allows is refused for its email,
+            //    never for the budget.
+            for (int order = 1; order <= HohenheimEndpoints.LE_REQUEST_LIMIT.requests() + 1; order++) {
                 McpHttpSession.Answer refused = admin.call("certificate_order", Map.of("hostnames",
-                    List.of("spend" + order + "." + zone), "email", "not-an-email"));
+                    List.of("refused" + order + "." + zone), "email", "not-an-email"));
                 assertThat(refused.error()).as("step 1: order " + order + " is refused " + refused.text()).isTrue();
                 assertThat(refused.text()).as("step 1: for its email").contains("Invalid account email");
             }
+            assertThat(ca.requestCount("/new-order")).as("step 1: none of them asked the CA").isZero();
+
+            // 1b. The hour's orders, each reaching the CA: a manual DNS-01 order that then waits for its records.
+            for (int order = 1; order <= HohenheimEndpoints.LE_REQUEST_LIMIT.requests(); order++) {
+                String spending = "spend" + order + "." + zone;
+                hostnames.add(spending);
+                // A name is ordered only for an address this installation serves.
+                ProxyTestSupport.addDomain(site, spending, "exact", null, false);
+                McpHttpSession.Answer waiting = admin.call("certificate_order", Map.of("hostnames",
+                    List.of(spending), "challenge", CertificateModel.CHALLENGE_DNS, "dns_publisher",
+                    CertificateModel.DNS_PUBLISHER_MANUAL));
+                assertThat(waiting.error()).as("step 1b: order " + order + " is placed " + waiting.text()).isFalse();
+            }
+            int ordered = ca.requestCount("/new-order");
+            assertThat(ordered).as("step 1b: each asked the CA once")
+                .isEqualTo(HohenheimEndpoints.LE_REQUEST_LIMIT.requests());
 
             // 2. The next order from the certificate list is refused, and nothing is written.
             String sixth = "sixth." + zone;
@@ -177,11 +200,14 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo("outcome_https_limited_note");
             assertThat(CertificateCoverage.coveringCertificate(byWizard)).as("step 6: no certificate").isNull();
 
-            // 7. THE ASSERTION: no path reached the certificate authority.
-            assertThat(ca.requests()).as("step 7: the CA was never asked").isEmpty();
+            // 7. THE ASSERTION: once the hour was spent, no path reached the certificate authority.
+            assertThat(ca.requestCount("/new-order")).as("step 7: the CA was asked for no order after the hour's")
+                .isEqualTo(ordered);
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, letsEncrypt);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, directory);
+            ServerMain.adoptProxyServer(previousProxy);
+            proxy.stop();
             RateLimitMiddleware.limiter().clear();
             Row restored = Models.get(HostModel.class).findById(HostModel.localHostId());
             restored.set(HostModel.PUBLIC_IPV4, ipv4);
@@ -190,6 +216,11 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             for (String hostname : hostnames) {
                 Row cert = CertificateCoverage.coveringCertificate(hostname);
                 if (cert != null) HardDeletes.byId(Models.get(CertificateModel.class), cert.get(CertificateModel.ID));
+                // A manual order still waiting covers nothing yet: its row is found by the names it was ordered for.
+                for (Row waiting : Models.get(CertificateModel.class).find()
+                        .where(CertificateModel.DOMAIN_NAMES_TEXT.eq(hostname)).all()) {
+                    HardDeletes.byId(Models.get(CertificateModel.class), waiting.get(CertificateModel.ID));
+                }
             }
             for (Integer siteId : sites) HardDeletes.byId(Models.get(SiteModel.class), siteId);
         }

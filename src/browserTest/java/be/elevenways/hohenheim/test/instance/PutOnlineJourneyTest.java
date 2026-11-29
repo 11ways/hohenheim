@@ -65,7 +65,7 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * @author Jelle De Loecker
  * @since  0.9.0
  */
-class PutOnlineJourneyTest extends HohenheimTestBase {
+public class PutOnlineJourneyTest extends HohenheimTestBase {
 
     private static final String PREFIX = "put-online-journey-";
 
@@ -201,8 +201,10 @@ class PutOnlineJourneyTest extends HohenheimTestBase {
             .contains("Leave it empty to give it an address later.");
         assertThat(wizard).as("step 2: the host pick stands in its Runs on card, with its describing line")
             .contains("Runs on").contains("Hohenheim picks the host with room");
+        // The hint's own sentence: the page's word catalog ships other "Leave it empty" words of its field scope.
         assertThat(addressWizard).as("step 2: an address kind has nothing to serve without one, so no such hint")
-            .doesNotContain("Leave it empty").contains("You can add more addresses later.");
+            .doesNotContain("Leave it empty to give it an address later.")
+            .contains("You can add more addresses later.");
         assertThat(addressWizard)
             .as("step 2: the wizard's state carries the journey around it, What before it and Going live after")
             .contains("step_what").contains("step_live");
@@ -555,7 +557,7 @@ class PutOnlineJourneyTest extends HohenheimTestBase {
     }
 
     /** Polls until the run has ended, failing after twenty seconds. */
-    static OperationRun ended(long runId, AccessContext viewer, String step) {
+    public static OperationRun ended(long runId, AccessContext viewer, String step) {
         return Poll.value(step + ": run " + runId + " ends", Duration.ofSeconds(20), Duration.ofMillis(50), () -> {
             OperationRun run = OperationRuns.of(runId, viewer);
             return run != null && run.status() != OperationRunStatus.RUNNING ? run : null;

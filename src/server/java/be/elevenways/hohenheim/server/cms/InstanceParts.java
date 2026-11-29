@@ -1,46 +1,49 @@
 package be.elevenways.hohenheim.server.cms;
 
-import be.elevenways.hohenheim.RawValues;
-import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimPickRules;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.LiveFigureView;
-import be.elevenways.hohenheim.server.instance.ApplicationKind;
-import be.elevenways.hohenheim.server.instance.DockerContainerKind;
-import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.instance.ManagedByCell;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.server.game.GameAddresses;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
-import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
-import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
+import be.elevenways.hohenheim.server.game.GameAddresses;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceDeclarations;
 import be.elevenways.hohenheim.server.instance.InstanceExposure;
+import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
+import be.elevenways.hohenheim.server.project.ProjectGuards;
+import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.protoblast.common.typed.rule.Condition;
 import be.elevenways.protoblast.common.typed.rule.Operand;
-import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.page.CmsRecordLinks;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -51,11 +54,12 @@ import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordLead;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.common.resource.RelatedPage;
 import be.elevenways.zenit.cms.common.resource.ResourceAuthority;
 import be.elevenways.zenit.cms.common.resource.ResourceFieldBinding;
-import be.elevenways.zenit.cms.common.resource.RecordLead;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
 import be.elevenways.zenit.cms.common.resource.ResourceHealth;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
@@ -63,29 +67,27 @@ import be.elevenways.zenit.cms.common.resource.ResourceMutations;
 import be.elevenways.zenit.cms.common.resource.ResourceReads;
 import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.resource.ResourceVerb;
+import be.elevenways.zenit.cms.common.resource.RowSave;
 import be.elevenways.zenit.cms.common.resource.RowWriteCall;
 import be.elevenways.zenit.cms.common.resource.RowWriter;
-import be.elevenways.zenit.cms.common.resource.RowSave;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.FilterSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.common.data.RowScope;
+import be.elevenways.zenit.common.edit.EditContext;
+import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.edit.FieldAccess;
 import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
+import be.elevenways.zenit.common.edit.FieldGroup;
 import be.elevenways.zenit.common.edit.FieldLabels;
 import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.edit.Select;
-import be.elevenways.zenit.common.edit.EditContext;
-import be.elevenways.zenit.common.orm.field.IntegerField;
-import be.elevenways.zenit.common.edit.EditView;
-import be.elevenways.zenit.common.edit.FieldGroup;
 import be.elevenways.zenit.common.edit.SiblingSubject;
-import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -104,11 +106,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -200,7 +202,7 @@ public final class InstanceParts {
                 .computed(Objects.requireNonNull(table.column(MANAGED_BY_COLUMN)),
                     (row, request) -> managedByCellOf(row))
                 .computed(Objects.requireNonNull(table.column(LIVE_FIGURE_COLUMN)),
-                    (row, request) -> liveFigureCellOf(row))
+                    (row, request) -> liveFigureCellOf(row, GamePackages.templates(request.conduit())))
                 .build())
             .form(form(createForm()).createDefaults((access, panel) -> InstanceParts.createDefaults(access))
                 .bindings(List.of(ResourceFieldBinding.of(InstanceModel.KIND.getName(), kindAccess()),
@@ -270,15 +272,17 @@ public final class InstanceParts {
                 .facets().ruleFilters()
                 .search(InstanceModel.NAME)
                 .computed(Objects.requireNonNull(manageTable.column(LIVE_FIGURE_COLUMN)),
-                    (row, request) -> liveFigureCellOf(row))
+                    (row, request) -> liveFigureCellOf(row, GamePackages.templates(request.conduit())))
                 .build())
             .form(form(FormSpec.builder()
                     .group(basics())
                     .add(InstanceModel.NAME)
+                    .add(InstanceModel.DESCRIPTION)
                     .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(InstanceModel.CRASH_POLICY))
                     .build())
                 .bindings(List.of(
                     ResourceFieldBinding.of(InstanceModel.NAME.getName(), FieldAccess.ALWAYS_EDITABLE),
+                    ResourceFieldBinding.of(InstanceModel.DESCRIPTION.getName(), FieldAccess.ALWAYS_EDITABLE),
                     ResourceFieldBinding.of(InstanceModel.CRASH_POLICY.getName(), FieldAccess.ALWAYS_EDITABLE)))
                 .build())
             .writes(writes(false))
@@ -311,12 +315,13 @@ public final class InstanceParts {
      */
     private static ResourceForm.@NonNull Builder<Row> form(@NonNull FormSpec spec) {
         return ResourceForm.<Row>of(spec)
-            .landingTab(RecordOverview.SLUG)
+            // A game server opens on its Play tab, which only it has; every other app on its overview.
+            .landingTab(HohenheimSlugs.Tab.PLAY, RecordOverview.SLUG)
             // The form tab's label says what the app is set to, beside what it is doing (the overview).
             .tabLabel(HohenheimMicrocopy.APP_OVERVIEW.of("configuration"))
             .lead((instance, access) -> instance.get(InstanceModel.ID) == null ? null
                 : new RecordLead(AppOverview.instanceLead(instance, access.conduit()), null))
-            .inlineEditable(InstanceModel.NAME, InstanceModel.CRASH_POLICY);
+            .inlineEditable(InstanceModel.NAME, InstanceModel.DESCRIPTION, InstanceModel.CRASH_POLICY);
     }
 
     /**
@@ -397,7 +402,7 @@ public final class InstanceParts {
         Integer environmentId = staged.getOrDefault(InstanceModel.ENVIRONMENT_ID.getName(), null)
             instanceof Number number ? number.intValue() : null;
         RowWriteCall ordinary = new RowWriteCall(call.verb(), null, staged, call.access());
-        return Projects.createInto(projectId, environmentId, call.access(), PROJECT.getName(),
+        return Projects.createInto(projectId, environmentId, call.access(), null, PROJECT.getName(),
             InstanceModel.ENVIRONMENT_ID.getName(), () -> {
                 Object key = Objects.requireNonNull(framework.write(ordinary), "the create answers its key");
                 HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, key, call.access());
@@ -453,6 +458,8 @@ public final class InstanceParts {
                 .clearable(!Boolean.TRUE.equals(InstanceModel.KIND.getAttribute(FieldAttributes.REQUIRED)))
                 .build())
             .add(InstanceModel.NAME)
+            // The app's own words under its title, edited beside its name; empty reads its template's.
+            .add(InstanceModel.DESCRIPTION)
             // A host is admitted, preflighted and trusted before it can carry anything, so it is never created from
             // inside another record's form -- and every host is offered, judged by the kind: one the kind cannot be
             // placed on is drawn disabled with the placement gate's reason, and refused in those words on the submit.
@@ -807,9 +814,9 @@ public final class InstanceParts {
     }
 
     /**
-     * The operator's record tabs, in the strip's order: the overview (the landing), the deploys of an app built from
-     * source, the console with its modes, files, metrics and backups stay visible beside the framework's edit tab; the
-     * rest sit in "More".
+     * The operator's record tabs, in the strip's order: a game server's Play and every app's overview (the landings),
+     * the template's Startup questions, the deploys of an app built from source, the console with its modes, files,
+     * metrics and backups stay visible beside the framework's edit tab; the rest sit in "More".
      */
     private static @NonNull List<RecordTab<Row>> adminTabs() {
         return recordTabs(true);
@@ -823,6 +830,12 @@ public final class InstanceParts {
     /** @param operator whether the tabs are the operator's, which adds the one-off command and the migration */
     private static @NonNull List<RecordTab<Row>> recordTabs(boolean operator) {
         List<RecordTab<Row>> tabs = new ArrayList<>();
+        // The landings lead the strip in their order (RecordTabs): Play where the app declares it, then the overview;
+        // Startup, declared between them, stays between them on a game server and follows the form elsewhere.
+        tabs.add(new InstancePlayPage());
+        // A game server whose package declares lists: who is online, banned and whitelisted (GameListParts).
+        tabs.add(GameListParts.tab());
+        tabs.add(new InstanceStartupPage());
         tabs.add(InstanceOverview.tab());
         tabs.add(new InstanceDeploymentsPage());
         // The console's hub tab first, then its modes (shell, the one-off command, a VM's screen), each routed and
@@ -844,6 +857,10 @@ public final class InstanceParts {
         tabs.add(new InstanceProvisioningPage());
         tabs.add(VolumeParts.tab(operator));
         tabs.add(BuildHookParts.tab(operator));
+        if (operator) {
+            // A proxy's backends, as game addresses, are the operator's alone; no /manage entry lists them.
+            tabs.add(GameProxyBackendParts.tab());
+        }
         // The attachments resolve in the hosting panel, which declares them only where this boot serves databases.
         if (InstanceAttachmentParts.databasesServed()) {
             tabs.add(InstanceAttachmentParts.databasesTab(operator));
@@ -1062,14 +1079,15 @@ public final class InstanceParts {
     }
 
     /**
-     * A row's live figure cell, seeded from the row's own settings and state and the hub's memory
-     * ({@link InstanceFigures#viewOf}), so drawing the column costs no query however many rows it shows. Following the
-     * figures afterwards is ONE channel link for the whole page, admitted set-wise ({@code InstanceFigureHandler}).
+     * A row's live figure cell, seeded from the row's own settings and state, its package and the hub's memory
+     * ({@link InstanceFigures#viewOf}); the templates' packages are read once per request
+     * ({@link GamePackages#templates}), so drawing the column costs one query however many rows it shows. Following
+     * the figures afterwards is ONE channel link for the whole page, admitted set-wise ({@code InstanceFigureHandler}).
      *
-     * @return null (blank) for a row that declares no status probe
+     * @return null (blank) for a row whose package names no headline
      */
-    static @Nullable LiveFigureView liveFigureCellOf(@NonNull Row row) {
-        return InstanceFigures.viewOf(row);
+    static @Nullable LiveFigureView liveFigureCellOf(@NonNull Row row, @NonNull Map<Integer, GamePackage> templates) {
+        return InstanceFigures.viewOf(row, GamePackages.of(row, templates));
     }
 
     /**

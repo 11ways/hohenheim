@@ -60,9 +60,6 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  */
 public final class CertificateOperationHandlers {
 
-    /** What spends the order budget, as a refusal's security report names it. */
-    private static final String ORDER_WORK = "hohenheim:certificate_order";
-
     static {
         OperationHandlers.attach(CertificateOperations.REQUEST).authorize(admin())
             .availability((none, access) -> letsEncryptUnavailable())
@@ -85,11 +82,11 @@ public final class CertificateOperationHandlers {
                 return proxy != null && proxy.getAcmeService()
                         .manualDnsRequestFor(cert.get(CertificateModel.ID)) != null;
             })
-            .handle(call -> finishManual(call.subject()));
+            .handle(call -> finishManual(call.subject(), call.subjectAccess()));
         OperationHandlers.attach(CertificateOperations.RENEW).authorize(admin())
             .applies(cert -> CertificateModel.PROVIDER_LETSENCRYPT.equals(cert.get(CertificateModel.PROVIDER)))
             .availability((cert, access) -> letsEncryptUnavailable())
-            .handle(call -> renewNow(call.subject()));
+            .handle(call -> renewNow(call.subject(), call.subjectAccess()));
         OperationHandlers.attach(CertificateOperations.SIGN).handle(call -> {
             OperationInput.Values input = Objects.requireNonNull(call.input(), "a signing request is the input");
             return KindSettingsWrites.speaking(() -> orderFromSigningRequest(
@@ -132,6 +129,21 @@ public final class CertificateOperationHandlers {
             ? HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("order_budget_spent") : null;
     }
 
+    /** Refuses at once, taking nothing, when the caller's orders of the hour are spent ({@link #order}). */
+    private static void refuseSpentBudget(@NonNull AccessContext access) {
+        if (CallerBudgets.spent(HohenheimEndpoints.LE_REQUEST_LIMIT, access)) spendBudget(access);
+    }
+
+    /**
+     * Spends one of the caller's orders of the hour, right before the CA is asked, through THE spend
+     * ({@link CertificateAuthority.Requester#spendOrder}) the orders placed through AcmeService take too.
+     *
+     * @throws DomainRefusal {@link ZenitRefusalReason#RATE_LIMITED} when they are spent
+     */
+    private static void spendBudget(@NonNull AccessContext access) {
+        CertificateAuthority.Requester.of(access).spendOrder();
+    }
+
     /**
      * A hostname a certificate can be ordered for: one exact name on a site this proxy terminates TLS for. The sites of
      * a page of hostnames are read once for the page.
@@ -165,12 +177,16 @@ public final class CertificateOperationHandlers {
     /**
      * Places one order, new or written back into {@code reissue}, spending one of the caller's orders of the hour.
      *
-     * AIDEV-NOTE: THE spend of the order budget (LE_REQUEST_LIMIT) for every order with a key held here: the
-     * certificate list's and an address row's request, a re-issue, the "Put online" wizard and an address's own create
-     * all come here, so they share one budget, and a create that orders nothing spends nothing. Spent first, before the
-     * input is judged, as the operation lane spent it at admission. Renewals, a manual DNS order's finish and the
-     * signing-request operations spend the same named budget through their operations' own rate limit; the HTTP API's
-     * signing-request routes keep their endpoint limit (hh_certificate_order) alone, as before.
+     * AIDEV-NOTE: the order budget (LE_REQUEST_LIMIT) of every order with a key held here: the certificate list's and
+     * an address row's request, a re-issue, the "Put online" wizard and an address's own create all come here, so they
+     * share one budget, and a create that orders nothing spends nothing. A spent budget refuses at once, before the
+     * input is judged; the order is SPENT by AcmeService only once every check has passed and the CA is about to be
+     * asked ({@link CertificateAuthority.Requester#spendOrder}), so an order refused here (its email, its names, Let's
+     * Encrypt switched off, a zone not hosted) or a replay costs nothing: the budget guards the CA's quota, not the
+     * form (an assistant learning a tool's arguments spent a migration's whole hour on refusals, 2026-11-28).
+     * Renewals and a manual DNS order's finish spend the same budget the same way ({@link #renewNow},
+     * {@link #finishManual}), and so do the signing-request orders and their HTTP API routes, whose route limit
+     * (hh_certificate_order) only bounds how often they are asked.
      *
      * @return the certificate row the order wrote
      * @throws Violations a refusal the input form shows, the typed values kept
@@ -178,7 +194,7 @@ public final class CertificateOperationHandlers {
      */
     static int order(CertificateOperations.@NonNull Order order, @NonNull AccessContext access,
                      @Nullable Row reissue) {
-        CallerBudgets.spend(HohenheimEndpoints.LE_REQUEST_LIMIT, access, ORDER_WORK);
+        refuseSpentBudget(access);
         String email = trimmed(order.email());
         if (!Email.instance().validate(email, ValidationContext.of("email")).isValid()) {
             throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("invalid_email").withArg("email", email));
@@ -268,11 +284,12 @@ public final class CertificateOperationHandlers {
      * Renews a certificate now, exactly as the renewal sweep would; a failure is stored as the sweep stores one and
      * refused in its plain words.
      */
-    private static int renewNow(@NonNull Row cert) {
+    private static int renewNow(@NonNull Row cert, @NonNull AccessContext access) {
         ProxyServer proxy = ServerMain.getProxyServer();
         if (proxy == null) {
             throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("proxy_unavailable"));
         }
+        spendBudget(access);
         int certId = cert.get(CertificateModel.ID);
         if (!proxy.getAcmeService().renewCertificate(cert, Models.get(CertificateModel.class))) {
             Row failed = Models.get(CertificateModel.class).findById(certId);
@@ -283,13 +300,14 @@ public final class CertificateOperationHandlers {
     }
 
     /** Finishes a manual DNS-01 order whose records the operator says are published. */
-    private static int finishManual(@NonNull Row cert) {
+    private static int finishManual(@NonNull Row cert, @NonNull AccessContext access) {
         ProxyServer proxy = ServerMain.getProxyServer();
         AcmeService.ManualDnsRequest pending = proxy == null ? null
             : proxy.getAcmeService().manualDnsRequestFor(cert.get(CertificateModel.ID));
         if (pending == null) {
             throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("manual_expired"));
         }
+        spendBudget(access);
         int certId = proxy.getAcmeService().completeManualDnsCertificate(pending.token());
         if (certId < 0) {
             Row failed = Models.get(CertificateModel.class).findById(cert.get(CertificateModel.ID));

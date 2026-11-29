@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
 import be.elevenways.hohenheim.server.cms.InstanceFromTemplatePage;
@@ -17,6 +19,8 @@ import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -81,6 +85,25 @@ public final class ApiSupport {
     /** An enabled user row whose display name is its email; returns its id. */
     public static UUID user(String email) {
         return user(email, email);
+    }
+
+    /** A project row (its permission group made on save); returns its id. */
+    public static int project(String name) {
+        Row row = Models.get(ProjectModel.class).createEmptyRow();
+        row.set(ProjectModel.NAME, name);
+        Models.get(ProjectModel.class).save(row);
+        return row.get(ProjectModel.ID);
+    }
+
+    /** A Docker container instance row in its created state, owned by nobody; returns its id. */
+    public static int instance(String name) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest")));
+        row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+        Models.get(InstanceModel.class).save(row);
+        return row.get(InstanceModel.ID);
     }
 
     /**

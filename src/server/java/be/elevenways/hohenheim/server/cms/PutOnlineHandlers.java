@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.instance.ImageOrigin;
@@ -69,6 +70,7 @@ import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.ports.StreamPort;
 import be.elevenways.hohenheim.server.game.GameAddresses;
 import be.elevenways.hohenheim.server.instance.PortPublications;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -105,7 +107,7 @@ final class PutOnlineHandlers {
     static {
         OperationHandlers.attach(PutOnline.PUT_ONLINE)
             .source(InstanceTemplateHandlers.selectableTemplates())
-            .inputScope(InstanceTemplateHandlers::inputScope)
+            .inputScope(PutOnlineHandlers::templateScope)
             .authorize(PutOnlineHandlers::addressAuthority)
             .handle(PutOnlineHandlers::putOnline);
         OperationHandlers.attach(PutOnline.PUT_SERVICE_ONLINE)
@@ -228,18 +230,40 @@ final class PutOnlineHandlers {
         return secret == null ? null : secret.reveal();
     }
 
+    /** A template's own input ({@link InstanceTemplateHandlers#inputScope}), as {@link #atDoor} words it. */
+    private static @NonNull InputScope templateScope(@Nullable Row template, @NonNull FormSpec declared,
+                                                     @Nullable AccessContext access) {
+        return atDoor(InstanceTemplateHandlers.inputScope(template, declared, access), access);
+    }
+
     /**
-     * The template's own input ({@link InstanceTemplateHandlers#inputScope}) with its Ports step: one host port entry
-     * per port the template declares, empty for one Hohenheim picks.
+     * A template's input at a project's address: its Where step asks the name alone there (the project places it), so
+     * its lead says that in the project's words instead of the operator's of hosts and the proxy.
+     */
+    private static @NonNull InputScope atDoor(@NonNull InputScope scope, @Nullable AccessContext access) {
+        Integer doorProject = Projects.doorProjectId(access);
+        Row project = doorProject == null ? null : Models.get(ProjectModel.class).findById(doorProject);
+        if (project == null) {
+            return scope;
+        }
+        Microcopy lead = HohenheimMicrocopy.PROJECT.of("new_server_where_lead")
+            .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME)));
+        return new InputScope(InstanceTemplateHandlers.replacing(scope.form(), Map.of(),
+            step -> PutOnline.WHERE.equals(step.id()) ? step.describe(lead) : step), scope.serverDefaults());
+    }
+
+    /**
+     * The template's own input ({@link #templateScope}) with its Ports step: one host port entry per port the template
+     * declares, empty for one Hohenheim picks.
      */
     private static @NonNull InputScope serviceScope(@Nullable Row template, @NonNull FormSpec declared,
                                                     @Nullable AccessContext access) {
-        InputScope scope = InstanceTemplateHandlers.inputScope(template, declared, access);
+        InputScope scope = templateScope(template, declared, access);
         if (template == null) {
             return scope;
         }
         FormSpec.Builder ports = FormSpec.builder();
-        for (PublishedPort port : PutOnline.declaredPorts(template)) {
+        for (PublishedPort port : PutOnline.offeredPorts(template)) {
             ports.add(IntegerField.builder().name(port.name())
                 .label(PutOnline.portLabel(port))
                 .help(HohenheimMicrocopy.PUT_ONLINE.of("port_host_help")
@@ -614,9 +638,12 @@ final class PutOnlineHandlers {
         } catch (Violations refused) {
             throw HohenheimViolations.runRefusal("ports", refused);
         }
+        // The run's line names what players reach: a loopback-only port is claimed too, but it is the app's own.
         List<String> hostPorts = new ArrayList<>();
         for (PublishedPort port : published) {
-            hostPorts.add(port.hostPort() + "/" + port.protocol());
+            if (!port.loopback()) {
+                hostPorts.add(port.hostPort() + "/" + port.protocol());
+            }
         }
         call.reportStepDone(done("ports").withArg("ports", String.join(", ", hostPorts))
             .withArg("count", hostPorts.size()));

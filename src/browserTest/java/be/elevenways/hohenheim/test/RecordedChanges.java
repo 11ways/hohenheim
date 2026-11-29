@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Accountability;
 import be.elevenways.zenit.common.security.AccountabilityOrigin;
 import be.elevenways.zenit.common.security.PrincipalRef;
@@ -13,9 +15,14 @@ import be.elevenways.zenit.common.orm.history.ActionModel;
 import be.elevenways.zenit.common.orm.history.ChangeFactModel;
 import be.elevenways.zenit.common.orm.history.ChangeModel;
 import be.elevenways.zenit.common.orm.history.ChangeOp;
+import be.elevenways.zenit.common.orm.history.History;
+import be.elevenways.zenit.common.orm.history.HistoryEntry;
+import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.test.support.EndpointConduit;
 import be.elevenways.zenit.test.support.HistoryTestSupport;
+import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -173,5 +180,15 @@ public final class RecordedChanges {
     public static @NonNull List<Recorded> withFact(@NonNull Model model, @NonNull Object recordId,
                                                    @NonNull ActivityAction kind) {
         return of(model, recordId).stream().filter(recorded -> recorded.has(kind)).toList();
+    }
+
+    /** @return the action's heading as an operator reads it in {@code locale}, as the activity list draws it */
+    public static @NonNull String heading(@NonNull String actionId, @NonNull String locale) {
+        EndpointConduit conduit = new EndpointConduit();
+        conduit.setLocales(LocaleChain.ofTags(locale));
+        AccessContext reader = AccessContext.of(conduit, TestAccessContexts.authenticated(
+            TestAccessContexts.TEST_ACCOUNT, "operator"), TestAccessContexts.allowAll());
+        HistoryEntry entry = Objects.requireNonNull(History.ofAction(actionId, reader), "action " + actionId);
+        return HistoryText.heading(entry, reader).text();
     }
 }

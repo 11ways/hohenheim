@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.instance;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
@@ -17,6 +18,8 @@ import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.edit.Nested;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -154,6 +157,15 @@ public final class InstanceVariableOperations {
                                     @Nullable List<?> unset) {
     }
 
+    /**
+     * A template's batch: the app's set and unset lists, as given, null when left out.
+     *
+     * @param set   plain values, each {@code {key, value}}
+     * @param unset keys to remove
+     */
+    public record SetTemplateVariablesInput(@Nullable List<?> set, @Nullable List<?> unset) {
+    }
+
     /** A list of {@code {key, value}} objects, both texts; a secret one marks the list and its values write-only. */
     private static @NonNull Map<String, Object> keyValues(boolean secret) {
         Map<String, Object> list = textPairs("key", "value", secret);
@@ -210,6 +222,72 @@ public final class InstanceVariableOperations {
                     (List<?>) values.get(SECRET.name()), (List<?>) values.get(GENERATE.name()),
                     (List<?>) values.get(UNSET.name()))))
             .result(String.class)
+            .command(COMMAND)
+            .register();
+
+    /**
+     * Sets and removes a template's baseline variables, the plain values every app made from it starts with, in one
+     * write; answers the keys it changed.
+     *
+     * AIDEV-NOTE: the app's set and unset entries, the same schema, so variable_set takes either owner by its code; a
+     * template holds no secret value of its own (a secret is a question it asks, template_variable_set), so the secret
+     * and generate entries are not taken here and a call giving them for a template is refused by name.
+     */
+    public static final Operation<Row, SetTemplateVariablesInput, String> SET_TEMPLATE_VARIABLES =
+        Operation.declare(HohenheimIds.id("set_template_variables"))
+            .happened(OperationSentences.of("set_template_variables"))
+            .label(HohenheimMicrocopy.INSTANCE_VARIABLE.of("set_template_many"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("set_template_variables_description"))
+            .icon(Icon.of("pen"))
+            .one(InstanceTemplateOperations.TEMPLATE)
+            .gate(HohenheimSources.OPERATOR)
+            .input(OperationInput.of(FormSpec.builder().add(SET).add(UNSET).build(), SetTemplateVariablesInput.class,
+                values -> new SetTemplateVariablesInput((List<?>) values.get(SET.name()),
+                    (List<?>) values.get(UNSET.name()))))
+            .result(String.class)
+            .command(COMMAND)
+            .register();
+
+    /** Whether the app restarts once its answers are saved, so they take effect now instead of at its next start. */
+    public static final BooleanField RESTART = BooleanField.builder("restart")
+        .label(HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_restart"))
+        .help(HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_restart_help")).build();
+
+    /**
+     * The Startup tab's input: the template's questions, answered, and whether to restart.
+     *
+     * @param variables the answers by the questions' keys; a secret left blank keeps what it holds
+     * @param restart whether the app restarts once they are saved
+     */
+    public record StartupInput(@NonNull Map<String, Object> variables, boolean restart) {
+
+        public StartupInput {
+            variables = Collections.unmodifiableMap(new LinkedHashMap<>(variables));
+        }
+    }
+
+    /**
+     * Answers the questions of the app's template again (its Startup tab): the same values its create wrote, the
+     * template's variables, each reaching the workload at its next start, or at once with {@code restart}.
+     *
+     * AIDEV-NOTE: the questions are the template's, so the input is scoped per app (InstanceStartup.inputScope, the
+     * create-from-template shape); this declares an empty group the scope fills.
+     */
+    public static final Operation<Row, StartupInput, Void> SAVE_STARTUP =
+        Operation.declare(HohenheimIds.id("save_instance_startup"))
+            .happened(OperationSentences.of("save_instance_startup"))
+            .label(HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_save"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("save_instance_startup_description"))
+            .icon(Icon.of("floppy-disk"))
+            .one(InstanceOperations.INSTANCE)
+            .gate(InstanceOperations.gate(HohenheimCapabilities.CONFIG))
+            .notForAssistants("its questions are each app template's own form; set_instance_variables writes the same"
+                + " variables by key")
+            .input(OperationInput.of(FormSpec.builder()
+                    .add(Nested.of(InstanceTemplateOperations.VARIABLES).subSpec(FormSpec.builder().build()).build())
+                    .add(RESTART).build(), StartupInput.class,
+                values -> new StartupInput(InstanceTemplateOperations.variables(
+                    values.get(InstanceTemplateOperations.VARIABLES)), Boolean.TRUE.equals(values.get(RESTART)))))
             .command(COMMAND)
             .register();
 

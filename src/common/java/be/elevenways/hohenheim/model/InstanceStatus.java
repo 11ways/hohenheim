@@ -164,6 +164,17 @@ public enum InstanceStatus {
     }
 
     /**
+     * Whether something runs that a stop or a restart takes down: a record starting, running or running after an
+     * error. Stop and Restart are offered only here; a record another operation holds waits for it.
+     */
+    public boolean stoppable() {
+        return switch (this) {
+            case STARTING, RUNNING, ERROR -> true;
+            case CREATED, STOPPED, CAPTURING, RESTORING, MIGRATING, DESTROYING -> false;
+        };
+    }
+
+    /**
      * THE token-to-member lookup.
      *
      * @return the member storing exactly this token, or null for an unknown token

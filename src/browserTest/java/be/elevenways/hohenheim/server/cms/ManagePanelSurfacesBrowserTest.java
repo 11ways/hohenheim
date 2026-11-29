@@ -360,7 +360,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                 + " relation=false")
             // The kind is the operator's: read on /manage, so the settings drawn are the site's own kind's.
             .own("control EDIT%20upstream_kind kind=zenitforms:form/select input=select required=false readonly=true"
-                + " options=hohenheim:address,hohenheim:dev_namespace,hohenheim:instance,hohenheim:redirect,"
+                + " options=hohenheim:address,hohenheim:dev_namespace,hohenheim:instance,hohenheim:panel,"
+                + "hohenheim:redirect,"
                 + "hohenheim:static,hohenheim:stream,hohenheim:tls_passthrough"
                 + " binding=searchable:false,clearable:false,presentation:CARDS");
     }

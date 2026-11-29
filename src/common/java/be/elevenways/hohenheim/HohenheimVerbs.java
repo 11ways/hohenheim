@@ -77,6 +77,10 @@ public final class HohenheimVerbs {
     public static final OperationVerb CONSOLE_COMMAND = OperationVerb.declare(HohenheimVerbs.class,
         "console_command", Effect.WRITES);
 
+    /** Sends one of the subject's game package actions, a console line its package declares. */
+    public static final OperationVerb GAME_ACTION = OperationVerb.declare(HohenheimVerbs.class,
+        "game_action", Effect.WRITES);
+
     /** Runs one program inside the subject and answers its exit code and output. */
     public static final OperationVerb EXEC = OperationVerb.declare(HohenheimVerbs.class, "exec", Effect.WRITES);
 

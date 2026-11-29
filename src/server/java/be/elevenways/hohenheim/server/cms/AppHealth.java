@@ -25,6 +25,7 @@ import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.key.IdentifierKey;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
@@ -35,6 +36,9 @@ import be.elevenways.zenit.cms.common.resource.ResourceHealth;
 import be.elevenways.zenit.cms.server.page.RecordHealthReads;
 import be.elevenways.zenit.cms.server.panel.PanelGate;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.History;
+import be.elevenways.zenit.common.orm.history.HistoryEntry;
+import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -42,6 +46,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -51,6 +56,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -104,11 +110,57 @@ final class AppHealth {
 
     /** @param delegated whether the twin is /manage, whose row actions are a subset and whose words name no host */
     static @NonNull ResourceHealth<Row> instances(boolean delegated) {
-        return ResourceHealth.batch((instances, access) -> {
+        // The verdict's headline stands beside the title on every tab of the app, its one state word (AppOverview),
+        // said with how long it holds where the app's facts know (titleWords).
+        return ResourceHealth.<Row>batch((instances, access) -> {
             InstanceFacts facts = InstanceFacts.of(instances, access);
             return spokenTo(instances, instance -> instanceVerdict(instance, facts, delegated, access).health(),
                 delegated, HohenheimSlugs.INSTANCES, access);
-        });
+        }).besideTitle(AppHealth::titleWords);
+    }
+
+    /**
+     * The words beside an app's title where its state is the plain one its status names: running for how long,
+     * starting for how many seconds, stopped since when and by whom (the newest Stop its history kept). Any other
+     * verdict (live at an address, a problem) speaks its own headline.
+     *
+     * @return null for the verdict's headline
+     */
+    static @Nullable Microcopy titleWords(@NonNull Row instance, @NonNull RecordHealth verdict,
+                                          @NonNull AccessContext access) {
+        Row runtime = ApplicationReleases.runtimeRowOf(instance);
+        InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
+        Instant started = runtime.get(InstanceModel.STARTED_AT);
+        if (status == null) {
+            return null;
+        }
+        Microcopy state = verdict.headline();
+        return switch (status) {
+            case RUNNING -> started == null || !HohenheimMicrocopy.APP_HEALTH.of("running").equals(state) ? null
+                : HohenheimMicrocopy.APP_HEALTH.of("title_running_for").withArg("state", state)
+                    .withArg("for", Duration.between(started, Now.instant()));
+            case STARTING -> started == null || !status.label().equals(state) ? null
+                : HohenheimMicrocopy.APP_HEALTH.of("title_starting_for").withArg("state", state)
+                    .withArg("for", Duration.ofSeconds(Duration.between(started, Now.instant()).toSeconds()));
+            case STOPPED -> status.label().equals(state) ? stoppedSince(instance, state, access) : null;
+            case CREATED, ERROR, CAPTURING, RESTORING, MIGRATING, DESTROYING -> null;
+        };
+    }
+
+    /** @return "Stopped since 28-11-2026 19:12, by Wout" from the newest stop its history kept; null for none */
+    private static @Nullable Microcopy stoppedSince(@NonNull Row instance, @NonNull Microcopy state,
+                                                    @NonNull AccessContext access) {
+        HistoryEntry stop = History.latestWithFact(Models.get(InstanceModel.class),
+            List.of(instance.get(InstanceModel.ID)), HohenheimActivityAction.STOPPED, access)
+            .get(String.valueOf((Object) instance.get(InstanceModel.ID)));
+        if (stop == null) {
+            return null;
+        }
+        Instant at = stop.action().createdAt();
+        return stop.action().actor() == null
+            ? HohenheimMicrocopy.APP_HEALTH.of("title_stopped_since").withArg("state", state).withArg("at", at)
+            : HohenheimMicrocopy.APP_HEALTH.of("title_stopped_since_by").withArg("state", state).withArg("at", at)
+                .withArg("actor", HistoryText.actorCopy(stop, access));
     }
 
     /**
@@ -188,7 +240,7 @@ final class AppHealth {
         Map<Integer, HeldBack> held = new LinkedHashMap<>();
         for (Row instance : instances) {
             AttentionSubject cause = instanceVerdict(instance, facts, false, null).cause();
-            Microcopy refusal = OwnedInstances.placementReasonOf(instance, false, null);
+            Microcopy refusal = OwnedInstances.placementReasonOf(instance, false, null, facts.placements());
             if (cause != null && HostModel.MODEL_ID.equals(cause.model()) && refusal != null) {
                 // The gate's own words, never the verdict's headline: a held app whose site is broken on its own
                 // (HTTPS forced without a certificate) leads with that site, while the host still holds it back.
@@ -462,12 +514,12 @@ final class AppHealth {
         }
         // The host is the root while it refuses the start: an older recorded failure (the ERROR status a failed start
         // stamped) is history, Recent's to tell, never a second current verdict beside this one.
-        Microcopy refusal = OwnedInstances.placementReasonOf(instance, delegated, viewer);
+        Microcopy refusal = OwnedInstances.placementReasonOf(instance, delegated, viewer, facts.placements());
         if (refusal != null) {
             RecordHealth blocked = RecordHealth.attention(Headline.CANNOT_START.copy()).detail(refusal);
             RecordHealth broken = siteBrokenOnItsOwn(facts.sitesByInstance.get(instance.get(InstanceModel.ID)),
                 facts.sites, delegated, viewer);
-            return Verdict.heldBy(OwnedInstances.placementHost(instance),
+            return Verdict.heldBy(facts.placementHost(instance),
                 broken != null ? broken : delegated ? blocked : blocked.fixedBy(InstanceActions.CHECK_HOST));
         }
         InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
@@ -1103,13 +1155,22 @@ final class AppHealth {
 
     /**
      * Everything a page of instance verdicts reads: the sites serving each, those sites' own facts, the row whose
-     * status speaks for each one's runtime, and when each was last deployed and which attached database's password
-     * each runs behind (both read once, and only when a healthy verdict asks).
+     * status speaks for each one's runtime, when each was last deployed and which attached database's password each
+     * runs behind (both read once, and only when a healthy verdict asks), and each host's placement answer, asked once
+     * per host however many of its instances the page holds.
      */
     private record InstanceFacts(@NonNull Map<Integer, List<Row>> sitesByInstance, @NonNull SiteFacts sites,
                                  @NonNull Map<Integer, Row> runtimes,
                                  @NonNull Supplier<Map<Integer, Instant>> deploys,
-                                 @NonNull Supplier<Map<Integer, Row>> staleCredentials) {
+                                 @NonNull Supplier<Map<Integer, Row>> staleCredentials,
+                                 @NonNull Map<String, Optional<Microcopy>> placements,
+                                 @NonNull Map<String, Integer> placementHosts) {
+
+        /** @return the host this instance's placement asks, read once per stored host for the page */
+        int placementHost(@NonNull Row instance) {
+            return this.placementHosts.computeIfAbsent(String.valueOf((Object) instance.get(InstanceModel.HOST_ID)),
+                ignored -> OwnedInstances.placementHost(instance));
+        }
 
         static @NonNull InstanceFacts of(@NonNull List<Row> instances) {
             return of(instances, null);
@@ -1128,7 +1189,7 @@ final class AppHealth {
                 ApplicationReleases.runtimeRows(instances),
                 () -> deploys.updateAndGet(read -> read != null ? read : lastDeploys(instances)),
                 () -> stale.updateAndGet(read -> read != null ? read
-                    : InstanceDatabaseLinks.staleCredentials(idsOf(instances))));
+                    : InstanceDatabaseLinks.staleCredentials(idsOf(instances))), new HashMap<>(), new HashMap<>());
         }
 
         /** @return the row whose status speaks for this instance's runtime, the instance itself when none other */

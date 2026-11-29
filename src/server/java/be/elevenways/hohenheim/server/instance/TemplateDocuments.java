@@ -6,10 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
-import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
-import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
-import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
@@ -20,18 +17,14 @@ import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationHandlers;
-import be.elevenways.zenit.server.operation.RecordCodes;
-import be.elevenways.hohenheim.RawValues;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -45,7 +38,7 @@ import java.util.Objects;
  * catalog shipped with this one, as operations the import page and an assistant both reach.
  *
  * AIDEV-NOTE: the export download stays the panel's own endpoint: it hands an administrator the document whatever it
- * holds, while the operation refuses a template holding a secret value, since an assistant is never answered one.
+ * holds, while the operation answers it with every secret value left out, since an assistant is never answered one.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -89,7 +82,7 @@ public final class TemplateDocuments {
         .command(OperationCommand.perVerb().onDatasource("default"))
         .register();
 
-    /** Answers a template as the document its import reads, refused for one holding a secret value. */
+    /** Answers a template as the document its import reads, every secret value left out and named as withheld. */
     public static final Operation<Row, Void, String> EXPORT = Operation.declare(HohenheimIds.id("export_template"))
         .label(HohenheimMicrocopy.HOHENHEIM.of("export_template"))
         .description(HohenheimMicrocopy.HOHENHEIM.of("export_template_description"))
@@ -114,16 +107,7 @@ public final class TemplateDocuments {
             }
             return imported(catalogApp, document, source.isEmpty() ? "import" : source);
         });
-        OperationHandlers.attach(EXPORT).handle(call -> {
-            Row template = call.subject();
-            if (holdsSecret(template)) {
-                String code = RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
-                    String.valueOf(template.get(InstanceTemplateModel.ID)));
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("template_export_secret")
-                    .withArg("code", code == null ? "This template" : code));
-            }
-            return new TemplatePortability().export(template);
-        });
+        OperationHandlers.attach(EXPORT).handle(call -> new TemplatePortability().exportWithheld(call.subject()));
     }
 
     private TemplateDocuments() {
@@ -151,29 +135,6 @@ public final class TemplateDocuments {
         History.event(Models.get(InstanceTemplateModel.class), templateId, Change.fact(
             HohenheimActivityAction.IMPORTED, Map.of(HohenheimActivityAction.SOURCE_KEY, from)));
         return templateId;
-    }
-
-    /**
-     * @return whether the export of the template would carry a secret value: a secret setting of its kind, a secret
-     *     question's default or a config file, whose content is stored encrypted
-     */
-    static boolean holdsSecret(@NonNull Row template) {
-        Integer id = template.get(InstanceTemplateModel.ID);
-        InstanceKindHandler kind = InstanceKinds.getHandler(template.get(InstanceTemplateModel.KIND));
-        Schema schema = kind == null ? null : kind.getSchema();
-        Map<String, Object> settings = RawValues.map(template.get(InstanceTemplateModel.SETTINGS));
-        if (schema != null) {
-            for (Field<?, ?> field : schema.getFields().values()) {
-                if (field.isSecret() && !text(settings.get(field.getName())).isEmpty()) return true;
-            }
-        }
-        for (Row variable : Models.get(InstanceTemplateVariableModel.class).find()
-                .where(InstanceTemplateVariableModel.TEMPLATE_ID.eq(id))
-                .where(InstanceTemplateVariableModel.TYPE.eq(SecretVariableType.ID.toString())).all()) {
-            if (!text(variable.get(InstanceTemplateVariableModel.DEFAULT_VALUE)).isEmpty()) return true;
-        }
-        return Models.get(InstanceTemplateFileModel.class).find()
-            .where(InstanceTemplateFileModel.TEMPLATE_ID.eq(id)).count() > 0;
     }
 
     /** @return the shipped catalog's apps, each its own label */

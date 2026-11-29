@@ -107,6 +107,7 @@ public final class HohenheimPanel extends Panel {
         // through their sites), so they are not gated on any single role.
         peers.add(ProjectParts.admin());
         peers.add(ProjectMembershipParts.admin());
+        peers.add(ProjectAddressParts.admin());
         peers.add(EnvironmentParts.admin());
         peers.add(EnvironmentParts.variables());
         addIf(peers, SiteParts.admin(), SiteParts.ROLE);
@@ -136,6 +137,8 @@ public final class HohenheimPanel extends Panel {
         }
         addIf(peers, InstanceFileParts.admin(), Role.INSTANCES);
         addIf(peers, InstanceVariableParts.admin(), Role.INSTANCES);
+        addIf(peers, GameListParts.adminMain(), Role.INSTANCES);
+        addIf(peers, GameListParts.adminSide(), Role.INSTANCES);
         addIf(peers, new InstanceFromTemplatePage(), Role.INSTANCES);
         addIf(peers, new PutOnlinePage(), Role.INSTANCES);
         addIf(peers, new InstanceTemplateImportPage(), Role.INSTANCES);
@@ -150,6 +153,7 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, RuntimeImageParts.admin(), Role.INSTANCES);
         addIf(peers, InstanceScheduleRunParts.admin(), Role.INSTANCES);
         addIf(peers, GameDomainResource.admin(), Role.INSTANCES);
+        addIf(peers, GameProxyBackendParts.admin(), Role.INSTANCES);
         addIf(peers, BackupTargetParts.admin(), Role.INSTANCES);
         addIf(peers, StorageListParts.admin(), Role.INSTANCES);
         // Build history serves the two tiers that produce images today (Docker sites

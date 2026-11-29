@@ -42,7 +42,8 @@ public final class GameDomainResource {
 
     /**
      * A game address's create and change through its page's own form: the address and both apps named by their
-     * codes, the backend's port and the switch; the funnel the form's operations run decides as for the panel.
+     * codes, its fallbacks by the proxy's backend names and the switch; the funnel the form's operations run decides
+     * as for the panel. The backend's name and port on the proxy are its proxy backend's (proxy_backend_set).
      */
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("game_address", GameDomainModel.MODEL_ID,
             GameDomainOperations.MAPPING, GameDomainModel.ID, HohenheimSlugs.GAME_DOMAINS)
@@ -52,7 +53,7 @@ public final class GameDomainResource {
             InstanceModel.MODEL_ID, false)
         .link("proxy_app", HohenheimMicrocopy.HELP.of("game_proxy"), GameDomainModel.PROXY_INSTANCE_ID,
             InstanceModel.MODEL_ID, false)
-        .settings(List.of(GameDomainModel.BACKEND_PORT, GameDomainModel.ENABLED))
+        .settings(List.of(GameDomainModel.FALLBACKS, GameDomainModel.ENABLED))
         .build();
 
     private GameDomainResource() {
@@ -70,7 +71,7 @@ public final class GameDomainResource {
             .column(ColumnSpec.fromField(GameDomainModel.PROXY_INSTANCE_ID)
                 .relation(RelationPick.of(GameDomainModel.PROXY_INSTANCE_ID, InstanceModel.MODEL_ID).build())
                 .build())
-            .column(ColumnSpec.fromField(GameDomainModel.BACKEND_PORT).build())
+            .column(ColumnSpec.fromField(GameDomainModel.FALLBACKS).build())
             .column(ColumnSpec.fromField(GameDomainModel.ENABLED).build())
             .build();
         return PanelResource.builder(HohenheimIds.id("game_domain"), HohenheimSlugs.GAME_DOMAINS,

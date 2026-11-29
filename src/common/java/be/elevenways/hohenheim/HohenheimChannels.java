@@ -22,6 +22,8 @@ public final class HohenheimChannels {
     public static final Channel<Object, Object> INSTANCE_STATS = Channel.builder()
         .identifier(HohenheimIds.id("instance_stats"))
         .requiresLogin()
+        // Admitted per record by the socket's principal, so through a project's address only the project's apps.
+        .servedAtDoors()
         .build();
 
     /**
@@ -32,6 +34,7 @@ public final class HohenheimChannels {
     public static final Channel<Object, Object> DEPLOY_LOG = Channel.builder()
         .identifier(HohenheimIds.id("deploy_log"))
         .requiresLogin()
+        .servedAtDoors()
         .build();
 
     /**
@@ -43,6 +46,7 @@ public final class HohenheimChannels {
     public static final Channel<Object, Object> INSTANCE_FIGURE = Channel.builder()
         .identifier(HohenheimIds.id("instance_figure"))
         .requiresLogin()
+        .servedAtDoors()
         .build();
 
     /**
@@ -62,6 +66,20 @@ public final class HohenheimChannels {
      */
     public static final KeyedChannel<Integer> INSTANCE_FIGURE_KEYS =
         KeyedChannel.integers(INSTANCE_FIGURE, "instance", 200);
+
+    /**
+     * The live figures of the apps whose Players tab is open: {@link #INSTANCE_FIGURE}'s frames, its link telling the
+     * hub that its viewer shows the package's Players lists, so a round asks the facts only those lists show while one
+     * such link stays (InstanceFigures). Its own channel, so a page holding Play's cards never makes those reads.
+     */
+    public static final Channel<Object, Object> INSTANCE_FIGURE_LISTS = Channel.builder()
+        .identifier(HohenheimIds.id("instance_figure_lists"))
+        .requiresLogin()
+        .build();
+
+    /** {@link #INSTANCE_FIGURE_LISTS}'s keys: the app ids a Players tab shows, one at a time in practice. */
+    public static final KeyedChannel<Integer> INSTANCE_FIGURE_LISTS_KEYS =
+        KeyedChannel.integers(INSTANCE_FIGURE_LISTS, "instance", 200);
 
     private HohenheimChannels() {
     }

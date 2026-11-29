@@ -33,12 +33,15 @@ public final class HohenheimTemplateIds {
     public static final Identifier INSTANCE_FRAMEBUFFER = Identifier.of("hohenheim", "cms/instance-framebuffer");
     public static final Identifier INSTANCE_FROM_TEMPLATE = Identifier.of("hohenheim", "cms/instance-from-template");
     public static final Identifier PUT_ONLINE = Identifier.of("hohenheim", "cms/put-online");
+    public static final Identifier PROJECT_ALLOWANCE = Identifier.of("hohenheim", "cms/project-allowance");
     public static final Identifier INSTANCE_MIGRATE = Identifier.of("hohenheim", "cms/instance-migrate");
     public static final Identifier INSTANCE_PROVISIONING = Identifier.of("hohenheim", "cms/instance-provisioning");
     public static final Identifier INSTANCE_BACKUPS = Identifier.of("hohenheim", "cms/instance-backups");
     public static final Identifier INSTANCE_SCHEDULE_STEPS = Identifier.of("hohenheim", "cms/instance-schedule-steps");
     public static final Identifier INSTANCE_SHELL = Identifier.of("hohenheim", "cms/instance-shell");
     public static final Identifier INSTANCE_STATS = Identifier.of("hohenheim", "cms/instance-stats");
+    public static final Identifier INSTANCE_PLAY = Identifier.of("hohenheim", "cms/instance-play");
+    public static final Identifier INSTANCE_STARTUP = Identifier.of("hohenheim", "cms/instance-startup");
     public static final Identifier INSTANCE_NETWORK = Identifier.of("hohenheim", "cms/instance-network");
     public static final Identifier HOST_MEDIA = Identifier.of("hohenheim", "cms/server-media");
     public static final Identifier SITE_DEV_SESSIONS = Identifier.of("hohenheim", "cms/site-dev-sessions");
@@ -73,6 +76,10 @@ public final class HohenheimTemplateIds {
     public static final Identifier WIDGET_INSTANCE_LIVE_FIGURE =
         Identifier.of("hohenheim", "cms/widget-instance-live-figure");
     public static final Identifier WIDGET_APP_ADDRESSES = Identifier.of("hohenheim", "cms/widget-app-addresses");
+    /** Both game package cards draw through this one template; the widget type only names the card. */
+    public static final Identifier WIDGET_GAME_CARD = Identifier.of("hohenheim", "cms/widget-game-card");
+    public static final Identifier INSTANCE_TEMPLATE_GAME_PAGE = Identifier.of("hohenheim", "cms/template-game-page");
+    public static final Identifier WIDGET_GAME_LISTS = Identifier.of("hohenheim", "cms/widget-game-lists");
     public static final Identifier WIDGET_APP_PROTECTION = Identifier.of("hohenheim", "cms/widget-app-protection");
     public static final Identifier WIDGET_APPS = Identifier.of("hohenheim", "cms/widget-apps");
     public static final Identifier WIDGET_STAT = Identifier.of("hohenheim", "cms/widget-stat");
@@ -92,6 +99,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier CELL_SITE_HOSTNAMES = Identifier.of("hohenheim", "cms/cell/site-hostnames");
     public static final Identifier CELL_SITE_UPSTREAM = Identifier.of("hohenheim", "cms/cell/site-upstream");
     public static final Identifier CELL_LIVE_FIGURE = Identifier.of("hohenheim", "cms/cell/live-figure");
+    public static final Identifier CELL_GAME_PLAYER = Identifier.of("hohenheim", "cms/cell/game-player");
+    public static final Identifier CELL_GAME_PLAYER_MENU = Identifier.of("hohenheim", "cms/cell/game-player-menu");
 
     private HohenheimTemplateIds() {
     }

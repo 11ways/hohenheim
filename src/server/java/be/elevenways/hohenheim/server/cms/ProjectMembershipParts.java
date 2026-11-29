@@ -1,26 +1,42 @@
 package be.elevenways.hohenheim.server.cms;
 
-import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.KeptFromAssistants;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.ProjectInvitationModel;
 import be.elevenways.hohenheim.model.ProjectModel;
-import be.elevenways.zenit.auth.model.GrantModel;
-import be.elevenways.zenit.common.live.LiveFeed;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.project.ProjectPeople;
+import be.elevenways.hohenheim.server.project.ProjectRoles;
 import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
+import be.elevenways.zenit.auth.AuthTemplateIds;
+import be.elevenways.zenit.auth.cms.AuthPersonCell;
 import be.elevenways.zenit.auth.cms.SubjectTag;
+import be.elevenways.zenit.auth.model.GrantModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.PermissionGroupModel;
+import be.elevenways.zenit.auth.model.RecordGrantModel;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.auth.server.cms.AuthAdminParts;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.ActionStyle;
+import be.elevenways.zenit.cms.common.action.CmsActionResult;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
-import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
+import be.elevenways.zenit.cms.common.resource.ListScope;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordLead;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
@@ -32,73 +48,298 @@ import be.elevenways.zenit.cms.common.schema.SortSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.cms.common.schema.TableView;
 import be.elevenways.zenit.cms.server.panel.PartsReads;
+import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.data.RecordPage;
+import be.elevenways.zenit.common.edit.FieldFormEntryDefaults;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.live.LiveFeed;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationGate;
+import be.elevenways.zenit.common.operation.OperationForms;
+import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.common.routing.Door;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.server.operation.SubjectReadPath;
+import be.elevenways.zenit.widget.common.WidgetInstance;
+import be.elevenways.zenit.widget.common.WidgetTree;
+import be.elevenways.zenit.widget.common.builtin.CardWidget;
+import be.elevenways.zenit.widget.common.builtin.FactListWidget;
+import be.elevenways.zenit.widget.common.data.WidgetFact;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Read-only direct membership roster over the visible projects, with no second membership store: the Team roster on
- * /manage and the Members tab of a project's page on both panels.
- * User and project names are verbatim; column headings and the member kind are localized.
+ * A project's People: each person with the role he holds and, for a Helper, his rights in their plain groups, and the
+ * operations on them (set a person's role by his address, which adds him when he is not in yet; change a listed
+ * person's role; remove him). The People tab of a project's operator page, the People entry of /manage, which at a
+ * project's address is that project's People for its Managers, the assistant's {@code project_person_set}, and the
+ * people lines of a project's {@code read}.
+ *
+ * AIDEV-NOTE: one list and one writer (ProjectPeople) for both panels and the tools; who may is ProjectPeople's one
+ * rule (the operator, or a Manager of the project), and what a change may give is GrantAdministration's (through
+ * ProjectPeople). A person has no code, so a tool names him by the project's code and his address ({@link #SET}, its
+ * remove included, as ban_set names a ban); the row verbs are the panel's own and kept from assistants. A reader sees
+ * the people of the projects he manages the people of, and a whole member (of before roles) his project's roster as he
+ * always did, never another project's. User and project names are verbatim; headings, roles and rights are localized.
  *
  * @author Jelle De Loecker
  * @since 0.1.0
  */
 public final class ProjectMembershipParts {
-    public record Membership(@NonNull String key, int projectId, @NonNull String projectName,
-                             @NonNull String subjectType, @NonNull UUID subjectId, @NonNull String member) {}
+
+    /**
+     * One person of one project.
+     *
+     * @param person  the person as a list row draws him: face, name and address; an invited one by the typed address
+     *                alone
+     * @param picks   the keys of the rights picked for him ({@link ProjectRoles#RIGHTS}), for a role whose rights are
+     *                picked
+     * @param invited whether he is invited and holds nothing yet
+     */
+    public record Membership(@NonNull String key, int projectId, @NonNull UUID groupId, @NonNull String projectName,
+                             @NonNull String subjectType, @NonNull UUID subjectId, @NonNull String member,
+                             @NonNull AuthPersonCell person, @Nullable String role, @Nullable Microcopy may,
+                             @NonNull List<String> picks, boolean invited) {}
 
     private static final StringField PROJECT = StringField.builder("project")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("project")).build();
     private static final StringField MEMBER = StringField.builder("member")
-        .label(HohenheimMicrocopy.PROJECT.of("member")).build();
-    private static final EnumField KIND = kindField();
+        .label(HohenheimMicrocopy.PROJECT.of("person")).build();
+    private static final EnumField ROLE = roleField(EnumField.builder("role")
+        .label(HohenheimMicrocopy.PROJECT.of("role")));
+    private static final String MAY_COLUMN = "may";
+    /** The person as a row draws him (zenit-auth's person cell); the member field stays for search and filters. */
+    private static final String PERSON_COLUMN = "person";
+    /** The role in its own quiet word, never a coloured badge (board FO135 People). */
+    private static final String ROLE_COLUMN = "role_word";
+
     private static final StorePages<Membership> PAGES = new StorePages<>() {
-        @Override public @NonNull List<Field<?, ?>> fields() { return List.of(PROJECT, MEMBER, KIND); }
+        @Override public @NonNull List<Field<?, ?>> fields() { return List.of(PROJECT, MEMBER, ROLE); }
         @Override public @NonNull RecordPage<Membership> page(TableView.@NonNull Applied<Membership> applied,
                                                                @NonNull AccessContext access) {
             return inMemory(applied, memberships(access), ProjectMembershipParts::cell, access);
         }
     };
 
-    /** The Members tab of a project's admin page, pointing at the People page where someone is given its role. */
+    /** The subject of a change and a removal: one person of one project, as {@code <project id>:<subject>}. */
+    static final SubjectType<Membership> SUBJECT = SubjectType.of(HohenheimIds.id("project_membership"),
+        Membership.class, Membership::key);
+
+    /** Whoever signs in, or a credential covering the people of a project: the authorizer judges the project. */
+    private static final OperationGate GATE = OperationGate.credentialScope(PermissionGroupModel.MODEL_ID,
+        HohenheimCapabilities.MANAGE);
+
+    /** The set's argument naming the project, by its code on a tool. */
+    private static final String PROJECT_ARGUMENT = "project";
+    private static final String REMOVE_ARGUMENT = "remove";
+
+    private static final FormEntry PROJECT_INPUT = OperationForms.recordChoice(PROJECT_ARGUMENT,
+        HohenheimMicrocopy.HOHENHEIM_FIELD.of("project"), HohenheimMicrocopy.PROJECT.of("person_project_help"),
+        ProjectModel.MODEL_ID, OptionSource.dynamic(context -> projectOptions(context.accessContext())), false);
+    private static final StringField EMAIL = StringField.builder("email").required()
+        .label(HohenheimMicrocopy.PROJECT.of("person_email"))
+        .help(HohenheimMicrocopy.PROJECT.of("person_email_help")).build();
+    private static final EnumField ROLE_INPUT = roleField(EnumField.builder("role")
+        .label(HohenheimMicrocopy.PROJECT.of("role"))
+        .help(HohenheimMicrocopy.PROJECT.of("role_help")));
+    /** The role a change gives someone already listed: the add's help speaks of inviting, which a change never does. */
+    private static final EnumField ROLE_CHANGE = roleField(EnumField.builder(ROLE_INPUT.getName())
+        .label(HohenheimMicrocopy.PROJECT.of("role"))
+        .help(HohenheimMicrocopy.PROJECT.of("role_change_help")));
+    private static final BooleanField REMOVE_INPUT = BooleanField.builder(REMOVE_ARGUMENT).defaultValue(false)
+        .label(HohenheimMicrocopy.PROJECT.of("person_remove"))
+        .help(HohenheimMicrocopy.PROJECT.of("person_remove_help")).build();
+
+    /** The choice that is no right of a choice among several (Files: none). */
+    private static final String NO_RIGHT = "none";
+
+    // The Add dialog says the chosen role's words under its choice, the role card's own (ProjectRoles.Role
+    // .description), in its help's place on screen; a tool keeps the help. A change keeps its own short help.
+    private static final FormSpec SET_FORM = withRights(FormSpec.builder().add(PROJECT_INPUT).add(EMAIL)
+        .add(roleChoice(ROLE_INPUT, true))).add(REMOVE_INPUT).build();
+    private static final FormSpec ROLE_FORM = withRights(FormSpec.builder().add(roleChoice(ROLE_CHANGE, false)))
+        .build();
+
+    /**
+     * The set form, one component per form entry as the operation boot check requires (a Helper's rights are
+     * {@link ProjectRoles#CHOICES}, by their keys: the boot check holds the two together).
+     *
+     * @param project the project's id, none at a project's address (the address's own)
+     */
+    public record SetInput(@Nullable String project, @Nullable String email, @Nullable String role,
+                           @Nullable Boolean console_power, @Nullable String files, @Nullable Boolean backups,
+                           @Nullable Boolean config, @Nullable Boolean shell, @Nullable Boolean remove) {
+    }
+
+    /** The role form, one component per form entry. */
+    public record RoleInput(@Nullable String role, @Nullable Boolean console_power, @Nullable String files,
+                            @Nullable Boolean backups, @Nullable Boolean config, @Nullable Boolean shell) {
+    }
+
+    /** Gives the person an address names a role in a project, adding him when he is not in it yet, or removes him. */
+    public static final Operation<Void, SetInput, Microcopy> SET = Operation.declare(
+            HohenheimIds.id("project_person_set"))
+        .happened(OperationSentences.of("project_person_set"))
+        .label(HohenheimMicrocopy.PROJECT.of("person_add"))
+        .description(HohenheimMicrocopy.PROJECT.of("person_set_description"))
+        .icon(Icon.of("user-plus"))
+        .noSubject()
+        .gate(GATE)
+        .input(OperationInput.of(SET_FORM, SetInput.class, values -> new SetInput(
+            values.get(PROJECT_ARGUMENT) == null ? null : String.valueOf(values.get(PROJECT_ARGUMENT)),
+            values.get(EMAIL.getName()) instanceof String email ? email : null,
+            values.get(ROLE_INPUT.getName()) instanceof String role ? role : null,
+            picked(values, "console_power"), chosen(values, "files"), picked(values, "backups"),
+            picked(values, "config"), picked(values, "shell"), picked(values, REMOVE_ARGUMENT))))
+        .result(Microcopy.class)
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
+    /** Gives a listed person of a project another role, or other rights. */
+    public static final Operation<Membership, RoleInput, String> CHANGE = Operation.declare(
+            HohenheimIds.id("project_person_role"))
+        .happened(OperationSentences.of("project_person_role"))
+        .label(HohenheimMicrocopy.PROJECT.of("person_change"))
+        .icon(Icon.of("pen-to-square"))
+        .one(SUBJECT)
+        .notForAssistants(KeptFromAssistants.PROJECT_PERSON)
+        .gate(GATE)
+        .input(OperationInput.of(ROLE_FORM, RoleInput.class, values -> new RoleInput(
+            values.get(ROLE_INPUT.getName()) instanceof String role ? role : null,
+            picked(values, "console_power"), chosen(values, "files"), picked(values, "backups"),
+            picked(values, "config"), picked(values, "shell"))))
+        .result(String.class)
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
+    /** Removes a listed person from a project: his rights and his membership. */
+    public static final Operation<Membership, Void, String> REMOVE = Operation.declare(
+            HohenheimIds.id("project_person_remove"))
+        .happened(OperationSentences.of("project_person_remove"))
+        .label(HohenheimMicrocopy.PROJECT.of("person_remove"))
+        .icon(Icon.of("xmark"))
+        .one(SUBJECT)
+        .notForAssistants(KeptFromAssistants.PROJECT_PERSON)
+        .gate(GATE)
+        .result(String.class)
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
+    /** The people of each project, as this request read them: a row's verbs never read the list again. */
+    private static final IdentifierKey<Map<Integer, List<Membership>>> READ_PEOPLE =
+        IdentifierKey.of("hohenheim", "project_people_read");
+
+    /** The read of a change's and a removal's subjects: the request's one read of their projects' people. */
+    private static final SubjectReadPath<Membership> READ = SubjectReadPath.of(
+        HohenheimIds.id("project_membership_read"), SUBJECT, access -> true, ProjectMembershipParts::loadAll);
+
+    static {
+        OperationHandlers.loader(SUBJECT, key -> loadAll(List.of(key), null).get(key));
+        OperationHandlers.attach(SET)
+            .authorize((none, input, access) -> {
+                // Offered (no input yet) to whoever manages some project's people; a submit judges the project it names.
+                Row project = input == null ? null : projectOf(input.project(), access);
+                boolean may = input == null
+                    ? !ProjectPeople.peopleManagedAmong(access, peopleProjects(access)).isEmpty()
+                    : project != null && ProjectPeople.mayManagePeople(access, project);
+                return may ? null
+                    : new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "no project whose people the caller manages");
+            })
+            .handle(call -> {
+                SetInput input = Objects.requireNonNull(call.input(), "the set form is the input");
+                AccessContext access = Objects.requireNonNull(call.access(), "a set has its caller");
+                Row project = Objects.requireNonNull(projectOf(input.project(), access), "authorized above");
+                String email = String.valueOf(input.email());
+                if (Boolean.TRUE.equals(input.remove())) {
+                    ProjectPeople.removeByAddress(access, project, input.email());
+                    return HohenheimMicrocopy.PROJECT.of("person_removed").withArg("name", email);
+                }
+                ProjectRoles.Role role = roleOf(input.role());
+                boolean invited = ProjectPeople.set(access, project, input.email(), role, picks(input.console_power(),
+                    input.files(), input.backups(), input.config(), input.shell()));
+                return HohenheimMicrocopy.PROJECT.of(invited ? "person_invited" : "person_set").withArg("email", email)
+                    .withArg("role", role.label());
+            });
+        OperationHandlers.attach(CHANGE)
+            .readPath(READ)
+            .authorize(ProjectMembershipParts::managesPeopleOf)
+            .handle(call -> {
+                RoleInput input = Objects.requireNonNull(call.input(), "the role form is the input");
+                Membership person = call.subject();
+                ProjectPeople.setRole(Objects.requireNonNull(call.access(), "a change has its caller"),
+                    projectRow(person), tagOf(person), roleOf(input.role()), picks(input.console_power(),
+                        input.files(), input.backups(), input.config(), input.shell()));
+                return person.member();
+            });
+        OperationHandlers.attach(REMOVE)
+            .readPath(READ)
+            .authorize(ProjectMembershipParts::managesPeopleOf)
+            .handle(call -> {
+                Membership person = call.subject();
+                ProjectPeople.remove(Objects.requireNonNull(call.access(), "a removal has its caller"),
+                    projectRow(person), tagOf(person));
+                return person.member();
+            });
+        // A project's read: its people, then what it may use (one reader per model).
+        RecordReadLines.register(ProjectModel.MODEL_ID, ProjectMembershipParts.class, (keys, access) -> {
+            Map<String, List<RecordReadLines.Line>> lines = readLines(keys, access);
+            ProjectAllowanceParts.readLines(keys, access).forEach((key, more) ->
+                lines.computeIfAbsent(key, ignored -> new ArrayList<>()).addAll(more));
+            return lines;
+        });
+    }
+
+    /** The People tab of a project's operator page. */
     static @NonNull ChildList<Row> adminMembers() {
         return ChildList.<Row>of(admin())
             .icon(Icon.of("users"))
-            .lead(HohenheimMicrocopy.PROJECT.of("members_lead"))
+            .label(HohenheimMicrocopy.PROJECT.of("people"))
             .hide(HohenheimSlugs.PROJECT_MEMBERS, PROJECT.getName())
-            .headerLink(HohenheimSlugs.PROJECT_MEMBERS,
-                PanelAction.<Row>link(HohenheimIds.id("project_members_add"), ActionPlacement.HEADER)
-                    .label(HohenheimMicrocopy.PROJECT.of("add_member"))
-                    .icon(Icon.of("user-plus"))
-                    .route((project, request) -> CmsRoutes.list(request.panelSlug(), AuthAdminParts.USERS_SLUG))
-                    .build());
+            // The roles card under the list, as at the project's address (board Project-People).
+            .widgets(ProjectMembershipParts::rolesCardOf);
     }
 
-    /** The Members tab of a project's /manage page: no header link to the People page a tenant cannot reach. */
+    /** The People tab of a project's /manage page. */
     static @NonNull ChildList<Row> manageMembers() {
         return ChildList.<Row>of(manage())
             .icon(Icon.of("users"))
+            .label(HohenheimMicrocopy.PROJECT.of("people"))
             .hide(HohenheimSlugs.PROJECT_MEMBERS, PROJECT.getName());
     }
 
     private ProjectMembershipParts() {}
 
-    /** @return the operator's roster, listed on each project's page and never in the sidebar */
+    /** @return the operator's People, listed on each project's page and never in the sidebar */
     public static @NonNull PanelResource<Membership> admin() {
         return entry(HohenheimIds.id("project_member"))
             .showInNav(false)
@@ -106,50 +347,197 @@ public final class ProjectMembershipParts {
             .build();
     }
 
+    /** @return the People of /manage: the Team cluster's, and at a project's address that project's, for its Managers */
     public static @NonNull PanelResource<Membership> manage() {
-        // A Team cluster member, shown while the tenant is in a project.
         return ManageTwin.listed(entry(ManageTwin.id("project_member")).navOrder(41),
-                access -> !Projects.visibleTo(access).isEmpty())
+                access -> !peopleProjects(access).isEmpty())
+            .shownAtDoors()
             .build();
     }
 
-    /** The feed the member lists hear: a project or a membership grant written. */
-    private static final LiveFeed MEMBERS_FEED =
-        LiveFeed.of(AccessContext::isAccount, ProjectModel.MODEL_ID, GrantModel.MODEL_ID);
+    /** The feed the people lists hear: a project, a membership, a right or an invitation written. */
+    private static final LiveFeed MEMBERS_FEED = LiveFeed.of(AccessContext::isAccount, ProjectModel.MODEL_ID,
+        GrantModel.MODEL_ID, RecordGrantModel.MODEL_ID, ProjectInvitationModel.MODEL_ID);
 
-    /** The identity, parent, list and reads both twins share. */
+    /** The identity, parent, list, reads and operations both twins share. */
     private static PanelResource.@NonNull Builder<Membership> entry(@NonNull Identifier id) {
-        return PanelResource.builder(id, HohenheimSlugs.PROJECT_MEMBERS,
-                SubjectType.of(HohenheimIds.id("project_membership"), Membership.class, Membership::key))
-            .label(HohenheimMicrocopy.PROJECT.of("members"))
-            .recordLabel(HohenheimMicrocopy.PROJECT_MEMBER.of("singular"))
+        return PanelResource.builder(id, HohenheimSlugs.PROJECT_MEMBERS, SUBJECT)
+            .label(HohenheimMicrocopy.PROJECT.of("people"))
+            .recordLabel(HohenheimMicrocopy.PROJECT.of("person"))
             .description(CmsSupport.navHint(HohenheimMicrocopy.PROJECT_MEMBER)).icon(Icon.of("users"))
             .parent(ResourceParent.<Membership>of(HohenheimSlugs.PROJECTS, Membership::projectId)
                 .tab(HohenheimSlugs.Tab.MEMBERS))
-            .form(ResourceForm.<Membership>of(FormSpec.builder().add(PROJECT).add(MEMBER).add(KIND).build()).build())
-            // The member leads: it is the row's title, which opens the member's own page (memberPage).
+            .form(ResourceForm.<Membership>of(FormSpec.builder().add(MEMBER).add(PROJECT).add(ROLE).build()).build())
+            // The person leads: his face, name and address (the row's title); the member field stays for search and
+            // filters. At a project's address there is one project, so no project column or filter.
             .list(ResourceList.store(TableSpec.<Membership>builder()
-                    .column(ColumnSpec.fromField(MEMBER).filterable().build())
-                    .column(ColumnSpec.fromField(PROJECT).filterable().build())
-                    .column(ColumnSpec.fromField(KIND).build())
-                    .filter(FilterSpec.leaf(PROJECT, CoreTypes.CONTAINS).build())
+                    .column(ColumnSpec.virtual(PERSON_COLUMN, HohenheimMicrocopy.PROJECT.of("person"))
+                        .renderer(AuthTemplateIds.CMS_PERSON_CELL).build())
+                    .column(ColumnSpec.fromField(MEMBER).hidden().build())
+                    .column(ColumnSpec.virtual(ROLE_COLUMN, HohenheimMicrocopy.PROJECT.of("role"))
+                        .absent(HohenheimMicrocopy.PROJECT.of("role_none")).build())
+                    .column(ColumnSpec.virtual(MAY_COLUMN, HohenheimMicrocopy.PROJECT.of("may")).build())
+                    .column(ColumnSpec.fromField(PROJECT).filterable()
+                        .shownWhen(ProjectMembershipParts::awayFromAProjectsAddress).build())
+                    .filter(FilterSpec.leaf(PROJECT, CoreTypes.CONTAINS)
+                        .shownWhen(ProjectMembershipParts::awayFromAProjectsAddress).build())
                     .filter(FilterSpec.leaf(MEMBER, CoreTypes.CONTAINS).build())
                     .defaultSort(SortSpec.asc("project")).build(), PAGES,
                     (projectKey, applied, access) -> PAGES.inMemory(applied, memberships(access).stream()
                         .filter(row -> String.valueOf(row.projectId()).equals(String.valueOf(projectKey)))
                         .toList(), ProjectMembershipParts::cell, access), MEMBERS_FEED)
-                .chrome(ListChrome.MINIMAL).rowLink(ProjectMembershipParts::memberPage).build())
+                .chrome(ListChrome.MINIMAL.withVerbInHeader(true).withRowActionKept(true))
+                // A person's name opens his own page for a viewer this panel lets open it.
+                .rowLink(ProjectMembershipParts::memberPage)
+                .widgetsBelow(ProjectMembershipParts::rolesCard)
+                .build())
             .reads(ResourceReads.<Membership>typed(Membership::key)
                 .load((key, access) -> memberships(access).stream().filter(row -> row.key().equals(key))
                     .findFirst().orElse(null))
+                // A page's row verbs ask their subjects at once: the request's one read of the people answers them.
+                .loadMany((keys, access) -> memberships(access).stream().filter(row -> keys.contains(row.key()))
+                    .toList())
                 .values(ProjectMembershipParts::values).build()
-                .title(membership -> Microcopy.literalOrNull(membership.member())));
+                .title(membership -> Microcopy.literalOrNull(membership.member())))
+            .actions(List.of(setAction(), changeAction(), removeAction()));
     }
 
-    /** @return the membership's value of each declared field */
+    /**
+     * Adding a person by his address: the set, never its removal (a listed person's Remove is the row's), and at a
+     * project's address always that address's project.
+     */
+    private static @NonNull PanelAction<Membership> setAction() {
+        return PanelAction.<Membership, Microcopy>places(SET, ActionPlacement.HEADER,
+                (request, said) -> CmsActionResult.refreshWithToast(said))
+            .fixed((none, request) -> {
+                Map<String, @Nullable Object> fixed = new HashMap<>();
+                fixed.put(REMOVE_ARGUMENT, false);
+                // The project is never asked where it is given: at its address, and under the project the People tab
+                // of its page is drawn on (the invoke route admitted it; the authorizer still judges it).
+                if (GroupDoors.groupOf(Door.of(request.conduit())) != null) {
+                    fixed.put(PROJECT_ARGUMENT, null);
+                } else if (request.parent() != null && request.parent().record() instanceof Row project) {
+                    fixed.put(PROJECT_ARGUMENT, String.valueOf((Object) project.get(ProjectModel.ID)));
+                }
+                return fixed;
+            })
+            .label(HohenheimMicrocopy.PROJECT.of("person_add"))
+            .icon(Icon.of("user-plus"))
+            .style(ActionStyle.PRIMARY)
+            .inlineInHeader(true)
+            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PROJECT.of("person_add"))
+                .confirmLabel(HohenheimMicrocopy.PROJECT.of("person_add_confirm"))
+                .style(ActionStyle.PRIMARY).build())
+            .build();
+    }
+
+    /**
+     * Change is what a row performs (board FO135 People: the row opens it, the person's page waits in the menu): its
+     * dialog is headed by the person it changes, opens with what he holds now and offers his removal in its footer,
+     * which keeps its own confirmation and the last-Manager guard of its writer.
+     */
+    private static @NonNull PanelAction<Membership> changeAction() {
+        return PanelAction.<Membership, String>places(CHANGE, ActionPlacement.ROW,
+                (request, member) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.PROJECT.of("person_changed").withArg("name", member)))
+            .label(HohenheimMicrocopy.PROJECT.of("person_change"))
+            .icon(Icon.of("pen-to-square"))
+            .inlineInRow(false)
+            .rowDefault()
+            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PROJECT.of("person_change"))
+                .confirmLabel(HohenheimMicrocopy.PROJECT.of("person_change_confirm")).build())
+            // Named by the person until his face, name and address head the dialog.
+            .dynamicConfirmation(member -> ConfirmationSpec.builder().title(Microcopy.literal(member.member()))
+                .confirmLabel(HohenheimMicrocopy.PROJECT.of("person_change_confirm")).build())
+            .inputHead((member, access) -> new RecordLead(member.person(), AuthTemplateIds.CMS_PERSON_CELL))
+            .dialogAction(REMOVE.id())
+            .inputValues((member, request) -> heldValues(member))
+            .build();
+    }
+
+    /** @return the change form's values for what the person holds: his role, and each choice as he holds it */
+    private static @NonNull Map<String, Object> heldValues(@NonNull Membership member) {
+        Map<String, Object> values = new HashMap<>();
+        if (member.role() != null) {
+            values.put(ROLE_INPUT.getName(), member.role());
+        }
+        for (ProjectRoles.Choice choice : ProjectRoles.CHOICES) {
+            ProjectRoles.Right held = null;
+            for (ProjectRoles.Right option : choice.options()) {
+                if (member.picks().contains(option.key())) {
+                    held = option;
+                }
+            }
+            values.put(choice.key(), choice.single() ? (Object) (held != null)
+                : held == null ? NO_RIGHT : held.key());
+        }
+        return values;
+    }
+
+    private static @NonNull PanelAction<Membership> removeAction() {
+        return PanelAction.<Membership, String>places(REMOVE, ActionPlacement.ROW,
+                (request, member) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.PROJECT.of("person_removed").withArg("name", member)))
+            .label(HohenheimMicrocopy.PROJECT.of("person_remove"))
+            .dynamicLabel(member -> HohenheimMicrocopy.PROJECT.of("person_remove_from")
+                .withArg("project", member.projectName()))
+            .icon(Icon.of("xmark"))
+            .style(ActionStyle.DESTRUCTIVE)
+            .inlineInRow(false)
+            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.PROJECT.of("person_remove"),
+                HohenheimMicrocopy.PROJECT.of("person_remove_confirm"), ActionStyle.DESTRUCTIVE))
+            .build();
+    }
+
+    /** @return whether the reader is anywhere but at a project's own address, where there is one project */
+    private static boolean awayFromAProjectsAddress(@NonNull AccessContext access) {
+        return access.conduit() == null || GroupDoors.groupOf(Door.of(access.conduit())) == null;
+    }
+
+    /**
+     * "What a role may do", said once under the list: each role's name beside what it may, in the project's name at
+     * its address.
+     */
+    private static @NonNull WidgetTree rolesCard(@NonNull ListScope scope) {
+        AccessContext access = scope.accessContext();
+        return rolesCard(access, projectWord(access));
+    }
+
+    /** @return the project a role's description names: the address's own at a project's address, else "the project" */
+    private static @NonNull Microcopy projectWord(@NonNull AccessContext access) {
+        Door door = access.conduit() == null ? null : Door.of(access.conduit());
+        return door != null && GroupDoors.groupOf(door) != null && door.name() != null
+            ? Microcopy.literal(door.name()) : HohenheimMicrocopy.PROJECT.of("role_the_project");
+    }
+
+    /** @return the roles card under the People tab of a project's operator page, in that project's name */
+    private static @NonNull WidgetTree rolesCardOf(@NonNull Row project, @NonNull AccessContext access) {
+        return rolesCard(access, Microcopy.literal(String.valueOf((Object) project.get(ProjectModel.NAME))));
+    }
+
+    /** @return "What a role may do", each role's description naming {@code project} */
+    private static @NonNull WidgetTree rolesCard(@NonNull AccessContext access, @NonNull Microcopy project) {
+        List<WidgetFact> facts = new ArrayList<>();
+        for (ProjectRoles.Role role : ProjectRoles.ROLES) {
+            facts.add(WidgetFact.of(access.text(role.label()),
+                access.text(role.description().withArg("project", project))));
+        }
+        WidgetInstance card = new WidgetInstance(CardWidget.ID,
+            Map.of("title", HohenheimMicrocopy.PROJECT.of("roles_may")),
+            new WidgetTree(List.of(FactListWidget.of(facts))));
+        return new WidgetTree(List.of(AdminDashboard.section(card)));
+    }
+
+    /** @return the membership's value of each declared field and of the person, role and rights columns */
     private static @NonNull Map<String, Object> values(@NonNull Membership row) {
-        return Map.of(PROJECT.getName(), row.projectName(), MEMBER.getName(), row.member(),
-            KIND.getName(), row.subjectType());
+        Map<String, Object> values = new HashMap<>();
+        values.put(PROJECT.getName(), row.projectName());
+        values.put(MEMBER.getName(), row.member());
+        values.put(PERSON_COLUMN, row.person());
+        values.put(ROLE.getName(), row.role());
+        values.put(ROLE_COLUMN, row.role() == null ? null : roleOf(row.role()).label());
+        values.put(MAY_COLUMN, row.may());
+        return values;
     }
 
     private static @Nullable Object cell(@NonNull Membership row, @NonNull ColumnSpec column) {
@@ -164,44 +552,304 @@ public final class ProjectMembershipParts {
      */
     private static @Nullable RouteTarget memberPage(@NonNull Membership row, @NonNull PanelRequest request) {
         GrantSubjectType type = GrantSubjectType.fromStored(row.subjectType());
-        return type == null ? null
+        // An invited person is his typed address alone until he accepts: no page of his account is linked.
+        return type == null || row.invited() ? null
             : PartsReads.openRoute(request.panel(), type.modelId(), row.subjectId(), request.access());
     }
 
-    /** The member kind in words: each grant subject type's own label, keyed by the type's stored key. */
-    private static @NonNull EnumField kindField() {
-        EnumField.Builder kind = EnumField.builder("kind").label(HohenheimMicrocopy.PROJECT.of("member_kind"));
-        for (GrantSubjectType type : GrantSubjectType.values()) {
-            kind.value(type.key(), type.label());
+    /** @return the role choice: every registered role, by its key and label */
+    private static @NonNull EnumField roleField(EnumField.@NonNull Builder role) {
+        for (ProjectRoles.Role each : ProjectRoles.ROLES) {
+            role.value(each.key(), each.label());
         }
-        return kind.build();
+        return role.build();
     }
 
     /**
-     * Every direct membership of the projects the reader sees: a fixed number of reads (the projects, their groups,
-     * their grants, the members' labels), whatever the number of projects and members.
+     * @param describedBelow whether the chosen role's description (the roles card's words, {@link #rolesCard}) stands
+     *                       under the choice in its help's place
+     * @return the role as the board draws it: one choice of three, side by side
+     */
+    private static @NonNull FormEntry roleChoice(@NonNull EnumField role, boolean describedBelow) {
+        Select.Builder<String> choice = Select.of(role).options(OptionSource.dynamic(context -> {
+                List<FieldOption<String>> options = new ArrayList<>();
+                for (ProjectRoles.Role each : ProjectRoles.ROLES) {
+                    options.add(FieldOption.of(each.key(), each.label()).withDescription(
+                        each.description().withArg("project", projectWord(context.accessContext()))));
+                }
+                return options;
+            }))
+            .presentation(Select.Presentation.SEGMENTS);
+        return (describedBelow ? choice.describesChoiceBelow() : choice).build();
+    }
+
+    /**
+     * Adds a Helper's choices, each shown only while the role is Helper: a single right as a tick, a choice among
+     * several (Files) as one pick of them or none.
+     */
+    private static FormSpec.@NonNull Builder withRights(FormSpec.@NonNull Builder form) {
+        for (ProjectRoles.Choice choice : ProjectRoles.CHOICES) {
+            if (choice.single()) {
+                form.add(BooleanField.builder(choice.key()).label(choice.label()).help(choice.description()).build());
+            } else {
+                EnumField.Builder options = EnumField.builder(choice.key()).label(choice.label())
+                    .help(choice.description()).defaultValue(NO_RIGHT)
+                    .value(NO_RIGHT, HohenheimMicrocopy.PROJECT.of("right_none_option"));
+                for (ProjectRoles.Right option : choice.options()) {
+                    options.value(option.key(), option.option());
+                }
+                EnumField field = options.build();
+                form.add(Select.of(field).options(FieldFormEntryDefaults.enumOptionSource(field))
+                    .presentation(Select.Presentation.SEGMENTS).build());
+            }
+            form.showWhen(choice.key(), ROLE_INPUT.getName(), ProjectRoles.HELPER.key());
+        }
+        return form;
+    }
+
+    private static @Nullable Boolean picked(OperationInput.@NonNull Values values, @NonNull String key) {
+        return values.coerced().get(key) instanceof Boolean picked ? picked : null;
+    }
+
+    private static @Nullable String chosen(OperationInput.@NonNull Values values, @NonNull String key) {
+        return values.coerced().get(key) instanceof String chosen ? chosen : null;
+    }
+
+    /**
+     * @param answers each choice's answer in {@link ProjectRoles#CHOICES}' order: a tick for a single right, the key
+     *                of the picked option for a choice among several
+     * @return the picks made, in {@link ProjectRoles#RIGHTS}' order
+     */
+    private static @NonNull List<ProjectRoles.Right> picks(@Nullable Object... answers) {
+        List<ProjectRoles.Right> picks = new ArrayList<>();
+        for (int i = 0; i < answers.length && i < ProjectRoles.CHOICES.size(); i++) {
+            for (ProjectRoles.Right option : ProjectRoles.CHOICES.get(i).options()) {
+                boolean single = ProjectRoles.CHOICES.get(i).single();
+                if (single ? Boolean.TRUE.equals(answers[i]) : option.key().equals(answers[i])) {
+                    picks.add(option);
+                }
+            }
+        }
+        return picks;
+    }
+
+    /** @throws Violations when the token names no role */
+    private static ProjectRoles.@NonNull Role roleOf(@Nullable String token) {
+        ProjectRoles.Role role = ProjectRoles.byKey(token);
+        if (role == null) {
+            throw Violations.ofField(ROLE_INPUT.getName(), token, HohenheimMicrocopy.PROJECT.of("role_unknown"));
+        }
+        return role;
+    }
+
+    /** @return the project a submit names by its id, or at a project's address that address's project; null for none */
+    private static @Nullable Row projectOf(@Nullable String projectKey, @NonNull AccessContext access) {
+        if (projectKey != null && !projectKey.isBlank()) {
+            Integer projectId = parseOrNull(projectKey.strip());
+            return projectId == null ? null : Models.get(ProjectModel.class).findById(projectId);
+        }
+        UUID group = GroupDoors.groupOf(Door.of(access.conduit()));
+        return group == null ? null : Projects.projectForGroup(group);
+    }
+
+    /** @return the projects a set may name: the ones whose people the reader manages, by id and name */
+    private static @NonNull List<FieldOption<String>> projectOptions(@NonNull AccessContext access) {
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (Row project : ProjectPeople.peopleManagedAmong(access, peopleProjects(access))) {
+            options.add(FieldOption.of(String.valueOf((Object) project.get(ProjectModel.ID)),
+                Microcopy.literal(String.valueOf((Object) project.get(ProjectModel.NAME)))));
+        }
+        return options;
+    }
+
+    /**
+     * A project's people as its read says them, one line each ("person: Ada, Helper (Console and power)"), for a
+     * reader who manages its people; another reader is told nothing of them.
+     */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        for (Membership person : memberships(access)) {
+            String project = String.valueOf(person.projectId());
+            if (!keys.contains(project)) {
+                continue;
+            }
+            Microcopy role = person.role() == null ? HohenheimMicrocopy.PROJECT.of("role_none")
+                : roleOf(person.role()).label();
+            Microcopy said = person.may() == null
+                ? HohenheimMicrocopy.PROJECT.of("person_line").withArg("name", person.member()).withArg("role", role)
+                : HohenheimMicrocopy.PROJECT.of("person_line_may").withArg("name", person.member())
+                    .withArg("role", role).withArg("may", person.may());
+            lines.computeIfAbsent(project, ignored -> new ArrayList<>())
+                .add(new RecordReadLines.Line("person", access.text(said)));
+        }
+        return lines;
+    }
+
+    private static @Nullable DomainRefusal managesPeopleOf(@NonNull Membership person, @Nullable Object input,
+                                                           @NonNull AccessContext access) {
+        // The group the listed person was read with: a row's verbs are judged without reading its project again.
+        return ProjectPeople.mayManagePeople(access, person.groupId()) ? null
+            : new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "no person of a project whose people the caller manages");
+    }
+
+    private static @NonNull Row projectRow(@NonNull Membership person) {
+        return Objects.requireNonNull(Models.get(ProjectModel.class).findById(person.projectId()),
+            "an authorized person's project exists");
+    }
+
+    private static @NonNull SubjectTag tagOf(@NonNull Membership person) {
+        return new SubjectTag(Objects.requireNonNull(GrantSubjectType.fromStored(person.subjectType()),
+            "a listed person's type is known"), person.subjectId());
+    }
+
+    /**
+     * The people the subject keys name, whoever asks (the authorizer judges the caller): each project's people read
+     * once per request, the list's own read included.
+     *
+     * @param access the caller, null outside a request (nothing is kept)
+     */
+    private static @NonNull Map<String, Membership> loadAll(@NonNull List<String> keys,
+                                                            @Nullable AccessContext access) {
+        Map<Integer, List<Membership>> read = kept(access);
+        Set<Integer> unread = new LinkedHashSet<>();
+        for (String key : keys) {
+            int colon = key.indexOf(':');
+            Integer projectId = colon < 1 ? null : parseOrNull(key.substring(0, colon));
+            if (projectId != null && !read.containsKey(projectId)) {
+                unread.add(projectId);
+            }
+        }
+        if (!unread.isEmpty()) {
+            keep(read, Models.get(ProjectModel.class).find().where(ProjectModel.ID.in(unread)).all(), unread);
+        }
+        Map<String, Membership> found = new LinkedHashMap<>();
+        for (List<Membership> people : read.values()) {
+            for (Membership person : people) {
+                if (keys.contains(person.key())) {
+                    found.put(person.key(), person);
+                }
+            }
+        }
+        return found;
+    }
+
+    /** @return the request's kept people per project, a fresh map outside a request */
+    private static @NonNull Map<Integer, List<Membership>> kept(@Nullable AccessContext access) {
+        Conduit conduit = access == null ? null : access.conduit();
+        return conduit == null ? new HashMap<>() : conduit.memo(READ_PEOPLE, ConcurrentHashMap::new);
+    }
+
+    /** Reads the projects' people into the kept map, a project with none kept as none. */
+    private static void keep(@NonNull Map<Integer, List<Membership>> read, @NonNull List<Row> projects,
+                             @NonNull Collection<Integer> asked) {
+        Map<Integer, List<Membership>> byProject = new HashMap<>();
+        for (Integer projectId : asked) {
+            byProject.put(projectId, new ArrayList<>());
+        }
+        for (Membership person : rows(projects)) {
+            byProject.computeIfAbsent(person.projectId(), ignored -> new ArrayList<>()).add(person);
+        }
+        read.putAll(byProject);
+    }
+
+    private static @Nullable Integer parseOrNull(@NonNull String text) {
+        return text.chars().allMatch(Character::isDigit) && !text.isEmpty() ? Integer.valueOf(text) : null;
+    }
+
+    /** The projects whose people the reader reads, as this request read them. */
+    private static final IdentifierKey<List<Row>> READABLE = IdentifierKey.of("hohenheim", "project_people_readable");
+
+    /**
+     * @return the projects whose people the reader may read (ProjectPeople.peopleReadableAmong), among the ones it
+     *         sees; read once per request
+     */
+    static @NonNull List<Row> peopleProjects(@NonNull AccessContext access) {
+        Conduit conduit = access.conduit();
+        return conduit == null ? ProjectPeople.peopleReadableAmong(access, Projects.visibleTo(access))
+            : conduit.memo(READABLE, () -> ProjectPeople.peopleReadableAmong(access, Projects.visibleTo(access)));
+    }
+
+    /**
+     * Every person of the projects whose people the reader reads: a fixed number of reads (the projects, their
+     * groups, their memberships, their rights, the people's labels) once per request, whatever the number of projects
+     * and people and however many parts of the page ask.
      */
     static List<Membership> memberships(AccessContext access) {
-        List<Row> projects = new ArrayList<>();
-        for (Row project : Projects.visibleTo(access)) {
-            if (project.get(ProjectModel.ID) != null) projects.add(project);
+        List<Row> projects = peopleProjects(access);
+        Map<Integer, List<Membership>> read = kept(access);
+        List<Row> unread = new ArrayList<>();
+        List<Integer> ids = new ArrayList<>();
+        for (Row project : projects) {
+            Integer id = project.get(ProjectModel.ID);
+            ids.add(id);
+            if (!read.containsKey(id)) {
+                unread.add(project);
+            }
         }
-        // AIDEV-NOTE: nested groups stay as direct members; expanding them would disclose unrelated rosters.
-        List<List<SubjectTag>> members = Projects.directMembersOf(projects);
+        if (!unread.isEmpty()) {
+            List<Integer> asked = new ArrayList<>();
+            for (Row project : unread) {
+                asked.add(project.get(ProjectModel.ID));
+            }
+            keep(read, unread, asked);
+        }
+        List<Membership> rows = new ArrayList<>();
+        for (Integer id : ids) {
+            rows.addAll(read.getOrDefault(id, List.of()));
+        }
+        return rows;
+    }
+
+    private static @NonNull List<Membership> rows(@NonNull List<Row> projects) {
+        List<List<ProjectPeople.Person>> people = ProjectPeople.peopleOf(projects);
         List<String> subjects = new ArrayList<>();
-        for (List<SubjectTag> projectMembers : members) {
-            for (SubjectTag member : projectMembers) subjects.add(member.token());
+        Set<UUID> accounts = new LinkedHashSet<>();
+        for (List<ProjectPeople.Person> persons : people) {
+            for (ProjectPeople.Person person : persons) {
+                // An invited person is shown by the address typed alone: nothing of his account is read.
+                if (person.invited()) {
+                    continue;
+                }
+                subjects.add(person.subject().token());
+                if (person.subject().type() == GrantSubjectType.USER) {
+                    accounts.add(person.subject().id());
+                }
+            }
         }
         Map<String, String> labels = HohenheimAccess.subjectLabels(subjects);
+        // The people's faces, names and addresses: one read of their accounts, whatever their number.
+        Map<UUID, Row> users = new HashMap<>();
+        if (!accounts.isEmpty()) {
+            for (Row user : Models.get(UserModel.class).find().where(UserModel.ID.in(accounts)).all()) {
+                users.put(user.get(UserModel.ID), user);
+            }
+        }
         List<Membership> rows = new ArrayList<>();
         for (int i = 0; i < projects.size(); i++) {
             Row project = projects.get(i);
-            Integer id = project.get(ProjectModel.ID);
             String name = String.valueOf((Object) project.get(ProjectModel.NAME));
-            for (SubjectTag member : members.get(i)) {
-                String subject = member.token();
-                rows.add(new Membership(id + ":" + subject, id, name, member.type().key(), member.id(),
-                    labels.get(subject)));
+            for (ProjectPeople.Person person : people.get(i)) {
+                String subject = person.subject().token();
+                List<Microcopy> may = new ArrayList<>();
+                for (ProjectRoles.Right pick : person.picks()) {
+                    may.add(pick.label());
+                }
+                // A member of before roles holds the project as he always did; a set no role recognises, nothing; a
+                // role of fixed rights says them in its own word, never a blank cell; an invited person nothing yet.
+                Microcopy says = person.invited() ? HohenheimMicrocopy.PROJECT.of("may_invited")
+                    : person.whole() ? HohenheimMicrocopy.PROJECT.of("may_whole")
+                    : person.role() == null ? HohenheimMicrocopy.PROJECT.of("may_nothing")
+                    : may.isEmpty() ? person.role().may() : Microcopy.list(may);
+                String label = person.invited() ? Objects.requireNonNull(person.invitedAs())
+                    : String.valueOf(labels.getOrDefault(subject, subject));
+                Row user = person.invited() ? null : users.get(person.subject().id());
+                AuthPersonCell face = user != null && person.subject().type() == GrantSubjectType.USER
+                    ? AuthAdminParts.personCell(user) : new AuthPersonCell(label, "", "", false, false);
+                rows.add(new Membership(person.projectId() + ":" + subject, person.projectId(), person.groupId(), name,
+                    person.subject().type().key(), person.subject().id(), label, face,
+                    person.role() == null ? null : person.role().key(), says,
+                    person.picks().stream().map(ProjectRoles.Right::key).toList(), person.invited()));
             }
         }
         return rows;

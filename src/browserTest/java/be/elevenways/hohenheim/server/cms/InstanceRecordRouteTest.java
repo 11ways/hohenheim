@@ -61,11 +61,13 @@ class InstanceRecordRouteTest {
         List<String> delegated = ids(InstanceParts.manage().actions());
 
         // 1. The delegated panel offers exactly the app's own address, power
-        //    (deploy, restart and stop), the two artifacts, the app update and the console line.
+        //    (deploy, restart and stop), the two artifacts, the app update, the console line, and the two its Play
+        //    tab posts (a game package's action and the cards' arrangement).
         assertThat(delegated).as("step 1: the delegated instance verbs")
             .containsExactly("instance_open_site", "deploy_instance", "restart_instance", "stop_instance",
                 "snapshot_instance",
-                "backup_instance", "app_update_instance", "console_command_instance");
+                "backup_instance", "app_update_instance", "console_command_instance", "game_action_instance",
+                "arrange_cards_instance");
 
         // 2. Every one of them is an operator verb too: one builder, two panels.
         assertThat(operator).as("step 2: the operator list holds every delegated verb")

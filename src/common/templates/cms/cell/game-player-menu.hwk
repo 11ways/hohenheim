@@ -1,0 +1,5 @@
+{#- A Players tab row's menu: the actions its list offers for the player, as a Play card's player carries them. -#}
+{% declare value: GamePlayerCell %}
+{% if value != null and value.menu != null %}
+<hh-game-player-menu player={% value.player %} menu={% value.menu %}></hh-game-player-menu>
+{% /if %}

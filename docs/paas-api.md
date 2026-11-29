@@ -646,7 +646,11 @@ database and the key file, deploy" works with no host shell: `hoh volume declare
 /data`, `hoh volume put 51 data ./app.sqlite app.sqlite`, then deploy.
 
 The file API's other verbs (list, read, mkdir, rename, delete) still need a serving release
-(`app_not_serving`); only the put starts a helper.
+for an application (`app_not_serving`); only the put starts a helper. A Docker container app
+(and an application whose serving release is stopped) is reached through its files sibling
+while it does not run: a container of its OWN image and user beside it, on its volumes, with
+no network, so every verb works on a stopped or never-started app (an import before the
+first start) and lands files owned as the app owns them.
 
 ## Managed databases
 
@@ -885,7 +889,9 @@ The challenge is chosen for the caller: DNS-01 through the internal publisher wh
 write the zone of every name (a stream-only name needs no route), else HTTP-01, which the proxy answers for any
 hostname that reaches its port 80; a wildcard needs DNS-01. The order is synchronous: **201** with the status when
 issued, **202** with the status when the order failed (the row exists, `failure` says why, and the renewal sweep
-retries it with the usual backoff). Rate limit: `hh_certificate_order` (20 per 10 minutes) on both writes,
+retries it with the usual backoff). Rate limits: `hh_certificate_order` (20 per 10 minutes) on both writes, and an
+order that reaches the CA spends one of the key's `hh_le_request` orders (5 per hour), after the replay check: a
+refused order or a replay spends none,
 `hh_paas_read` on the reads.
 
 One certificate per name set: a key's owner holds at most one certificate from its own signing request for an exact

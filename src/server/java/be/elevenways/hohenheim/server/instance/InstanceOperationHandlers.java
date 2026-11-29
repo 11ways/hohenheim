@@ -1,70 +1,74 @@
 package be.elevenways.hohenheim.server.instance;
 
-import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.model.DeployTrigger;
-import be.elevenways.zenit.common.operation.AssistantNoun;
-import be.elevenways.zenit.common.operation.Operation;
-import be.elevenways.zenit.common.data.RecordSource;
-import be.elevenways.zenit.common.security.AccessContext;
-import be.elevenways.zenit.common.security.Principal;
-import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
-import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations.ConsoleCommandInput;
 import be.elevenways.hohenheim.instance.InstanceOperations.ExecInput;
 import be.elevenways.hohenheim.instance.InstanceOperations.ExecRun;
+import be.elevenways.hohenheim.instance.InstanceOperations.MigrateInput;
 import be.elevenways.hohenheim.instance.InstanceOperations.PowerResult;
 import be.elevenways.hohenheim.instance.InstanceOperations.SnapshotInput;
+import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.instance.InstanceVariableOperations;
+import be.elevenways.hohenheim.instance.VariableKind;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
+import be.elevenways.hohenheim.server.game.GameActions;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.source.GitWebhookProvisioning;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.common.data.RecordSource;
+import be.elevenways.zenit.common.operation.AssistantNoun;
+import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.PlacementSurface;
 import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
-import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
-import be.elevenways.zenit.server.operation.OperationCall;
-import be.elevenways.zenit.server.operation.Applicability;
-import be.elevenways.zenit.server.operation.Availability;
-import be.elevenways.zenit.server.operation.OperationHandlers;
-import be.elevenways.zenit.server.operation.RecordReadLines;
-import be.elevenways.zenit.server.task.record.SchedulePlacements;
-import be.elevenways.zenit.server.task.record.RecordSchedules;
-import be.elevenways.zenit.server.task.record.StepFailure;
-import be.elevenways.hohenheim.instance.InstanceOperations.MigrateInput;
-import be.elevenways.hohenheim.instance.InstanceVariableOperations;
-import be.elevenways.hohenheim.instance.VariableKind;
-import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.Applicability;
+import be.elevenways.zenit.server.operation.Availability;
+import be.elevenways.zenit.server.operation.OperationCall;
+import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.server.task.record.RecordSchedules;
+import be.elevenways.zenit.server.task.record.SchedulePlacements;
+import be.elevenways.zenit.server.task.record.StepFailure;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
-import be.elevenways.hohenheim.server.application.ApplicationReleases;
-import be.elevenways.hohenheim.server.application.ReleaseEngine;
-import be.elevenways.hohenheim.server.cms.DeleteImpact;
-import be.elevenways.hohenheim.server.source.GitWebhookProvisioning;
 
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 
 import java.util.ArrayList;
-import java.util.List;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -131,6 +135,22 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.CONSOLE_COMMAND).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::consoleCommand);
+        // A game action is a console line its app's package declares; the line goes through the console's writer.
+        OperationHandlers.attach(InstanceOperations.GAME_ACTION).source(SUBJECTS)
+            .applies(InstanceOperationHandlers::authored)
+            .handle(call -> {
+                InstanceOperations.GameActionInput input = call.input();
+                sendConsoleLine(instanceId(call), GameActions.line(call.subject(), input == null
+                    ? new InstanceOperations.GameActionInput(null, null, null) : input));
+                return "sent";
+            });
+        // The Play tab's cards as a manager arranged them, read against the cards the package declares now.
+        OperationHandlers.attach(InstanceOperations.ARRANGE_CARDS).source(SUBJECTS)
+            .applies(InstanceOperationHandlers::authored)
+            .handle(call -> {
+                arrangeCards(call.subject(), call.input());
+                return null;
+            });
         // AIDEV-NOTE: a background run; what refuses it at once is asked here, before the run starts, so a refused
         // rollback answers in the engine's own words on the surface that asked and mints no run: nothing kept to go
         // back to, read for every asked application in one go. The engine still refuses it under its lock.
@@ -253,15 +273,19 @@ public final class InstanceOperationHandlers {
             .handle(call -> new InstanceVariableOperations.Variables(InstanceVariables.listed(
                 Models.get(InstanceVariableModel.class).findByInstanceId(instanceId(call)))));
         // An app's variables are rows of their own, never a field of its form: a read of the app names the call that
-        // lists them (plain ones with their values, secret ones as set) to whoever may read them.
+        // lists them (plain ones with their values, secret ones as set) to whoever may read them. A game app's read
+        // says its package's actions and its server's figures too (GameReads), to whoever reads the app.
         RecordReadLines.register(InstanceModel.MODEL_ID, InstanceOperationHandlers.class, (keys, access) -> {
-            if (!InstanceVariableOperations.LIST_VARIABLES.gate().admits(access)) return Map.of();
             Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
-            for (String key : keys) {
-                lines.put(key, List.of(new RecordReadLines.Line("variables", "list kind="
-                    + AssistantNoun.of(InstanceVariableModel.MODEL_ID) + " of="
-                    + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, key))));
+            if (InstanceVariableOperations.LIST_VARIABLES.gate().admits(access)) {
+                for (String key : keys) {
+                    lines.put(key, new ArrayList<>(List.of(new RecordReadLines.Line("variables", "list kind="
+                        + AssistantNoun.of(InstanceVariableModel.MODEL_ID) + " of="
+                        + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, key)))));
+                }
             }
+            GameReads.lines(keys).forEach((key, more) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             return lines;
         });
         OperationHandlers.attach(InstanceVariableOperations.SET_VARIABLE).source(SUBJECTS)
@@ -276,6 +300,11 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceVariableOperations.SET_VARIABLES).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::setVariables);
+        // A template's questions answered again on its app (its Startup tab): the variables its create wrote.
+        OperationHandlers.attach(InstanceVariableOperations.SAVE_STARTUP).source(SUBJECTS)
+            .applies(instance -> authored(instance) && InstanceStartup.asks(instance))
+            .inputScope(InstanceStartup::inputScope)
+            .handle(InstanceStartup::save);
         // Sessions, offered and never invoked: their sockets ask offered() (see InstanceOperations.OPEN_SHELL).
         OperationHandlers.attach(InstanceOperations.OPEN_SHELL).applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::session);
@@ -438,13 +467,6 @@ public final class InstanceOperationHandlers {
     }
 
     /**
-     * Sends the line through {@link InstanceConsoles}, which asks the console capability on its own funnel, and
-     * records it on the instance from every surface.
-     *
-     * @throws IllegalStateException for a blank line: a schedule step that stores none fails rather than sending
-     *                               nothing
-     */
-    /**
      * Moves the workload; every refusal (an ineligible host, a device row, a held publication, an occupied
      * destination, an unreachable daemon) arrives as Violations, never a success.
      */
@@ -467,17 +489,31 @@ public final class InstanceOperationHandlers {
         return new ExecRun(run.exitCode(), run.output());
     }
 
+    /**
+     * Sends the line through {@link InstanceConsoles}, which asks the console capability on its own funnel, and
+     * records it on the instance from every surface, so its activity line names the command.
+     *
+     * AIDEV-NOTE: the recorded line is redacted as the console's output is (ConsoleRedaction): a secret the app holds,
+     * typed into its console, never reaches the activity log, whose readers may be wider than the console's.
+     *
+     * @throws IllegalStateException for a blank line: a schedule step that stores none fails rather than sending
+     *                               nothing
+     */
     private static @NonNull String consoleCommand(@NonNull OperationCall<Row, ConsoleCommandInput> call) {
         ConsoleCommandInput input = call.input();
         String command = input == null ? null : input.command();
         if (command == null || command.isBlank()) {
             throw new IllegalStateException("no console command configured on this step");
         }
-        int instanceId = instanceId(call);
+        sendConsoleLine(instanceId(call), command);
+        return "sent";
+    }
+
+    /** THE console writer: the line through {@link InstanceConsoles}, then the activity line naming it, redacted. */
+    private static void sendConsoleLine(int instanceId, @NonNull String command) {
         InstanceConsoles.sendCommand(instanceId, command);
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.CONSOLE_COMMAND,
-            Map.of(HohenheimActivityAction.COMMAND_KEY, command)));
-        return "sent";
+            Map.of(HohenheimActivityAction.COMMAND_KEY, ConsoleRedaction.redactWhole(command.strip(), instanceId))));
     }
 
     /** @return the update script's bounded output, shown to the operator */
@@ -658,6 +694,35 @@ public final class InstanceOperationHandlers {
     private static int instanceId(@NonNull OperationCall<Row, ?> call) {
         Integer id = call.subject().get(InstanceModel.ID);
         return id;
+    }
+
+    /**
+     * Stores how the app's Play cards are arranged: by title, only the cards its package declares, nothing for the
+     * package's own layout.
+     *
+     * @throws Violations naming the order when it names a card the package does not declare
+     */
+    private static void arrangeCards(@NonNull Row instance, InstanceOperations.@Nullable ArrangeInput input) {
+        GamePackage declared = GamePackages.of(instance);
+        List<String> cards = new ArrayList<>();
+        if (declared != null) {
+            for (GamePackage.Card card : declared.cards()) {
+                cards.add(card.title());
+            }
+        }
+        WidgetArrangement arrangement;
+        if (input == null || input.reset()) {
+            arrangement = WidgetArrangement.DECLARED;
+        } else {
+            try {
+                arrangement = WidgetArrangement.saved(input.order(), input.hidden(), cards);
+            } catch (IllegalArgumentException unknown) {
+                throw Violations.ofField(InstanceOperations.ARRANGE_ORDER.getName(), input.order(),
+                    HohenheimMicrocopy.VIOLATIONS.of("arrange_card_unknown"));
+            }
+        }
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instance.get(InstanceModel.ID)))
+            .assign(InstanceModel.CARD_LAYOUT, arrangement.toStored()).updateAll();
     }
 
     private static @NonNull String statusOf(int instanceId) {

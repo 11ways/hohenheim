@@ -214,4 +214,28 @@ public record EngineHost(@NonNull Identifier ownerModel, int ownerId, @NonNull S
     public @NonNull String resolvedImage() {
         return this.image == null || this.image.isBlank() ? this.engine.defaultImage : this.image;
     }
+
+    /**
+     * The login a dump loads into one of this host's databases as.
+     *
+     * @param ownerRole the role what the load creates must belong to while it runs as {@code user}, null for none
+     */
+    public record Load(@NonNull String user, @NonNull String password, @Nullable String ownerRole) {
+    }
+
+    /**
+     * THE login a dump loads into {@code database} as: a dedicated host's root is the record's own user; on a shared
+     * engine an engine whose load can log in as the record's own user does ({@link ManagedDatabase.Engine#loadsAsOwner}),
+     * so SQL a tenant wrote never runs as the root that reaches every other tenant's database there (a role set for the
+     * session is undone by the dump's own RESET ROLE).
+     */
+    public @NonNull Load loadInto(@NonNull Row database) {
+        String recordUser = Objects.toString(database.get(DatabaseModel.DB_USER), "");
+        if (!this.shared) {
+            return new Load(this.rootUser, this.rootPassword, null);
+        }
+        return this.engine.loadsAsOwner()
+            ? new Load(recordUser, Objects.toString(database.get(DatabaseModel.DB_PASSWORD), ""), null)
+            : new Load(this.rootUser, this.rootPassword, recordUser);
+    }
 }

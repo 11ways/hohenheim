@@ -1,0 +1,8 @@
+{#- A Players tab row's player: their initials (pl-avatar's, from the name alone) before the name. -#}
+{% declare value: String %}
+{% if value != null %}
+<span class="hh-game-player-cell" data-game-row={% value %}>
+    <pl-avatar size="xs" name={% value %}></pl-avatar>
+    <span>{{ value }}</span>
+</span>
+{% /if %}

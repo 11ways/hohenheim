@@ -1,49 +1,50 @@
 package be.elevenways.hohenheim.server.instance;
 
-import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.RawValues;
-import be.elevenways.hohenheim.instance.InstanceKindFields;
-import be.elevenways.hohenheim.app.PutOnlineGroup;
-import be.elevenways.hohenheim.app.PutOnlineReach;
-import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.ports.PublishedPort;
-import be.elevenways.hohenheim.server.runtime.PortPublication;
-import be.elevenways.zenit.common.orm.field.StringMapField;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.app.PutOnlineGroup;
+import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.ImageOrigin;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.incus.IncusLanParent;
 import be.elevenways.hohenheim.server.runtime.Egress;
-import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.StringMapField;
 import be.elevenways.zenit.common.orm.field.TextField;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
-import be.elevenways.hohenheim.instance.GuestNetworkMode;
-import be.elevenways.hohenheim.server.incus.IncusLanParent;
-import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The VM kind: a KVM virtual machine on an inventoried Incus host, THROUGH the same
@@ -156,8 +157,8 @@ public final class VmKind implements InstanceKindHandler {
 
     public static final StringField SRV_SERVICE = SETTINGS_SCHEMA.addField(InstanceKindFields.srvService());
 
-    /** How the controller asks the guest's service for its live figure, on its published game port. */
-    public static final EnumField STATUS_PROBE = SETTINGS_SCHEMA.addField(InstanceKindFields.statusProbe());
+    /** The guest's own game package ({@link GamePackages}), asked on its published ports. */
+    public static final TextField GAME_PACKAGE = SETTINGS_SCHEMA.addField(GamePackages.field());
 
     /**
      * Hidden behind its host (the default) or on its host's local network, the Proxmox shape. Operator-only: the
@@ -176,7 +177,7 @@ public final class VmKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             List.of(NETWORK_MODE.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
-            List.of(PUBLISHED_PORTS.getName(), SRV_SERVICE.getName(), STATUS_PROBE.getName())));
+            List.of(PUBLISHED_PORTS.getName(), SRV_SERVICE.getName(), GAME_PACKAGE.getName())));
     }
 
     @Override

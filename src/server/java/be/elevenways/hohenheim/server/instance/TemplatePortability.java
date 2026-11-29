@@ -12,12 +12,15 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates.VolumeDeclaration;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypes;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.security.SecureTokens;
@@ -28,6 +31,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -43,6 +47,11 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * scheme (operator keypairs) is NOT built -- checksummed, honest about it. Approval is
  * NEVER imported: every imported template lands unapproved, and an operator act is what
  * makes it tenant-selectable.
+ *
+ * AIDEV-NOTE: an export WITHHOLDING secrets ({@link #exportWithheld}) leaves out every secret value (a secret setting
+ * of the kind, a secret question's default, a config file's content, which is stored encrypted) and lists the places
+ * left out under {@code withheld}, inside the checksummed body; an import refuses such a document rather than land a
+ * template whose secrets and files are silently empty.
  */
 public final class TemplatePortability {
 
@@ -56,7 +65,15 @@ public final class TemplatePortability {
 
     /** The full export document of one template, as a JSON string. */
     public @NonNull String export(@NonNull Row template) {
-        Map<String, Object> body = templateBody(template);
+        return document(template, templateBody(template, false));
+    }
+
+    /** The export document of one template with every secret value left out, as an assistant may be answered. */
+    public @NonNull String exportWithheld(@NonNull Row template) {
+        return document(template, templateBody(template, true));
+    }
+
+    private static @NonNull String document(@NonNull Row template, @NonNull Map<String, Object> body) {
         Map<String, Object> document = new LinkedHashMap<>();
         document.put("format", FORMAT);
         document.put("format_version", FORMAT_VERSION);
@@ -66,18 +83,33 @@ public final class TemplatePortability {
         checksum.put("value", checksumOf(body));
         document.put("checksum", checksum);
         document.put("template", body);
+        // A package building on another travels as written; the document says what it builds on, which the
+        // importing server must hold (a template's code does not travel with it).
+        GamePackage declared = GamePackages.ofTemplate(template);
+        if (declared != null && declared.basis() != null) {
+            Map<String, Object> buildsOn = new LinkedHashMap<>();
+            buildsOn.put("package", declared.basis().parent());
+            buildsOn.put("name", declared.basis().parentName());
+            document.put("builds_on", buildsOn);
+        }
         return Zenit.DRY.stringify(document);
     }
 
-    /** The canonical template body every checksum is computed over. */
-    private @NonNull Map<String, Object> templateBody(@NonNull Row template) {
+    /**
+     * The canonical template body every checksum is computed over.
+     *
+     * @param withhold whether every secret value is left out, its place named under {@code withheld}
+     */
+    private @NonNull Map<String, Object> templateBody(@NonNull Row template, boolean withhold) {
         int templateId = template.get(InstanceTemplateModel.ID);
+        List<String> withheld = new ArrayList<>();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", template.get(InstanceTemplateModel.NAME));
         body.put("description", template.get(InstanceTemplateModel.DESCRIPTION));
         body.put("kind", template.get(InstanceTemplateModel.KIND));
         body.put("version", template.get(InstanceTemplateModel.VERSION));
-        body.put("settings", template.get(InstanceTemplateModel.SETTINGS));
+        body.put("settings", withhold ? withoutSecrets(template, withheld)
+            : template.get(InstanceTemplateModel.SETTINGS));
         body.put("install_image", template.get(InstanceTemplateModel.INSTALL_IMAGE));
         body.put("install_script", template.get(InstanceTemplateModel.INSTALL_SCRIPT));
         body.put("update_script", template.get(InstanceTemplateModel.UPDATE_SCRIPT));
@@ -99,7 +131,10 @@ public final class TemplatePortability {
             variable.put("type", declared.get(InstanceTemplateVariableModel.TYPE));
             variable.put("settings", declared.get(InstanceTemplateVariableModel.SETTINGS));
             variable.put("required", declared.get(InstanceTemplateVariableModel.REQUIRED));
-            variable.put("default_value", declared.get(InstanceTemplateVariableModel.DEFAULT_VALUE));
+            boolean secret = withhold && InstanceVariables.handlerOf(declared).isSecretValue()
+                && !trimmed(declared.get(InstanceTemplateVariableModel.DEFAULT_VALUE)).isEmpty();
+            if (secret) withheld.add("variables." + declared.get(InstanceTemplateVariableModel.KEY) + ".default_value");
+            variable.put("default_value", secret ? null : declared.get(InstanceTemplateVariableModel.DEFAULT_VALUE));
             variables.add(variable);
         }
         body.put("variables", variables);
@@ -108,7 +143,8 @@ public final class TemplatePortability {
         for (Row file : Models.get(InstanceTemplateFileModel.class).findByTemplateId(templateId)) {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("container_path", file.get(InstanceTemplateFileModel.CONTAINER_PATH));
-            entry.put("content", file.get(InstanceTemplateFileModel.CONTENT));
+            if (withhold) withheld.add("files." + file.get(InstanceTemplateFileModel.CONTAINER_PATH) + ".content");
+            entry.put("content", withhold ? null : file.get(InstanceTemplateFileModel.CONTENT));
             entry.put("mode", file.get(InstanceTemplateFileModel.MODE));
             files.add(entry);
         }
@@ -140,7 +176,34 @@ public final class TemplatePortability {
             volumes.add(entry);
         }
         body.put("volumes", volumes);
+        if (!withheld.isEmpty()) body.put("withheld", withheld);
         return body;
+    }
+
+    /**
+     * @return the template's settings with every secret setting of its kind holding a value left out, each place named
+     *     withheld; a secret map (the variables) keeps its keys, each value left out
+     */
+    private static @NonNull Map<String, Object> withoutSecrets(@NonNull Row template, @NonNull List<String> withheld) {
+        Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(template.get(InstanceTemplateModel.SETTINGS)));
+        InstanceKindHandler kind = InstanceKinds.getHandler(template.get(InstanceTemplateModel.KIND));
+        if (kind == null) return settings;
+        for (Field<?, ?> field : kind.getSchema().getFields().values()) {
+            Object value = settings.get(field.getName());
+            if (!field.isSecret() || trimmed(value).isEmpty()) continue;
+            if (value instanceof Map<?, ?> map) {
+                Map<String, Object> keys = new LinkedHashMap<>();
+                for (Object key : map.keySet()) {
+                    keys.put(String.valueOf(key), null);
+                    withheld.add("settings." + field.getName() + "." + key);
+                }
+                settings.put(field.getName(), keys);
+            } else {
+                settings.remove(field.getName());
+                withheld.add("settings." + field.getName());
+            }
+        }
+        return settings;
     }
 
     /**
@@ -231,6 +294,11 @@ public final class TemplatePortability {
         if (declared == null || !SecureTokens.constantTimeEquals(declared, computed)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("template_import_checksum"));
         }
+        // A document an assistant was answered leaves secrets out: imported, its template would run without them.
+        if (body.get("withheld") instanceof List<?> withheld && !withheld.isEmpty()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("template_import_withheld")
+                .withArg("places", withheld.stream().map(String::valueOf).collect(Collectors.joining(", "))));
+        }
 
         String name = trimmed(body.get("name"));
         if (name.isEmpty()) {
@@ -290,6 +358,11 @@ public final class TemplatePortability {
         // with the volumes silently missing.
         List<VolumeDeclaration> volumes = volumeDeclarations(entryList(body.get("volumes")));
         InstanceTemplates.requireVolumesDeclarable(InstanceKinds.getHandler(kind), volumes);
+        // A game package is read here, before anything is written: one building on a package this server does not
+        // hold is refused in its own words, never imported as a template whose apps draw nothing.
+        if (RawValues.map(body.get("settings")).get(GamePackages.SETTING) instanceof String text && !text.isBlank()) {
+            GamePackages.parse(text);
+        }
 
         InstanceTemplateModel templates = Models.get(InstanceTemplateModel.class);
         Row template = templates.createEmptyRow();
@@ -336,6 +409,8 @@ public final class TemplatePortability {
             row.set(InstanceTemplateVariableModel.REQUIRED,
                 Boolean.TRUE.equals(variable.get("required")));
             row.set(InstanceTemplateVariableModel.DEFAULT_VALUE, trimmed(variable.get("default_value")));
+            // The document lists the questions in the order they are asked, so its order is their place.
+            row.set(InstanceTemplateVariableModel.POSITION, index);
             variableModel.save(row);
         }
 

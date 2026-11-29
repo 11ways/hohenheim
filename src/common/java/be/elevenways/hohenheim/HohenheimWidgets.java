@@ -7,6 +7,8 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.widget.common.WidgetRegistry;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.Set;
+
 /**
  * The declaring home of hohenheim's own widget types, registered at class-load.
  *
@@ -121,6 +123,21 @@ public final class HohenheimWidgets {
     /** What a master remembers of a linked server: each kind with how many records it keeps, opening their names. */
     public static final DisplayWidget REMEMBERED = register("remembered", HohenheimTemplateIds.WIDGET_REMEMBERED,
         HohenheimMicrocopy.LINKED_SERVER.of("linked_server_remembered"), "database");
+
+    /** A game package's players card on the Play tab: who is online, each with the package's actions in a menu. */
+    public static final DisplayWidget GAME_PLAYERS = register("game_players", HohenheimTemplateIds.WIDGET_GAME_CARD,
+        HohenheimMicrocopy.INSTANCE_PLAY.of("game_players_card"), "users");
+
+    /** A game package's facts card on the Play tab: each fact's label and its value while the server answers. */
+    public static final DisplayWidget GAME_FACTS = register("game_facts", HohenheimTemplateIds.WIDGET_GAME_CARD,
+        HohenheimMicrocopy.INSTANCE_PLAY.of("game_facts_card"), "list");
+
+    /** The head of an app's Players tab: how many are online, or quietly why none can be listed, and each list's field. */
+    public static final DisplayWidget GAME_LISTS = register("game_lists", HohenheimTemplateIds.WIDGET_GAME_LISTS,
+        HohenheimMicrocopy.INSTANCE_PLAY.of("players_tab"), "users");
+
+    /** The widgets a game package's cards may name; a card naming another is refused when the package is saved. */
+    public static final Set<Identifier> GAME_CARDS = Set.of(GAME_PLAYERS.id(), GAME_FACTS.id());
 
     private HohenheimWidgets() {
     }

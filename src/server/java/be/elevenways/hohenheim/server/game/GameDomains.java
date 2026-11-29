@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
+import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -30,6 +31,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.text.TomlTables;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -41,6 +43,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -50,10 +53,10 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * THE write funnel for game-domain mappings, and their materializer: generated Velocity
- * forced-hosts config (an attributed {@code instance_files} row, pushed into a present
- * container), a generated SRV row in the DNS tier, the proxy-to-backend link network and
- * the forwarding-secret hand-off -- all reconciled on every change.
+ * THE write funnel for game-domain mappings, and their materializer: the proxy's servers and forced hosts written
+ * into its config file (an {@code instance_files} row that is otherwise the operator's, pushed into a present
+ * container), a generated SRV row in the DNS tier, the proxy-to-backend link network and the forwarding-secret
+ * hand-off -- all reconciled on every change.
  *
  * SECURITY CORE: creating or changing a mapping requires authority over BOTH records --
  * manage on the domain's parent site AND manage on both instances -- so a tenant who
@@ -92,34 +95,32 @@ public final class GameDomains {
     }
 
     /**
-     * Per-server link-network handles of every ENABLED mapping whose proxy instance is
-     * live: the isolation sweep's inventory of game-domain link networks whose kernel
-     * chains must exist (a host reboot erases them while the containers restart).
+     * Per-server link-network handles of every proxy backend whose proxy app is live: the isolation sweep's inventory
+     * of game link networks whose kernel chains must exist (a host reboot erases them while the containers restart).
      */
     public static @NonNull Map<Integer, List<String>> liveLinkHandles() {
         Map<Integer, List<String>> byServer = new LinkedHashMap<>();
-        Set<String> seen = new HashSet<>();
-        InstanceModel instances = Models.get(InstanceModel.class);
-        for (Row mapping : Models.get(GameDomainModel.class).find()
-                .where(GameDomainModel.ENABLED.eq(true)).all()) {
-            Integer proxyId = mapping.get(GameDomainModel.PROXY_INSTANCE_ID);
-            Integer backendId = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
-            if (proxyId == null || backendId == null) {
-                continue;
+        List<Row> backends = Models.get(GameProxyBackendModel.class).find().all();
+        Set<Integer> proxyIds = new LinkedHashSet<>();
+        for (Row backend : backends) {
+            proxyIds.add(backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID));
+        }
+        Map<Integer, Row> proxies = new HashMap<>();
+        if (!proxyIds.isEmpty()) {
+            for (Row proxy : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(proxyIds)).all()) {
+                proxies.put(proxy.get(InstanceModel.ID), proxy);
             }
-            String handle = linkHandle(proxyId, backendId);
-            if (!seen.add(handle)) {
-                continue;
-            }
-            Row proxy = instances.find().where(InstanceModel.ID.eq(proxyId))
-                .first();
+        }
+        for (Row backend : backends) {
+            Row proxy = proxies.get(backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID));
             if (proxy == null) {
                 continue;
             }
             byServer.computeIfAbsent(
                     HostModel.canonicalHostId(proxy.get(InstanceModel.HOST_ID)),
                     key -> new ArrayList<>())
-                .add(handle);
+                .add(linkHandle(backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID),
+                    backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID)));
         }
         return byServer;
     }
@@ -134,6 +135,7 @@ public final class GameDomains {
             return;
         }
         installed = true;
+        GameProxyBackends.install();
         SiteDomainModel.SCHEMA.addBeforeRemoveHook(context -> {
             for (Object key : context.doomedPrimaryKeys()) {
                 if (!(key instanceof Integer domainId)) {
@@ -171,6 +173,28 @@ public final class GameDomains {
             if (id instanceof Integer serverId) {
                 afterHostAddressChange(serverId);
             }
+        });
+        // The proxy's config file is the operator's; while the proxy has a backend or an address every save of it is
+        // written with Hohenheim's tables, so an edit through the Provisioning tab or config_file_set never drops them.
+        InstanceFileModel.SCHEMA.addBeforeWriteHook(context -> {
+            Row row = context.getRow();
+            if (row == null || !(row.isWritten(InstanceFileModel.CONTENT)
+                    || row.isWritten(InstanceFileModel.CONTAINER_PATH))) {
+                return;
+            }
+            Row stored = StoredRows.of(Models.get(InstanceFileModel.class), row);
+            Object instance = row.afterWrite(InstanceFileModel.INSTANCE_ID, stored);
+            if (!VelocityConfigs.FILE.path().equals(row.afterWrite(InstanceFileModel.CONTAINER_PATH, stored))
+                    || !(instance instanceof Integer proxyId)) {
+                return;
+            }
+            ProxyParts parts = partsOf(proxyId);
+            if (parts.isEmpty() && Models.get(GameDomainModel.class).findByProxyId(proxyId).isEmpty()) {
+                return;
+            }
+            Object content = row.afterWrite(InstanceFileModel.CONTENT, stored);
+            row.set(InstanceFileModel.CONTENT, spliced(parts, content == null ? "" : String.valueOf(content),
+                "content"));
         });
     }
 
@@ -262,13 +286,8 @@ public final class GameDomains {
             }
         }
 
-        // A hand-authored file on the generated path is refused BEFORE anything lands:
-        // the materializer must never adopt or overwrite what it did not write.
-        requireGeneratedPathFree(proxyId);
-
+        requireFallbacks(row.afterWrite(GameDomainModel.FALLBACKS, stored), proxyId, backendId);
         Integer oldProxyId = stored != null ? stored.get(GameDomainModel.PROXY_INSTANCE_ID) : null;
-        Integer oldBackendId = stored != null
-            ? stored.get(GameDomainModel.BACKEND_INSTANCE_ID) : null;
 
         // AIDEV-NOTE: ONE transaction around the save and every step that can refuse after
         // it (game_link_failed, game_push_failed, game_materialize_failed). Saved first and
@@ -277,7 +296,8 @@ public final class GameDomains {
         // zenit-cms mutation transaction already wrapped the resource path; this makes the
         // funnel atomic for EVERY caller (a nested call joins the caller's transaction).
         // Daemon-side effects cannot roll back: a link network created before a later
-        // refusal is harmless and reused by the retry.
+        // refusal is harmless and reused by the retry. The backend a mapping leaves stays on
+        // its proxy (a backend exists in its own right), and so does its link.
         model.getResolvedDatasource().withTransaction(transaction -> {
             model.save(row);
 
@@ -285,12 +305,35 @@ public final class GameDomains {
             if (oldProxyId != null && oldProxyId != proxyId) {
                 materializeProxyConfig(oldProxyId, false);
             }
-            if (oldProxyId != null && oldBackendId != null
-                    && (oldProxyId != proxyId || oldBackendId != backendId)) {
-                maybeRemoveLink(oldProxyId, oldBackendId);
-            }
         });
         return row;
+    }
+
+    /**
+     * The fallbacks name backends of the address's own proxy, each once, never the address's own backend.
+     *
+     * @throws Violations on {@code fallbacks} naming the first name that is none of those
+     */
+    private static void requireFallbacks(@Nullable List<String> fallbacks, int proxyId, int backendId) {
+        if (fallbacks == null || fallbacks.isEmpty()) {
+            return;
+        }
+        Map<String, Integer> appOf = new HashMap<>();
+        for (Row backend : Models.get(GameProxyBackendModel.class).findByProxyId(proxyId)) {
+            appOf.put(backend.get(GameProxyBackendModel.NAME), backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID));
+        }
+        Set<String> seen = new HashSet<>();
+        String field = GameDomainModel.FALLBACKS.getName();
+        for (String name : fallbacks) {
+            Integer app = appOf.get(name);
+            String key = app == null ? "game_address_fallback_unknown"
+                : app == backendId ? "game_address_fallback_own"
+                : !seen.add(name) ? "game_address_fallback_twice" : null;
+            if (key != null) {
+                throw Violations.ofField(field, fallbacks, HohenheimMicrocopy.VIOLATIONS.of(key)
+                    .withArg("name", name));
+            }
+        }
     }
 
     /**
@@ -325,24 +368,44 @@ public final class GameDomains {
     // -- lifecycle wiring (instance tier) -------------------------------------
 
     /**
-     * Whether any mapping names this instance as backend OR proxy -- the pair lock the
-     * migration lane asks: a mapped pair rides a HOST-LOCAL link network (see the
-     * cross-host refusal in {@link #applyAuthorized}), so moving either side alone
-     * would break the invariant the create path refuses.
+     * Whether the app is a proxy: it has backends, its proxy file, or the forwarding secret a proxy hands its
+     * backends (a fresh proxy made from its template, before anything was routed through it).
+     */
+    public static boolean isProxy(@Nullable Integer instanceId) {
+        if (instanceId == null) {
+            return false;
+        }
+        if (Models.get(GameProxyBackendModel.class).find()
+                .where(GameProxyBackendModel.PROXY_INSTANCE_ID.eq(instanceId)).first() != null
+                || proxyFile(instanceId) != null) {
+            return true;
+        }
+        return Models.get(InstanceVariableModel.class).find()
+            .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
+            .and(InstanceVariableModel.KEY.eq(PROXY_SECRET_KEY)).first() != null;
+    }
+
+    /**
+     * Whether any mapping or proxy backend names this instance as backend OR proxy -- the pair lock the
+     * migration lane asks: a pair rides a HOST-LOCAL link network (see the cross-host refusals), so moving either
+     * side alone would break the invariant the create path refuses.
      */
     public static boolean isPaired(int instanceId) {
-        return !Models.get(GameDomainModel.class).findByInstanceId(instanceId).isEmpty();
+        return !Models.get(GameDomainModel.class).findByInstanceId(instanceId).isEmpty()
+            || !Models.get(GameProxyBackendModel.class).findByInstanceId(instanceId).isEmpty();
     }
 
     /**
      * Explicit cleanup for {@code InstanceService.destroy}: destroy SOFT-deletes through
      * save(), so remove hooks never fire and nothing else would take the mappings, their
-     * DNS rows or the link networks down with the instance.
+     * DNS rows, the proxy backends (and every fallback naming them) or the link networks
+     * down with the instance. The mappings go first, so no backend is still routed when it goes.
      */
     public static void deleteForInstance(int instanceId) {
         for (Row mapping : Models.get(GameDomainModel.class).findByInstanceId(instanceId)) {
             deleteMapping(mapping, true);
         }
+        GameProxyBackends.deleteFor(instanceId);
         GameAddresses.removeFor(instanceId);
     }
 
@@ -351,18 +414,18 @@ public final class GameDomains {
      * recreates the container, which drops every non-primary network attachment.
      *
      * @throws IOException when a link network or attachment cannot be enforced
-     * @throws Violations when mappings exist but the driver cannot do link networks
+     * @throws Violations when backends exist but the driver cannot do link networks
      */
     public static void attachLinksBeforeStart(InstanceService.Resolved resolved,
                                               int instanceId) throws IOException {
-        List<Row> mappings = enabledMappingsTouching(instanceId);
-        if (mappings.isEmpty()) {
+        List<Row> backends = Models.get(GameProxyBackendModel.class).findByInstanceId(instanceId);
+        if (backends.isEmpty()) {
             return;
         }
         LinkNetworkSupport links = requireLinkSupport(resolved, instanceId);
-        for (Row mapping : mappings) {
-            int proxyId = mapping.get(GameDomainModel.PROXY_INSTANCE_ID);
-            int backendId = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
+        for (Row backend : backends) {
+            int proxyId = backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID);
+            int backendId = backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID);
             String handle = linkHandle(proxyId, backendId);
             links.ensureLinkNetwork(handle, OwnerLabels.of(InstanceModel.MODEL_ID, backendId),
                 Egress.OPEN);
@@ -383,20 +446,44 @@ public final class GameDomains {
 
     // -- materialization ------------------------------------------------------
 
-    /** Full materialization of one mapping: link, secret hand-off, proxy config, DNS. */
+    /**
+     * Full materialization of one mapping: its backend on the proxy (made when it has none, whose save materializes
+     * the link, the secret and the proxy's file), else the link, secret hand-off and proxy file again; then DNS.
+     */
     private static void materializeMapping(@NonNull Row mapping) {
         int proxyId = mapping.get(GameDomainModel.PROXY_INSTANCE_ID);
-        ensureLink(mapping);
-        syncBackendSecret(mapping);
-        materializeProxyConfig(proxyId, false);
+        int backendId = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
+        if (!GameProxyBackends.ensureFor(proxyId, backendId)) {
+            backendChanged(proxyId, backendId, false);
+        }
         reconcileDns(mapping);
     }
 
-    /** System-path delete: generated DNS rows, the row, the proxy re-render, the link. */
+    /** A backend of the proxy was made or changed: its link, the secret hand-off and the proxy's file follow. */
+    static void backendChanged(int proxyId, int backendId, boolean tolerateDaemonFailure) {
+        ensureLink(proxyId, backendId);
+        syncBackendSecret(proxyId, backendId);
+        materializeProxyConfig(proxyId, tolerateDaemonFailure);
+    }
+
+    /** A backend left the proxy: the proxy's file without it, and its link down. */
+    static void backendRemoved(int proxyId, int backendId, boolean tolerateDaemonFailure) {
+        try {
+            materializeProxyConfig(proxyId, tolerateDaemonFailure);
+        } catch (Violations refused) {
+            if (!tolerateDaemonFailure) {
+                throw refused;
+            }
+            Blast.log("GAME: proxy", proxyId, "config re-render after backend removal failed:",
+                refused.getMessage());
+        }
+        maybeRemoveLink(proxyId, backendId);
+    }
+
+    /** System-path delete: generated DNS rows, the row, the proxy re-render. */
     private static void deleteMapping(@NonNull Row mapping, boolean tolerateDaemonFailure) {
         Integer mappingId = mapping.get(GameDomainModel.ID);
         int proxyId = mapping.get(GameDomainModel.PROXY_INSTANCE_ID);
-        int backendId = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
         if (mappingId != null) {
             removeDnsFor(mappingId);
         }
@@ -410,68 +497,34 @@ public final class GameDomains {
             Blast.log("GAME: proxy", proxyId, "config re-render after mapping delete"
                 + " failed:", refused.getMessage());
         }
-        maybeRemoveLink(proxyId, backendId);
     }
 
     /**
-     * Re-render the proxy's generated velocity.toml from its enabled mappings; create,
-     * update or delete ONLY the attributed row, and push it into a present container.
+     * Write the proxy's backends (its try list among them) and its addresses' forced hosts into its config file,
+     * creating the file from the starting document when it has none (and a backend or address needs it), and push it
+     * into a present container. The last backend gone, the two tables are emptied and the operator's file stays.
      */
     static void materializeProxyConfig(int proxyId, boolean tolerateDaemonFailure) {
-        List<VelocityConfigs.Entry> entries = new ArrayList<>();
-        for (Row mapping : Models.get(GameDomainModel.class).findByProxyId(proxyId)) {
-            if (!Boolean.TRUE.equals(mapping.get(GameDomainModel.ENABLED))) {
-                continue;
-            }
-            Row domain = mappingDomain(mapping);
-            if (domain == null) {
-                continue;
-            }
-            String hostname = domain.get(SiteDomainModel.HOSTNAME);
-            if (hostname == null || hostname.isBlank()) {
-                continue;
-            }
-            int backendId = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
-            Integer port = mapping.get(GameDomainModel.BACKEND_PORT);
-            entries.add(new VelocityConfigs.Entry(hostname, backendId,
-                ControllerScope.handle(ControllerScope.KIND_INSTANCE, backendId), port != null ? port : 25565));
-        }
-
         Model files = Models.get(InstanceFileModel.class);
-        Row existing = files.find()
-            .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH))
-            .first();
-        boolean ours = existing != null
-            && SOURCE.equals(existing.get(InstanceFileModel.GENERATED_BY));
-
         try {
-            if (entries.isEmpty()) {
-                if (ours) {
-                    Row doomed = existing;
-                    GeneratedRows.sweeping(() -> files.delete(doomed));
-                }
-            } else {
-                if (existing != null && !ours) {
-                    // Never adopt a hand-authored row; requireGeneratedPathFree refuses
-                    // this at mapping-write time, so reaching it here means the operator
-                    // authored the file AFTER mappings existed -- still never overwrite.
-                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("game_file_conflict")
-                        .withArg("path", VelocityConfigs.CONFIG_PATH));
-                }
-                String content = VelocityConfigs.render(proxyBindPort(proxyId), entries);
-                Row target = existing != null
-                    ? existing : files.createEmptyRow();
-                if (existing == null) {
-                    target.set(InstanceFileModel.INSTANCE_ID, proxyId);
-                    target.set(InstanceFileModel.CONTAINER_PATH, VelocityConfigs.CONFIG_PATH);
-                    target.set(InstanceFileModel.MODE, "0644");
-                }
-                if (target.setIfChanged(InstanceFileModel.CONTENT, content)) {
-                    GeneratedRows.as(new GeneratedRows.Attribution(SOURCE,
-                        InstanceModel.MODEL_ID.toString(), proxyId),
-                        () -> files.save(target));
-                }
+            ProxyParts parts = partsOf(proxyId);
+            Row existing = proxyFile(proxyId);
+            if (existing != null && SOURCE.equals(existing.get(InstanceFileModel.GENERATED_BY))) {
+                existing = adopt(existing, proxyId);
+            }
+            if (existing == null && parts.isEmpty()) {
+                return;
+            }
+            Row target = existing != null ? existing : files.createEmptyRow();
+            String document = existing != null ? contentOf(existing)
+                : VelocityConfigs.FILE.starting(proxyBindPort(proxyId));
+            if (existing == null) {
+                target.set(InstanceFileModel.INSTANCE_ID, proxyId);
+                target.set(InstanceFileModel.CONTAINER_PATH, VelocityConfigs.FILE.path());
+                target.set(InstanceFileModel.MODE, "0644");
+            }
+            if (target.setIfChanged(InstanceFileModel.CONTENT, spliced(parts, document, null)) || existing == null) {
+                files.save(target);
             }
         } catch (Violations refused) {
             throw refused;
@@ -481,6 +534,150 @@ public final class GameDomains {
         }
 
         pushFiles(proxyId, tolerateDaemonFailure);
+    }
+
+    /**
+     * What Hohenheim writes into one proxy's file.
+     *
+     * @param backends    the proxy's backends, in its order
+     * @param forcedHosts its enabled addresses with a hostname, in address order
+     */
+    private record ProxyParts(@NonNull List<ProxyConfigFile.Backend> backends,
+                              @NonNull List<ProxyConfigFile.ForcedHost> forcedHosts) {
+
+        boolean isEmpty() {
+            return this.backends.isEmpty() && this.forcedHosts.isEmpty();
+        }
+    }
+
+    /**
+     * Reads the proxy's backends, its addresses and their hostnames in three queries whatever their number.
+     *
+     * AIDEV-NOTE: an enabled address whose pair has no backend (one a direct save enabled, never the funnel) routes
+     * nothing until its next save makes one: fail closed, and said in the log. A fallback naming no backend of the
+     * proxy (only a raw write leaves one) is left out the same way.
+     *
+     * @return the proxy's parts, in the proxy's order and address order
+     */
+    private static @NonNull ProxyParts partsOf(int proxyId) {
+        List<ProxyConfigFile.Backend> backends = new ArrayList<>();
+        Map<Integer, String> nameOf = new HashMap<>();
+        for (Row backend : Models.get(GameProxyBackendModel.class).findByProxyId(proxyId)) {
+            int app = backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID);
+            String name = backend.get(GameProxyBackendModel.NAME);
+            Integer port = backend.get(GameProxyBackendModel.PORT);
+            nameOf.put(app, name);
+            backends.add(new ProxyConfigFile.Backend(name, ControllerScope.handle(ControllerScope.KIND_INSTANCE, app),
+                port != null ? port : GameProxyBackendModel.DEFAULT_PORT,
+                !Boolean.FALSE.equals(backend.get(GameProxyBackendModel.TRIED))));
+        }
+        List<Row> mappings = new ArrayList<>();
+        Set<Integer> domainIds = new LinkedHashSet<>();
+        for (Row mapping : Models.get(GameDomainModel.class).findByProxyId(proxyId)) {
+            if (Boolean.TRUE.equals(mapping.get(GameDomainModel.ENABLED))) {
+                mappings.add(mapping);
+                domainIds.add(mapping.get(GameDomainModel.SITE_DOMAIN_ID));
+            }
+        }
+        Map<Integer, String> hostnames = new HashMap<>();
+        if (!domainIds.isEmpty()) {
+            for (Row domain : Models.get(SiteDomainModel.class).find().where(SiteDomainModel.ID.in(domainIds))
+                    .all()) {
+                hostnames.put(domain.get(SiteDomainModel.ID), domain.get(SiteDomainModel.HOSTNAME));
+            }
+        }
+        List<ProxyConfigFile.ForcedHost> forcedHosts = new ArrayList<>();
+        for (Row mapping : mappings) {
+            String hostname = hostnames.get(mapping.get(GameDomainModel.SITE_DOMAIN_ID));
+            if (hostname == null || hostname.isBlank()) {
+                continue;
+            }
+            String own = nameOf.get(mapping.get(GameDomainModel.BACKEND_INSTANCE_ID));
+            if (own == null) {
+                Blast.log("GAME: address", mapping.get(GameDomainModel.ID), "has no backend on proxy", proxyId,
+                    "and routes nothing until it is saved");
+                continue;
+            }
+            List<String> names = new ArrayList<>(List.of(own));
+            List<String> fallbacks = mapping.get(GameDomainModel.FALLBACKS);
+            if (fallbacks != null) {
+                for (String fallback : fallbacks) {
+                    if (nameOf.containsValue(fallback) && !names.contains(fallback)) {
+                        names.add(fallback);
+                    }
+                }
+            }
+            forcedHosts.add(new ProxyConfigFile.ForcedHost(hostname, names));
+        }
+        return new ProxyParts(backends, forcedHosts);
+    }
+
+    /**
+     * @param field the input a refusal is anchored on, or null for a refusal of the whole write
+     * @throws Violations {@code game_file_unreadable} naming the line Hohenheim cannot read past
+     */
+    private static @NonNull String spliced(@NonNull ProxyParts parts, @NonNull String document,
+                                           @Nullable String field) {
+        try {
+            return VelocityConfigs.FILE.withBackends(document, parts.backends(), parts.forcedHosts());
+        } catch (TomlTables.FormatException unreadable) {
+            var words = HohenheimMicrocopy.VIOLATIONS.of("game_file_unreadable")
+                .withArg("path", VelocityConfigs.FILE.path())
+                .withArg("line", unreadable.line())
+                .withArg("column", unreadable.column());
+            throw field == null ? Violations.ofForm(words) : Violations.ofField(field, null, words);
+        }
+    }
+
+    private static @Nullable Row proxyFile(int proxyId) {
+        return Models.get(InstanceFileModel.class).find()
+            .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
+            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.FILE.path()))
+            .first();
+    }
+
+    private static @NonNull String contentOf(@NonNull Row file) {
+        String content = file.get(InstanceFileModel.CONTENT);
+        return content == null ? "" : content;
+    }
+
+    /**
+     * Give every proxy file an earlier version wrote wholly (attributed {@code game_domain}) to its operator, once at
+     * boot ({@link ProxyConfigFileAdoption}); the materializer adopts any it still meets.
+     */
+    public static void adoptGeneratedProxyFiles() {
+        for (Row file : Models.get(InstanceFileModel.class).find()
+                .where(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.FILE.path()))
+                .and(InstanceFileModel.GENERATED_BY.eq(SOURCE)).all()) {
+            Integer proxyId = file.get(InstanceFileModel.INSTANCE_ID);
+            if (proxyId != null) {
+                adopt(file, proxyId);
+            }
+        }
+    }
+
+    /**
+     * Replace a wholly generated proxy file with the operator's: the starting document with the current routes.
+     *
+     * AIDEV-NOTE: an attributed row's columns can be neither cleared nor edited outside its scope
+     * (GeneratedRows.installGuards), so the old row is swept and a new one made. Nothing is lost: an earlier version
+     * wrote every line of it, the same server and forced-host lines it gets again here; only its "manual edits are
+     * overwritten" header goes. The proxy's history shows the file removed and added.
+     *
+     * @return the new row
+     */
+    private static @NonNull Row adopt(@NonNull Row generated, int proxyId) {
+        Model files = Models.get(InstanceFileModel.class);
+        GeneratedRows.sweeping(() -> files.delete(generated));
+        Row adopted = files.createEmptyRow();
+        adopted.set(InstanceFileModel.INSTANCE_ID, proxyId);
+        adopted.set(InstanceFileModel.CONTAINER_PATH, VelocityConfigs.FILE.path());
+        String mode = generated.get(InstanceFileModel.MODE);
+        adopted.set(InstanceFileModel.MODE, mode == null || mode.isBlank() ? "0644" : mode);
+        adopted.set(InstanceFileModel.CONTENT, spliced(partsOf(proxyId),
+            VelocityConfigs.FILE.starting(proxyBindPort(proxyId)), null));
+        files.save(adopted);
+        return adopted;
     }
 
     /**
@@ -516,9 +713,7 @@ public final class GameDomains {
      * variable, so the backend's config renders it at stage time and it is never
      * persisted plaintext.
      */
-    static void syncBackendSecret(@NonNull Row mapping) {
-        int proxyId = mapping.get(GameDomainModel.PROXY_INSTANCE_ID);
-        int backendId = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
+    static void syncBackendSecret(int proxyId, int backendId) {
         InstanceVariables variables = new InstanceVariables();
         String secret = variables.valuesFor(proxyId).get(PROXY_SECRET_KEY);
         if (secret == null || secret.isBlank()) {
@@ -702,12 +897,7 @@ public final class GameDomains {
     // -- link networks --------------------------------------------------------
 
     /** Ensure the pair's link network exists and present containers are attached. */
-    private static void ensureLink(@NonNull Row mapping) {
-        if (!Boolean.TRUE.equals(mapping.get(GameDomainModel.ENABLED))) {
-            return;
-        }
-        int proxyId = mapping.get(GameDomainModel.PROXY_INSTANCE_ID);
-        int backendId = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
+    private static void ensureLink(int proxyId, int backendId) {
         InstanceService service = new InstanceService();
         InstanceService.Resolved proxy = service.resolve(proxyId);
         InstanceService.Resolved backend = service.resolve(backendId);
@@ -759,15 +949,10 @@ public final class GameDomains {
             InstanceModel.MODEL_ID, proxyId, null);
     }
 
-    /** Remove the pair's link network when no enabled mapping needs it any more. */
+    /** Remove the pair's link network when the proxy no longer has the app as a backend. */
     private static void maybeRemoveLink(int proxyId, int backendId) {
-        GameDomainModel model = Models.get(GameDomainModel.class);
-        for (Row mapping : model.findByProxyId(proxyId)) {
-            Integer backend = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
-            if (backend != null && backend == backendId
-                    && Boolean.TRUE.equals(mapping.get(GameDomainModel.ENABLED))) {
-                return;   // still in use
-            }
+        if (Models.get(GameProxyBackendModel.class).findPair(proxyId, backendId) != null) {
+            return;   // still in use
         }
         // Resolve a runtime through whichever side still exists; both gone means the
         // instances' own destroy path already tore their networks down.
@@ -829,16 +1014,6 @@ public final class GameDomains {
             .and(DnsRecordModel.GENERATED_FOR_MODEL.eq(ownerModel.toString()))
             .and(DnsRecordModel.GENERATED_FOR_ID.eq(ownerId))
             .all();
-    }
-
-    private static @NonNull List<Row> enabledMappingsTouching(int instanceId) {
-        List<Row> result = new ArrayList<>();
-        for (Row mapping : Models.get(GameDomainModel.class).findByInstanceId(instanceId)) {
-            if (Boolean.TRUE.equals(mapping.get(GameDomainModel.ENABLED))) {
-                result.add(mapping);
-            }
-        }
-        return result;
     }
 
     private static @NonNull LinkNetworkSupport requireLinkSupport(
@@ -944,19 +1119,6 @@ public final class GameDomains {
             return port.intValue();
         }
         return VelocityConfigs.DEFAULT_BIND_PORT;
-    }
-
-    /** Refuse when a NON-generated file already sits on the generated config path. */
-    private static void requireGeneratedPathFree(int proxyId) {
-        Row existing = Models.get(InstanceFileModel.class).find()
-            .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH))
-            .first();
-        if (existing != null && !SOURCE.equals(existing.get(InstanceFileModel.GENERATED_BY))) {
-            throw Violations.ofField("proxy_instance_id", proxyId,
-                HohenheimMicrocopy.VIOLATIONS.of("game_file_conflict")
-                    .withArg("path", VelocityConfigs.CONFIG_PATH));
-        }
     }
 
     private static @NonNull Row requireDomain(int siteDomainId) {

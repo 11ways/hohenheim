@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.files;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
+import be.elevenways.protoblast.common.async.ProgressSink;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.nio.file.Path;
@@ -83,6 +84,22 @@ public final class FileVerbs {
     public void delete(@NonNull FileRoot root, @NonNull String path) {
         this.files.delete(root, path);
         record(root, HohenheimActivityAction.FILES_DELETE, path);
+    }
+
+    /** Unpacks the archive at {@code archive} into the folder at {@code folder}; records the archive's path. */
+    public InstanceFiles.@NonNull Archived extract(@NonNull FileRoot root, @NonNull String archive,
+                                                   @NonNull String folder, @NonNull ProgressSink progress) {
+        InstanceFiles.Archived unpacked = this.files.extract(root, archive, folder, progress);
+        record(root, HohenheimActivityAction.FILES_EXTRACT, archive);
+        return unpacked;
+    }
+
+    /** Packs the folder at {@code folder} into a new archive at {@code archive}; records the archive's path. */
+    public InstanceFiles.@NonNull Archived pack(@NonNull FileRoot root, @NonNull String folder,
+                                                @NonNull String archive, @NonNull ProgressSink progress) {
+        InstanceFiles.Archived packed = this.files.pack(root, folder, archive, progress);
+        record(root, HohenheimActivityAction.FILES_ARCHIVE, archive);
+        return packed;
     }
 
     private static void record(@NonNull FileRoot root, @NonNull HohenheimActivityAction verb, @NonNull String path) {

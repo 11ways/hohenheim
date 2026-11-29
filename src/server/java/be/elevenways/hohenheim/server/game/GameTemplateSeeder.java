@@ -1,14 +1,18 @@
 package be.elevenways.hohenheim.server.game;
 
-import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.instance.StarterTemplate;
-import be.elevenways.hohenheim.instance.StatusProbe;
+import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
-import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.ports.PortPurpose;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.instance.variable.BooleanVariableType;
+import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
+import be.elevenways.hohenheim.server.instance.variable.SelectVariableType;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.orm.seed.SeedContext;
@@ -17,6 +21,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,9 +33,10 @@ import java.util.Objects;
  * pair the game-domains mapping fronts. Ledgered {@code once} starter content -- operator edits and deletions stick
  * -- and all land UNAPPROVED: only an explicit operator act makes a template tenant-selectable.
  *
- * AIDEV-NOTE: the Velocity template ships NO velocity.toml -- that file is GENERATED wholly by GameDomains from the
- * mappings (attributed instance_files row). It ships the forwarding.secret file riding the auto-generated
- * FORWARDING_SECRET variable, and the backend template consumes the SAME value via VELOCITY_FORWARDING_SECRET
+ * AIDEV-NOTE: the Velocity template ships NO velocity.toml -- a proxy without one starts from VelocityConfigs.FILE's
+ * document, which is then the operator's, GameDomains writing only its servers and forced hosts. It ships the
+ * forwarding.secret file riding the auto-generated FORWARDING_SECRET variable, and the backend template consumes the
+ * SAME value via VELOCITY_FORWARDING_SECRET
  * (generate off: the mapping materializer fills it from the proxy, a random mint would break the pair). A change to
  * a seeded starter is a new once-key that upgrades installed rows still carrying what was seeded
  * ({@link #upgradeStarters}), never an edit of a ledgered block alone, which would reach fresh installs only.
@@ -37,7 +44,12 @@ import java.util.Objects;
 public final class GameTemplateSeeder implements Seeder {
 
     private static final String KIND_DOCKER = "hohenheim:docker_container";
-    private static final String TYPE_SECRET = "hohenheim:secret";
+
+    /** The Minecraft image's environment the starters ask as questions (itzg/minecraft-server's own names). */
+    private static final String KEY_VERSION = "VERSION";
+    private static final String KEY_TYPE = "TYPE";
+    private static final String KEY_MEMORY = "MEMORY";
+    private static final String KEY_EULA = "EULA";
 
     /** The standalone server's name, shown as the chooser's "Minecraft server" family. */
     public static final String MINECRAFT_SERVER = StarterTemplate.MINECRAFT_SERVER.familyName();
@@ -51,7 +63,132 @@ public final class GameTemplateSeeder implements Seeder {
     /** The port Velocity listens on inside its container, published as its game port. */
     private static final int VELOCITY_PORT = 25577;
 
+    /** The settings key the retired status probe was stored under; read only to recognise unedited starters. */
+    private static final String STATUS_PROBE_SETTING = "status_probe";
+
+    /** The Minecraft image's RCON password and port (itzg/minecraft-server enables RCON on it by default). */
+    private static final String KEY_RCON_PASSWORD = "RCON_PASSWORD";
+    private static final int RCON_PORT = 25575;
+
+    /**
+     * The standalone Minecraft server's game package: who is online and their names, its version and MOTD, and the
+     * Players tab's lists (who is online, who is banned, the whitelist) with what each row and list may send.
+     */
+    public static final String MINECRAFT_PACKAGE = """
+        {
+          "v": 1,
+          "name": "Minecraft: Java Edition",
+          "headline": "players",
+          "asks": {
+            "ping": {"protocol": "hohenheim:server_list_ping", "port": "game"},
+            "rcon": {"protocol": "hohenheim:rcon", "port": "rcon", "password": "RCON_PASSWORD"}
+          },
+          "facts": {
+            "players": {"type": "hohenheim:count", "label": "players online", "ask": "ping",
+                        "read": "players.online", "maximum": "players.max"},
+            "player_names": {"type": "hohenheim:players", "label": "Players", "ask": "rcon", "send": "list",
+                             "pattern": "online: ?(.*)$"},
+            "banned": {"type": "hohenheim:players", "label": "Banned", "ask": "rcon", "send": "banlist players",
+                       "pattern": "([A-Za-z0-9_.]{1,64}) was banned by", "each": true},
+            "whitelisted": {"type": "hohenheim:players", "label": "Whitelist", "ask": "rcon", "send": "whitelist list",
+                            "pattern": "whitelisted players?(?:\\\\(s\\\\))?: ?(.*)$"},
+            "version": {"type": "hohenheim:text", "label": "Version", "ask": "ping", "read": "version.name"},
+            "motd": {"type": "hohenheim:text", "label": "MOTD", "ask": "ping", "read": "description"}
+          },
+          "actions": {
+            "kick": {"label": "Kick", "send": "kick {player}", "inputs": {"player": {"label": "Player"}}},
+            "op": {"label": "Make operator", "send": "op {player}", "inputs": {"player": {"label": "Player"}}},
+            "ban": {"label": "Ban", "send": "ban {player}", "inputs": {"player": {"label": "Player"}},
+                    "confirm": true},
+            "pardon": {"label": "Unban", "send": "pardon {player}", "inputs": {"player": {"label": "Player"}}},
+            "whitelist_add": {"label": "Add", "send": "whitelist add {player}",
+                              "inputs": {"player": {"label": "Player name"}}},
+            "whitelist_remove": {"label": "Remove from whitelist", "send": "whitelist remove {player}",
+                                 "inputs": {"player": {"label": "Player"}}}
+          },
+          "cards": [
+            {"widget": "hohenheim:game_players", "title": "Players", "facts": ["player_names", "players"],
+             "actions": ["kick", "op", "ban"]},
+            {"widget": "hohenheim:game_facts", "title": "World", "facts": ["version", "motd"]}
+          ],
+          "lists": {
+            "online": {"label": "Online", "fact": "player_names", "actions": ["kick", "op", "ban"]},
+            "banned": {"label": "Banned", "fact": "banned", "actions": ["pardon"]},
+            "whitelist": {"label": "Whitelist", "fact": "whitelisted", "actions": ["whitelist_remove"],
+                          "add": "whitelist_add", "side": true}
+          }
+        }
+        """;
+
+    /**
+     * The package {@link #declareGamePackages} first seeded, before the Players tab's lists: frozen, so the step that
+     * adds them ({@link #declarePlayerLists}) recognises a starter still carrying it.
+     */
+    private static final String MINECRAFT_PACKAGE_FIRST = """
+        {
+          "v": 1,
+          "name": "Minecraft: Java Edition",
+          "headline": "players",
+          "asks": {
+            "ping": {"protocol": "hohenheim:server_list_ping", "port": "game"},
+            "rcon": {"protocol": "hohenheim:rcon", "port": "rcon", "password": "RCON_PASSWORD"}
+          },
+          "facts": {
+            "players": {"type": "hohenheim:count", "label": "players online", "ask": "ping",
+                        "read": "players.online", "maximum": "players.max"},
+            "player_names": {"type": "hohenheim:players", "label": "Players", "ask": "rcon", "send": "list",
+                             "pattern": "online: ?(.*)$"},
+            "version": {"type": "hohenheim:text", "label": "Version", "ask": "ping", "read": "version.name"},
+            "motd": {"type": "hohenheim:text", "label": "MOTD", "ask": "ping", "read": "description"}
+          },
+          "actions": {
+            "kick": {"label": "Kick", "send": "kick {player}", "inputs": {"player": {"label": "Player"}}},
+            "op": {"label": "Make operator", "send": "op {player}", "inputs": {"player": {"label": "Player"}}},
+            "ban": {"label": "Ban", "send": "ban {player}", "inputs": {"player": {"label": "Player"}},
+                    "confirm": true}
+          },
+          "cards": [
+            {"widget": "hohenheim:game_players", "title": "Players", "facts": ["player_names", "players"],
+             "actions": ["kick", "op", "ban"]},
+            {"widget": "hohenheim:game_facts", "title": "World", "facts": ["version", "motd"]}
+          ]
+        }
+        """;
+
+    /** The Velocity proxy's game package: the players of its whole network, its version and MOTD. */
+    static final String VELOCITY_PACKAGE = """
+        {
+          "v": 1,
+          "name": "Velocity",
+          "headline": "players",
+          "asks": {
+            "ping": {"protocol": "hohenheim:server_list_ping", "port": "game"}
+          },
+          "facts": {
+            "players": {"type": "hohenheim:count", "label": "players online", "ask": "ping",
+                        "read": "players.online", "maximum": "players.max"},
+            "version": {"type": "hohenheim:text", "label": "Version", "ask": "ping", "read": "version.name"},
+            "motd": {"type": "hohenheim:text", "label": "MOTD", "ask": "ping", "read": "description"}
+          },
+          "cards": [
+            {"widget": "hohenheim:game_facts", "title": "Network", "facts": ["players", "version", "motd"]}
+          ]
+        }
+        """;
     public GameTemplateSeeder() {
+    }
+
+    /**
+     * @return the text of the starter package named {@code name} (its {@code "name"} member), for a package that
+     *         builds on it; null for no starter of that name
+     */
+    public static @Nullable String starterPackage(@NonNull String name) {
+        for (String starter : List.of(MINECRAFT_PACKAGE, VELOCITY_PACKAGE)) {
+            if (GamePackages.parse(starter).name().equals(name)) {
+                return starter;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -63,6 +200,10 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.standalone", GameTemplateSeeder::seedMinecraftStandalone);
         ctx.once("hohenheim.game-templates.names-and-ports", GameTemplateSeeder::upgradeStarters);
         ctx.once("hohenheim.game-templates.status-probe", GameTemplateSeeder::declareStatusProbes);
+        ctx.once("hohenheim.game-templates.startup-questions", GameTemplateSeeder::declareStartupQuestions);
+        ctx.once("hohenheim.game-templates.game-package", GameTemplateSeeder::declareGamePackages);
+        ctx.once("hohenheim.game-templates.question-order", GameTemplateSeeder::orderStartupQuestions);
+        ctx.once("hohenheim.game-templates.player-lists", GameTemplateSeeder::declarePlayerLists);
     }
 
     /**
@@ -99,21 +240,213 @@ public final class GameTemplateSeeder implements Seeder {
      * {@link #velocitySettings}); any operator edit, a deliberately cleared probe among them, sticks.
      */
     public static void declareStatusProbes() {
-        var model = Models.get(InstanceTemplateModel.class);
-        Map<String, Map<String, Object>> seeded = Map.of(
+        upgradeUnedited(Map.of(
             MINECRAFT_SERVER, standaloneSettings(),
-            VELOCITY_PROXY, velocitySettings());
+            VELOCITY_PROXY, velocitySettings()), (name, row, baseline) -> probed(baseline));
+    }
+
+    /**
+     * The game starters open on their Play page, and the two Minecraft servers ask what their environment rows held
+     * as questions with help (version, server type, memory, the EULA): the rows go from the settings and the questions
+     * hold the same values as their defaults, so an app made afterwards asks them in "Put something online" and
+     * answers them on its Startup tab. Only a row whose settings still equal what was seeded changes (as for
+     * {@link #declareStatusProbes}); an operator's edit sticks, and so does a question an operator already declared.
+     *
+     * AIDEV-NOTE: an app made from a starter before this step keeps its environment rows: its Startup reads them as the
+     * questions' current answers (InstanceStartup), and an answer saved there wins over its row at the next start.
+     */
+    public static void declareStartupQuestions() {
+        upgradeUnedited(Map.of(
+            MINECRAFT_SERVER, probed(standaloneSettings()),
+            MINECRAFT_BACKEND, backendSettings(),
+            VELOCITY_PROXY, probed(velocitySettings())), (name, row, baseline) -> {
+                if (!VELOCITY_PROXY.equals(name)) {
+                    askMinecraftQuestions(row.get(InstanceTemplateModel.ID));
+                }
+                return startupSettings(name, baseline);
+            });
+    }
+
+    /** @return the settings a starter holds once {@link #declareStartupQuestions} upgraded it from {@code baseline} */
+    private static @NonNull Map<String, Object> startupSettings(@NonNull String name,
+                                                                @NonNull Map<String, Object> baseline) {
+        Map<String, Object> settings = new LinkedHashMap<>(baseline);
+        settings.put(InstanceKindFields.PLAY_PAGE, true);
+        if (!VELOCITY_PROXY.equals(name)) {
+            Map<String, Object> environment = new LinkedHashMap<>(
+                RawValues.map(baseline.get(InstanceKindFields.ENVIRONMENT_VARIABLES)));
+            environment.keySet().removeAll(List.of(KEY_VERSION, KEY_TYPE, KEY_MEMORY, KEY_EULA));
+            if (environment.isEmpty()) {
+                settings.remove(InstanceKindFields.ENVIRONMENT_VARIABLES);
+            } else {
+                settings.put(InstanceKindFields.ENVIRONMENT_VARIABLES, environment);
+            }
+        }
+        return settings;
+    }
+
+    /**
+     * The standalone Minecraft starter's package gains the Players tab's lists ({@link #MINECRAFT_PACKAGE}): only a
+     * starter still carrying the package {@link #declareGamePackages} seeded changes; an operator's edit sticks.
+     */
+    public static void declarePlayerLists() {
+        var model = Models.get(InstanceTemplateModel.class);
+        for (Row row : starters(MINECRAFT_SERVER)) {
+            Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(row.get(InstanceTemplateModel.SETTINGS)));
+            if (!MINECRAFT_PACKAGE_FIRST.equals(settings.get(GamePackages.SETTING))) {
+                continue;
+            }
+            settings.put(GamePackages.SETTING, MINECRAFT_PACKAGE);
+            row.set(InstanceTemplateModel.SETTINGS, settings);
+            model.save(row);
+        }
+    }
+
+    /**
+     * The starters players connect to carry a game package instead of their status probe: the standalone server is
+     * asked by its server-list ping and by RCON (its RCON port published on the host's loopback only, its password a
+     * generated secret question the image reads), the Velocity proxy by its server-list ping, which answers for its
+     * whole network. Only a row whose settings still equal what {@link #declareStartupQuestions} left changes; an
+     * operator's edit sticks.
+     *
+     * AIDEV-NOTE: the packages are DATA ({@link #MINECRAFT_PACKAGE}, {@link #VELOCITY_PACKAGE}), read and refused by
+     * GamePackages like any document an operator pastes; Hohenheim's code holds no game. An app made from a starter
+     * draws from its template, so it gets the package without being touched; one made before RCON was published asks
+     * only the ping (its RCON port was never published).
+     */
+    public static void declareGamePackages() {
+        upgradeUnedited(Map.of(
+            MINECRAFT_SERVER, startupSettings(MINECRAFT_SERVER, probed(standaloneSettings())),
+            VELOCITY_PROXY, startupSettings(VELOCITY_PROXY, probed(velocitySettings()))), (name, row, baseline) -> {
+                Map<String, Object> settings = new LinkedHashMap<>(baseline);
+                settings.remove(STATUS_PROBE_SETTING);
+                if (VELOCITY_PROXY.equals(name)) {
+                    settings.put(GamePackages.SETTING, VELOCITY_PACKAGE);
+                    return settings;
+                }
+                settings.put(GamePackages.SETTING, MINECRAFT_PACKAGE_FIRST);
+                Map<String, Object> ports = new LinkedHashMap<>(RawValues.map(baseline.get(PublishedPort.FIELD)));
+                ports.put(PortPurpose.RCON.token(), PublishedPort.LOOPBACK + "::" + RCON_PORT + "/" + PublishedPort.TCP);
+                settings.put(PublishedPort.FIELD, ports);
+                int templateId = row.get(InstanceTemplateModel.ID);
+                boolean asked = Models.get(InstanceTemplateVariableModel.class).findByTemplateId(templateId).stream()
+                    .anyMatch(question -> KEY_RCON_PASSWORD.equals(question.get(InstanceTemplateVariableModel.KEY)));
+                if (!asked) {
+                    variable(templateId, KEY_RCON_PASSWORD, "RCON password",
+                        "The password Hohenheim asks the server's RCON with, to list who is online and send actions.",
+                        SecretVariableType.ID, false, null, Map.of("generate", true, "generate_bytes", 24));
+                }
+                return settings;
+            });
+    }
+
+    /** The order the Minecraft starters ask their questions in: version, server type, memory, the EULA, then RCON. */
+    private static final List<String> QUESTION_ORDER = List.of(KEY_VERSION, KEY_TYPE, KEY_MEMORY, KEY_EULA,
+        KEY_RCON_PASSWORD);
+
+    /**
+     * The Minecraft starters ask version, server type, memory and the EULA first, in that order, then whatever else
+     * they ask by key. Only a starter none of whose questions has a place yet (M010 left every existing one unplaced)
+     * changes; one an operator placed sticks, whatever order they chose.
+     */
+    public static void orderStartupQuestions() {
+        var model = Models.get(InstanceTemplateVariableModel.class);
+        for (String name : List.of(MINECRAFT_SERVER, MINECRAFT_BACKEND)) {
+            for (Row starter : starters(name)) {
+                List<Row> byKey = model.findByTemplateId(starter.get(InstanceTemplateModel.ID));
+                if (byKey.stream().anyMatch(question -> question.get(InstanceTemplateVariableModel.POSITION) != null)) {
+                    continue;
+                }
+                List<Row> ordered = new ArrayList<>(byKey);
+                ordered.sort(Comparator.comparingInt((Row question) -> {
+                    int at = QUESTION_ORDER.indexOf(question.get(InstanceTemplateVariableModel.KEY));
+                    return at < 0 ? QUESTION_ORDER.size() : at;
+                }));
+                for (int index = 0; index < ordered.size(); index++) {
+                    Row question = ordered.get(index);
+                    question.set(InstanceTemplateVariableModel.POSITION, index);
+                    model.save(question);
+                }
+            }
+        }
+    }
+
+    /** What a starter row still at its seeded settings becomes. */
+    @FunctionalInterface
+    private interface Upgrade {
+
+        /**
+         * @param name     the starter's seeded name
+         * @param baseline the settings it was seeded with, which it still holds
+         * @return its settings from now on
+         */
+        @NonNull Map<String, Object> apply(@NonNull String name, @NonNull Row row,
+                                           @NonNull Map<String, Object> baseline);
+    }
+
+    /**
+     * Upgrades every starter row whose settings still equal what was seeded under its name; a row an operator edited
+     * is left as it is.
+     *
+     * @param seeded each starter's seeded name and the settings it was seeded with
+     */
+    private static void upgradeUnedited(@NonNull Map<String, Map<String, Object>> seeded, @NonNull Upgrade upgrade) {
+        var model = Models.get(InstanceTemplateModel.class);
         seeded.forEach((name, baseline) -> {
             for (Row row : starters(name)) {
                 if (!sameValue(row.get(InstanceTemplateModel.SETTINGS), baseline)) {
                     continue;
                 }
-                Map<String, Object> settings = new LinkedHashMap<>(baseline);
-                settings.put(StatusProbe.SETTING, StatusProbe.MINECRAFT_JAVA.token());
-                row.set(InstanceTemplateModel.SETTINGS, settings);
+                row.set(InstanceTemplateModel.SETTINGS, upgrade.apply(name, row, baseline));
                 model.save(row);
             }
         });
+    }
+
+    /** The Minecraft server's environment as questions, each declared only where the template asks no such key yet. */
+    private static void askMinecraftQuestions(int templateId) {
+        List<String> asked = Models.get(InstanceTemplateVariableModel.class).findByTemplateId(templateId).stream()
+            .map(question -> question.get(InstanceTemplateVariableModel.KEY)).toList();
+        if (!asked.contains(KEY_VERSION)) {
+            variable(templateId, KEY_VERSION, "Minecraft version",
+                "The game version players connect with.",
+                SelectVariableType.ID, false, "LATEST",
+                Map.of("options", List.of("LATEST", "1.21.10", "1.21.8", "1.21.4", "1.21.1", "1.20.6", "1.20.4",
+                        "1.20.1", "1.19.4"),
+                    "labels", Map.of("LATEST", "The newest release")));
+        }
+        if (!asked.contains(KEY_TYPE)) {
+            variable(templateId, KEY_TYPE, "Server type",
+                "Paper and Purpur run plugins, Fabric and Forge run mods, Vanilla is the game as Mojang ships it.",
+                SelectVariableType.ID, false, "PAPER",
+                Map.of("options", List.of("PAPER", "PURPUR", "FABRIC", "FORGE", "VANILLA"),
+                    "labels", Map.of("PAPER", "Paper", "PURPUR", "Purpur", "FABRIC", "Fabric", "FORGE", "Forge",
+                        "VANILLA", "Vanilla")));
+        }
+        if (!asked.contains(KEY_MEMORY)) {
+            List<String> sizes = List.of("1", "2", "3", "4", "6", "8", "12", "16");
+            Map<String, String> words = new LinkedHashMap<>();
+            sizes.forEach(size -> words.put(size + "G", size + " GB"));
+            variable(templateId, KEY_MEMORY, "Memory",
+                "What the game may use. Keep it under the memory limit of the app.",
+                SelectVariableType.ID, false, "1G",
+                Map.of("options", List.copyOf(words.keySet()), "labels", words));
+        }
+        if (!asked.contains(KEY_EULA)) {
+            variable(templateId, KEY_EULA, "Minecraft EULA accepted",
+                "Mojang's licence terms. The server does not start without it.",
+                BooleanVariableType.ID, false, "true", Map.of());
+        }
+    }
+
+    /**
+     * @return the settings with the Minecraft server-list ping declared as their status probe, as the probe step
+     *         seeded them (frozen literals: the probe vocabulary is gone, the stored rows still say it)
+     */
+    private static @NonNull Map<String, Object> probed(@NonNull Map<String, Object> baseline) {
+        Map<String, Object> settings = new LinkedHashMap<>(baseline);
+        settings.put(STATUS_PROBE_SETTING, "minecraft_java");
+        return settings;
     }
 
     /** @return whether two stored settings values are the same, numbers compared by value whatever their type */
@@ -182,9 +515,9 @@ public final class GameTemplateSeeder implements Seeder {
             InstanceKindFields.IMAGE, "itzg/minecraft-server",
             "tag", "latest",
             InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of(
-                "EULA", "TRUE",
-                "TYPE", "PAPER",
-                "MEMORY", "1G"),
+                KEY_EULA, "TRUE",
+                KEY_TYPE, "PAPER",
+                KEY_MEMORY, "1G"),
             "volumes", Map.of("data", "/data"),
             PublishedPort.FIELD, Map.of(PortPurpose.GAME.token(), "25565/" + PublishedPort.TCP),
             PublishedPort.SRV_SERVICE, "minecraft",
@@ -208,6 +541,20 @@ public final class GameTemplateSeeder implements Seeder {
         return settings;
     }
 
+    /** @return the settings the backend behind Velocity was seeded with */
+    static @NonNull Map<String, Object> backendSettings() {
+        return Map.of(
+            InstanceKindFields.IMAGE, "itzg/minecraft-server",
+            "tag", "latest",
+            InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of(
+                KEY_EULA, "TRUE",
+                KEY_TYPE, "PAPER",
+                KEY_MEMORY, "1G",
+                "ONLINE_MODE", "FALSE"),
+            "volumes", Map.of("data", "/data"),
+            InstanceKindFields.MEMORY_LIMIT_MB, 1536);
+    }
+
     private static void seedVelocity() {
         int templateId = template(
             VELOCITY_PROXY,
@@ -219,7 +566,7 @@ public final class GameTemplateSeeder implements Seeder {
         variable(templateId, GameDomains.PROXY_SECRET_KEY, "Forwarding secret",
             "Velocity's player-info forwarding secret; minted automatically and handed"
                 + " to every mapped backend.",
-            Map.of("generate", true, "generate_bytes", 32));
+            SecretVariableType.ID, false, null, Map.of("generate", true, "generate_bytes", 32));
         file(templateId, "/data/forwarding.secret",
             "{{" + GameDomains.PROXY_SECRET_KEY + "}}", "0644");
     }
@@ -229,22 +576,13 @@ public final class GameTemplateSeeder implements Seeder {
             MINECRAFT_BACKEND,
             "A Paper Minecraft backend behind Velocity: no published port of its own,"
                 + " reachable only through the proxy's link network.",
-            Map.of(
-                InstanceKindFields.IMAGE, "itzg/minecraft-server",
-                "tag", "latest",
-                InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of(
-                    "EULA", "TRUE",
-                    "TYPE", "PAPER",
-                    "MEMORY", "1G",
-                    "ONLINE_MODE", "FALSE"),
-                "volumes", Map.of("data", "/data"),
-                InstanceKindFields.MEMORY_LIMIT_MB, 1536),
+            backendSettings(),
             ")! For help, type",
             "stop");
         variable(templateId, GameDomains.BACKEND_SECRET_KEY, "Velocity forwarding secret",
             "Filled from the proxy's forwarding secret by the game-domain mapping;"
                 + " leave blank.",
-            Map.of("generate", false));
+            SecretVariableType.ID, false, null, Map.of("generate", false));
         file(templateId, "/data/config/paper-global.yml",
             "# Managed by hohenheim: Velocity player-info forwarding.\n"
                 + "proxies:\n"
@@ -275,17 +613,24 @@ public final class GameTemplateSeeder implements Seeder {
         return row.get(InstanceTemplateModel.ID);
     }
 
-    private static void variable(int templateId, String key, String label, String description,
-                                 Map<String, Object> settings) {
+    /**
+     * Declares one question of a starter template.
+     *
+     * @param type         the variable type's id
+     * @param defaultValue its declared default, null for none
+     */
+    private static void variable(int templateId, String key, String label, String description, Identifier type,
+                                 boolean required, @Nullable String defaultValue, Map<String, Object> settings) {
         var model = Models.get(InstanceTemplateVariableModel.class);
         Row row = model.createEmptyRow();
         row.set(InstanceTemplateVariableModel.TEMPLATE_ID, templateId);
         row.set(InstanceTemplateVariableModel.KEY, key);
         row.set(InstanceTemplateVariableModel.LABEL, label);
         row.set(InstanceTemplateVariableModel.DESCRIPTION, description);
-        row.set(InstanceTemplateVariableModel.TYPE, TYPE_SECRET);
+        row.set(InstanceTemplateVariableModel.TYPE, type.toString());
         row.set(InstanceTemplateVariableModel.SETTINGS, settings);
-        row.set(InstanceTemplateVariableModel.REQUIRED, false);
+        row.set(InstanceTemplateVariableModel.REQUIRED, required);
+        row.set(InstanceTemplateVariableModel.DEFAULT_VALUE, defaultValue);
         model.save(row);
     }
 

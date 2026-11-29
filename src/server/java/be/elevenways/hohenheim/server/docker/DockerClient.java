@@ -14,6 +14,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -711,12 +712,13 @@ public class DockerClient {
     }
 
     /**
-     * Stop a running container, giving it {@code graceSeconds} to exit before SIGKILL.
-     * Idempotent (the daemon returns 304 if already stopped). Keep {@code graceSeconds}
-     * below the client timeout so the request itself doesn't time out waiting on the grace.
+     * Stop a running container, giving it {@code graceSeconds} to exit on its stop signal before SIGKILL.
+     * Idempotent (the daemon returns 304 if already stopped). The request waits the grace on top of the client's own
+     * timeout, since the daemon answers only once the container exited or was killed.
      */
     public void stopContainer(String id, int graceSeconds) throws IOException {
-        request("POST", DockerPaths.container(id) + "/stop?t=" + graceSeconds, null);
+        request("POST", DockerPaths.container(id) + "/stop?t=" + graceSeconds, null, null,
+            this.timeoutMillis + graceSeconds * 1000L);
     }
 
     /** Restart a container, giving it {@code graceSeconds} to stop before SIGKILL. */
@@ -906,6 +908,11 @@ public class DockerClient {
      * in memory -- the database-dump lane, where stdout is the whole dump. Stderr is kept
      * (bounded) for the error report; the stdout byte cap is enforced on the wire.
      *
+     * AIDEV-NOTE: bounded by a STALL, never a total: {@link #LONG_OP_TIMEOUT_MS} without a byte from the exec ends it,
+     * however long a dump that keeps moving takes (a ledger of 16 GB streams for far longer than ten minutes). Every
+     * frame counts as movement, stderr's too (a client reporting progress there is moving), and a stall is judged on
+     * both ends of the read: a watchdog close the body read takes as its end is a stall, never a short success.
+     *
      * @param maxStdoutBytes breaching it throws {@link Http11.BodyCapExceededException};
      *                       {@code out} then holds a partial write the CALLER must discard
      */
@@ -916,24 +923,36 @@ public class DockerClient {
         String execId = this.createExec(containerId, command, env, false, null, null);
         byte[] request = execStartRequest(execId);
         DockerStreamConnection connection = streamTransport().openStream(request, timeoutMillis);
-        Watchdog.Deadline watchdog = Watchdog.schedule(connection::close, LONG_OP_TIMEOUT_MS);
+        Watchdog.Deadline watchdog = Watchdog.idle(connection::close, LONG_OP_TIMEOUT_MS);
         DockerWire.FrameDemuxStream demux = new DockerWire.FrameDemuxStream(out, maxStdoutBytes);
+        OutputStream touching = new FilterOutputStream(demux) {
+            @Override
+            public void write(int value) throws IOException {
+                watchdog.touch();
+                this.out.write(value);
+            }
+
+            @Override
+            public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
+                watchdog.touch();
+                this.out.write(bytes, offset, length);
+            }
+        };
         try (InputStream in = new DockerWire.ConnectionInputStream(connection)) {
             Http11.Head head = Http11.readHead(in, DockerWire.PEER);
             if (head.status() < 200 || head.status() >= 300) {
                 throw DockerWire.apiError(head.status(), DockerWire.errorBody(in, head));
             }
-            Http11.copyBody(in, head, demux, Long.MAX_VALUE, DockerWire.PEER);
+            Http11.copyBody(in, head, touching, Long.MAX_VALUE, DockerWire.PEER);
             demux.finish();
         } catch (IOException e) {
-            if (watchdog.expired()) {
-                throw new IOException("Docker exec stream timed out after "
-                    + LONG_OP_TIMEOUT_MS + "ms", e);
-            }
-            throw e;
+            throw watchdog.expired() ? stalled(e) : e;
         } finally {
             watchdog.cancel();
             connection.close();
+        }
+        if (watchdog.expired()) {
+            throw stalled(null);
         }
 
         int exitCode = this.execExitCode(execId);
@@ -954,6 +973,10 @@ public class DockerClient {
      * the output frames, because a client that fills its stderr while we are still
      * writing would otherwise deadlock on the daemon's socket buffer.
      *
+     * AIDEV-NOTE: the watchdog ends a STALL ({@link #LONG_OP_TIMEOUT_MS} with neither a chunk taken on stdin nor a
+     * frame of output on either stream), never a load that keeps moving: a 16 GB dump loads for far longer than ten
+     * minutes. The watchdog's close ends the chunk stream, so the stall is judged once the stream ended.
+     *
      * @return the exit code, with stdout and stderr each kept to 64 KiB of text
      */
     @SuppressWarnings("unchecked")
@@ -966,7 +989,7 @@ public class DockerClient {
         IOException[] feedFailure = new IOException[1];
         try (ContainerStream stream = ContainerStream.open(streamTransport(), request,
                 timeoutMillis, true, false)) {
-            Watchdog.Deadline watchdog = Watchdog.schedule(stream::close, LONG_OP_TIMEOUT_MS);
+            Watchdog.Deadline watchdog = Watchdog.idle(stream::close, LONG_OP_TIMEOUT_MS);
             Thread feeder = STDIN_FEEDERS.startBlockingThread(() -> {
                 byte[] chunk = new byte[64 * 1024];
                 try {
@@ -977,6 +1000,7 @@ public class DockerClient {
                         } else if (read > 0) {
                             stream.writeStdin(java.util.Arrays.copyOf(chunk, read));
                         }
+                        watchdog.touch();
                     }
                 } catch (IOException e) {
                     feedFailure[0] = e;
@@ -985,11 +1009,8 @@ public class DockerClient {
             try {
                 ContainerStream.Chunk chunk;
                 while ((chunk = stream.next()) != null) {
+                    watchdog.touch();
                     appendBounded(chunk.stderr() ? stderr : stdout, chunk.data(), 64 * 1024);
-                }
-                if (watchdog.expired()) {
-                    throw new IOException("Docker exec stream timed out after "
-                        + LONG_OP_TIMEOUT_MS + "ms");
                 }
             } finally {
                 watchdog.cancel();
@@ -999,6 +1020,9 @@ public class DockerClient {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
+            }
+            if (watchdog.expired()) {
+                throw stalled(null);
             }
         }
 
@@ -1012,6 +1036,11 @@ public class DockerClient {
         return new ExecResult(exitCode,
             new String(stdout.toByteArray(), StandardCharsets.UTF_8),
             new String(stderr.toByteArray(), StandardCharsets.UTF_8));
+    }
+
+    /** @return the refusal of an exec stream nothing moved on for {@link #LONG_OP_TIMEOUT_MS} */
+    private static @NonNull IOException stalled(@Nullable IOException cause) {
+        return new IOException("Docker exec stream stalled: nothing moved for " + LONG_OP_TIMEOUT_MS + "ms", cause);
     }
 
     private static void appendBounded(ByteArrayOutputStream target, byte[] data, int cap) {
@@ -1128,7 +1157,7 @@ public class DockerClient {
     // -----------------------------------------------------------------------
 
     /** Writes the entries of one pushed archive; the lane adds the end marker. */
-    private interface ArchiveContent {
+    public interface ArchiveContent {
         void writeTo(Tar.@NonNull Writer writer) throws IOException;
     }
 
@@ -1204,6 +1233,21 @@ public class DockerClient {
     }
 
     /**
+     * Extracts the entries {@code content} writes at {@code targetDir}, every one owned by {@code owner}, the tar
+     * produced straight onto the wire: an archive being unpacked, whose entries the caller judged already.
+     *
+     * AIDEV-NOTE: {@code noOverwriteDirNonDir}: an entry that would replace an existing folder with a file or a link
+     * (or a file with a folder) fails the extraction instead of deleting what was there, as tar would.
+     *
+     * @param owner the owner the entries land with, null for root
+     */
+    public void putArchiveEntries(String containerId, String targetDir, Tar.@Nullable Owner owner,
+                                  ArchiveContent content) throws IOException {
+        putArchiveAt(archivePath(containerId, targetDir) + "&noOverwriteDirNonDir=true", Tar.Ownerships.AS_ON_DISK,
+            owner, content);
+    }
+
+    /**
      * Like {@link #putArchiveFromDirectory}/{@link #putArchiveFiles}, but for a
      * {@code targetDir} that need NOT exist in the image: the tar is extracted at
      * {@code /} with every entry prefixed by the target path, so the daemon creates the
@@ -1246,8 +1290,14 @@ public class DockerClient {
     /** {@link #putArchive(String, String, Tar.Ownerships, ArchiveContent)} with every entry owned by {@code owner}. */
     private void putArchive(String containerId, String targetDir, Tar.Ownerships ownerships,
                             Tar.@Nullable Owner owner, ArchiveContent content) throws IOException {
-        DockerWire.upload(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, "PUT",
-            archivePath(containerId, targetDir), "application/x-tar", out -> {
+        putArchiveAt(archivePath(containerId, targetDir), ownerships, owner, content);
+    }
+
+    /** One archive PUT to the daemon's archive URL, its tar produced straight onto the wire. */
+    private void putArchiveAt(String archiveUrl, Tar.Ownerships ownerships, Tar.@Nullable Owner owner,
+                              ArchiveContent content) throws IOException {
+        DockerWire.upload(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, "PUT", archiveUrl,
+            "application/x-tar", out -> {
                 Tar.Writer writer = new Tar.Writer(out, ownerships, owner);
                 content.writeTo(writer);
                 writer.finish();

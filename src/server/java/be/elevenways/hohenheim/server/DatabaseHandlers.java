@@ -6,15 +6,14 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.server.cms.DatabaseDumpParts;
 import be.elevenways.hohenheim.server.cms.HohenheimFlash;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
-import be.elevenways.hohenheim.server.database.DatabaseContentLock;
-import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.Blast;
-import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.Closeables;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -22,14 +21,20 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.routing.RouteTarget;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.io.DurableFiles;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * Managed databases: dump download + restore upload.
@@ -102,44 +107,39 @@ final class DatabaseHandlers {
                     .withArg("name", name));
                 return HandlerSupport.redirect(restorePage);
             }
-            Row restoring = Models.get(DatabaseModel.class).findByName(name);
-            Microcopy noTarget = restoring == null ? DatabaseBackups.defaultTargetRefusal()
-                : DatabaseBackups.targetRefusal(restoring);
-            if (noTarget != null) {
-                // The restore's safety net is the pre-restore dump, which has nowhere to go.
-                HohenheimFlash.error(conduit, noTarget);
+            Row database = Models.get(DatabaseModel.class).findByName(name);
+            if (database == null) {
+                HohenheimFlash.error(conduit, HohenheimMicrocopy.DATABASE_TAB.of("restore_failed")
+                    .withArg("name", name));
                 return HandlerSupport.redirect(restorePage);
             }
-            // AIDEV-NOTE: the upload is an IN-PLACE restore, the Backups tab's own flow: a fresh dump of the database
-            // first, because a dump carries --clean and replaces the same-named tables of whatever it is loaded into.
-            // It REFUSES while another dump or restore of the database runs (database_busy), never parking this
-            // request thread behind one.
+            // AIDEV-NOTE: the upload is THE outside dump restore (DatabaseDumpParts.RESTORE_FILE), the tool's own: the
+            // file is staged owner-only, then the operation admits the call and runs it in the background, a fresh
+            // dump of the database first. Its availability refuses at once (database_busy, no backup target, not
+            // serving) and nothing runs; once a run started it owns the staged file and its directory.
             // AIDEV-TODO: the multipart lane already holds the file in heap (zenit parses the whole body, and
             // DominoFile offers only getBytes); streaming it to disk needs the raw-body lane (use:CmsUpload.to), which
-            // does not yet wait for the form's CmsConfirm hold, so the destructive confirmation would be skipped.
+            // does not yet wait for the form's CmsConfirm hold, so the destructive confirmation would be skipped. A
+            // large dump comes in through an app's or a site's files instead (SFTP), by tool.
             Path staging = null;
+            Long run = null;
             try {
-                Row database = Models.get(DatabaseModel.class).findByName(name);
-                if (database != null) {
-                    DatabaseContentLock.requireIdle(database.get(DatabaseModel.ID));
-                }
                 staging = DatabaseBackups.stagingDirectory("upload-");
                 // Created owner-only and empty before a byte of the dump is written into it.
                 Path upload = Files.createFile(staging.resolve("upload"));
                 DurableFiles.restrictToOwner(upload);
                 Files.write(upload, file.getBytes());
-                DatabaseRestores.restoreUploadInPlace(databaseService, name, upload);
-            } catch (UnsupportedOperationException e) {
-                Blast.log("DB: restore of", name, "rejected -", e.getMessage());
-                HohenheimFlash.error(conduit, HohenheimMicrocopy.DATABASE_TAB.of("restore_unsupported")
-                    .withArg("name", name));
-                return HandlerSupport.redirect(restorePage);
+                run = OperationPipeline.invoke(OperationRequest.of(
+                        DatabaseDumpParts.RESTORE_FILE, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(AccessContext.of(conduit))
+                    .subjects(List.of(database))
+                    .form(Map.of())
+                    .attachment(DatabaseDumpParts.STAGED_DUMP, upload)).run();
             } catch (DomainRefusal refused) {
                 Blast.log("DB: restore of", name, "refused -", refused.getMessage());
                 HohenheimFlash.error(conduit, refused.shown());
                 return HandlerSupport.redirect(restorePage);
             } catch (Violations refused) {
-                // A gate of the pre-restore dump or the load (requireWith, the engine instance's claim): nothing loaded.
                 Blast.log("DB: restore of", name, "refused -", refused.getMessage());
                 HohenheimFlash.error(conduit, HandlerSupport.violationMessage(refused));
                 return HandlerSupport.redirect(restorePage);
@@ -149,11 +149,13 @@ final class DatabaseHandlers {
                     .withArg("name", name));
                 return HandlerSupport.redirect(restorePage);
             } finally {
-                FileTrees.deleteQuietly(staging);
+                // Until a run owns it, the plaintext dump is this request's to remove, whatever ended it.
+                if (run == null) {
+                    FileTrees.deleteQuietly(staging);
+                }
             }
-            recordOn(name, Change.fact(HohenheimActivityAction.RESTORED_BACKUP));
-            HohenheimFlash.success(conduit, HohenheimMicrocopy.DATABASE_TAB.of("restored").withArg("name", name));
-            return HandlerSupport.redirect(restorePage);
+            return HandlerSupport.redirect(CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.DATABASES,
+                Objects.requireNonNull(run, "the restore runs in the background")));
         });
     }
 

@@ -4,7 +4,7 @@
     Before a choice the stepper reads only the steps every flow shares (PutOnline.sharedSteps): how what is put
     online is reached, and so whether HTTPS or Ports follows, is not known yet. -#}
 {% declare title: String %}
-{% declare lead: Microcopy %}
+{% declare lead: Microcopy = null %}
 {% declare document: PageFormState = null %}
 {% declare what: String = "" %}
 {% declare whatIcon: String = "" %}

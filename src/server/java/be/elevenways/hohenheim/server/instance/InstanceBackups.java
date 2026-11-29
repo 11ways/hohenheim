@@ -720,7 +720,7 @@ public final class InstanceBackups {
             return restoreToNewOwned(backup, target, newName, serverSpelling, null);
         }
         String environmentField = InstanceModel.ENVIRONMENT_ID.getName();
-        return Projects.createInto(null, tenant.environmentId(), tenant.ctx(), environmentField, environmentField,
+        return Projects.createInto(null, tenant.environmentId(), tenant.ctx(), null, environmentField, environmentField,
             () -> restoreToNewOwned(backup, target, newName, tenant.serverId(), tenant));
     }
 

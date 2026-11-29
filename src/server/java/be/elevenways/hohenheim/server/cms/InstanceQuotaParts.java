@@ -104,12 +104,13 @@ public final class InstanceQuotaParts {
     private static final String REMOVE = "remove";
 
     /** Each cap a tool sets, by the name it gives it: an app is never called an instance. */
-    private static final Map<String, Field<?, ?>> CAPS = Map.of("max_apps", InstanceQuotaModel.MAX_INSTANCES,
+    static final Map<String, Field<?, ?>> CAPS = Map.of("max_apps", InstanceQuotaModel.MAX_INSTANCES,
         InstanceQuotaModel.MAX_MEMORY_MB.getInputName(), InstanceQuotaModel.MAX_MEMORY_MB,
         InstanceQuotaModel.MAX_DISK_GB.getInputName(), InstanceQuotaModel.MAX_DISK_GB,
         InstanceQuotaModel.MAX_NICS.getInputName(), InstanceQuotaModel.MAX_NICS,
         InstanceQuotaModel.MAX_SITES.getInputName(), InstanceQuotaModel.MAX_SITES,
-        InstanceQuotaModel.MAX_DATABASES.getInputName(), InstanceQuotaModel.MAX_DATABASES);
+        InstanceQuotaModel.MAX_DATABASES.getInputName(), InstanceQuotaModel.MAX_DATABASES,
+        InstanceQuotaModel.MAX_APP_MEMORY_MB.getInputName(), InstanceQuotaModel.MAX_APP_MEMORY_MB);
 
     /**
      * Sets one owner's limits, the owner named by its people's and roles' codes in any order: the same owner again
@@ -155,6 +156,7 @@ public final class InstanceQuotaParts {
             .add(InstanceQuotaModel.MAX_NICS)
             .add(InstanceQuotaModel.MAX_SITES)
             .add(InstanceQuotaModel.MAX_DATABASES)
+            .add(InstanceQuotaModel.MAX_APP_MEMORY_MB)
             .build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(InstanceQuotaModel.SUBJECTS).filterable().copyable().build())
@@ -164,6 +166,7 @@ public final class InstanceQuotaParts {
             .column(ColumnSpec.fromField(InstanceQuotaModel.MAX_NICS).build())
             .column(ColumnSpec.fromField(InstanceQuotaModel.MAX_SITES).build())
             .column(ColumnSpec.fromField(InstanceQuotaModel.MAX_DATABASES).build())
+            .column(ColumnSpec.fromField(InstanceQuotaModel.MAX_APP_MEMORY_MB).build())
             .build();
         return PanelResource.builder(HohenheimIds.id("instance_quota"), HohenheimSlugs.INSTANCE_QUOTAS,
                 SubjectType.record(InstanceQuotaModel.REF))
@@ -193,7 +196,7 @@ public final class InstanceQuotaParts {
                 // owner, which reads as "I edited a number".
                 .inlineEditable(InstanceQuotaModel.MAX_INSTANCES, InstanceQuotaModel.MAX_MEMORY_MB,
                     InstanceQuotaModel.MAX_DISK_GB, InstanceQuotaModel.MAX_NICS, InstanceQuotaModel.MAX_SITES,
-                    InstanceQuotaModel.MAX_DATABASES)
+                    InstanceQuotaModel.MAX_DATABASES, InstanceQuotaModel.MAX_APP_MEMORY_MB)
                 .build())
             // The subject expression is the only text a quota carries.
             .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL).search(InstanceQuotaModel.SUBJECTS).build())
@@ -303,21 +306,41 @@ public final class InstanceQuotaParts {
         }
         Set<String> subjects = new LinkedHashSet<>();
         for (Object owner : owners) subjects.add(subjectOf(String.valueOf(owner)));
+        Map<String, Object> caps = new LinkedHashMap<>();
+        for (String cap : CAPS.keySet()) {
+            if (given.contains(cap)) {
+                caps.put(cap, input.get(cap));
+            }
+        }
+        return setLimits(subjects, caps, Boolean.TRUE.equals(input.get(REMOVE)), caller);
+    }
+
+    /**
+     * Creates, changes or removes one owner's limits through the operator's quota page: THE writer of a limits row,
+     * for the set tool and for a project's "What it may use".
+     *
+     * @param subjects the owner's subjects; empty for the administrators' own limits
+     * @param caps     the limits to write by their tool names ({@code max_apps}, {@code max_memory_mb}, ...), a null
+     *                 clearing one; a limit left out stays as it is
+     * @return what was done, with the owner's names
+     */
+    static @NonNull String setLimits(@NonNull Set<String> subjects, @NonNull Map<String, Object> caps,
+                                     boolean remove, @NonNull AccessContext caller) {
         String pack = HohenheimAccess.packSubjects(subjects);
         String named = subjects.isEmpty() ? "the administrators" : HohenheimAccess.labelSubjects(pack);
         Panel panel = ApiConduits.adminPanel();
         PanelResource<Row> resource = Objects.requireNonNull(CmsSupport.declaredRowEntry(panel,
             HohenheimSlugs.INSTANCE_QUOTAS), "the operator's panel declares the quota page");
         Row found = Models.get(InstanceQuotaModel.class).find().where(InstanceQuotaModel.SUBJECTS.eq(pack)).first();
-        if (Boolean.TRUE.equals(input.get(REMOVE))) {
+        if (remove) {
             if (found == null) return "no limits of " + named + ": nothing removed";
             ResourceWrites.delete(panel, resource, found, caller);
             return "limits of " + named + " removed";
         }
         Map<String, Object> raw = new LinkedHashMap<>();
         for (Map.Entry<String, Field<?, ?>> cap : CAPS.entrySet()) {
-            if (given.contains(cap.getKey())) {
-                raw.put(cap.getValue().getName(), input.get(cap.getKey()));
+            if (caps.containsKey(cap.getKey())) {
+                raw.put(cap.getValue().getName(), caps.get(cap.getKey()));
             }
         }
         Map<String, String> renamed = new LinkedHashMap<>();

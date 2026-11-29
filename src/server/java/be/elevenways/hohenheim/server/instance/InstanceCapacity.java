@@ -434,8 +434,11 @@ public final class InstanceCapacity {
                 others += held.get(row);
                 unnamed++;
             } else {
-                holders.add(HohenheimMicrocopy.VIOLATIONS.of("capacity_holder").withArg("app", said)
-                    .withArg("booked", ByteUnit.MEGABYTE.bytes(held.get(row))));
+                // A stopped app is said as stopped: it keeps its share while it stops (the rule above), which is the
+                // one holder an operator may not expect.
+                boolean stopped = InstanceModel.STATUS_STOPPED.equals(row.get(InstanceModel.STATUS));
+                holders.add(HohenheimMicrocopy.VIOLATIONS.of(stopped ? "capacity_holder_stopped" : "capacity_holder")
+                    .withArg("app", said).withArg("booked", ByteUnit.MEGABYTE.bytes(held.get(row))));
             }
         }
         if (unnamed > 0) {

@@ -157,8 +157,9 @@ public final class TenantDatabases {
         String resolvedImage = image == null || image.isBlank() ? engine.defaultImage : image;
         Map<String, Object> placementSettings = Map.of("engine", engine.token(),
             InstanceKindFields.IMAGE, resolvedImage);
+        // A database's own permission creates it unbound; a create without it is bound by a project's allowance.
         int serverId = InstancePlacement.forActor(ctx, requestedServerId,
-            InstancePlacement.Workload.of(kind, placementSettings));
+            InstancePlacement.Workload.of(kind, placementSettings), DATABASES_CREATE);
 
         DatabaseService service = new DatabaseService();
         Row[] created = new Row[1];

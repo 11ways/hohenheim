@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.mcp;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSources;
-import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.HohenheimHostWiring;
 import be.elevenways.hohenheim.server.cms.*;
@@ -93,7 +92,8 @@ public final class HohenheimMcpModule implements ZenitModule {
         DatabaseDumpModel.MODEL_ID, GitProviderModel.MODEL_ID, HostModel.MODEL_ID, RuntimeImageModel.MODEL_ID,
         BackupTargetModel.MODEL_ID, SystemUserModel.MODEL_ID, StackModel.MODEL_ID, DnsZoneModel.MODEL_ID,
         DnsPeerModel.MODEL_ID, StackServiceModel.MODEL_ID, EnvironmentModel.MODEL_ID, GameDomainModel.MODEL_ID,
-        InstanceFileModel.MODEL_ID, InstanceTemplateFileModel.MODEL_ID, StackFileModel.MODEL_ID,
+        GameProxyBackendModel.MODEL_ID, InstanceFileModel.MODEL_ID, InstanceTemplateFileModel.MODEL_ID,
+        StackFileModel.MODEL_ID,
         RecordScheduleModel.MODEL_ID, RecordScheduleRunModel.MODEL_ID, SiteAuthProviderModel.MODEL_ID,
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
         ShareLinkModel.MODEL_ID);
@@ -161,8 +161,9 @@ public final class HohenheimMcpModule implements ZenitModule {
         }
         // AIDEV-NOTE: an operation a hand-declared tool routes (HohenheimTools) is placed there and never here, so
         // each is reached by exactly one tool and argument value (HohenheimMcpTest pins it).
-        List<Operation<?, ?, ?>> placed = new ArrayList<>(List.of(
-            InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE, SiteOperations.CLONE));
+        // A create from a template is hand-declared (HohenheimTools): its host and project go by the argument names
+        // every creating tool uses.
+        List<Operation<?, ?, ?>> placed = new ArrayList<>(List.of(SiteOperations.CLONE));
         // Every tool of the server names its record by code, as the hand-declared ones do (SPEC-RULES "Parameters").
         McpToolSet.Builder set = McpToolSet.builder().namesRecordsByCode()
             .lists(sources.toArray(new RecordSource<?>[0]))
@@ -178,9 +179,10 @@ public final class HohenheimMcpModule implements ZenitModule {
         List<McpHostTool> described = new ArrayList<>(hand.tools());
         described.addAll(people.tools());
         described.addAll(account.tools());
+        // zenit-auth's permissions are a kind of the one list (list kind=permission), as the spam service's are.
         McpHostServers.register(McpHostServer.builder(SERVER_NAME)
-            .collections(McpRecordTools.byCode(), McpListTool.over(tools, AuthMcp.tools(),
-                    spam), hand, people, account,
+            .collections(McpRecordTools.byCode(), McpListTool.over(tools, AuthMcp.tools(), people,
+                    spam), hand, account,
                 McpDescribeTool.over(SERVER_NAME, described), new UploadTools())
             .codeExamples(code(SiteModel.MODEL_ID, 14), code(InstanceModel.MODEL_ID, 33),
                 code(DnsZoneModel.MODEL_ID, 7))
@@ -236,8 +238,12 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(DnsZoneModel.MODEL_ID, RecordSource.of(DnsZoneModel.REF).search(DnsZoneModel.ORIGIN));
         made.put(DnsPeerModel.MODEL_ID, RecordSource.of(DnsPeerModel.REF).search(DnsPeerModel.NAME));
         made.put(GameDomainModel.MODEL_ID, RecordSource.of(GameDomainModel.REF).project(GameDomainModel.SITE_DOMAIN_ID,
-            GameDomainModel.BACKEND_INSTANCE_ID, GameDomainModel.PROXY_INSTANCE_ID, GameDomainModel.BACKEND_PORT,
+            GameDomainModel.BACKEND_INSTANCE_ID, GameDomainModel.PROXY_INSTANCE_ID, GameDomainModel.FALLBACKS,
             GameDomainModel.ENABLED));
+        made.put(GameProxyBackendModel.MODEL_ID, RecordSource.of(GameProxyBackendModel.REF).project(
+            GameProxyBackendModel.NAME, GameProxyBackendModel.BACKEND_INSTANCE_ID, GameProxyBackendModel.PORT,
+            GameProxyBackendModel.TRIED, GameProxyBackendModel.POSITION, GameProxyBackendModel.PROXY_INSTANCE_ID)
+            .search(GameProxyBackendModel.NAME));
         // A config file's content is encrypted and never projected: a list shows its path and mode, by its owner.
         made.put(InstanceFileModel.MODEL_ID, RecordSource.of(InstanceFileModel.REF).project(
             InstanceFileModel.CONTAINER_PATH, InstanceFileModel.MODE, InstanceFileModel.INSTANCE_ID)

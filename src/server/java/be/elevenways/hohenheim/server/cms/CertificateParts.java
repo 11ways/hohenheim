@@ -506,9 +506,10 @@ public final class CertificateParts {
             .column(ColumnSpec.fromField(CertificateModel.RENEWAL_ERROR).hidden().build())
             .column(ColumnSpec.fromField(CertificateModel.EXPIRES_ON).build())
             .defaultSort(SortSpec.desc(CertificateModel.EXPIRES_ON.getName())).build();
-        // A Domains cluster member: certificates are readable to any signed-in tenant.
+        // A Domains cluster member, in the sidebar of whoever its scope lists a certificate for: a tenant holding none
+        // has no Certificates there (nor, holding nothing else of the cluster, its Domains).
         return ManageTwin.listed(entry(ManageTwin.id("certificate")), TenantScopes.CERTIFICATES, ResourceTabs.none(),
-                access -> HohenheimAccess.isAdmin(access) || access.accountId() != null
+                access -> HohenheimAccess.isAdmin(access)
                     || HohenheimAccess.reachesAny(access, CertificateModel.MODEL_ID, HohenheimCapabilities.VIEW))
             .reads(ResourceReads.rows().mapCells(CertificateParts::namesCell))
             .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST).facets().ruleFilters()

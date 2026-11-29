@@ -1,0 +1,8 @@
+{# The head of an app's Players tab (GameListParts): the element holds the tab's figure link; this widget only hands it
+   its view. #}
+{% declare widget: WidgetInstance %}
+{% declare data: GameListsView = null %}
+
+{% if data %}
+<hh-game-lists view={% data %}></hh-game-lists>
+{% /if %}

@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceFigureHandler;
 import be.elevenways.hohenheim.server.instance.InstanceStatsHandler;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
+import be.elevenways.hohenheim.server.instance.TemplateVariables;
 import be.elevenways.hohenheim.server.preview.PreviewOperationHandlers;
 import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
 import be.elevenways.hohenheim.server.source.GitProviderOperationHandlers;
@@ -77,6 +78,7 @@ public final class HohenheimHandlers {
         SiteControlHandlers.initDevTunnel();
         initApi();
         InstanceOperationHandlers.init();
+        TemplateVariables.init();
         DeployReads.init();
         PreviewOperationHandlers.init();
         SiteOperationHandlers.init();

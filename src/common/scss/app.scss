@@ -796,3 +796,328 @@
     }
 
 }
+
+@layer patterns {
+    // A game server's Play tab (instance-play.hwk): a fill page whose console takes the height the window leaves, so
+    // its command line stays in view. On a phone it is a page that scrolls (board FO134 Play-Phone): the strip, the
+    // console at a height of its own, then the package's cards under it.
+    .hh-play {
+        display: flex;
+        flex-direction: column;
+        min-block-size: 0;
+    }
+
+    .hh-play-body {
+        @include m.page-fill-item;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--pl-space-md);
+
+        // The game package's cards stand beside the console, a third of the width, once a package declares some:
+        // wherever the page fills, since a filled column has no room to stack them under the console.
+        @include bp.from(md) {
+            &:has(> .hh-play-package) {
+                grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+            }
+        }
+    }
+
+    .hh-play-main {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-md);
+        min-block-size: 0;
+    }
+
+    .hh-play-package {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-md);
+        min-inline-size: 0;
+    }
+
+    // Under the cards, quietly at their end: the way into arranging them. Arranging is not offered at phone width.
+    .hh-play-arrange {
+        align-self: flex-end;
+        font-size: var(--pl-font-size-sm);
+        color: var(--pl-color-text-muted);
+        text-decoration: none;
+
+        &:hover {
+            color: var(--pl-color-text);
+        }
+
+        @include bp.until(md) {
+            display: none;
+        }
+    }
+
+    // The arranging bar stands under the tabs, over both columns.
+    .hh-play > .zn-widget-arrange-bar {
+        margin-block-end: var(--pl-space-md);
+    }
+
+    // A game package's quick commands under the console (instance-play.hwk): one line of buttons, each with the one
+    // input its line asks before it; they wrap on a narrow window.
+    .hh-game-commands {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--pl-space-xs) var(--pl-space-sm);
+    }
+
+    .hh-game-command {
+        display: flex;
+        align-items: center;
+        gap: var(--pl-space-xs);
+    }
+
+    // A game package's card (hh-game-card.hwk): players one per line with their menu at the end, facts as label and
+    // value lines in two columns.
+    .hh-game-players {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-2xs);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    // A player: their initials, the name taking the room left, the menu at the end.
+    .hh-game-player {
+        display: flex;
+        align-items: center;
+        gap: var(--pl-space-xs);
+        min-inline-size: 0;
+
+        > hh-game-player-menu {
+            margin-inline-start: auto;
+        }
+    }
+
+    .hh-game-player-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    // A Players tab row's player cell (cell/game-player.hwk): initials before the name, as on the Play card.
+    .hh-game-player-cell {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--pl-space-xs);
+    }
+
+    // Under a Players tab card's title (hh-game-lists.hwk): the count, or quietly why nobody is listed, then the card's
+    // lists' fields, each a name growing beside its button (board FO134, Players).
+    .hh-game-lists {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-sm);
+    }
+
+    .hh-game-lists-state {
+        margin: 0;
+        color: var(--pl-color-text-muted);
+        font-size: var(--pl-font-size-sm);
+    }
+
+    .hh-game-list-add {
+        display: flex;
+        align-items: center;
+        gap: var(--pl-space-xs);
+
+        pl-input {
+            flex: 1 1 auto;
+        }
+    }
+
+    .hh-game-none {
+        margin: 0;
+        color: var(--pl-color-text-muted);
+    }
+
+    .hh-game-facts {
+        display: grid;
+        grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
+        gap: var(--pl-space-2xs) var(--pl-space-md);
+        margin: 0;
+
+        & + .hh-game-players,
+        .hh-game-players + & {
+            margin-block-start: var(--pl-space-md);
+        }
+    }
+
+    .hh-game-fact {
+        display: contents;
+
+        dt {
+            color: var(--pl-color-text-muted);
+        }
+
+        dd {
+            margin: 0;
+            overflow-wrap: anywhere;
+        }
+    }
+
+    .hh-game-action button {
+        all: unset;
+        display: block;
+        inline-size: 100%;
+        cursor: pointer;
+    }
+
+    .hh-game-action-destructive {
+        color: var(--pl-color-destructive-text);
+    }
+
+    // A template's Game page tab (template-game-page.hwk): its lead with Export, then how it asks beside its facts.
+    .hh-game-page {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-md);
+    }
+
+    .hh-game-page-lead {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--pl-space-sm);
+
+        p {
+            margin: 0;
+            color: var(--pl-color-text-muted);
+        }
+    }
+
+    // What a package building on another adds or changes, said quietly after the entry's name.
+    .hh-game-page-mark {
+        color: var(--pl-color-text-muted);
+        font-size: var(--pl-font-size-sm);
+    }
+
+    .hh-game-page-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--pl-space-md);
+        align-items: start;
+
+        @include bp.from(lg) {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    // The address players type: its label over it, the address with its copy button.
+    .hh-play-address {
+        display: flex;
+        flex: 1 1 14rem;
+        flex-direction: column;
+        gap: var(--pl-space-2xs);
+        min-inline-size: 0;
+    }
+
+    .hh-play-address-label {
+        font-size: var(--pl-font-size-sm);
+        color: var(--pl-color-text-muted);
+    }
+
+    .hh-play-address-value {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--pl-space-xs);
+        overflow-wrap: anywhere;
+    }
+
+    // Memory, CPU and disk side by side, at every width: a phone keeps its console in view under them.
+    .hh-play-gauges {
+        display: grid;
+        flex: 2 1 24rem;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: var(--pl-space-md);
+        align-items: start;
+        min-inline-size: 0;
+    }
+
+    // The console's command line (live-console.hwk): the line takes the width beside its Send.
+    .instance-console-command {
+        display: flex;
+        align-items: center;
+        gap: var(--pl-space-sm);
+        margin-block-start: var(--pl-space-sm);
+
+        > pl-input {
+            flex: 1 1 auto;
+            min-inline-size: 0;
+        }
+    }
+
+    // An app's Startup tab (instance-startup.hwk): its questions, then how it starts, one card under the other at a
+    // form's measure.
+    .hh-startup-cards {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-md);
+        max-inline-size: 48rem;
+    }
+}
+
+@layer overrides {
+    // The Play strip lays the address beside the gauges, wrapping under it where the row has no room for both.
+    .hh-play-strip > pl-card-content {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--pl-space-md) var(--pl-space-xl);
+    }
+
+    // Gauges standing side by side keep no distance above them: the widget's and the live element's own spacing
+    // (zenit-widget's .widget-usage, hh-instance-gauges) is for gauges one under the other.
+    .hh-play-gauges .widget-usage,
+    .hh-play-gauges [data-live-gauge] {
+        margin-block-start: 0;
+    }
+
+    // A filling console (live-console.hwk with fill): the card takes the height its page leaves, the terminal grows
+    // in it and the command line stays under the terminal. On a phone the Play page scrolls, so the console takes a
+    // height of its own there.
+    .hh-live-console-fill {
+        display: flex;
+        flex: 1 1 0;
+        flex-direction: column;
+        min-block-size: 9rem;
+
+        @include bp.until(md) {
+            min-block-size: 20rem;
+        }
+
+        > pl-card-content {
+            display: flex;
+            flex: 1 1 0;
+            flex-direction: column;
+            min-block-size: 0;
+        }
+
+        pl-terminal,
+        .hh-console-last {
+            flex: 1 1 0;
+            min-block-size: 4rem;
+        }
+    }
+
+    // A stopped app's console (live-console.hwk): the last lines it printed, quiet, where its live output stood.
+    .hh-console-last {
+        margin: 0;
+        padding: var(--pl-space-sm) var(--pl-space-md);
+        overflow: auto;
+        font-family: var(--pl-font-mono, monospace);
+        font-size: var(--pl-font-size-sm);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        color: var(--pl-color-text-muted);
+        // The terminal's own well and frame (pl-terminal draws its screen so), its words quieter than live output.
+        @include m.surface(well);
+        @include m.emphasis(screen, well);
+    }
+}

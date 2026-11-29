@@ -43,6 +43,11 @@ public final class HohenheimSlugs {
     public static final String ENVIRONMENT_VARIABLES = "environment-variables";
     public static final String ENVIRONMENTS = "environments";
     public static final String GAME_DOMAINS = "game-domains";
+    /** The Players tab's main card: the rows of a game package's main lists (who is online, who is banned). */
+    public static final String GAME_PLAYERS = "game-players";
+    /** The Players tab's card beside it: the rows of the package's side list (the whitelist). */
+    public static final String GAME_PLAYERS_SIDE = "game-players-side";
+    public static final String GAME_PROXY_BACKENDS = "game-proxy-backends";
     public static final String GIT_PROVIDERS = "git-providers";
     /** The hosts list: the machines apps run on (HostModel, its table still "servers"). */
     public static final String HOSTS = "hosts";
@@ -68,7 +73,9 @@ public final class HohenheimSlugs {
     public static final String INSTANCES_FROM_TEMPLATE = "instances-from-template";
     public static final String NOTIFICATIONS = "notifications";
     public static final String PREVIEWS = "previews";
+    public static final String PROJECT_ADDRESSES = "project-addresses";
     public static final String PROJECT_MEMBERS = "project-members";
+    public static final String PROJECT_INVITATIONS = "project-invitations";
     public static final String PROJECTS = "projects";
     public static final String PROTECTED_PATHS = "protected-paths";
     public static final String PUT_ONLINE = "put-online";
@@ -118,6 +125,7 @@ public final class HohenheimSlugs {
     /** The record tabs, each local to the record it sits on. */
     public static final class Tab {
 
+        public static final String ADDRESS = "address";
         public static final String ACCESS_LOG = "access-log";
         public static final String ANALYSIS = "analysis";
         public static final String BACKUPS = "backups";
@@ -134,11 +142,15 @@ public final class HohenheimSlugs {
         public static final String FILES = "files";
         public static final String FRAMEBUFFER = "framebuffer";
         public static final String INSTALL_MEDIA = "install-media";
+        public static final String GAME_PAGE = "game-page";
         public static final String KEYS = "keys";
         public static final String MEMBERS = "members";
         public static final String NETWORK = "network";
         public static final String MIGRATE = "migrate";
+        public static final String PLAY = "play";
+        public static final String PLAYERS = "players";
         public static final String PROVISIONING = "provisioning";
+        public static final String PROXY_BACKENDS = "proxy-backends";
         public static final String QUERIES = "queries";
         public static final String RECORDS = "records";
         public static final String RESTORE = "restore";
@@ -148,8 +160,11 @@ public final class HohenheimSlugs {
         public static final String SHELL = "shell";
         public static final String SIGNED_LINK = "signed-link";
         public static final String STATS = "stats";
+        public static final String STARTUP = "startup";
         public static final String STEPS = "steps";
         public static final String TRAFFIC = "traffic";
+        /** A project's "What it may use". */
+        public static final String USE = "use";
         public static final String VARIABLES = "variables";
         public static final String VOLUMES = "volumes";
         public static final String ZONEFILE = "zonefile";

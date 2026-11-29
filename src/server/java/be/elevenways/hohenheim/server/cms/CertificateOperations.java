@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.server.tls.RenewalFailure;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.activity.OperationSentences;
-import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -117,8 +116,10 @@ public final class CertificateOperations {
     /**
      * A new certificate for the names the operator lists; the certificate list's header action.
      *
-     * AIDEV-NOTE: this, the address row's request and the re-issue declare no rate limit of their own: the orderer
-     * spends the order budget (CertificateOperationHandlers.order), shared with the wizard and an address's create.
+     * AIDEV-NOTE: this, the address row's request, the re-issue, a manual order's finish and a renewal declare no rate
+     * limit of their own: each spends the order budget right before it asks the CA (CertificateOperationHandlers.order),
+     * shared with the wizard and an address's create, so a call refused before the CA spends nothing. The signing-
+     * request orders below spend it the same way, inside AcmeService after their replay check.
      */
     public static final Operation<Void, Order, Integer> REQUEST =
             Operation.declare(HohenheimIds.id("request_certificate"))
@@ -187,7 +188,6 @@ public final class CertificateOperations {
         .gate(OperationGate.open())
         .result(Integer.class)
         .facts(OperationFact.REACHES_OUTSIDE)
-        .rateLimit(HohenheimEndpoints.LE_REQUEST_LIMIT)
         .command(CmsCommands.EXTERNAL)
         .register();
 
@@ -203,7 +203,6 @@ public final class CertificateOperations {
         .gate(OperationGate.open())
         .result(Integer.class)
         .facts(OperationFact.REACHES_OUTSIDE)
-        .rateLimit(HohenheimEndpoints.LE_REQUEST_LIMIT)
         .command(CmsCommands.EXTERNAL)
         .register();
 
@@ -240,7 +239,6 @@ public final class CertificateOperations {
         .result(Integer.class)
         .createdRecord(CertificateModel.MODEL_ID, id -> id)
         .facts(OperationFact.REACHES_OUTSIDE)
-        .rateLimit(HohenheimEndpoints.LE_REQUEST_LIMIT)
         .command(CmsCommands.EXTERNAL)
         .register();
 
@@ -261,7 +259,6 @@ public final class CertificateOperations {
             .build()))
         .result(Integer.class)
         .facts(OperationFact.REACHES_OUTSIDE)
-        .rateLimit(HohenheimEndpoints.LE_REQUEST_LIMIT)
         .command(CmsCommands.EXTERNAL)
         .register();
 

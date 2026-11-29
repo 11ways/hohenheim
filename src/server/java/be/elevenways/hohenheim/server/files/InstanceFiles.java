@@ -12,7 +12,15 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.PermissionBits;
+import be.elevenways.hohenheim.server.util.PosixPaths;
+import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.protoblast.common.async.ProgressSink;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.protoblast.server.io.BoundedZip;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -22,8 +30,10 @@ import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.BufferedOutputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +43,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * THE per-instance file manager: browse, read, write, upload, download, rename, delete
@@ -314,7 +325,7 @@ public final class InstanceFiles {
             return;
         }
         try (VolumeHelper helper = VolumeHelper.open(instanceId)) {
-            putInto(new Opened(helper.files(), helper.handle(), helper.ownerLabels(),
+            putInto(new Opened(helper.files(), Handle.of(helper.handle()), helper.ownerLabels(),
                 sortedRoots(helper.mountedPaths())), instanceId, target, source);
         } catch (IOException e) {
             throw failure(e);
@@ -471,6 +482,154 @@ public final class InstanceFiles {
         }
     }
 
+    // -- archives -------------------------------------------------------------
+
+    /** What an unpack wrote or a pack kept, for its run's words. */
+    public record Archived(int files, int folders, int links, int leftOut, long bytes) {}
+
+    /**
+     * Unpacks an archive of the tree into one of its folders, the archive judged whole before a byte is written
+     * ({@link ArchiveUnpack}), every entry landing owned as the folder's owner.
+     *
+     * AIDEV-NOTE: the archive is read to a host spool file first through the driver's own bounded read, so its
+     * format is told by its bytes, a zip is read by its central directory and both passes read a local file; the
+     * spool goes at the end, whatever happened.
+     *
+     * @param progress told the fraction of the archive's bytes written
+     * @throws Violations a refusal before anything was written, or {@code files_archive_partial} naming what was
+     */
+    public @NonNull Archived extract(@NonNull FileRoot root, @NonNull String archivePath, @NonNull String folderPath,
+                                     @NonNull ProgressSink progress) {
+        Opened opened = open(root, WRITE);
+        InstanceFilePath archive = opened.parse(archivePath);
+        InstanceFilePath folder = opened.parse(folderPath);
+        long cap = maxArchiveBytes();
+        requireReadableFile(opened.walk(archive), cap);
+        requireFolder(opened.walk(folder));
+        InstanceFileSupport files = opened.files();
+        Path spool = null;
+        long[] written = {0};
+        try {
+            spool = Files.createTempFile("hohenheim-archive", ".part");
+            files.readFileTo(opened.handle(), archive.absolute(), spool, cap);
+            ArchiveFormat format = ArchiveFormat.of(spool);
+            if (format == null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_unknown"));
+            }
+            ArchiveUnpack unpack = new ArchiveUnpack(spool, format, archiveLimits(), folder.absolute(),
+                files.keepsLinks(), files::takesName, managedPaths(root));
+            ArchiveUnpack.Plan plan = unpack.check(absolute -> {
+                InstanceFileSupport.Entry there = statOrNull(files, opened.handle(), absolute);
+                return there == null ? null : there.kind();
+            });
+            opened.admit(root, folder, plan.bytes());
+            try (ArchiveTree.Reader entries = unpack.entries(plan)) {
+                files.unpack(opened.handle(), folder.absolute(), entries, opened.ownerLabels(), bytes -> {
+                    written[0] = bytes;
+                    progress.reportProgress(plan.bytes() == 0 ? 1 : (double) bytes / plan.bytes());
+                });
+            } catch (IOException | RuntimeException partWay) {
+                if (partWay instanceof Violations refused) {
+                    throw refused;
+                }
+                Blast.log("FILES: an unpack into", folder.absolute(), "stopped part way:",
+                    HohenheimViolations.reasonOf(partWay));
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_partial")
+                    .withArg("bytes", written[0]));
+            }
+            return new Archived(plan.files(), plan.folders(), plan.links(), plan.leftOut(), plan.bytes());
+        } catch (IOException e) {
+            throw failure(e);
+        } finally {
+            FileTrees.deleteQuietly(spool);
+            changed(root);
+        }
+    }
+
+    /**
+     * Packs one folder of the tree into a new archive beside its files, of the format its name ends in; what the
+     * format cannot hold (a link in a zip, a device node anywhere) is left out and counted.
+     *
+     * @throws Violations {@code files_archive_name_unknown} for a name of no format, {@code files_exists} for a name
+     *                    something holds already
+     */
+    public @NonNull Archived pack(@NonNull FileRoot root, @NonNull String folderPath, @NonNull String archivePath,
+                                  @NonNull ProgressSink progress) {
+        root.require(WRITE);
+        Opened opened = resolveOpened(root);
+        InstanceFilePath folder = opened.parse(folderPath);
+        requireFolder(opened.walk(folder));
+        ArchiveFormat format = ArchiveFormat.named(PosixPaths.nameOf(archivePath));
+        if (format == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_name_unknown"));
+        }
+        // The target's own refusals before anything is read: contained, not managed, nothing there.
+        fileTarget(opened, root, archivePath, false);
+        long cap = maxArchiveBytes();
+        Path spool = null;
+        Path packed = null;
+        int files = 0;
+        int folders = 0;
+        int links = 0;
+        int leftOut = 0;
+        try {
+            spool = Files.createTempFile("hohenheim-tree", ".part");
+            packed = Files.createTempFile("hohenheim-packed", ".part");
+            try (ArchiveTree.Reader tree = opened.files().readTree(opened.handle(), folder.absolute(), spool, cap);
+                 OutputStream out = new BufferedOutputStream(Files.newOutputStream(packed))) {
+                ArchiveFormat.Writer writer = format.writer(out);
+                ArchiveTree.Entry entry;
+                while ((entry = tree.next()) != null) {
+                    ArchiveTree.Entry kept = new ArchiveTree.Entry(entry.path(), entry.kind(), entry.size(),
+                        entry.mode() & 0777, entry.modified(), entry.linkTarget());
+                    if (!writer.add(kept, entry.kind() == Tar.Kind.FILE ? tree.body() : null)) {
+                        leftOut++;
+                        continue;
+                    }
+                    switch (entry.kind()) {
+                        case FILE -> files++;
+                        case DIRECTORY -> folders++;
+                        case SYMLINK -> links++;
+                        case HARDLINK, OTHER -> leftOut++;
+                    }
+                }
+                writer.finish();
+            }
+            requireWithin(packed, cap);
+            long size = Files.size(packed);
+            writeFrom(opened, root, archivePath, packed, false);
+            progress.reportProgress(1);
+            return new Archived(files, folders, links, leftOut, size);
+        } catch (IOException e) {
+            throw failure(e);
+        } finally {
+            FileTrees.deleteQuietly(spool);
+            FileTrees.deleteQuietly(packed);
+        }
+    }
+
+    /** @throws Violations {@code files_not_found} or {@code files_not_a_directory} unless a real folder is there */
+    private static void requireFolder(InstanceFileSupport.@Nullable Entry leaf) {
+        if (leaf == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_found"));
+        }
+        if (leaf.kind() != FilesystemNodeKind.DIRECTORY) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_a_directory"));
+        }
+    }
+
+    /** The largest archive unpacked or packed: the bulk lane's largest file, as SFTP moves it. */
+    private static long maxArchiveBytes() {
+        return HohenheimSettings.positiveMbAsBytes(HohenheimSettings.Sftp.MAX_FILE_MB);
+    }
+
+    /** What one archive may hold: its entries, one entry's bytes (the bulk lane's largest file), all of them. */
+    private static BoundedZip.@NonNull Limits archiveLimits() {
+        return new BoundedZip.Limits(HohenheimSettings.positiveOrDefault(HohenheimSettings.Files.MAX_ARCHIVE_ENTRIES),
+            maxArchiveBytes(), ByteUnit.GIGABYTE.bytes(
+                HohenheimSettings.positiveOrDefault(HohenheimSettings.Files.MAX_UNPACKED_GB)));
+    }
+
     // -- the shared preamble --------------------------------------------------
 
     /**
@@ -478,8 +637,13 @@ public final class InstanceFiles {
      * driver lane and the containment walk are reached through it, so no verb can take the
      * one without the other.
      */
-    private record Opened(@Nullable InstanceFileSupport support, @NonNull String handle,
+    private record Opened(@Nullable InstanceFileSupport support, @NonNull Handle source,
                           @NonNull Map<String, String> ownerLabels, @NonNull List<String> roots) {
+
+        /** @return the handle the driver's verbs reach the files through, asked of the driver at its first use */
+        @NonNull String handle() {
+            return this.source.get();
+        }
 
         @NonNull InstanceFilePath parse(@NonNull String path) {
             return InstanceFilePath.parseUnder(this.roots, path);
@@ -610,6 +774,11 @@ public final class InstanceFiles {
      * the first left every WORKSPACE with an empty root set, which is the one kind whose
      * whole point is browsing its own files.
      *
+     * AIDEV-NOTE: the handle is the driver's {@code browsableHandle}: the workload itself while it runs, else its
+     * files sibling on the same volumes as the same user, so a stopped app, or one made but never started, is
+     * browsed and filled (an import before the first start) with files owned as the workload owns them. An
+     * application nothing serves has no workload to stand beside and still refuses {@code app_not_serving}.
+     *
      * AIDEV-NOTE: a site's files are its stored tree ({@link SiteFiles}), one root "/" with no owner labels: no
      * container holds them, so nothing but this service writes there.
      *
@@ -623,12 +792,46 @@ public final class InstanceFiles {
                     ApplicationReleases.requireWorkloadIdOf(app.instanceId()));
                 List<String> mounted = new ArrayList<>(resolved.spec().volumes().values());
                 mounted.addAll(resolved.spec().binds().values());
-                yield new Opened(resolved.runtime() instanceof InstanceFileSupport files ? files : null,
-                    resolved.spec().handle(), resolved.spec().ownerLabels(), sortedRoots(mounted));
+                InstanceFileSupport files = resolved.runtime() instanceof InstanceFileSupport support ? support : null;
+                InstanceSpec spec = resolved.spec();
+                // Asked at the first verb that touches the files, so knowing the roots never opens a sibling.
+                Handle handle = files == null || mounted.isEmpty() ? Handle.of(spec.handle()) : new Handle(() -> {
+                    try {
+                        return files.browsableHandle(spec);
+                    } catch (IOException e) {
+                        throw failure(e);
+                    }
+                });
+                yield new Opened(files, handle, spec.ownerLabels(), sortedRoots(mounted));
             }
-            case FileRoot.Site site -> new Opened(SiteFiles.treeOf(site.siteId()), SiteFiles.prefixOf(site.siteId()),
+            case FileRoot.Site site -> new Opened(SiteFiles.treeOf(site.siteId()),
+                Handle.of(SiteFiles.prefixOf(site.siteId())),
                 Map.of(), List.of(InstanceFilePath.TREE_ROOT));
         };
+    }
+
+    /** A handle asked of the driver once, at its first use, for one verb. */
+    private static final class Handle {
+
+        private final @NonNull Supplier<String> ask;
+        private @Nullable String asked;
+
+        Handle(@NonNull Supplier<String> ask) {
+            this.ask = ask;
+        }
+
+        static @NonNull Handle of(@NonNull String handle) {
+            Handle known = new Handle(() -> handle);
+            known.asked = handle;
+            return known;
+        }
+
+        @NonNull String get() {
+            if (this.asked == null) {
+                this.asked = this.ask.get();
+            }
+            return this.asked;
+        }
     }
 
     /** Forgets what a site's files were counted at, after a change to them. */
@@ -758,6 +961,9 @@ public final class InstanceFiles {
      * never into the answer a person or an assistant reads.
      */
     private static @NonNull Violations failure(@NonNull IOException error) {
+        if (error instanceof DockerInstanceRuntime.WorkloadLacksToolsException) {
+            return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_workload_lacks_tools"));
+        }
         if (error instanceof DockerInstanceRuntime.WorkloadNotBrowsableException) {
             return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_workload_not_browsable"));
         }

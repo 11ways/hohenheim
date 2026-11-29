@@ -509,7 +509,6 @@ class DatabaseDumpTargetTest {
         Row mysql = DumpTargetFixture.databaseRow("halfwaymy", DatabaseModel.ENGINE_MYSQL);
         Integer previousRetention = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_RETENTION);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, 10);
-        Path upload = Files.createTempFile("dump-upload", ".sql");
         try (DumpTargetFixture target = DumpTargetFixture.install("dump-restore-test")) {
             // 1. A dump runs inside the database's content lock (the scripted engine refuses to run outside it), in a
             //    staging area only its owner can enter.
@@ -531,9 +530,9 @@ class DatabaseDumpTargetTest {
             assertThat(service.loadPermissions()).as("step 2: the plaintext is its owner's alone")
                 .containsExactly("rw------- in rwx------");
 
-            // 3. The Restore tab's upload is the same in-place restore: its own fresh dump first, then the load.
-            Files.writeString(upload, "CREATE TABLE uploaded (x integer);\n");
-            Row beforeUpload = DatabaseRestores.restoreUploadInPlace(service, "lockshop", upload);
+            // 3. The Restore tab's upload, as restore_database_from_file runs it, is the same in-place restore: its own
+            //    fresh dump first, then the load.
+            Row beforeUpload = restoreUpload(service, "lockshop", "CREATE TABLE uploaded (x integer);\n");
             assertThat((Integer) beforeUpload.get(DatabaseDumpModel.ID)).as("step 3: the upload dumped first")
                 .isGreaterThan((Integer) before.get(DatabaseDumpModel.ID));
             assertThat(service.loaded()).as("step 3: then loaded the upload")
@@ -544,9 +543,8 @@ class DatabaseDumpTargetTest {
             int dumpsBefore = DatabaseBackups.stored(lockshop.get(DatabaseModel.ID)).size();
             for (String header : List.of("CREATE DATABASE appdb WITH TEMPLATE = template0 ENCODING = 'UTF8';\n",
                     "SET default_transaction_read_only = off;\n\\connect template1\n")) {
-                Files.writeString(upload, "--\n-- PostgreSQL database dump\n--\n" + header
-                    + "CREATE TABLE whole (x integer);\n");
-                assertThat(catchThrowable(() -> DatabaseRestores.restoreUploadInPlace(service, "lockshop", upload)))
+                String whole = "--\n-- PostgreSQL database dump\n--\n" + header + "CREATE TABLE whole (x integer);\n";
+                assertThat(catchThrowable(() -> restoreUpload(service, "lockshop", whole)))
                     .as("step 3b: refused as a whole-server dump").isInstanceOfSatisfying(DomainRefusal.class,
                         refusal -> {
                             assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER)).isTrue();
@@ -561,7 +559,8 @@ class DatabaseDumpTargetTest {
             Row ephemeral = DumpTargetFixture.databaseRow("ephemeralredis", DatabaseModel.ENGINE_REDIS);
             Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(ephemeral.get(DatabaseModel.ID)))
                 .assign(DatabaseModel.EPHEMERAL, true).updateAll();
-            assertThat(catchThrowable(() -> DatabaseRestores.restoreUploadInPlace(service, "ephemeralredis", upload)))
+            assertThat(catchThrowable(() -> restoreUpload(service, "ephemeralredis",
+                    "CREATE TABLE uploaded (x integer);\n")))
                 .as("step 3c: refused as unsupported").isInstanceOf(UnsupportedOperationException.class);
             assertThat(DatabaseBackups.stored(ephemeral.get(DatabaseModel.ID))).as("step 3c: and nothing was dumped")
                 .isEmpty();
@@ -591,7 +590,6 @@ class DatabaseDumpTargetTest {
                 });
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, previousRetention);
-            Files.deleteIfExists(upload);
             Models.get(DatabaseDumpModel.class).find().delete();
             Models.get(DatabaseModel.class).find()
                 .where(DatabaseModel.NAME.in(List.of("lockshop", "halfwaypg", "halfwaymy", "ephemeralredis")))
@@ -653,7 +651,6 @@ class DatabaseDumpTargetTest {
     void aRunningDumpRefusesEveryOtherDumpAndRestoreOfItsDatabaseAtOnce() throws Exception {
         DumpTargetFixture.Scripted service = DumpTargetFixture.scriptedDumps(new AtomicInteger());
         Row busy = DumpTargetFixture.databaseRow("busyshop", DatabaseModel.ENGINE_POSTGRES);
-        Path upload = Files.createTempFile("busy-upload", ".sql");
         CountDownLatch reached = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         try (DumpTargetFixture target = DumpTargetFixture.install("dump-busy-test")) {
@@ -661,7 +658,6 @@ class DatabaseDumpTargetTest {
             int dumpId = stored.get(DatabaseDumpModel.ID);
             // Its artifact gone: a restore that fetched before taking the lock would answer "unusable", not "busy".
             Files.delete(target.artifactOf(stored));
-            Files.writeString(upload, "CREATE TABLE uploaded (x integer);\n");
             try (Racers racers = Racers.named("a running nightly dump, then every other caller")) {
                 // 1. The nightly dump runs, parked inside the database's content lock; it alone may queue.
                 service.parkDumps(reached, release);
@@ -673,7 +669,7 @@ class DatabaseDumpTargetTest {
                 //    another dump and a Delete are each refused at once by name; nothing is loaded or torn down.
                 long asked = Now.millis();
                 List<ThrowingCallable> callers = List.of(
-                    () -> DatabaseRestores.restoreUploadInPlace(service, "busyshop", upload),
+                    () -> restoreUpload(service, "busyshop", "CREATE TABLE uploaded (x integer);\n"),
                     () -> DatabaseBackups.backUpInBackground(busy),
                     () -> DatabaseRestores.restoreInPlace(service, dumpId),
                     () -> DatabaseBackups.backUp(service, "busyshop"),
@@ -697,7 +693,6 @@ class DatabaseDumpTargetTest {
                 .hasSize(2);
         } finally {
             release.countDown();
-            Files.deleteIfExists(upload);
             Models.get(DatabaseDumpModel.class).find().delete();
             Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("busyshop")).delete();
         }
@@ -803,5 +798,17 @@ class DatabaseDumpTargetTest {
     private static void setEngine(int dumpId, String engine) {
         Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(dumpId))
             .assign(DatabaseDumpModel.ENGINE, engine).updateAll();
+    }
+
+    /**
+     * The Restore tab's upload as {@code restore_database_from_file}'s handler restores it: staged in a directory of
+     * its own, which the restore removes with it.
+     */
+    private static Row restoreUpload(DatabaseService service, String name, String sql) throws IOException {
+        Path staged = DatabaseBackups.stagingDirectory("upload-").resolve("upload.sql");
+        Files.writeString(staged, sql);
+        Row database = Objects.requireNonNull(Models.get(DatabaseModel.class).findByName(name), name);
+        DatabaseRestores.OutsideDump dump = new DatabaseRestores.OutsideDump.Staged(staged);
+        return DatabaseRestores.restoreOutsideInPlace(service, database, dump, () -> { });
     }
 }

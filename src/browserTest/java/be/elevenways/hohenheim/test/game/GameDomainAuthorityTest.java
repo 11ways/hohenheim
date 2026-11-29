@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.game.VelocityConfigs;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.zenit.auth.cms.SubjectTag;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
@@ -33,8 +34,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The game-domains security core and its materialization, driven straight at the write
- * funnel: authority over BOTH records, generated rows that are attributed, self-scoped
- * and immutable to everyone else, and cleanup that removes only its own output.
+ * funnel: authority over BOTH records, generated DNS rows that are attributed, self-scoped
+ * and immutable to everyone else, the proxy's config file that stays the operator's with
+ * Hohenheim's tables written into it, and cleanup that removes only its own output.
  *
  * AIDEV-NOTE: the mapping's life (authorize, materialize, reconcile the address records,
  * clean up) is ONE journey: its phases used to be four @Order'ed tests handing the mapping
@@ -139,16 +141,20 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         row.set(GameDomainModel.SITE_DOMAIN_ID, domain);
         row.set(GameDomainModel.BACKEND_INSTANCE_ID, backend);
         row.set(GameDomainModel.PROXY_INSTANCE_ID, proxy);
-        row.set(GameDomainModel.BACKEND_PORT, 25565);
         row.set(GameDomainModel.ENABLED, true);
         return row;
+    }
+
+    /** @return the proxy file's line for one backend on its default port */
+    private static String serverLine(String name, int backendId) {
+        return name + " = \"" + ControllerScope.handle(ControllerScope.KIND_INSTANCE, backendId) + ":25565\"";
     }
 
     private static long mappingCount() {
         return Models.get(GameDomainModel.class).find().count();
     }
 
-    private static Row generatedFileRow() {
+    private static Row proxyFileRow() {
         return Models.get(InstanceFileModel.class).find()
             .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
             .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH))
@@ -171,8 +177,8 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
     void aGameMappingIsAuthorizedMaterializedReconciledAndCleanedUp() {
         // 1. Authority over BOTH records is required, and a refusal creates nothing.
         int mappingId = authorityOverBothRecordsIsRequiredAndARefusalCreatesNothing();
-        // 2. The accepted mapping materializes attributed, immutable config, DNS and secret.
-        materializationGeneratesAttributedConfigDnsAndSecret(mappingId);
+        // 2. The accepted mapping materializes the proxy file's tables, attributed immutable DNS and the secret.
+        materializationWritesTheProxyFileDnsAndSecret(mappingId);
         // 3. Its A/AAAA rows ride the server's declared address and nothing else.
         aRecordsRideTheHostAddressAuthorityAndOnlyIt(mappingId);
         // 4. Deleting it (and its domain row) removes exactly its own output.
@@ -223,25 +229,22 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         return mapping.get(GameDomainModel.ID);
     }
 
-    private void materializationGeneratesAttributedConfigDnsAndSecret(int mappingId) {
-        // 1. The proxy's velocity.toml row is GENERATED and attributed.
-        Row file = generatedFileRow();
-        assertThat(file).as("step 1: the generated config row exists").isNotNull();
+    private void materializationWritesTheProxyFileDnsAndSecret(int mappingId) {
+        // 1. The proxy's velocity.toml row is the OPERATOR's: no attribution, the starting document with Hohenheim's
+        //    servers and forced hosts written in, and never the forwarding secret.
+        Row file = proxyFileRow();
+        assertThat(file).as("step 1: the proxy file exists").isNotNull();
         assertThat((String) file.get(InstanceFileModel.GENERATED_BY))
-            .as("step 1: the config row carries the game_domain source")
-            .isEqualTo(GameDomains.SOURCE);
-        assertThat((String) file.get(InstanceFileModel.GENERATED_FOR_MODEL))
-            .as("step 1: the config row is anchored to the proxy instance")
-            .isEqualTo(InstanceModel.MODEL_ID.toString());
-        assertThat((Integer) file.get(InstanceFileModel.GENERATED_FOR_ID))
-            .as("step 1: the config row names the proxy instance's id")
-            .isEqualTo(proxyId);
+            .as("step 1: the proxy file carries no generated attribution").isNull();
         String content = file.get(InstanceFileModel.CONTENT);
+        String server = serverLine("game-backend", backendId);
         assertThat(content)
-            .as("step 1: forced-hosts maps the hostname onto the backend's link address")
-            .contains("\"" + HOST + "\" = [\"backend-" + backendId + "\"]")
-            .contains("backend-" + backendId + " = \""
-                + ControllerScope.handle(ControllerScope.KIND_INSTANCE, backendId) + ":25565\"");
+            .as("step 1: the backend joined under its app's name, the hostname forced onto it")
+            .contains("[servers]\n" + server + "\ntry = [\"game-backend\"]\n")
+            .contains("[forced-hosts]\n\"" + HOST + "\" = [\"game-backend\"]\n")
+            .contains("motd = \"A hohenheim-managed Velocity proxy\"")
+            .contains("forwarding-secret-file = \"forwarding.secret\"")
+            .doesNotContain(PROXY_SECRET);
 
         // 2. The generated SRV row exists, attributed to the MAPPING, with the proxy's
         //    PUBLIC pre-allocated port and the hostname as target.
@@ -276,20 +279,16 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
             .startsWith("zenc$")
             .doesNotContain(PROXY_SECRET);
 
-        // 4. Generated rows are read-only to every non-system caller: an edit and a
-        //    delete of the config row are refused, same for the SRV row.
-        Row fileEdit = generatedFileRow();
-        fileEdit.set(InstanceFileModel.CONTENT, "tampered");
-        Throwable editRefused = catchThrowable(
-            () -> Models.get(InstanceFileModel.class).save(fileEdit));
-        assertThat(editRefused)
-            .as("step 4: editing the generated config row is refused")
-            .isInstanceOf(Violations.class);
-        Throwable deleteRefused = catchThrowable(
-            () -> Models.get(InstanceFileModel.class).delete(generatedFileRow()));
-        assertThat(deleteRefused)
-            .as("step 4: deleting the generated config row is refused")
-            .isInstanceOf(Violations.class);
+        // 4. The operator edits the proxy file: their settings are kept as written, and Hohenheim's tables are
+        //    written again on that same save, so an edit never drops the servers. A generated SRV row stays
+        //    read-only.
+        Row fileEdit = proxyFileRow();
+        fileEdit.set(InstanceFileModel.CONTENT, "# mine\nmotd = \"Operator motd\"\n\n[servers]\nstale = \"x:1\"\n");
+        Models.get(InstanceFileModel.class).save(fileEdit);
+        assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
+            .as("step 4: the operator's lines kept, the servers Hohenheim's again")
+            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\n" + server
+                + "\ntry = [\"game-backend\"]\n\n[forced-hosts]\n\"" + HOST + "\" = [\"game-backend\"]\n");
         Row srvEdit = generatedSrvRow();
         srvEdit.set(DnsRecordModel.DATA,
             DnsRecordModel.dataFor(DnsRecordModel.TYPE_SRV, 0, 5, 1));
@@ -299,18 +298,24 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
             .as("step 4: editing the generated SRV row is refused")
             .isInstanceOf(Violations.class);
 
-        // 5. Materialization on CHANGE: pointing the mapping at the second backend
-        //    re-renders the config (new backend, old one gone) and keeps ONE SRV row.
+        // 5. Materialization on CHANGE: pointing the mapping at the second backend re-renders the config (the host
+        //    forced onto the new backend, the old one still on the proxy, a backend in its own right) and keeps ONE
+        //    SRV row.
         AccessContext actor = contextFor(
             new UserPrincipal(tenantInstancesId, "Tenant Instances"));
         Row change = Models.get(GameDomainModel.class).findById(mappingId);
         change.set(GameDomainModel.BACKEND_INSTANCE_ID, secondBackendId);
         GameDomains.applyAuthorized(actor, change);
-        String changed = generatedFileRow().get(InstanceFileModel.CONTENT);
+        String changed = proxyFileRow().get(InstanceFileModel.CONTENT);
         assertThat(changed)
-            .as("step 5: the re-rendered config aims the host at the NEW backend")
-            .contains("\"" + HOST + "\" = [\"backend-" + secondBackendId + "\"]")
-            .doesNotContain("backend-" + backendId + " =");
+            .as("step 5: the re-rendered config aims the host at the NEW backend, the operator's lines kept")
+            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\n" + server + "\n"
+                + serverLine("game-backend-2", secondBackendId) + "\ntry = [\"game-backend\", \"game-backend-2\"]\n\n"
+                + "[forced-hosts]\n\"" + HOST + "\" = [\"game-backend-2\"]\n");
+        assertThat(String.valueOf(RecordedChanges.of(Models.get(InstanceFileModel.class),
+                proxyFileRow().get(InstanceFileModel.ID))))
+            .as("step 5: the file's recorded changes never carry the forwarding secret")
+            .doesNotContain(PROXY_SECRET);
         assertThat(Models.get(DnsRecordModel.class).find()
             .where(DnsRecordModel.GENERATED_BY.eq(GameDomains.SOURCE)).count())
             .as("step 5: reconciliation keeps exactly one generated SRV row")
@@ -514,15 +519,23 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         records.save(foreign);
         int foreignId = foreign.get(DnsRecordModel.ID);
 
-        // 2. Deleting the mapping removes the generated config row and the generated
-        //    SRV row -- and ONLY those: the hand-authored row survives.
+        // 2. Deleting the mapping removes the generated SRV row -- and ONLY it: the hand-authored row survives, and
+        //    the proxy file stays the operator's, Hohenheim's tables emptied.
         AccessContext actor = contextFor(
             new UserPrincipal(tenantInstancesId, "Tenant Instances"));
         GameDomains.deleteAuthorized(actor, mappingId);
         assertThat(mappingCount()).as("step 2: the mapping is gone").isZero();
-        assertThat(generatedFileRow())
-            .as("step 2: the generated config row died with the last mapping")
-            .isNull();
+        assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
+            .as("step 2: the operator's file stays, its backends still in it and no forced host left")
+            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\n" + serverLine("game-backend", backendId) + "\n"
+                + serverLine("game-backend-2", secondBackendId) + "\ntry = [\"game-backend\", \"game-backend-2\"]\n\n"
+                + "[forced-hosts]\n");
+        for (Row backend : Models.get(GameProxyBackendModel.class).findByProxyId(proxyId)) {
+            Models.get(GameProxyBackendModel.class).delete(backend);
+        }
+        assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
+            .as("step 2: its backends removed, no server is left in it")
+            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\ntry = []\n\n[forced-hosts]\n");
         assertThat(generatedSrvRow())
             .as("step 2: the generated SRV row died with the mapping")
             .isNull();
@@ -530,44 +543,46 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
             .as("step 2: the hand-authored SRV row was never adopted or deleted")
             .isNotNull();
 
-        // 3. A hand-authored instance_files row on the generated PATH refuses the next
-        //    mapping outright (never adopted, never overwritten) -- and nothing lands.
+        // 3. An operator file Hohenheim cannot read refuses the next mapping, naming nothing it would guess at, and
+        //    nothing lands; a readable one is taken as it is, Hohenheim's tables added to it.
         var files = Models.get(InstanceFileModel.class);
-        Row squatter = files.createEmptyRow();
-        squatter.set(InstanceFileModel.INSTANCE_ID, proxyId);
-        squatter.set(InstanceFileModel.CONTAINER_PATH, VelocityConfigs.CONFIG_PATH);
-        squatter.set(InstanceFileModel.CONTENT, "# operator-authored velocity.toml");
-        files.save(squatter);
-        Throwable conflict = catchThrowable(() -> GameDomains.applyAuthorized(actor,
+        Row unreadable = proxyFileRow();
+        unreadable.set(InstanceFileModel.CONTENT, "motd = \"\"\"never closed\n");
+        files.save(unreadable);
+        Throwable refused = catchThrowable(() -> GameDomains.applyAuthorized(actor,
             mappingRow(domainId, backendId, proxyId)));
-        assertThat(conflict)
-            .as("step 3: a hand-authored file on the generated path refuses the mapping")
+        assertThat(refused)
+            .as("step 3: an unreadable proxy file refuses the mapping")
             .isInstanceOf(Violations.class);
         assertThat(mappingCount())
             .as("step 3: the refused mapping was NOT created")
             .isZero();
-        assertThat((String) files.findById(squatter.get(InstanceFileModel.ID))
-            .get(InstanceFileModel.CONTENT))
-            .as("step 3: the hand-authored file is untouched")
-            .isEqualTo("# operator-authored velocity.toml");
-        files.delete(squatter);
-
-        // 4. The domain-row cascade: recreate the mapping, then delete the DOMAIN row;
-        //    the mapping and its generated output die with it.
+        assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
+            .as("step 3: the unreadable file is untouched")
+            .isEqualTo("motd = \"\"\"never closed\n");
+        Row readable = proxyFileRow();
+        readable.set(InstanceFileModel.CONTENT, "# operator-authored velocity.toml\nmotd = \"Ours\"\n");
+        files.save(readable);
         Row recreated = GameDomains.applyAuthorized(actor,
             mappingRow(domainId, backendId, proxyId));
-        assertThat(generatedFileRow())
-            .as("step 4: the recreated mapping re-materialized its config")
-            .isNotNull();
+        assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
+            .as("step 3: the operator's file is taken as it is, the tables added")
+            .isEqualTo("# operator-authored velocity.toml\nmotd = \"Ours\"\n\n[servers]\n"
+                + serverLine("game-backend", backendId) + "\ntry = [\"game-backend\"]\n\n[forced-hosts]\n\"" + HOST
+                + "\" = [\"game-backend\"]\n");
+
+        // 4. The domain-row cascade: delete the DOMAIN row; the mapping and its generated DNS die with it, and the
+        //    operator's file loses Hohenheim's lines only.
         Models.get(SiteDomainModel.class).find()
             .where(SiteDomainModel.ID.eq(domainId)).delete();
         assertThat(Models.get(GameDomainModel.class)
             .findById(recreated.get(GameDomainModel.ID)))
             .as("step 4: the mapping died with its domain row")
             .isNull();
-        assertThat(generatedFileRow())
-            .as("step 4: the generated config died with the mapping")
-            .isNull();
+        assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
+            .as("step 4: the operator's lines stay, the forced host gone, the backend still on the proxy")
+            .isEqualTo("# operator-authored velocity.toml\nmotd = \"Ours\"\n\n[servers]\n"
+                + serverLine("game-backend", backendId) + "\ntry = [\"game-backend\"]\n\n[forced-hosts]\n");
         assertThat(generatedSrvRow())
             .as("step 4: the generated SRV row died with the mapping")
             .isNull();

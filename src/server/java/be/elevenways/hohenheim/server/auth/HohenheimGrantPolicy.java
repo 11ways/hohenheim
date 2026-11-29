@@ -21,7 +21,12 @@ import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.ManagePanel;
 import be.elevenways.hohenheim.server.cms.SiteGuards;
 import be.elevenways.hohenheim.server.cms.TrafficTvLinkLevel;
+import be.elevenways.hohenheim.server.project.ProjectRoles;
+import be.elevenways.hohenheim.server.project.ProjectPeople;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
+import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.server.GrantableModel;
+import be.elevenways.zenit.auth.server.GroupRights;
 import be.elevenways.zenit.auth.server.RecordCompanion;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -55,6 +60,7 @@ import static be.elevenways.hohenheim.HohenheimCapabilities.SHELL;
 import static be.elevenways.hohenheim.server.auth.HohenheimAccess.SITES_MANAGE_ALL;
 import static be.elevenways.hohenheim.HohenheimCapabilities.SNAPSHOTS;
 import static be.elevenways.hohenheim.HohenheimCapabilities.VIEW;
+import static be.elevenways.hohenheim.HohenheimCapabilities.USE;
 
 /**
  * The boot-time declaration of which models hold record grants, their capability vocabularies and
@@ -482,6 +488,41 @@ final class HohenheimGrantPolicy {
             RecordCapabilityRules.create()
                 .gate(ManagePanel.ACCESS)
                 .admin(HohenheimPanel.ACCESS));
+
+        // A project's people: a member through rights (GroupMembershipToken.throughRights) holds of the project's
+        // things what its rights on the project group's own row carry, as ProjectRoles reads them (GroupRights).
+        // The row's vocabulary is every right a role stores; manage, its sharing capability, is managing the
+        // project's people too, so GrantAdministration lets only a Manager (or the operator) hand rights on, never
+        // beyond what that Manager holds, and never to himself. ProjectPeople alone writes them (its role rules and
+        // its last-Manager guard): the sharing page, share and unshare refuse the row.
+        RecordGrants.declareGrantable(ProjectPeople.grantable());
+        List<KnownCapability> rights = new ArrayList<>();
+        for (String right : ProjectRoles.vocabulary()) {
+            KnownCapability capability = KnownCapability.of(right)
+                .label(HohenheimMicrocopy.CAPABILITY.of(right.replace('.', '_')))
+                .asDelegable();
+            rights.add(MANAGE.equals(right) ? capability.elevated()
+                : List.of(CONSOLE, POWER, CONFIG, DESTROY).contains(right) ? capability.impliedBy(MANAGE) : capability);
+        }
+        KnownCapabilities.register(PermissionGroupModel.MODEL_ID, rights.toArray(new KnownCapability[0]));
+        RecordCapabilityRules.declare(PermissionGroupModel.MODEL_ID,
+            RecordCapabilityRules.create()
+                .gate(ManagePanel.ACCESS)
+                .admin(HohenheimPanel.ACCESS)
+                .sharedBy(MANAGE));
+        GroupRights.SEAM.install(ProjectRoles.READING);
+
+        // What a project may use: a use grant its group holds on a template's or a host's row, written by
+        // ProjectAllowances alone and asked by it alone; it grants nothing on the record, and only the operator
+        // (the models' admin) writes one.
+        for (GrantableModel used : ProjectAllowances.grantables()) {
+            RecordGrants.declareGrantable(used);
+            KnownCapabilities.register(used.model(), KnownCapability.of(USE)
+                .label(HohenheimMicrocopy.CAPABILITY.of("use"))
+                .describe(HohenheimMicrocopy.CAPABILITY.of("use_description"))
+                .admin());
+            RecordCapabilityRules.declare(used.model(), RecordCapabilityRules.create().admin(HohenheimPanel.ACCESS));
+        }
 
         RecordGrants.declareGrantable(GrantableModel.of(CertificateModel.MODEL_ID));
         // AIDEV-NOTE: VIEW is the WHOLE certificate vocabulary, and that is a decision.

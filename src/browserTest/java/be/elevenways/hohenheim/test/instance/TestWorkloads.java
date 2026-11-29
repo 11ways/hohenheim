@@ -2,6 +2,10 @@ package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -11,7 +15,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Docker container app rows for the suites that judge stored memory amounts, built and never deployed.
+ * Docker container app rows for the suites that judge stored memory amounts, built and never deployed; and an app
+ * made from an approved template of a real image with one volume, for the live journeys that put files into it.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -54,5 +59,23 @@ public final class TestWorkloads {
         row.set(InstanceModel.SETTINGS, settings);
         row.set(InstanceModel.HOST_ID, serverId);
         return row;
+    }
+
+    /**
+     * Makes a Docker app on this host from a new approved template of the image ({@code latest}), its one volume
+     * {@code data} at {@code /data}; never started.
+     *
+     * @return the app's id
+     */
+    public static int fromApprovedTemplate(@NonNull String image, @NonNull String name) {
+        HostFixtures.admitLocal();
+        Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
+        template.set(InstanceTemplateModel.NAME, name + "-" + image);
+        template.set(InstanceTemplateModel.KIND, DOCKER_KIND);
+        template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", image, "tag", "latest",
+            "volumes", Map.of("data", "/data"))));
+        template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
+        Models.get(InstanceTemplateModel.class).save(template);
+        return new InstanceTemplates().createFromTemplate(template, name, null, Map.of(), null);
     }
 }

@@ -8,7 +8,6 @@ import be.elevenways.hawkeye.common.customelement.CustomElement;
 import be.elevenways.hawkeye.common.lambda.LambdaReference1;
 import be.elevenways.hawkeye.common.render.RenderContext;
 import be.elevenways.hohenheim.instance.LiveFigureState;
-import be.elevenways.hohenheim.instance.StatusProbe;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.channel.ChannelLinks;
@@ -41,31 +40,49 @@ public final class HohenheimFigureFunctions {
     /** Wire key of the figure's {@link LiveFigureState} token. */
     public static final String STATE_KEY = "state";
 
-    /** Wire key of the {@link StatusProbe} token that read the figure. */
-    public static final String PROBE_KEY = "probe";
-
-    /** Wire key of the count the answer reports (the players online). */
+    /** Wire key of the headline count the answer reports (the players online). */
     public static final String ONLINE_KEY = "online";
 
-    /** Wire key of the ceiling the answer reports, 0 when it names none. */
+    /** Wire key of the headline's maximum, 0 when it names none. */
     public static final String CAPACITY_KEY = "capacity";
+
+    /** Wire key of the headline fact's label, the package author's words. */
+    public static final String LABEL_KEY = "label";
+
+    /** Wire key of the facts a round read, by fact name. */
+    public static final String FACTS_KEY = "facts";
+
+    /** Key of a count fact's value inside its wire map. */
+    public static final String COUNT_KEY = "count";
+
+    /** Key of a count fact's maximum inside its wire map, absent when it names none. */
+    public static final String MAXIMUM_KEY = "maximum";
 
     private static final Microcopy NOT_ANSWERING = HohenheimMicrocopy.STATUS_PROBE.of("not_answering");
 
     private static final Microcopy CHECKING = HohenheimMicrocopy.STATUS_PROBE.of("checking");
 
+    private static final Microcopy HEADLINE = HohenheimMicrocopy.STATUS_PROBE.of("figure_headline");
+
+    private static final Microcopy HEADLINE_UNCAPPED = HohenheimMicrocopy.STATUS_PROBE.of("figure_headline_uncapped");
+
+    private static final Microcopy COUNT = HohenheimMicrocopy.STATUS_PROBE.of("figure_count");
+
+    private static final Microcopy COUNT_UNCAPPED = HohenheimMicrocopy.STATUS_PROBE.of("figure_count_uncapped");
+
+    private static final Microcopy ONLINE = HohenheimMicrocopy.STATUS_PROBE.of("figure_online");
+
+    private static final Microcopy ONLINE_UNCAPPED = HohenheimMicrocopy.STATUS_PROBE.of("figure_online_uncapped");
+
     private HohenheimFigureFunctions() {
     }
 
-    /** Every word a live figure can say: each probe's answer, each state an instance not running is in, the rest. */
+    /** Every word a live figure can say: a headline and a count with and without their maximum, each instance state. */
     public static final class Words implements CopySet {
         @Override
         public @NonNull Collection<Microcopy> words() {
-            List<Microcopy> words = new ArrayList<>(List.of(NOT_ANSWERING, CHECKING));
-            for (StatusProbe probe : StatusProbe.values()) {
-                words.add(probe.figure(0, 1));
-                words.add(probe.figure(0, 0));
-            }
+            List<Microcopy> words = new ArrayList<>(List.of(NOT_ANSWERING, CHECKING, HEADLINE, HEADLINE_UNCAPPED,
+                COUNT, COUNT_UNCAPPED, ONLINE, ONLINE_UNCAPPED));
             for (InstanceStatus status : InstanceStatus.values()) {
                 words.add(status.label());
             }
@@ -101,6 +118,36 @@ public final class HohenheimFigureFunctions {
             return;
         }
         ChannelLinks.joinShared(owner, HohenheimChannels.INSTANCE_FIGURE_KEYS, instanceId,
+            figure -> onFigure.invoke(context, figure), refused -> onFigure.invoke(context, ended(instanceId)));
+    }
+
+    /**
+     * {@link #connect} over the Players tab's link ({@link HohenheimChannels#INSTANCE_FIGURE_LISTS_KEYS}): the same
+     * figures, the hub asking the facts the package's lists show while this element stays.
+     */
+    @HawkeyeFunction(
+        name = "connectLists",
+        namespace = "InstanceFigure",
+        description = "Follow an instance's live figure with its Players lists over the Players tab's link",
+        returnType = Void.class,
+        returnsReference = false,
+        arguments = {
+            @Arg(name = "owner", required = true, type = CustomElement.class, expectsReference = false,
+                 description = "The element whose connection the following lasts"),
+            @Arg(name = "instanceId", required = true, type = Integer.class, expectsReference = false,
+                 description = "The instance to watch"),
+            @Arg(name = "onFigure", required = true, type = LambdaReference1.class, expectsReference = false,
+                 description = "Called with every figure map that arrives")
+        }
+    )
+    public static void connectLists(RenderContext context,
+                                    @Nullable CustomElement owner,
+                                    @Nullable Integer instanceId,
+                                    @Nullable LambdaReference1<Object, ?> onFigure) {
+        if (owner == null || instanceId == null || onFigure == null) {
+            return;
+        }
+        ChannelLinks.joinShared(owner, HohenheimChannels.INSTANCE_FIGURE_LISTS_KEYS, instanceId,
             figure -> onFigure.invoke(context, figure), refused -> onFigure.invoke(context, ended(instanceId)));
     }
 
@@ -160,9 +207,13 @@ public final class HohenheimFigureFunctions {
     public static @NonNull Microcopy words(@Nullable Object figure) {
         return switch (stateOf(figure)) {
             case ANSWERING -> {
-                StatusProbe probe = StatusProbe.forToken(((Map<?, ?>) figure).get(PROBE_KEY));
-                yield probe == null ? NOT_ANSWERING
-                    : probe.figure(count(figure, ONLINE_KEY), count(figure, CAPACITY_KEY));
+                Map<?, ?> map = (Map<?, ?>) figure;
+                if (!(map.get(ONLINE_KEY) instanceof Number) || !(map.get(LABEL_KEY) instanceof String label)) {
+                    yield NOT_ANSWERING;
+                }
+                int capacity = count(figure, CAPACITY_KEY);
+                yield (capacity > 0 ? HEADLINE.withArg("maximum", capacity) : HEADLINE_UNCAPPED)
+                    .withArg("count", count(figure, ONLINE_KEY)).withArg("label", label);
             }
             case SILENT -> NOT_ANSWERING;
             case NOT_RUNNING -> {
@@ -171,6 +222,106 @@ public final class HohenheimFigureFunctions {
             }
             case WAITING -> CHECKING;
         };
+    }
+
+    /** @return whether the figure is an answer, the only time a game card shows anything */
+    @HawkeyeFunction(
+        name = "answering",
+        namespace = "InstanceFigure",
+        description = "Whether a live figure is an answer of the running server",
+        returnType = Boolean.class,
+        returnsReference = false,
+        arguments = @Arg(name = "figure", required = false, type = Map.class, expectsReference = false,
+                         description = "The newest figure map, or null")
+    )
+    public static boolean answering(@Nullable Object figure) {
+        return stateOf(figure) == LiveFigureState.ANSWERING;
+    }
+
+    /**
+     * One fact of the figure in words: a count with its maximum, a text as the server said it (the package's own
+     * language), names joined; nothing when the round read none.
+     */
+    @HawkeyeFunction(
+        name = "fact",
+        namespace = "InstanceFigure",
+        description = "One fact of a live figure in words",
+        returnType = Microcopy.class,
+        returnsReference = false,
+        arguments = {
+            @Arg(name = "figure", required = false, type = Map.class, expectsReference = false,
+                 description = "The newest figure map, or null"),
+            @Arg(name = "name", required = true, type = String.class, expectsReference = false,
+                 description = "The fact's name in its package")
+        }
+    )
+    @ClientCopy(Words.class)
+    public static @Nullable Microcopy fact(@Nullable Object figure, @Nullable String name) {
+        Object value = factOf(figure, name);
+        if (value instanceof Map<?, ?> count && count.get(COUNT_KEY) instanceof Number number) {
+            return count.get(MAXIMUM_KEY) instanceof Number most
+                ? COUNT.withArg("count", number.intValue()).withArg("maximum", most.intValue())
+                : COUNT_UNCAPPED.withArg("count", number.intValue());
+        }
+        if (value instanceof List<?> names) {
+            return Microcopy.literal(String.join(", ", players(figure, name)));
+        }
+        return value instanceof String text ? Microcopy.literal(text) : null;
+    }
+
+    /** @return a count fact as how many are online of the most there may be, "7 of 40 online"; nothing without one */
+    @HawkeyeFunction(
+        name = "online",
+        namespace = "InstanceFigure",
+        description = "A count fact of a live figure as how many are online",
+        returnType = Microcopy.class,
+        returnsReference = false,
+        arguments = {
+            @Arg(name = "figure", required = false, type = Map.class, expectsReference = false,
+                 description = "The newest figure map, or null"),
+            @Arg(name = "name", required = true, type = String.class, expectsReference = false,
+                 description = "The count fact's name in its package")
+        }
+    )
+    @ClientCopy(Words.class)
+    public static @Nullable Microcopy online(@Nullable Object figure, @Nullable String name) {
+        if (!(factOf(figure, name) instanceof Map<?, ?> count) || !(count.get(COUNT_KEY) instanceof Number number)) {
+            return null;
+        }
+        return count.get(MAXIMUM_KEY) instanceof Number most
+            ? ONLINE.withArg("count", number.intValue()).withArg("maximum", most.intValue())
+            : ONLINE_UNCAPPED.withArg("count", number.intValue());
+    }
+
+    /** @return the names a players fact holds, empty when the round read none */
+    @HawkeyeFunction(
+        name = "players",
+        namespace = "InstanceFigure",
+        description = "The names a players fact of a live figure holds",
+        returnType = List.class,
+        returnsReference = false,
+        arguments = {
+            @Arg(name = "figure", required = false, type = Map.class, expectsReference = false,
+                 description = "The newest figure map, or null"),
+            @Arg(name = "name", required = true, type = String.class, expectsReference = false,
+                 description = "The fact's name in its package")
+        }
+    )
+    public static @NonNull List<String> players(@Nullable Object figure, @Nullable String name) {
+        List<String> names = new ArrayList<>();
+        if (factOf(figure, name) instanceof List<?> list) {
+            for (Object entry : list) {
+                if (entry instanceof String text) {
+                    names.add(text);
+                }
+            }
+        }
+        return names;
+    }
+
+    private static @Nullable Object factOf(@Nullable Object figure, @Nullable String name) {
+        return answering(figure) && ((Map<?, ?>) figure).get(FACTS_KEY) instanceof Map<?, ?> facts && name != null
+            ? facts.get(name) : null;
     }
 
     private static @NonNull LiveFigureState stateOf(@Nullable Object figure) {

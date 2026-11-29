@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,7 +62,7 @@ public final class TestImages {
             Path layerRoot = work.resolve("layerdir");
             Files.createDirectories(layerRoot);
             Files.writeString(layerRoot.resolve("marker.txt"), marker + "\n");
-            return buildAndLoad(docker, work, layerRoot, tag, "[\"/bin/true\"]", marker);
+            return buildAndLoad(docker, work, layerRoot, tag, "[\"/bin/true\"]", marker, null);
         } finally {
             deleteRecursively(work);
         }
@@ -91,35 +92,65 @@ public final class TestImages {
     public static String loadResponder(DockerClient docker, String tag, String statusLine,
                                        String body) throws IOException {
         Path work = Files.createTempDirectory("hohenheim-test-image");
-        String sourceName = "hohenheim-test-imgsrc-" + System.nanoTime();
         try {
-            Path layerRoot = work.resolve("layerdir");
-            Files.createDirectories(layerRoot);
-
-            // Borrow /bin (busybox + applet links) and /lib (musl) from local alpine.
-            docker.createContainer(sourceName,
-                new LinkedHashMap<>(Map.of("Image", ALPINE)),
-                ContainerHardening.SERVICE);
-            try {
-                Path binTar = work.resolve("bin.tar");
-                Path libTar = work.resolve("lib.tar");
-                docker.getArchiveTar(sourceName, "/bin", binTar, 64L * 1024 * 1024);
-                docker.getArchiveTar(sourceName, "/lib", libTar, 64L * 1024 * 1024);
-                run(work, List.of("tar", "-xf", binTar.toString(),
-                    "-C", layerRoot.toString()));
-                run(work, List.of("tar", "-xf", libTar.toString(),
-                    "-C", layerRoot.toString()));
-            } finally {
-                docker.removeContainer(sourceName, true);
-            }
+            Path layerRoot = borrowBusybox(docker, work);
             writeResponderScript(layerRoot.resolve(RESPONDER_SCRIPT.substring(1)), statusLine, body);
 
             return buildAndLoad(docker, work, layerRoot, tag,
                 "[\"/bin/busybox\",\"nc\",\"-lk\",\"-p\",\"8080\",\"-e\",\"" + RESPONDER_SCRIPT + "\"]",
-                statusLine + " " + body);
+                statusLine + " " + body, null);
         } finally {
             deleteRecursively(work);
         }
+    }
+
+    /**
+     * Load a busybox image that runs as a NON-ROOT {@code uid} (its config's User), every entry of its one layer owned
+     * by that uid, an empty {@code dataDirectory} among them, running {@code command} under {@code /bin/sh -c}: how a
+     * game server image (Pterodactyl's {@code USER container}) is built, without a registry.
+     *
+     * @return the loaded image's content-addressed id
+     */
+    public static String loadNonRootShell(DockerClient docker, String tag, int uid, String dataDirectory,
+                                          String command) throws IOException {
+        Path work = Files.createTempDirectory("hohenheim-test-image");
+        try {
+            Path layerRoot = borrowBusybox(docker, work);
+            Files.createDirectories(layerRoot.resolve(dataDirectory.substring(1)));
+            String quoted = command.replace("\\", "\\\\").replace("\"", "\\\"");
+            return buildAndLoad(docker, work, layerRoot, tag, "[\"/bin/sh\",\"-c\",\"" + quoted + "\"]",
+                "non-root " + uid + " " + command, uid);
+        } finally {
+            deleteRecursively(work);
+        }
+    }
+
+    /**
+     * @return a layer root under {@code work} holding /bin and /usr/bin (busybox and its applet links: find and id
+     *         live in /usr/bin) and /lib of local alpine
+     */
+    private static Path borrowBusybox(DockerClient docker, Path work) throws IOException {
+        Path layerRoot = work.resolve("layerdir");
+        Files.createDirectories(layerRoot);
+        String sourceName = "hohenheim-test-imgsrc-" + System.nanoTime();
+        docker.createContainer(sourceName,
+            new LinkedHashMap<>(Map.of("Image", ALPINE)),
+            ContainerHardening.SERVICE);
+        try {
+            Path binTar = work.resolve("bin.tar");
+            Path usrBinTar = work.resolve("usr-bin.tar");
+            Path libTar = work.resolve("lib.tar");
+            docker.getArchiveTar(sourceName, "/bin", binTar, 64L * 1024 * 1024);
+            docker.getArchiveTar(sourceName, "/usr/bin", usrBinTar, 64L * 1024 * 1024);
+            docker.getArchiveTar(sourceName, "/lib", libTar, 64L * 1024 * 1024);
+            Path usr = Files.createDirectories(layerRoot.resolve("usr"));
+            run(work, List.of("tar", "-xf", binTar.toString(), "-C", layerRoot.toString()));
+            run(work, List.of("tar", "-xf", usrBinTar.toString(), "-C", usr.toString()));
+            run(work, List.of("tar", "-xf", libTar.toString(), "-C", layerRoot.toString()));
+        } finally {
+            docker.removeContainer(sourceName, true);
+        }
+        return layerRoot;
     }
 
     /** Where {@link #writeResponderScript}'s script lives inside an image. */
@@ -152,16 +183,23 @@ public final class TestImages {
             java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
     }
 
+    /** @param user the uid the image runs as and owns its layer's entries, or null for root and the files' own */
     private static String buildAndLoad(DockerClient docker, Path work, Path layerRoot,
-                                       String tag, String cmdJson, String marker)
+                                       String tag, String cmdJson, String marker, Integer user)
             throws IOException {
         Path layer = work.resolve("layer.tar");
-        run(work, List.of("tar", "-cf", layer.toString(), "-C", layerRoot.toString(), "."));
+        List<String> tar = new ArrayList<>(List.of("tar", "-cf", layer.toString()));
+        if (user != null) {
+            tar.addAll(List.of("--owner=+" + user, "--group=+" + user));
+        }
+        tar.addAll(List.of("-C", layerRoot.toString(), "."));
+        run(work, tar);
         String layerDigest = sha256(Files.readAllBytes(layer));
 
         String created = Now.instant().toString().replaceAll("\\.\\d+Z$", "Z");
         String config = "{\"architecture\":\"amd64\",\"os\":\"linux\",\"created\":\"" + created
-            + "\",\"config\":{\"Cmd\":" + cmdJson + "},\"rootfs\":{\"type\":\"layers\","
+            + "\",\"config\":{\"Cmd\":" + cmdJson + (user == null ? "" : ",\"User\":\"" + user + "\"")
+            + "},\"rootfs\":{\"type\":\"layers\","
             + "\"diff_ids\":[\"sha256:" + layerDigest + "\"]},"
             + "\"history\":[{\"created\":\"" + created + "\",\"created_by\":\""
             + marker.replace("\"", "'").replace("\n", " ") + "\"}]}";

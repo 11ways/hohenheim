@@ -1,0 +1,41 @@
+{% tag HhGamePlayerMenu {
+    /* One player's menu of a game package's actions, on a Play card and on a Players tab row alike: each action a form
+       posting the placed game action with the player filled in; a destructive one confirmed first by the CMS's own
+       question, the others carrying the plain proof. */
+    public required player: String
+    public required menu: GamePlayerMenu
+
+    template {
+        <pl-dropdown-menu class="hh-game-player-menu">
+            <pl-dropdown-menu-trigger>
+                <pl-button variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %}
+                           aria-label={{ t("game_player_menu", scope: "instance_play", player: player{:}) }}>
+                    <pl-icon name="ellipsis"></pl-icon>
+                </pl-button>
+            </pl-dropdown-menu-trigger>
+            <pl-dropdown-menu-content align="end">
+                {% each menu{:}.actions as action %}
+                <pl-dropdown-menu-item>
+                    {% if action.confirm %}
+                    <form use:Zenit.form={% menu{:}.target %} class="hh-game-action" data-game-action={% action.name %}
+                          use:CmsConfirm.destructive={% t("game_action_confirm", scope: "instance_play", action: action.label, player: player{:}) %}>
+                        <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
+                        <input type="hidden" name="action" value={% action.name %}>
+                        <input type="hidden" name="player" value={% player{:} %}>
+                        <button type="submit" class="hh-game-action-destructive">{{ action.label }}</button>
+                    </form>
+                    {% else %}
+                    <form use:Zenit.form={% menu{:}.target %} class="hh-game-action" data-game-action={% action.name %}>
+                        <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
+                        <input type="hidden" name={% menu{:}.confirmParam %} value={% menu{:}.confirmProof %}>
+                        <input type="hidden" name="action" value={% action.name %}>
+                        <input type="hidden" name="player" value={% player{:} %}>
+                        <button type="submit">{{ action.label }}</button>
+                    </form>
+                    {% /if %}
+                </pl-dropdown-menu-item>
+                {% /each %}
+            </pl-dropdown-menu-content>
+        </pl-dropdown-menu>
+    }
+} %}

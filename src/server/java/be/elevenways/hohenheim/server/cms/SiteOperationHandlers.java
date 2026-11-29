@@ -553,9 +553,10 @@ public final class SiteOperationHandlers {
 
     /**
      * The minimal hostname row an operator creates by hand on the Domains tab (DomainParts' quick add: the hostname,
-     * the site and the force-SSL default); the match type is derived by the model's own canonicalization hook.
+     * the site and the force-SSL default); the match type is derived by the model's own canonicalization hook. A
+     * project's further address (ProjectAddressParts) is this same row on its address site.
      */
-    private static void createFirstDomain(int siteId, @NonNull String hostname) {
+    static void createFirstDomain(int siteId, @NonNull String hostname) {
         SiteDomainModel domainModel = Models.get(SiteDomainModel.class);
         Row domain = domainModel.createEmptyRow();
         domain.set(SiteDomainModel.SITE_ID, siteId);

@@ -3,12 +3,15 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.api.ApiConduits;
@@ -39,6 +42,7 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -53,7 +57,11 @@ import java.util.Set;
  * resize hooks decide as they do for the panel's form.
  *
  * AIDEV-NOTE: the variables map is the one kind setting left out, as the app's variables are written by
- * set_instance_variables (its rows win over the map at a deploy).
+ * set_instance_variables (its rows win over the map at a deploy), and a template's baseline variables by
+ * set_template_variables ({@link #setTemplateVariables}): the map is what an app made from it starts with.
+ *
+ * AIDEV-NOTE: a template of a kind takes the kind's settings by the same entries (KindSettingsWrites.Templates),
+ * written through the template catalog's own resource as its form's save writes them.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -106,16 +114,21 @@ public final class AppKindWrites {
     private static final OperationCommand CHANGES = OperationCommand.perSubject(InstanceOperations.KEYS)
         .execution(CommandExecution.OUTSIDE_TRANSACTION);
 
-    /** The app kinds: an app's name and crash policy besides its kind's settings. */
+    /** The app kinds: an app's name and crash policy besides its kind's settings, a template's settings too. */
     private static final KindSettingsWrites.Family APPS = KindSettingsWrites.family("app", InstanceModel.MODEL_ID,
             InstanceOperations.INSTANCE, InstanceModel.ID, InstanceModel.KIND, InstanceModel.SETTINGS)
-        .common(List.of(InstanceModel.NAME, InstanceModel.CRASH_POLICY))
+        .common(List.of(InstanceModel.NAME, InstanceModel.DESCRIPTION, InstanceModel.CRASH_POLICY))
         .settings(AppKindWrites::settings)
         .createEntries(kind -> LINKS.entries(kind, true))
         .changeEntries(kind -> LINKS.entries(kind, false))
         .changeGate(InstanceOperations.gate(HohenheimCapabilities.CONFIG))
         .commands(CREATES, CHANGES)
-        .writers(AppKindWrites::created, AppKindWrites::changed);
+        .writers(AppKindWrites::created, AppKindWrites::changed)
+        // The catalog is an administrator's: the same gate as its export and approval.
+        .templates(new KindSettingsWrites.Templates(InstanceTemplateModel.MODEL_ID,
+            InstanceTemplateOperations.TEMPLATE, InstanceTemplateModel.ID, InstanceTemplateModel.KIND,
+            InstanceTemplateModel.SETTINGS, HohenheimSources.OPERATOR, CmsCommands.TRANSACTIONAL,
+            AppKindWrites::templated));
 
     public static final Kind APPLICATION = declare(ApplicationKind.ID, ApplicationKind.SETTINGS_SCHEMA);
     public static final Kind DOCKER_CONTAINER = declare(DockerContainerKind.ID, DockerContainerKind.SETTINGS_SCHEMA);
@@ -213,22 +226,8 @@ public final class AppKindWrites {
         }
         // The form posts only what this kind declares (its settings sub-form is closed-world); the instance resource
         // puts the stored keys it does not declare back unless the kind changes (InstanceParts.keepUndeclaredSettings).
-        // The stored map goes by the fields' stored names, the form by their input names.
-        Map<String, Object> kept = RawValues.map(app.get(InstanceModel.SETTINGS));
-        Map<String, Object> settings = new LinkedHashMap<>();
-        for (Field<?, ?> field : kind.schema().getFields().values()) {
-            if (kept.containsKey(field.getName())) settings.put(field.getInputName(), kept.get(field.getName()));
-        }
-        boolean settingsSent = turned;
-        for (Field<?, ?> field : kind.settings()) {
-            if (!sent.contains(field.getInputName())) continue;
-            // Null clears a setting by taking its key away, so its kind's default applies again, never a stored null.
-            Object value = input.get(field.getInputName());
-            if (value == null) settings.remove(field.getInputName());
-            else settings.put(field.getInputName(), value);
-            written.add(field.getInputName());
-            settingsSent = true;
-        }
+        Map<String, Object> settings = storedByInputName(kind, app.get(InstanceModel.SETTINGS));
+        boolean settingsSent = applySent(kind, settings, input, sent, written) || turned;
         if (turned) {
             raw.put(InstanceModel.KIND.getName(), kind.id().toString());
             written.add(0, InstanceModel.KIND.getName());
@@ -249,5 +248,102 @@ public final class AppKindWrites {
     private static @NonNull PanelResource<Row> instances(@NonNull Panel panel) {
         return Objects.requireNonNull(CmsSupport.declaredRowEntry(panel, HohenheimSlugs.INSTANCES),
             "the panel declares its instances");
+    }
+
+    /**
+     * Writes what the call sent of the kind's settings over the template's as they stand, through the template
+     * catalog's own resource; the template's variables map is set_template_variables'.
+     *
+     * @return the names of the settings written
+     */
+    private static @NonNull String templated(@NonNull Kind kind, @NonNull Row template,
+                                             OperationInput.@NonNull Values input, @NonNull Set<String> sent,
+                                             @NonNull AccessContext caller) {
+        Map<String, Object> settings = storedByInputName(kind, template.get(InstanceTemplateModel.SETTINGS));
+        List<String> written = new ArrayList<>();
+        if (!applySent(kind, settings, input, sent, written)) return "";
+        writeTemplate(kind, template, settings, caller);
+        return String.join(", ", written);
+    }
+
+    /**
+     * Sets and removes a template's baseline variables, the variables map an app made from it starts with, through
+     * the same write as its other settings.
+     *
+     * @param set   the keys to their plain values
+     * @param unset the keys to remove
+     * @return the keys changed
+     * @throws Violations {@code template_variables_kind} for a template whose kind keeps no variables
+     */
+    public static @NonNull List<String> setTemplateVariables(@NonNull Row template,
+                                                             @NonNull Map<String, String> set,
+                                                             @NonNull List<String> unset,
+                                                             @NonNull AccessContext caller) {
+        Kind kind = all().stream().filter(each -> each.makes(template)).findFirst().orElse(null);
+        Field<?, ?> variables = kind == null ? null : kind.schema().getField(InstanceKindFields.ENVIRONMENT_VARIABLES);
+        if (kind == null || variables == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("template_variables_kind"));
+        }
+        Map<String, Object> settings = storedByInputName(kind, template.get(InstanceTemplateModel.SETTINGS));
+        Map<String, Object> map = new LinkedHashMap<>(RawValues.map(settings.get(variables.getInputName())));
+        List<String> changed = new ArrayList<>();
+        set.forEach((key, value) -> {
+            map.put(key, value);
+            changed.add(key);
+        });
+        for (String key : unset) {
+            if (map.remove(key) != null) changed.add(key);
+        }
+        settings.put(variables.getInputName(), map);
+        writeTemplate(kind, template, settings, caller);
+        return changed;
+    }
+
+    /** @return the settings the kind declares as the record stores them, keyed by their input names as a form posts */
+    private static @NonNull Map<String, Object> storedByInputName(@NonNull Kind kind, @Nullable Object stored) {
+        // The stored map goes by the fields' stored names, the form by their input names.
+        Map<String, Object> kept = RawValues.map(stored);
+        Map<String, Object> settings = new LinkedHashMap<>();
+        for (Field<?, ?> field : kind.schema().getFields().values()) {
+            if (kept.containsKey(field.getName())) settings.put(field.getInputName(), kept.get(field.getName()));
+        }
+        return settings;
+    }
+
+    /**
+     * Lays the settings the call sent over {@code settings}; null clears a setting by taking its key away, so its
+     * kind's default applies again, never a stored null.
+     *
+     * @param written receives the names of the settings written
+     * @return whether the call sent any setting
+     */
+    private static boolean applySent(@NonNull Kind kind, @NonNull Map<String, Object> settings,
+                                     OperationInput.@NonNull Values input, @NonNull Set<String> sent,
+                                     @NonNull List<String> written) {
+        boolean any = false;
+        for (Field<?, ?> field : kind.settings()) {
+            if (!sent.contains(field.getInputName())) continue;
+            Object value = input.get(field.getInputName());
+            if (value == null) settings.remove(field.getInputName());
+            else settings.put(field.getInputName(), value);
+            written.add(field.getInputName());
+            any = true;
+        }
+        return any;
+    }
+
+    /** Saves a template's settings through the template catalog's resource, as its form's save does. */
+    private static void writeTemplate(@NonNull Kind kind, @NonNull Row template, @NonNull Map<String, Object> settings,
+                                      @NonNull AccessContext caller) {
+        Panel panel = ApiConduits.adminPanel();
+        PanelResource<Row> templates = Objects.requireNonNull(CmsSupport.declaredRowEntry(panel,
+            HohenheimSlugs.INSTANCE_TEMPLATES), "the panel declares its templates");
+        Map<String, Object> raw = new LinkedHashMap<>();
+        // The settings sub-form is chosen by the kind posted beside it, as the form posts both.
+        raw.put(InstanceTemplateModel.KIND.getName(), kind.id().toString());
+        raw.put(InstanceTemplateModel.SETTINGS.getName(), KindSettingsWrites.posted(kind.schema().getFields().values(),
+            settings));
+        ResourceWrites.update(panel, templates, Objects.requireNonNull(template.get(InstanceTemplateModel.ID)),
+            template, raw, caller);
     }
 }

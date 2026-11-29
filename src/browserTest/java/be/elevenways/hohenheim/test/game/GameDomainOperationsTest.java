@@ -1,31 +1,53 @@
 package be.elevenways.hohenheim.test.game;
 
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.game.GameDomainOperations;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.GameDomainModel;
+import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.game.VelocityConfigs;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HohenheimAppPartToolsTest;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.HohenheimMcpTest;
+import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 
 import static be.elevenways.hohenheim.test.TestAccessContexts.contextFor;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,7 +55,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The game-domain mapping writes as the admin entry runs them: create, update and delete are operations over the
- * GameDomains funnel, the update reviewed against the mapping's lock version.
+ * GameDomains funnel, the update reviewed against the mapping's lock version; and a backend made by tools alone joins
+ * a proxy whose config file is the operator's, Hohenheim writing only its servers and forced hosts into it.
  */
 class GameDomainOperationsTest extends HohenheimHttpTestBase {
 
@@ -84,27 +107,28 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
 
     @Test
     void aMappingIsWrittenThroughItsOperationsAndReviewedAgainstItsVersion() {
-        // 1. The operator's create runs the funnel: the mapping is stored at version 0 and its proxy config
-        //    materialized.
+        // 1. The operator's create runs the funnel: the mapping is stored at version 0, its backend joins the proxy
+        //    under the app's name and the proxy's file is written.
         Integer created = OperationPipeline.invoke(OperationRequest.of(GameDomainOperations.CREATE,
                 ZenitPlacementSurface.HTTP_API)
             .caller(operator)
-            .form(form(25565))).value();
+            .form(form(true))).value();
         assertThat(created).as("step 1: the create answers the new mapping's id").isNotNull();
         int mappingId = created;
         assertThat((Integer) mapping(mappingId).get(GameDomainModel.VERSION))
             .as("step 1: a new mapping starts at version 0").isEqualTo(0);
-        assertThat(generatedConfig())
-            .as("step 1: the funnel materialized the proxy's forced-hosts config").isNotNull();
+        assertThat((String) generatedConfig().get(InstanceFileModel.CONTENT))
+            .as("step 1: the funnel wrote the proxy's backend and forced host")
+            .contains("\"play.game-ops.test\" = [\"game-ops-backend\"]");
 
         // 2. A caller without the admin panel's access is refused at admission, and the mapping is untouched.
-        Throwable refused = catchThrowable(() -> update(tenant, mappingId, 0, 25570));
+        Throwable refused = catchThrowable(() -> update(tenant, mappingId, 0, false));
         assertThat(refused)
             .as("step 2: a tenant cannot run the admin update")
             .isInstanceOfSatisfying(DomainRefusal.class,
                 refusal -> assertThat(refusal.is(ZenitRefusalReason.FORBIDDEN)).isTrue());
-        assertThat((Integer) mapping(mappingId).get(GameDomainModel.BACKEND_PORT))
-            .as("step 2: the port is unchanged").isEqualTo(25565);
+        assertThat((Boolean) mapping(mappingId).get(GameDomainModel.ENABLED))
+            .as("step 2: the switch is unchanged").isTrue();
 
         // 3. A concurrent save moves the mapping to version 1; an edit reviewed at version 0 refuses as stale.
         Row concurrent = mapping(mappingId);
@@ -112,46 +136,437 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         Models.get(GameDomainModel.class).save(concurrent);
         assertThat((Integer) mapping(mappingId).get(GameDomainModel.VERSION))
             .as("step 3: the concurrent save counted").isEqualTo(1);
-        Throwable stale = catchThrowable(() -> update(operator, mappingId, 0, 25571));
+        Throwable stale = catchThrowable(() -> update(operator, mappingId, 0, true));
         assertThat(stale)
             .as("step 3: the stale edit is refused")
             .isInstanceOfSatisfying(DomainRefusal.class,
                 refusal -> assertThat(refusal.is(ZenitRefusalReason.STALE)).isTrue());
-        assertThat((Integer) mapping(mappingId).get(GameDomainModel.BACKEND_PORT))
-            .as("step 3: the stale edit wrote nothing").isEqualTo(25565);
+        assertThat((Boolean) mapping(mappingId).get(GameDomainModel.ENABLED))
+            .as("step 3: the stale edit wrote nothing").isFalse();
 
         // 4. The same edit reviewed at the current version saves and counts.
-        update(operator, mappingId, 1, 25572);
-        assertThat((Integer) mapping(mappingId).get(GameDomainModel.BACKEND_PORT))
-            .as("step 4: the reviewed edit saved").isEqualTo(25572);
+        update(operator, mappingId, 1, true);
+        assertThat((Boolean) mapping(mappingId).get(GameDomainModel.ENABLED))
+            .as("step 4: the reviewed edit saved").isTrue();
         assertThat((Integer) mapping(mappingId).get(GameDomainModel.VERSION))
             .as("step 4: and moved the version on").isEqualTo(2);
 
-        // 5. The delete removes the mapping and the config it generated.
+        // 5. The delete removes the mapping; its proxy's file stays, the backend on it, no forced host left.
         OperationPipeline.invoke(OperationRequest.of(GameDomainOperations.DELETE, ZenitPlacementSurface.HTTP_API)
             .caller(operator)
             .subjects(List.of(mapping(mappingId))));
         assertThat(Models.get(GameDomainModel.class).findById(mappingId))
             .as("step 5: the mapping is gone").isNull();
-        assertThat(generatedConfig())
-            .as("step 5: and so is its proxy's generated config").isNull();
+        assertThat((String) generatedConfig().get(InstanceFileModel.CONTENT))
+            .as("step 5: its proxy's file keeps the backend, a backend in its own right, and no forced host")
+            .contains("game-ops-backend = \"").doesNotContain("play.game-ops.test");
     }
 
-    private static void update(AccessContext caller, int mappingId, long reviewed, int port) {
+    /** The head of his velocity.toml, up to its servers header: his, kept byte for byte. */
+    private static final String HIS_HEAD = """
+        # Blackblock proxy. Every line here is mine.
+        config-version = "2.6"
+        bind = "0.0.0.0:25577"
+        motd = "<#09add3>Blackblock"
+        online-mode = true
+        player-info-forwarding-mode = "modern"
+        forwarding-secret-file = "forwarding.secret"
+        kick-existing-players = true
+        ping-passthrough = "DISABLED"
+
+        [servers]
+        """;
+
+    /** Between the two tables Hohenheim writes: his comment leading into forced hosts. */
+    private static final String HIS_MIDDLE = """
+
+        # Forced hosts follow.
+        [forced-hosts]
+        """;
+
+    /** The rest of his file: advanced settings and a comment, kept byte for byte. */
+    private static final String HIS_TAIL = """
+
+        [advanced]
+        compression-level = 9
+        tcp-fast-open = true
+        bungee-plugin-message-channel = true
+        # end of my file
+        """;
+
+    /** The path a Fabric backend's FabricProxy-Lite mod reads its secret from, under the image's data root. */
+    private static final String FABRIC_FILE = "/home/container/config/FabricProxy-Lite.toml";
+
+    @Test
+    void aFabricBackendJoinsAnOperatorsProxyByToolsAlone() {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = HohenheimMcpTest.letters();
+        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        AccessContext reader = TenantConduits.operator();
+        String secret = "his-forwarding-secret-" + tag;
+        int proxy = instance(PREFIX + "his-proxy-" + tag);
+        Row proxySecret = Models.get(InstanceVariableModel.class).createEmptyRow();
+        proxySecret.set(InstanceVariableModel.INSTANCE_ID, proxy);
+        proxySecret.set(InstanceVariableModel.KEY, GameDomains.PROXY_SECRET_KEY);
+        proxySecret.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
+        proxySecret.set(InstanceVariableModel.SECRET_VALUE, secret);
+        Models.get(InstanceVariableModel.class).save(proxySecret);
+        String proxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, proxy, reader);
+        String creative = "creative-" + tag + ".proxyjoin.test";
+        String heliodor = "heliodor-" + tag + ".proxyjoin.test";
+        String creativeCode = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID, domain(creative), reader);
+        String heliodorCode = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID, domain(heliodor), reader);
+        List<String> answers = new ArrayList<>();
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+        try {
+            HostFixtures.makeLocalPlaceable(16L * 1024);
+            // 1. His velocity.toml is set as the proxy's config file by tool, before any game address: stored as he
+            //    wrote it, his own server list and forced host included.
+            String his = HIS_HEAD + "# Old entries.\nlobby = \"127.0.0.1:30066\"\ntry = [\"lobby\"]\n" + HIS_MIDDLE
+                + "\"creative.blackblock.rocks\" = [\"creative\", \"lobby\"]\n" + HIS_TAIL;
+            answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode,
+                "path", VelocityConfigs.CONFIG_PATH, "content", his), "step 1"));
+            assertThat(proxyFile(proxy)).as("step 1: stored as he wrote it").isEqualTo(his);
+
+            // 2. A "Fabric behind Velocity" template by tools alone: its image and data root, the mod's config file
+            //    naming the backend's forwarding secret variable, and an environment value naming it too.
+            String template = HohenheimAppPartToolsTest.codeIn(called(admin, "template_set", Map.of(
+                "name", PREFIX + "fabric-" + tag, "kind", "docker_container", "readiness_kind", "console_line",
+                "readiness_line", ")! For help, type", "stop_command", "stop"), "step 2"), "TP");
+            answers.add(called(admin, "app_docker_container_set", Map.of("template", template,
+                "image", "ghcr.io/rikodev/pterodactyl-graalvm", "tag", "22-JDK",
+                "volumes", List.of(Map.of("name", "data", "container_path", "/home/container")),
+                "request", UUID.randomUUID().toString()), "step 2"));
+            answers.add(called(admin, "config_file_set", Map.of("owner", template, "path", FABRIC_FILE,
+                "content", "hackOnlineMode = true\nsecret = \"{{" + GameDomains.BACKEND_SECRET_KEY + "}}\"\n"),
+                "step 2"));
+            answers.add(called(admin, "variable_set", Map.of("owner", template, "set", List.of(Map.of(
+                "key", "FABRIC_PROXY_SECRET", "value", "{{" + GameDomains.BACKEND_SECRET_KEY + "}}"))), "step 2"));
+            answers.add(called(admin, "app_create_from_template", Map.of("template", template,
+                "name", PREFIX + "heliodor-" + tag), "step 2"));
+            int templateId = HohenheimAppPartToolsTest.keyOf(InstanceTemplateModel.MODEL_ID, template);
+            int fabric = Objects.requireNonNull(Models.get(InstanceModel.class).find()
+                .where(InstanceModel.TEMPLATE_ID.eq(templateId)).first(), "step 2: an app from the template")
+                .get(InstanceModel.ID);
+            String fabricCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, fabric, reader);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, fabric);
+
+            // 3. A game address puts it behind his proxy, as a backend named after the app: the proxy file is his but
+            //    for Hohenheim's two tables, and the backend receives the secret in its mod's file at its own data
+            //    root and in its environment.
+            String routed = called(admin, "game_address_set", Map.of("address", creativeCode,
+                "backend_app", fabricCode, "proxy_app", proxyCode), "step 3");
+            answers.add(routed);
+            String mapping = HohenheimAppPartToolsTest.codeIn(routed, "GD");
+            String name = PREFIX + "heliodor-" + tag;
+            assertThat(proxyFile(proxy)).as("step 3: his lines kept, Hohenheim's tables written")
+                .isEqualTo(HIS_HEAD + name + " = \"" + handle + ":25565\"\ntry = [\"" + name + "\"]\n" + HIS_MIDDLE
+                    + "\"" + creative + "\" = [\"" + name + "\"]\n" + HIS_TAIL);
+            Map<String, String> fabricVariables = new InstanceVariables().valuesFor(fabric);
+            assertThat(fabricVariables.get(GameDomains.BACKEND_SECRET_KEY))
+                .as("step 3: the backend holds the proxy's secret").isEqualTo(secret);
+            Row modFile = Objects.requireNonNull(Models.get(InstanceFileModel.class).find()
+                .where(InstanceFileModel.INSTANCE_ID.eq(fabric))
+                .and(InstanceFileModel.CONTAINER_PATH.eq(FABRIC_FILE)).first(), "step 3: the mod's file");
+            assertThat(InstanceVariables.substitute(modFile.get(InstanceFileModel.CONTENT), fabricVariables))
+                .as("step 3: the mod's file stages with the secret in it")
+                .isEqualTo("hackOnlineMode = true\nsecret = \"" + secret + "\"\n");
+            assertThat(RawValues.map(new InstanceService().resolve(fabric).settings()
+                    .get(InstanceKindFields.ENVIRONMENT_VARIABLES)).get("FABRIC_PROXY_SECRET"))
+                .as("step 3: and its environment carries it under the mod's own name").isEqualTo(secret);
+
+            // 4. Two more changes, a new port on its backend and a second address: his lines stay byte for byte.
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", name,
+                "port", 25570), "step 4"));
+            answers.add(called(admin, "game_address_set", Map.of("address", heliodorCode,
+                "backend_app", fabricCode, "proxy_app", proxyCode), "step 4"));
+            String servers = name + " = \"" + handle + ":25570\"\ntry = [\"" + name + "\"]\n";
+            String hosts = "\"" + creative + "\" = [\"" + name + "\"]\n\"" + heliodor + "\" = [\"" + name + "\"]\n";
+            assertThat(proxyFile(proxy)).as("step 4: after two changes his lines are still his")
+                .isEqualTo(HIS_HEAD + servers + HIS_MIDDLE + hosts + HIS_TAIL);
+
+            // 5. He edits his file by tool again: his new motd is kept, the servers he typed are Hohenheim's again,
+            //    and a file Hohenheim cannot read is refused naming its line, the stored file untouched.
+            String edited = HIS_HEAD.replace("<#09add3>Blackblock", "Blackblock on Hohenheim");
+            answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode,
+                "path", VelocityConfigs.CONFIG_PATH, "content", edited + "stale = \"x:1\"\n" + HIS_MIDDLE
+                    + HIS_TAIL), "step 5"));
+            assertThat(proxyFile(proxy)).as("step 5: his edit kept, the servers written on the same save")
+                .isEqualTo(edited + servers + HIS_MIDDLE + hosts + HIS_TAIL);
+            McpHttpSession.Answer unreadable = admin.call("config_file_set", Map.of("owner", proxyCode,
+                "path", VelocityConfigs.CONFIG_PATH, "content", "motd = \"\"\"never closed\n"));
+            assertThat(unreadable.error()).as("step 5: " + unreadable.text()).isTrue();
+            assertThat(unreadable.text()).as("step 5: the refusal names the line").contains("line 1");
+            assertThat(proxyFile(proxy)).as("step 5: the stored file is untouched")
+                .isEqualTo(edited + servers + HIS_MIDDLE + hosts + HIS_TAIL);
+
+            // 6. The forwarding secret is in no stored proxy file, no recorded change and no tool answer.
+            int proxyFileId = Objects.requireNonNull(Models.get(InstanceFileModel.class).find()
+                .where(InstanceFileModel.INSTANCE_ID.eq(proxy))
+                .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH)).first())
+                .get(InstanceFileModel.ID);
+            assertThat(proxyFile(proxy)).as("step 6: not in the file").doesNotContain(secret);
+            assertThat(String.valueOf(RecordedChanges.of(Models.get(InstanceFileModel.class), proxyFileId))
+                + RecordedChanges.of(Models.get(InstanceModel.class), proxy)
+                + RecordedChanges.of(Models.get(GameDomainModel.class),
+                    HohenheimAppPartToolsTest.keyOf(GameDomainModel.MODEL_ID, mapping)))
+                .as("step 6: not in the recorded changes").doesNotContain(secret);
+            assertThat(String.join("\n", answers)).as("step 6: not in an answer").doesNotContain(secret);
+        } finally {
+            local.restore();
+            for (Row made : Models.get(GameDomainModel.class).findByProxyId(proxy)) {
+                GameDomains.deleteAuthorized(operator, made.get(GameDomainModel.ID));
+            }
+        }
+    }
+
+    @Test
+    void hisVelocityFileIsRebuiltByToolsAlone() {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = HohenheimMcpTest.letters();
+        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        AccessContext reader = TenantConduits.operator();
+        String secret = "blackblock-forwarding-secret-" + tag;
+        int proxy = instance(PREFIX + "blackblock-" + tag);
+        Row proxySecret = Models.get(InstanceVariableModel.class).createEmptyRow();
+        proxySecret.set(InstanceVariableModel.INSTANCE_ID, proxy);
+        proxySecret.set(InstanceVariableModel.KEY, GameDomains.PROXY_SECRET_KEY);
+        proxySecret.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
+        proxySecret.set(InstanceVariableModel.SECRET_VALUE, secret);
+        Models.get(InstanceVariableModel.class).save(proxySecret);
+        String proxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, proxy, reader);
+        int otherProxy = instance(PREFIX + "other-proxy-" + tag);
+        String otherProxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, otherProxy, reader);
+        int lobby = instance(PREFIX + "lobby-" + tag);
+        int heliodor = instance(PREFIX + "heliodor-" + tag);
+        int creative = instance(PREFIX + "creative-" + tag);
+        int gypsum = instance(PREFIX + "gypsum-" + tag);
+        int nether = instance(PREFIX + "nether-" + tag);
+        String heliodorCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, heliodor, reader);
+        String creativeCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, creative, reader);
+        String gypsumCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, gypsum, reader);
+        String netherCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, nether, reader);
+        String lobbyHost = "lobby-" + tag + ".blackblock.test";
+        String creativeHost = "creative-" + tag + ".blackblock.test";
+        int lobbyDomain = domain(lobbyHost);
+        String creativeAddress = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID, domain(creativeHost), reader);
+        String extraAddress = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID,
+            domain("nether-" + tag + ".blackblock.test"), reader);
+        List<String> answers = new ArrayList<>();
+        GameProxyBackendModel backends = Models.get(GameProxyBackendModel.class);
+        try {
+            // 1. His velocity.toml is set as the proxy's config file by tool, stored as he wrote it.
+            String his = HIS_HEAD + "lobby = \"127.0.0.1:30066\"\ntry = [\"lobby\"]\n" + HIS_MIDDLE
+                + "\"creative.blackblock.rocks\" = [\"creative\", \"lobby\"]\n" + HIS_TAIL;
+            answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode,
+                "path", VelocityConfigs.CONFIG_PATH, "content", his), "step 1"));
+            assertThat(proxyFile(proxy)).as("step 1: stored as he wrote it").isEqualTo(his);
+
+            // 2. The upgrade: his lobby was routed before backends had names, so M010 left it as backend-<id>, the
+            //    name his file already carried, and an address routed to it again finds it under that name. He
+            //    renames it by tool; the forced host follows.
+            Row upgraded = backends.createEmptyRow();
+            upgraded.set(GameProxyBackendModel.PROXY_INSTANCE_ID, proxy);
+            upgraded.set(GameProxyBackendModel.BACKEND_INSTANCE_ID, lobby);
+            upgraded.set(GameProxyBackendModel.NAME, "backend-" + lobby);
+            backends.save(upgraded);
+            Row lobbyMapping = Models.get(GameDomainModel.class).createEmptyRow();
+            lobbyMapping.set(GameDomainModel.SITE_DOMAIN_ID, lobbyDomain);
+            lobbyMapping.set(GameDomainModel.BACKEND_INSTANCE_ID, lobby);
+            lobbyMapping.set(GameDomainModel.PROXY_INSTANCE_ID, proxy);
+            lobbyMapping.set(GameDomainModel.ENABLED, true);
+            GameDomains.applyAuthorized(operator, lobbyMapping);
+            assertThat(proxyFile(proxy)).as("step 2: the upgraded backend keeps the name his file carried")
+                .contains("\"" + lobbyHost + "\" = [\"backend-" + lobby + "\"]")
+                .contains("backend-" + lobby + " = \"" + handle(lobby) + ":25565\"");
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "backend-" + lobby,
+                "new_name", "lobby", "tried", false), "step 2"));
+            assertThat(proxyFile(proxy)).as("step 2: renamed, the forced host follows")
+                .contains("\"" + lobbyHost + "\" = [\"lobby\"]").doesNotContain("backend-" + lobby);
+
+            // 3. His other backends by tool, under his names: heliodor on its own port, creative left out of the try
+            //    list, gypsum; then heliodor first in the proxy's order, so players are tried on heliodor, gypsum.
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
+                "backend_app", heliodorCode, "port", 25570), "step 3"));
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
+                "backend_app", creativeCode, "tried", false), "step 3"));
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "gypsum",
+                "backend_app", gypsumCode), "step 3"));
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
+                "position", 0), "step 3"));
+
+            // 4. His creative address, forced onto creative with lobby to fall back on: the file is his real shape,
+            //    his settings and comments untouched.
+            String routed = called(admin, "game_address_set", Map.of("address", creativeAddress,
+                "backend_app", creativeCode, "proxy_app", proxyCode, "fallbacks", List.of("lobby")), "step 4");
+            answers.add(routed);
+            String creativeMapping = HohenheimAppPartToolsTest.codeIn(routed, "GD");
+            String servers = line("heliodor", heliodor, 25570) + line("lobby", lobby, 25565)
+                + line("creative", creative, 25565) + line("gypsum", gypsum, 25565)
+                + "try = [\"heliodor\", \"gypsum\"]\n";
+            String hosts = "\"" + lobbyHost + "\" = [\"lobby\"]\n\"" + creativeHost + "\" = [\"creative\", \"lobby\"]\n";
+            String shape = HIS_HEAD + servers + HIS_MIDDLE + hosts + HIS_TAIL;
+            assertThat(proxyFile(proxy)).as("step 4: his proxy as he runs it").isEqualTo(shape);
+
+            // 5. Refused in plain words, the file untouched: a taken name, a name the proxy cannot take, the try key,
+            //    a fallback that is no backend of the proxy, and removing a backend an address routes to.
+            assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "gypsum",
+                "new_name", "lobby"))).as("step 5: a taken name").contains("already has a backend named lobby");
+            assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "the nether",
+                "backend_app", netherCode))).as("step 5: a name with a space").contains("the nether is no name");
+            assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "try",
+                "backend_app", netherCode))).as("step 5: the try key").contains("try is no name");
+            assertThat(refusal(admin, "game_address_set", Map.of("code", creativeMapping,
+                "fallbacks", List.of("nether")))).as("step 5: an unknown fallback")
+                .contains("nether is no backend of this address's proxy");
+            assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
+                "remove", true))).as("step 5: a routed backend").contains("still routes to creative");
+            assertThat(proxyFile(proxy)).as("step 5: nothing refused changed the file").isEqualTo(shape);
+
+            // 6. A rename reaches the fallbacks; renamed back, the file is his shape again.
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "lobby",
+                "new_name", "hub"), "step 6"));
+            assertThat(proxyFile(proxy)).as("step 6: the fallback follows the rename")
+                .contains("\"" + creativeHost + "\" = [\"creative\", \"hub\"]");
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "hub",
+                "new_name", "lobby"), "step 6"));
+            assertThat(proxyFile(proxy)).as("step 6: his shape again").isEqualTo(shape);
+
+            // 7. The lists read as much with more backends and addresses.
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) backends.getResolvedDatasource());
+            String listed = called(admin, "list", Map.of("kind", "proxy_backend"), "step 7");
+            assertThat(listed).as("step 7: the backends listed by name").contains("heliodor").contains("gypsum");
+            called(admin, "list", Map.of("kind", "game_address"), "step 7");
+            probe.reset();
+            called(admin, "list", Map.of("kind", "proxy_backend"), "step 7");
+            int backendReads = probe.roundTrips();
+            probe.reset();
+            called(admin, "list", Map.of("kind", "game_address"), "step 7");
+            int addressReads = probe.roundTrips();
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", otherProxyCode, "name", "nether",
+                "backend_app", netherCode), "step 7"));
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", otherProxyCode, "name", "spare",
+                "backend_app", gypsumCode), "step 7"));
+            answers.add(called(admin, "game_address_set", Map.of("address", extraAddress,
+                "backend_app", netherCode, "proxy_app", otherProxyCode, "fallbacks", List.of("spare")), "step 7"));
+            probe.reset();
+            called(admin, "list", Map.of("kind", "proxy_backend"), "step 7");
+            assertThat(probe.roundTrips()).as("step 7: two more backends, the same reads").isEqualTo(backendReads);
+            probe.reset();
+            called(admin, "list", Map.of("kind", "game_address"), "step 7");
+            assertThat(probe.roundTrips()).as("step 7: one more address, the same reads").isEqualTo(addressReads);
+
+            // 8. A trashed or removed app (destroy's cleanup) leaves nothing behind: its address and its backend go,
+            //    and no fallback names it any more.
+            GameDomains.deleteForInstance(lobby);
+            assertThat(backends.findPair(proxy, lobby)).as("step 8: its backend is gone").isNull();
+            assertThat((List<String>) Models.get(GameDomainModel.class).findById(
+                    HohenheimAppPartToolsTest.keyOf(GameDomainModel.MODEL_ID, creativeMapping))
+                .get(GameDomainModel.FALLBACKS)).as("step 8: no fallback names it").isEmpty();
+            assertThat(proxyFile(proxy)).as("step 8: the file without it")
+                .isEqualTo(HIS_HEAD + line("heliodor", heliodor, 25570) + line("creative", creative, 25565)
+                    + line("gypsum", gypsum, 25565) + "try = [\"heliodor\", \"gypsum\"]\n" + HIS_MIDDLE + "\""
+                    + creativeHost + "\" = [\"creative\"]\n" + HIS_TAIL);
+
+            // 9. Moving an address to another proxy is refused while its fallbacks are this proxy's; moved without
+            //    them, it joins the other proxy as a backend there, and the creative backend stays on his proxy, a
+            //    backend in its own right, with no forced host left on it.
+            answers.add(called(admin, "game_address_set", Map.of("code", creativeMapping,
+                "fallbacks", List.of("gypsum")), "step 9"));
+            assertThat(refusal(admin, "game_address_set", Map.of("code", creativeMapping,
+                "proxy_app", otherProxyCode))).as("step 9: its fallbacks are not the other proxy's")
+                .contains("gypsum is no backend of this address's proxy");
+            answers.add(called(admin, "game_address_set", Map.of("code", creativeMapping,
+                "proxy_app", otherProxyCode, "fallbacks", List.of()), "step 9"));
+            assertThat(backends.findPair(otherProxy, creative)).as("step 9: a backend on the other proxy").isNotNull();
+            assertThat(proxyFile(proxy)).as("step 9: his proxy keeps creative, no forced host on it")
+                .isEqualTo(HIS_HEAD + line("heliodor", heliodor, 25570) + line("creative", creative, 25565)
+                    + line("gypsum", gypsum, 25565) + "try = [\"heliodor\", \"gypsum\"]\n" + HIS_MIDDLE + HIS_TAIL);
+
+            // 10. The forwarding secret is in no stored proxy file, no recorded change and no tool answer.
+            assertThat(proxyFile(proxy) + proxyFile(otherProxy)).as("step 10: not in the files").doesNotContain(secret);
+            assertThat(String.valueOf(RecordedChanges.of(backends, backends.findPair(proxy, heliodor)
+                    .get(GameProxyBackendModel.ID)))
+                + RecordedChanges.of(Models.get(InstanceModel.class), proxy))
+                .as("step 10: not in the recorded changes").doesNotContain(secret);
+            assertThat(String.join("\n", answers)).as("step 10: not in an answer").doesNotContain(secret);
+        } finally {
+            for (int each : List.of(proxy, otherProxy)) {
+                for (Row made : Models.get(GameDomainModel.class).findByProxyId(each)) {
+                    GameDomains.deleteAuthorized(operator, made.get(GameDomainModel.ID));
+                }
+                for (Row made : backends.findByProxyId(each)) {
+                    backends.delete(made);
+                }
+            }
+        }
+    }
+
+    /** @return a refused call's text */
+    private static String refusal(McpHttpSession session, String tool, Map<String, Object> arguments) {
+        McpHttpSession.Answer answer = session.call(tool, arguments);
+        assertThat(answer.error()).as(tool + " is refused: " + answer.text()).isTrue();
+        return answer.text();
+    }
+
+    /** @return one backend's line of the proxy's file */
+    private static String line(String name, int app, int port) {
+        return name + " = \"" + handle(app) + ":" + port + "\"\n";
+    }
+
+    private static String handle(int app) {
+        return ControllerScope.handle(ControllerScope.KIND_INSTANCE, app);
+    }
+
+    /** @return the answer's text of a call that must succeed */
+    private static String called(McpHttpSession session, String tool, Map<String, Object> arguments, String step) {
+        McpHttpSession.Answer answer = session.call(tool, arguments);
+        assertThat(answer.error()).as(step + ": " + tool + ": " + answer.text()).isFalse();
+        return answer.text();
+    }
+
+    private static String proxyFile(int proxyId) {
+        return Objects.requireNonNull(Models.get(InstanceFileModel.class).find()
+            .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
+            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH)).first(), "the proxy file")
+            .get(InstanceFileModel.CONTENT);
+    }
+
+    private static int domain(String hostname) {
+        Row site = Models.get(SiteModel.class).createEmptyRow();
+        site.set(SiteModel.NAME, hostname);
+        site.set(SiteModel.SLUG, hostname.replace('.', '-'));
+        site.set(SiteModel.UPSTREAM_KIND, "hohenheim:static");
+        site.set(SiteModel.SETTINGS, Map.of("root_path", "/tmp"));
+        site.set(SiteModel.STATUS, "active");
+        site.set(SiteModel.ENABLED, true);
+        Models.get(SiteModel.class).save(site);
+        Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
+        domain.set(SiteDomainModel.SITE_ID, site.get(SiteModel.ID));
+        domain.set(SiteDomainModel.HOSTNAME, hostname);
+        domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
+        Models.get(SiteDomainModel.class).save(domain);
+        return domain.get(SiteDomainModel.ID);
+    }
+
+    private static void update(AccessContext caller, int mappingId, long reviewed, boolean enabled) {
         OperationPipeline.invoke(OperationRequest.of(GameDomainOperations.UPDATE, ZenitPlacementSurface.HTTP_API)
             .caller(caller)
             .subjects(List.of(mapping(mappingId)))
             .expectedVersion(reviewed)
-            .form(form(port)));
+            .form(form(enabled)));
     }
 
-    private static Map<String, Object> form(int port) {
+    private static Map<String, Object> form(boolean enabled) {
         return Map.of(
             "site_domain_id", String.valueOf(domainId),
             "backend_instance_id", String.valueOf(backendId),
             "proxy_instance_id", String.valueOf(proxyId),
-            "backend_port", String.valueOf(port),
-            "enabled", "true");
+            "enabled", String.valueOf(enabled));
     }
 
     private static Row mapping(int id) {

@@ -175,6 +175,16 @@ class AccessLogTest {
         assertThat(fresh.get(0)).contains("/app/three");
         assertThat(Files.readAllLines(rotated))
             .as("step 2: the rotated file kept exactly its two lines").hasSize(2);
+
+        // Step 3: a signed token in the query or the referer (a door's sign-in code, a shared link) is a credential
+        //         until it expires: the line names its place and never its value.
+        String token = "k1.cGF5bG9hZA.ABCDEFGHIJKLMNOPQRSTUV";
+        ProxyTestSupport.rawRequest(port, "log.access.test", "/app/arrive?code=" + token,
+            "Referer: https://from.example/back?door=" + token);
+        List<String> redacted = awaitLines(logFile, 2);
+        assertThat(redacted.get(1)).as("step 3: the token reads as its place, in the target and the referer")
+            .contains("\"GET /app/arrive?code=<token> ").contains("\"https://from.example/back?door=<token>\"")
+            .doesNotContain(token);
     }
 
     @Test

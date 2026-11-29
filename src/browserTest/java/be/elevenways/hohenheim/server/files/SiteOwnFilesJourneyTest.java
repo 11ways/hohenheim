@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import com.sun.management.ThreadMXBean;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
@@ -50,7 +52,11 @@ import java.util.List;
 import java.util.Objects;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -292,6 +298,34 @@ class SiteOwnFilesJourneyTest {
         assertThat(keyOf(catchThrowable(() -> SiteFileMoves.move(Objects.requireNonNull(Models.get(SiteModel.class)
             .findById(siteId)), SiteFiles.STORAGE, ProgressSink.SILENT, step -> { }))))
             .as("step 13: and a move to where it reads alone is refused").isEqualTo("site_files_move_same");
+
+        // 14. A whole tree comes in as one zip and is served at once; a name the files cannot hold refuses the whole
+        //     archive, nothing of it stored; a folder goes out as one archive beside the files.
+        verbs.uploadFrom(root, "/site.zip", zipOf(Map.of("docs/index.html", "<h1>docs</h1>", "docs/a/b.txt", "b")),
+            false, 1L << 30);
+        InstanceFiles.Archived unpacked = verbs.extract(root, "/site.zip", "/", ProgressSink.SILENT);
+        assertThat(unpacked.files()).as("step 14: both files unpacked").isEqualTo(2);
+        assertThat(storage.resolve("sites/" + siteId + "/docs/a/b.txt")).as("step 14: stored at its path")
+            .hasContent("b");
+        assertThat(ProxyTestSupport.rawRequest(port, "downloads.files.test", "/docs/index.html"))
+            .as("step 14: and served there").startsWith("HTTP/1.1 200").contains("<h1>docs</h1>");
+        verbs.uploadFrom(root, "/dot.zip", zipOf(Map.of("ok.txt", "ok", "conf/.env", "SECRET=1")), false, 1L << 30);
+        assertThat(keyOf(catchThrowable(() -> verbs.extract(root, "/dot.zip", "/", ProgressSink.SILENT))))
+            .as("step 14: a dot name refuses the archive").isEqualTo("files_archive_name_refused");
+        assertThat(Files.exists(storage.resolve("sites/" + siteId + "/ok.txt"))).as("step 14: nothing of it stored")
+            .isFalse();
+        InstanceFiles.Archived packed = verbs.pack(root, "/docs", "/docs.tar.gz", ProgressSink.SILENT);
+        assertThat(packed.files()).as("step 14: the folder's two files packed").isEqualTo(2);
+        List<String> names = new ArrayList<>();
+        try (InputStream in = new GZIPInputStream(Files.newInputStream(storage.resolve("sites/" + siteId
+                + "/docs.tar.gz")))) {
+            Tar.Reader reader = new Tar.Reader(in);
+            for (Tar.Entry entry = reader.next(); entry != null; entry = reader.next()) {
+                names.add(entry.name());
+            }
+        }
+        assertThat(names).as("step 14: named from the folder down").contains("docs/", "docs/index.html",
+            "docs/a/b.txt");
     }
 
 
@@ -303,6 +337,19 @@ class SiteOwnFilesJourneyTest {
         row.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(), folder.toString()));
         Models.get(BackupTargetModel.class).save(row);
         return row;
+    }
+
+    /** @return a spooled zip of these names and texts */
+    private static Path zipOf(Map<String, String> files) throws IOException {
+        Path zip = Files.createTempFile("hh-site", ".zip");
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
+            for (Map.Entry<String, String> file : new TreeMap<>(files).entrySet()) {
+                out.putNextEntry(new ZipEntry(file.getKey()));
+                out.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+        }
+        return zip;
     }
     /** @return the bytes every live thread allocated so far */
     private static long allocated(ThreadMXBean threads) {

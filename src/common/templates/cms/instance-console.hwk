@@ -1,30 +1,12 @@
-{#- Console tab on an instance: the live output terminal (instance-console
-    WebSocket) and, for a PLAIN console, the command form (the console operation's
-    invoke POST; a non-TTY
-    container echoes nothing, so input never rides raw terminal keystrokes).
-    An INTERACTIVE console (console_kind=tty, the Janeway shape) is a real
-    pseudo-terminal: keystrokes and resize ride the socket and there is no form. -#}
+{#- Console tab on an instance: the live console (hohenheim:cms/live-console, drawn the same on a game server's Play
+    tab), then the console episodes the app's runtime kept. -#}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
-{% declare status: String %}
-{% declare running: Boolean = false %}
-{% declare interactive: Boolean = false %}
-{% declare stopCommand: String = "" %}
-{% declare returnUrl: String = "" %}
-{#- ReturnTarget.PARAM, supplied by the page: ReturnTarget lives in zenit's SERVER
-    source set, so a common template cannot reach the constant (nor its
-    Zenit.Params.zenit.return_to identifier). Never spell "_return" here by hand. -#}
-{% declare returnParam: String %}
+{% declare console: LiveConsoleView %}
 {% declare storedLogs: List %}
 {% declare selectedLogText: String = "" %}
 {% declare selectedLogAtIso: String = "" %}
-{#- The placed console operation's invoke and the confirmation proof its dialog would post
-    (CmsConfirmation, server side), both supplied by the page. -#}
-{% declare commandTarget: RouteTarget %}
-{% declare confirmParam: String %}
-{% declare confirmProof: String %}
-{% declare consoleWsUrl: String %}
 {% declare head: RecordHeadState = null %}
 {% declare consoleModes: List<ConsoleModeView> %}
 {% extend "zenitcms:shell" var:title=title %}
@@ -35,45 +17,7 @@
 
         {% render "hohenheim:cms/console-modes" var:modes=consoleModes %}
 
-        {% if running %}
-            <pl-card>
-                <pl-card-header>
-                    <pl-card-title>{{ t("title", scope: "instance_console") }}</pl-card-title>
-                    {% if interactive %}
-                        <pl-card-description>{{ t("description", scope: "instance_console", console: "tty") }}</pl-card-description>
-                    {% else %}
-                        <pl-card-description>{{ t("description", scope: "instance_console") }}</pl-card-description>
-                    {% /if %}
-                </pl-card-header>
-                <pl-card-content attr:data-console-interactive={% interactive %}>
-                    {#- readOnly follows the console's shape: a pseudo-terminal echoes, so
-                        keystrokes ride the socket (pl-terminal forwards its own resize);
-                        a plain pipe never echoes, so its terminal stays read-only. -#}
-                    <pl-terminal
-                        rows={% 24{:} %}
-                        cols={% 100{:} %}
-                        readOnly={% !interactive %}
-                        wsUrl={% consoleWsUrl %}>
-                    </pl-terminal>
-                    {% if !interactive %}
-                        <form use:Zenit.form={% commandTarget %} class="instance-console-command">
-                            <input type="hidden" name={% returnParam %} value={% returnUrl %}>
-                            <input type="hidden" name={% confirmParam %} value={% confirmProof %}>
-                            <pl-input name="command" placeholder={% t("command_placeholder", scope: "instance_console") %}></pl-input>
-                            <pl-button variant="outline" type={% "submit" %}>{{ t("send", scope: "instance_console") }}</pl-button>
-                        </form>
-                    {% /if %}
-                    {% if stopCommand != "" %}
-                        <p class="instance-console-hint">{{ t("stop_hint", scope: "instance_console", command: stopCommand) }}</p>
-                    {% /if %}
-                </pl-card-content>
-            </pl-card>
-        {% else %}
-            <pl-empty-state icon="terminal">
-                <pl-empty-state-title>{{ t("not_running", scope: "instance_console") }}</pl-empty-state-title>
-                <pl-empty-state-description>{{ t("not_running_description", scope: "instance_console") }}</pl-empty-state-description>
-            </pl-empty-state>
-        {% /if %}
+        {% render "hohenheim:cms/live-console" var:console=console %}
 
         <pl-card>
             <pl-card-header>

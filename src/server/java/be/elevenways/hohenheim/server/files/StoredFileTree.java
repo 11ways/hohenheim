@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.files;
 
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
+import be.elevenways.hohenheim.server.util.ArchiveTree;
+import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -14,12 +16,14 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongConsumer;
 
 /**
  * A site's stored files as the file manager's tree: the folder of keys under one prefix of a {@link StorageAdapter},
@@ -237,6 +241,102 @@ public final class StoredFileTree implements InstanceFileSupport {
             this.storage.deleteFolder(key);
             return null;
         });
+    }
+
+    /** A stored tree keeps no links: an archive's links are left out of what it unpacks. */
+    @Override
+    public boolean keepsLinks() {
+        return false;
+    }
+
+    /** The key grammar's: no name starting with a dot, none holding a backslash ({@link InvalidName}). */
+    @Override
+    public boolean takesName(@NonNull String name) {
+        return !name.startsWith(".") && name.indexOf('\\') < 0;
+    }
+
+    /** Each file is one put of its bytes, each folder the tree makes one folder; a link never reaches here. */
+    @Override
+    public void unpack(@NonNull String handle, @NonNull String directory, ArchiveTree.@NonNull Reader tree,
+                       @NonNull Map<String, String> ownerLabels, @NonNull LongConsumer progress) throws IOException {
+        String base = "/".equals(directory) ? "" : directory;
+        long written = 0;
+        ArchiveTree.Entry entry;
+        while ((entry = tree.next()) != null) {
+            String key = this.keyOf(base + "/" + entry.path());
+            switch (entry.kind()) {
+                case DIRECTORY -> call(() -> {
+                    this.storage.makeFolder(key);
+                    return null;
+                });
+                case FILE -> {
+                    long size = entry.size();
+                    InputStream body = tree.body();
+                    call(() -> this.storage.put(key, body, PutOptions.builder().contentLength(size).build()));
+                }
+                case SYMLINK, HARDLINK, OTHER -> throw new IOException("Refusing archive entry '" + entry.path()
+                    + "': a stored tree holds files and folders only");
+            }
+            written += entry.size();
+            progress.accept(written);
+        }
+    }
+
+    /** Every file below the folder, folders before what they hold, each name from the folder's own down. */
+    @Override
+    public ArchiveTree.@NonNull Reader readTree(@NonNull String handle, @NonNull String directory,
+                                                @NonNull Path spool, long maxBytes) throws IOException {
+        String root = this.keyOf(directory);
+        String name = "/".equals(directory) ? "files" : directory.substring(directory.lastIndexOf('/') + 1);
+        List<ArchiveTree.Entry> entries = new ArrayList<>();
+        long[] total = {0};
+        call(() -> {
+            this.walk(root, name, entries, total, maxBytes);
+            return null;
+        });
+        return new ArchiveTree.Reader() {
+            private int at = -1;
+
+            @Override
+            public ArchiveTree.@Nullable Entry next() {
+                this.at++;
+                return this.at < entries.size() ? entries.get(this.at) : null;
+            }
+
+            @Override
+            public @NonNull InputStream body() {
+                ArchiveTree.Entry current = entries.get(this.at);
+                String key = root + current.path().substring(name.length());
+                try {
+                    return call(() -> StoredFileTree.this.storage.open(key, 0, current.size()));
+                } catch (IOException unreadable) {
+                    throw new UncheckedIOException(unreadable);
+                }
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+    }
+
+    private void walk(@NonNull String folder, @NonNull String name, @NonNull List<ArchiveTree.Entry> entries,
+                      long @NonNull [] total, long maxBytes) {
+        entries.add(new ArchiveTree.Entry(name, Tar.Kind.DIRECTORY, 0, 0755, 0, ""));
+        StorageAdapter.Listing listing = this.storage.children(folder);
+        for (StoredObject object : listing.objects()) {
+            total[0] += object.size();
+            if (total[0] > maxBytes) {
+                throw new StorageException(StorageException.Kind.IO, folder, "The folder holds more than "
+                    + maxBytes + " bytes");
+            }
+            String leaf = object.key().substring(object.key().lastIndexOf('/') + 1);
+            entries.add(new ArchiveTree.Entry(name + "/" + leaf, Tar.Kind.FILE, object.size(), 0644,
+                object.lastModified().getEpochSecond(), ""));
+        }
+        for (String child : listing.folders()) {
+            this.walk(folder + "/" + child, name + "/" + child, entries, total, maxBytes);
+        }
     }
 
     /** One storage call whose refusals reach the file manager as the I/O failures it words. */

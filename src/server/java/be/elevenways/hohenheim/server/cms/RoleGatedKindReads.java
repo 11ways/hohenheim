@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
+import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.ReconcileFindingModel;
@@ -58,6 +59,7 @@ public final class RoleGatedKindReads {
         operatorsRead(DatabaseEngineModel.REF);
         operatorsRead(DnsPeerModel.REF);
         operatorsRead(GameDomainModel.REF);
+        operatorsRead(GameProxyBackendModel.REF);
         operatorsRead(ReconcileFindingModel.REF);
         operatorsRead(ReleasedRouteClaimModel.REF);
         operatorsRead(SiteAuthProviderModel.REF);

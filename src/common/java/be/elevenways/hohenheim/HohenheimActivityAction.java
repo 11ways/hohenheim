@@ -82,6 +82,8 @@ public enum HohenheimActivityAction implements ActivityAction {
     FILES_RENAME("files_rename", Grouping.BATCHED),
     FILES_DELETE("files_delete", Grouping.BATCHED),
     FILES_WRITE("files_write", Grouping.BATCHED),
+    FILES_EXTRACT("files_extract", Grouping.BATCHED),
+    FILES_ARCHIVE("files_archive", Grouping.BATCHED),
     DELETED_DATA("deleted_data"),
     SETTLED_INTERRUPTED("settled_interrupted"),
     // A correction of a record's stored status to what its host answered is bookkeeping: what followed it (the restart
@@ -463,7 +465,8 @@ public enum HohenheimActivityAction implements ActivityAction {
             case MIGRATED -> FactShape.of(FactShape.key(FROM_KEY, CoreTypes.TEXT),
                 FactShape.key(TO_KEY, CoreTypes.TEXT));
             case SETTLED_INTERRUPTED -> FactShape.of(statusKey(FROM_KEY), statusKey(TO_KEY));
-            case FILES_SAVE, FILES_UPLOAD, FILES_MKDIR, FILES_RENAME, FILES_DELETE, FILES_WRITE ->
+            case FILES_SAVE, FILES_UPLOAD, FILES_MKDIR, FILES_RENAME, FILES_DELETE, FILES_WRITE, FILES_EXTRACT,
+                 FILES_ARCHIVE ->
                 FactShape.of(FactShape.key(PATH_KEY, CoreTypes.TEXT));
             case DELETED_DATA -> FactShape.of(FactShape.key(REMOVED_KEY, CoreTypes.LIST));
             case RECONCILED -> FactShape.of(statusKey(FROM_KEY), statusKey(TO_KEY),
@@ -537,7 +540,8 @@ public enum HohenheimActivityAction implements ActivityAction {
             case QUARANTINE_LIFTED -> List.of(ReleasedRouteClaimModel.MODEL_ID);
             case HTTPS_FORCED -> List.of(SiteDomainModel.MODEL_ID);
             // A site's own stored files record the same verbs as an app's volumes (FileVerbs).
-            case FILES_SAVE, FILES_UPLOAD, FILES_MKDIR, FILES_RENAME, FILES_DELETE, FILES_WRITE ->
+            case FILES_SAVE, FILES_UPLOAD, FILES_MKDIR, FILES_RENAME, FILES_DELETE, FILES_WRITE, FILES_EXTRACT,
+                 FILES_ARCHIVE ->
                 List.of(InstanceModel.MODEL_ID, SiteModel.MODEL_ID);
             case CONSOLE_COMMAND, DEVICE_ATTACHED, DEVICE_RESIZED, DEVICE_DETACHED, TEMPLATE_CAPTURED, VOLUME_DECLARED,
                  VOLUME_REDECLARED, APP_UPDATED, APP_UPDATE_FAILED, PREVIEW_TRIGGERED, RESTORED_SNAPSHOT, EXEC,

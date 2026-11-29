@@ -5,11 +5,14 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
+import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.model.InstanceTemplateDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
@@ -29,6 +32,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.Test;
 
@@ -141,6 +145,15 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             assertThat(Models.get(InstanceTemplateVariableModel.class).find()
                 .where(InstanceTemplateVariableModel.TEMPLATE_ID.eq(templateId))
                 .where(InstanceTemplateVariableModel.KEY.eq("APP_PORT")).first()).as("step 1: removed").isNull();
+            // 1b. A question's role is one fact for two audiences: the tool's argument says it in its own words (what
+            //     an answer also sets), the operator's screen in his (the server's memory), never the other's.
+            assertThat(admin.toolsListBody()).as("step 1b: the tool's role argument in its own words")
+                .contains("What the answer also sets").doesNotContain("is what the server takes");
+            String edit = adminGet(CmsRoutes.detail("admin", HohenheimSlugs.INSTANCE_TEMPLATE_VARIABLES,
+                variable(templateId, "DB_PASSWORD").get(InstanceTemplateVariableModel.ID)).toUrl()).body();
+            assertThat(edit).as("step 1b: the screen's role in the operator's words")
+                .contains("is what the server takes")
+                .doesNotContain("What the answer also sets");
 
             // 2. A template's database: declared under DB, its image changed, an unknown engine refused by name,
             //    renamed and removed.
@@ -192,6 +205,12 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             // A game address hands its proxy's forwarding secret to the backend as a variable of that app.
             cleanUp.push(() -> HardDeletes.where(Models.get(InstanceVariableModel.class),
                 InstanceVariableModel.INSTANCE_ID.eq(backendId)));
+            // The proxy's config file stays after its last game address: it is the operator's, removed before it.
+            cleanUp.push(() -> HardDeletes.where(Models.get(InstanceFileModel.class),
+                InstanceFileModel.INSTANCE_ID.eq(proxyId)));
+            // The backend a game address put on the proxy stays after it, a backend in its own right.
+            cleanUp.push(() -> HardDeletes.where(Models.get(GameProxyBackendModel.class),
+                GameProxyBackendModel.PROXY_INSTANCE_ID.eq(proxyId)));
             String address = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID, addressId, TenantConduits.operator());
             String backend = HohenheimMcpTest.code(InstanceModel.MODEL_ID, backendId, TenantConduits.operator());
             String proxy = HohenheimMcpTest.code(InstanceModel.MODEL_ID, proxyId, TenantConduits.operator());
@@ -199,15 +218,15 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
                 "backend_app", backend, "proxy_app", backend));
             assertThat(itself.error()).as("step 3: the proxy is the backend: " + itself.text()).isTrue();
             McpHttpSession.Answer routed = admin.call("game_address_set", Map.of("address", address,
-                "backend_app", backend, "proxy_app", proxy, "backend_port", 25565));
+                "backend_app", backend, "proxy_app", proxy));
             assertThat(routed.error()).as("step 3: " + routed.text()).isFalse();
             String mapping = codeIn(routed.text(), "GD");
             int mappingId = keyOf(GameDomainModel.MODEL_ID, mapping);
             McpHttpSession.Answer reported = admin.call("game_address_set", Map.of("code", mapping,
-                "backend_port", 25570));
+                "enabled", false));
             assertThat(reported.error()).as("step 3: " + reported.text()).isFalse();
-            assertThat((Integer) row(GameDomainModel.MODEL_ID, mappingId).get(GameDomainModel.BACKEND_PORT))
-                .as("step 3: the new port").isEqualTo(25570);
+            assertThat((Boolean) row(GameDomainModel.MODEL_ID, mappingId).get(GameDomainModel.ENABLED))
+                .as("step 3: switched off").isFalse();
             assertThat((Integer) row(GameDomainModel.MODEL_ID, mappingId).get(GameDomainModel.PROXY_INSTANCE_ID))
                 .as("step 3: the proxy stays").isEqualTo(proxyId);
             assertThat(admin.call("delete", Map.of("code", mapping)).error()).as("step 3: deleted").isFalse();

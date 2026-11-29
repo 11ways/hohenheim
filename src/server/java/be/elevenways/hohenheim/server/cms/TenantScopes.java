@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.HostnameAuthority;
 import be.elevenways.hohenheim.server.dns.DnsNames;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.data.RowScope;
@@ -160,9 +161,20 @@ public final class TenantScopes {
         return HohenheimAccess.instanceScope(ctx, HohenheimCapabilities.VIEW);
     }
 
-    /** The template catalog: operators browse everything, everyone else only APPROVED rows. */
-    public static final RowScope INSTANCE_TEMPLATES = RowScope.perPrincipal(
-        ctx -> HohenheimAccess.isAdmin(ctx) ? null : InstanceTemplateModel.APPROVED_AT.isNotNull());
+    /**
+     * The template catalog: operators browse everything, everyone else only APPROVED rows, and at a project's address
+     * a person whose creating the project's allowance binds only the approved ones the project allows.
+     */
+    public static final RowScope INSTANCE_TEMPLATES = RowScope.perPrincipal(ctx -> {
+        if (HohenheimAccess.isAdmin(ctx)) {
+            return null;
+        }
+        Set<Integer> allowed = ProjectAllowances.templatesAtDoor(ctx);
+        return allowed == null ? InstanceTemplateModel.APPROVED_AT.isNotNull()
+            : allowed.isEmpty() ? Models.get(InstanceTemplateModel.class).matchNone()
+            : Criteria.and(InstanceTemplateModel.APPROVED_AT.isNotNull(),
+                InstanceTemplateModel.ID.in(new ArrayList<>(allowed)));
+    });
 
     /** Instance schedules; tenants only those of viewable instances. */
     public static final RowScope INSTANCE_SCHEDULES = InstanceScheduleParts.ROWS.andPerPrincipal(

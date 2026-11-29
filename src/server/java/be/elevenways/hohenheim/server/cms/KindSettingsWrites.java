@@ -58,6 +58,10 @@ import java.util.function.Supplier;
  * A family says only what differs: its common fields, its extra entries, its gate and command, and its own create and
  * change writers, which run through the panel resource so its gates and hooks decide as they do for the form.
  *
+ * AIDEV-NOTE: a family whose records are made from templates declares those ({@link Family#templates}): each kind then
+ * has a third operation writing the same declared settings, through the same entries, onto a template of the kind, so
+ * a template takes its kind's settings by the kind's own tool and no second schema or parser exists for it.
+ *
  * @author Jelle De Loecker
  * @since  0.1.0
  */
@@ -89,6 +93,27 @@ public final class KindSettingsWrites {
     }
 
     /**
+     * A family's change of a template's settings, answering the names of what it wrote.
+     *
+     * @param sent the entries the call sent
+     */
+    @FunctionalInterface
+    public interface TemplateChanges {
+        @NonNull String change(@NonNull Kind kind, @NonNull Row template, OperationInput.@NonNull Values input,
+                               @NonNull Set<String> sent, @NonNull AccessContext caller);
+    }
+
+    /**
+     * The templates a family's records are made from: their subject, the fields their kind and settings are stored
+     * in, who reaches their change, the command it runs as and its writer.
+     */
+    public record Templates(@NonNull Identifier model, @NonNull SubjectType<Row> subject,
+                            @NonNull Field<?, ?> idField, @NonNull Field<?, ?> kindField,
+                            @NonNull Field<?, ?> settingsField, @NonNull OperationGate gate,
+                            @NonNull OperationCommand command, @NonNull TemplateChanges writer) {
+    }
+
+    /**
      * One kind's create and change.
      *
      * @param id       the kind's id, as a record stores it
@@ -96,15 +121,24 @@ public final class KindSettingsWrites {
      * @param tool     the tool that creates and changes a record of the kind
      * @param thing    what a create makes, as a refusal names it
      * @param needs    the arguments a create cannot do without
+     * @param template the change of a template's settings of this kind, null for a family without templates
      */
     public record Kind(@NonNull Family family, @NonNull Identifier id, @NonNull Schema schema,
                        @NonNull List<Field<?, ?>> settings, @NonNull String tool, @NonNull Microcopy thing,
                        @NonNull List<String> needs, @NonNull Operation<Void, OperationInput.Values, Integer> create,
-                       @NonNull Operation<Row, OperationInput.Values, String> change) {
+                       @NonNull Operation<Row, OperationInput.Values, String> change,
+                       @Nullable Operation<Row, OperationInput.Values, String> template) {
 
         /** @return whether the record is of this kind */
         public boolean holds(@NonNull Row record) {
             return this.id.toString().equals(String.valueOf(record.get(this.family.kindField.getName())));
+        }
+
+        /** @return whether the template makes records of this kind; false for a family without templates */
+        public boolean makes(@NonNull Row template) {
+            Templates templates = this.family.templates;
+            return templates != null
+                && this.id.toString().equals(String.valueOf(template.get(templates.kindField().getName())));
         }
     }
 
@@ -137,6 +171,7 @@ public final class KindSettingsWrites {
         private OperationCommand changes;
         private Creates creator;
         private Changes changer;
+        private @Nullable Templates templates;
 
         private Family(@NonNull String noun, @NonNull Identifier model, @NonNull SubjectType<Row> subject,
                        @NonNull Field<?, ?> idField, @NonNull Field<?, ?> kindField,
@@ -190,6 +225,12 @@ public final class KindSettingsWrites {
         public @NonNull Family writers(@NonNull Creates creator, @NonNull Changes changer) {
             this.creator = creator;
             this.changer = changer;
+            return this;
+        }
+
+        /** Declares the templates the family's records are made from, so each kind writes a template's settings too. */
+        public @NonNull Family templates(@NonNull Templates templates) {
+            this.templates = templates;
             return this;
         }
 
@@ -255,7 +296,10 @@ public final class KindSettingsWrites {
                 .register();
             List<String> needed = new ArrayList<>(List.of("name"));
             needed.addAll(List.of(needs));
-            Kind kind = new Kind(this, id, schema, declared, tool, thing, List.copyOf(needed), create, change);
+            Operation<Row, OperationInput.Values, String> template = this.templates == null ? null
+                : this.templateChange(word, declared);
+            Kind kind = new Kind(this, id, schema, declared, tool, thing, List.copyOf(needed), create, change,
+                template);
             OperationHandlers.attach(create).handle(call -> this.creator.create(kind,
                 Objects.requireNonNull(call.input()), Objects.requireNonNull(call.access(), "a create has its caller")));
             // A record of another kind is a subject too: its change refuses it in words naming its kind's tool, unless
@@ -265,6 +309,13 @@ public final class KindSettingsWrites {
                     Objects.requireNonNull(record))))
                 .handle(call -> this.changed(kind, call.subject(), Objects.requireNonNull(call.input()),
                     call.patched(), Objects.requireNonNull(call.access(), "a change has its caller")));
+            if (template != null) {
+                OperationHandlers.attach(template)
+                    .patchBase(PatchBase.ofValues(template, (record, access) -> this.storedSettings(kind,
+                        Objects.requireNonNull(record), Objects.requireNonNull(this.templates).settingsField())))
+                    .handle(call -> this.templated(kind, call.subject(), Objects.requireNonNull(call.input()),
+                        call.patched(), Objects.requireNonNull(call.access(), "a change has its caller")));
+            }
             this.kinds.add(kind);
             return kind;
         }
@@ -300,16 +351,62 @@ public final class KindSettingsWrites {
                 .getName()))), written);
         }
 
+        /**
+         * Declares a kind's template change, id {@code template_<word>}: the kind's declared settings, each by the same
+         * entry its create and change take, onto a template of the kind.
+         */
+        private @NonNull Operation<Row, OperationInput.Values, String> templateChange(
+                @NonNull String word, @NonNull List<Field<?, ?>> declared) {
+            Templates templates = Objects.requireNonNull(this.templates);
+            FormSpec.Builder form = FormSpec.builder();
+            for (Field<?, ?> field : declared) form.add(entryOf(field));
+            return Operation.declare(HohenheimIds.id("template_" + word))
+                .label(HohenheimMicrocopy.HOHENHEIM.of("template_" + word))
+                .description(HohenheimMicrocopy.HOHENHEIM.of("template_" + word + "_description"))
+                .happened(ChangeOp.UPDATE.happened())
+                .one(templates.subject())
+                .gate(templates.gate())
+                .input(OperationInput.derived(form.build()))
+                .result(String.class)
+                .patchable()
+                .facts(OperationFact.IDEMPOTENT)
+                .command(templates.command())
+                .register();
+        }
+
+        /** Writes a template's settings of this kind, refusing a template of another kind by its own kind's tool. */
+        private @NonNull String templated(@NonNull Kind kind, @NonNull Row template,
+                                          OperationInput.@NonNull Values input, @Nullable Set<String> patched,
+                                          @NonNull AccessContext caller) {
+            Templates templates = Objects.requireNonNull(this.templates);
+            String code = RecordCodes.codeUnjudged(templates.model(), String.valueOf(template.get(templates.idField()
+                .getName())));
+            if (!kind.makes(template)) {
+                Kind own = this.kinds.stream().filter(each -> each.makes(template)).findFirst().orElse(null);
+                throw otherKind("template_kind_other", code, String.valueOf(template.get(templates.kindField()
+                    .getName())), own);
+            }
+            Set<String> sent = new LinkedHashSet<>(patched != null ? patched : input.coerced().keySet());
+            return changedLine(code, templates.writer().change(kind, template, input, sent, caller));
+        }
+
         /** @return the refusal of a record of another kind, naming the tool of its own kind where one exists */
         private @NonNull Violations otherKind(@NonNull Row record) {
-            String code = RecordCodes.codeUnjudged(this.model, String.valueOf(record.get(this.idField.getName())));
             String stored = String.valueOf(record.get(this.kindField.getName()));
-            Kind own = this.kinds.stream().filter(each -> each.id().toString().equals(stored)).findFirst()
-                .orElse(null);
+            return otherKind(this.noun + "_kind_other", RecordCodes.codeUnjudged(this.model,
+                    String.valueOf(record.get(this.idField.getName()))), stored,
+                this.kinds.stream().filter(each -> each.id().toString().equals(stored)).findFirst().orElse(null));
+        }
+
+        /**
+         * @param key the refusal's words naming the kind's own tool; {@code key + "_untooled"} where it has none
+         * @return the refusal of a record (an app, a template) of the stored kind, naming that kind's tool
+         */
+        private static @NonNull Violations otherKind(@NonNull String key, @Nullable String code,
+                                                     @NonNull String stored, @Nullable Kind own) {
             Identifier parsed = Identifier.tryParse(stored);
-            Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(this.noun + (own == null ? "_kind_other_untooled"
-                : "_kind_other")).withArg("code", String.valueOf(code))
-                .withArg("kind", parsed == null ? stored : parsed.getPath());
+            Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(own == null ? key + "_untooled" : key)
+                .withArg("code", String.valueOf(code)).withArg("kind", parsed == null ? stored : parsed.getPath());
             return Violations.ofForm(own == null ? words : words.withArg("tool", own.tool()));
         }
 
@@ -320,7 +417,15 @@ public final class KindSettingsWrites {
         private @NonNull Map<String, Object> stored(@NonNull Kind kind, @NonNull Row record) {
             Map<String, Object> values = new LinkedHashMap<>();
             for (Field<?, ?> field : this.common) values.put(field.getInputName(), record.get(field.getName()));
-            Map<String, Object> settings = RawValues.map(record.get(this.settingsField.getName()));
+            values.putAll(this.storedSettings(kind, record, this.settingsField));
+            return values;
+        }
+
+        /** @return the settings this kind declares as the record (an app, a template) stores them, by input name */
+        private @NonNull Map<String, Object> storedSettings(@NonNull Kind kind, @NonNull Row record,
+                                                            @NonNull Field<?, ?> settingsField) {
+            Map<String, Object> values = new LinkedHashMap<>();
+            Map<String, Object> settings = RawValues.map(record.get(settingsField.getName()));
             for (Field<?, ?> field : kind.settings()) {
                 values.put(field.getInputName(), settings.get(field.getName()));
             }

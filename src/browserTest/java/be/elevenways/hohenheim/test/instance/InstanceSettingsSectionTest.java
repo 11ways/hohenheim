@@ -188,11 +188,10 @@ class InstanceSettingsSectionTest {
             .containsExactly("image", "tag", "command", "container_port",
                 "environment_variables", "volumes");
         assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.PORTS))
-            .containsExactly("port_protocol", "port_exposure", "host_port", "published_ports", "srv_service",
-                "status_probe");
+            .containsExactly("port_protocol", "port_exposure", "host_port", "published_ports", "srv_service");
         assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.RUNTIME))
-            .as("the console shape defaults to plain, so it folds")
-            .containsExactly("console_kind");
+            .as("the console shape, the Play page, the game package and how it stops have defaults, so they fold")
+            .containsExactly("console_kind", "play_page", "game_package", "stop_command", "stop_grace_seconds");
 
         // 2. A system container adds the privilege declaration to that visible run --
         //    a security decision is never folded away.

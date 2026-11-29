@@ -87,13 +87,22 @@ public final class ParkedWrites {
     public static void awaitQueued(@NonNull Datasource datasource, @NonNull Thread racer, @NonNull String what) {
         boolean singleWriter = datasource.serializesWriteTransactions();
         AtomicInteger seen = new AtomicInteger();
-        Poll.until(what, Duration.ofSeconds(4), () -> {
-            if (!racer.isAlive()) {
-                throw new AssertionError(what + ": the racer finished instead of queueing");
+        try {
+            Poll.until(what, Duration.ofSeconds(4), () -> {
+                if (!racer.isAlive()) {
+                    throw new AssertionError(what + ": the racer finished instead of queueing");
+                }
+                seen.set(queued(racer.getStackTrace(), singleWriter) ? seen.get() + 1 : 0);
+                return seen.get() >= 8;
+            });
+        } catch (AssertionError notQueued) {
+            // Where the racer stands instead says why it never queued.
+            StringBuilder stack = new StringBuilder();
+            for (StackTraceElement frame : racer.getStackTrace()) {
+                stack.append("\n    at ").append(frame);
             }
-            seen.set(queued(racer.getStackTrace(), singleWriter) ? seen.get() + 1 : 0);
-            return seen.get() >= 8;
-        });
+            throw new AssertionError(notQueued.getMessage() + "; the racer stands at:" + stack, notQueued);
+        }
     }
 
     private static boolean queued(@NonNull StackTraceElement @NonNull [] stack, boolean singleWriter) {

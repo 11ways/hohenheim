@@ -44,6 +44,7 @@ import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.auth.server.GrantAdministration;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -51,6 +52,7 @@ import be.elevenways.zenit.cms.common.render.table.HealthCellState;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.orm.OrmConstants;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -72,6 +74,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -152,17 +157,19 @@ public final class InstanceOverview {
         }
         // Only where it holds a port is its Connect to card drawn: no card is drawn for an app
         // reached through its addresses alone, where "holds no port claim" was ledger words about nothing.
-        if (!ports.isEmpty()) {
-            // A service is reached on its ports: the card says where to connect, and names the game address first;
-            // its lead speaks to players only when one of its ports is theirs (PortPurpose.reachedByPlayers).
-            boolean service = reach.asksPorts();
+        // A service is reached on its ports: the card says where to connect, and names the game address first;
+        // its lead speaks to players only when one of its ports is theirs (PortPurpose.reachedByPlayers). A port its
+        // host alone reaches is the app's own (an RCON port), so a service's card leaves it out.
+        boolean service = reach.asksPorts();
+        List<InstanceEndpointView> listed = service ? forPlayers(ports) : ports;
+        if (!listed.isEmpty()) {
             String gameAddress = instance.get(InstanceModel.GAME_ADDRESS);
             WidgetInstance card = portsCard(HohenheimMicrocopy.INSTANCE_OVERVIEW.of(service ? "connect" : "endpoint"),
                 service && gameAddress != null
                     ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("connect_name").withArg("address", gameAddress)
                     : service ? PortPurpose.connectLead(namedPorts(InstanceModel.settingsOf(instance)).stream()
                         .map(PublishedPort::purpose).toList())
-                    : HohenheimMicrocopy.INSTANCE_OVERVIEW.of("endpoint_hint"), ports, liveFigure(instance));
+                    : HohenheimMicrocopy.INSTANCE_OVERVIEW.of("endpoint_hint"), listed, liveFigure(instance));
             // The game address is the operator's entry on the Configuration (InstanceParts.gameAddressAccess): the card
             // that names it leads there, so a game server is given a name from its own page.
             String linkKey = gameAddress != null ? "game_address_change" : "game_address_set";
@@ -173,10 +180,7 @@ public final class InstanceOverview {
         // feed while this page is open (seeded from what the hub holds now), never a stream opened by this render.
         // An application's three are its serving release's, the container that runs (ApplicationReleases.runtimeRows).
         Row runtime = ApplicationReleases.runtimeRowOf(instance);
-        List<WidgetInstance> gauges = new ArrayList<>(liveGauges(runtime, locales, resolver));
-        gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_OVERVIEW.of("disk"),
-            diskUsage(runtime, HostModel.canonicalHostId(runtime.get(InstanceModel.HOST_ID)), locales,
-                resolver)));
+        List<WidgetInstance> gauges = new ArrayList<>(resourceGauges(runtime, locales, resolver));
         // Each declared volume with a size limit, measured against it ("uploads: 3 GB of 10 GB"), one read.
         for (Row volume : InstanceVolumes.declaredFor(instanceId)) {
             UsageData usage = VolumeParts.usageData(volume);
@@ -422,6 +426,12 @@ public final class InstanceOverview {
      */
     static @NonNull List<WidgetInstance> liveGauges(@NonNull Row instance, @NonNull LocaleChain locales,
                                                    @Nullable MessageResolver resolver) {
+        return liveGauges(instance, locales, resolver, false);
+    }
+
+    /** @param compact whether each gauge draws as one line over its bar ({@link AppOverview#gauge}) */
+    private static @NonNull List<WidgetInstance> liveGauges(@NonNull Row instance, @NonNull LocaleChain locales,
+                                                           @Nullable MessageResolver resolver, boolean compact) {
         Microcopy memoryLabel = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("memory");
         Microcopy cpuLabel = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("cpu");
         Microcopy unmeasured = !InstanceKinds.offers(instance, WorkloadLane.LIVE_STATS)
@@ -430,7 +440,7 @@ public final class InstanceOverview {
             ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("live_not_running") : null;
         if (unmeasured != null) {
             UsageData none = UsageData.unmeasured(unmeasured.resolve(locales, resolver));
-            return List.of(AppOverview.gauge(memoryLabel, none), AppOverview.gauge(cpuLabel, none));
+            return List.of(AppOverview.gauge(memoryLabel, none, compact), AppOverview.gauge(cpuLabel, none, compact));
         }
         int instanceId = instance.get(InstanceModel.ID);
         List<InstanceStats.Sample> held = InstanceStats.history(instanceId);
@@ -439,8 +449,44 @@ public final class InstanceOverview {
             held.isEmpty() ? null : held.get(held.size() - 1).toMap(),
             held.size() < 2 ? null : held.get(held.size() - 2).toMap(),
             booked > 0 ? booked : null,
-            AppOverview.gauge(memoryLabel, null), AppOverview.gauge(cpuLabel, null));
+            AppOverview.gauge(memoryLabel, null, compact), AppOverview.gauge(cpuLabel, null, compact));
         return List.of(new WidgetInstance(HohenheimWidgets.INSTANCE_LIVE_USAGE.id(), Map.of()).withData(view));
+    }
+
+    /**
+     * The workload's memory, CPU and disk gauges as its overview's Resources card draws them: live memory and CPU
+     * ({@link #liveGauges}), then the stored disk observation.
+     *
+     * @param runtime the row that runs: an application's serving release, else the record itself
+     */
+    static @NonNull List<WidgetInstance> resourceGauges(@NonNull Row runtime, @NonNull LocaleChain locales,
+                                                        @Nullable MessageResolver resolver) {
+        List<WidgetInstance> gauges = new ArrayList<>(liveGauges(runtime, locales, resolver));
+        gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_OVERVIEW.of("disk"),
+            diskUsage(runtime, HostModel.canonicalHostId(runtime.get(InstanceModel.HOST_ID)), locales, resolver)));
+        return gauges;
+    }
+
+    /**
+     * The gauges a game server's Play strip draws, each one line over its bar: live memory and CPU while it runs (a
+     * quiet "Measuring" until the first reading), and its disk where a limit applies and it was measured. A gauge with
+     * nothing to say (memory and CPU of an app that does not run, a disk without a limit) is left out.
+     *
+     * @param runtime the row that runs: an application's serving release, else the record itself
+     */
+    static @NonNull List<WidgetInstance> playGauges(@NonNull Row runtime, @NonNull LocaleChain locales,
+                                                    @Nullable MessageResolver resolver) {
+        List<WidgetInstance> gauges = new ArrayList<>();
+        if (InstanceModel.STATUS_RUNNING.equals(runtime.get(InstanceModel.STATUS))
+                && InstanceKinds.offers(runtime, WorkloadLane.LIVE_STATS)) {
+            gauges.addAll(liveGauges(runtime, locales, resolver, true));
+        }
+        InstanceDiskView disk = diskOf(runtime, HostModel.canonicalHostId(runtime.get(InstanceModel.HOST_ID)));
+        if (disk.measured() && disk.enforced()) {
+            gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_PLAY.of("play_disk"),
+                UsageData.bytes(disk.usedBytes(), disk.limitBytes(), disk.observedAtIso()), true));
+        }
+        return gauges;
     }
 
     // -- status ----------------------------------------------------------------------
@@ -525,9 +571,62 @@ public final class InstanceOverview {
      */
     static @NonNull List<InstanceEndpointView> endpointsOf(int instanceId, boolean delegated) {
         Row instance = Models.get(InstanceModel.class).findById(instanceId);
-        List<PublishedPort> named = instance == null ? List.of() : namedPorts(InstanceModel.settingsOf(instance));
-        InstanceStatus status = instance == null ? null : InstanceStatus.forToken(instance.get(InstanceModel.STATUS));
-        return endpointsOf(InstanceModel.MODEL_ID, instanceId, named, status != null && status.servable(), delegated);
+        return instance == null ? endpointsOf(InstanceModel.MODEL_ID, instanceId, List.of(), false, delegated)
+            : endpointsOfAll(List.of(instance), delegated).getOrDefault(instanceId, List.of());
+    }
+
+    /**
+     * {@link #endpointsOf(int, boolean)} of a page of instances: their claims and their hosts read once for the page.
+     *
+     * @return per instance id its endpoints; an instance holding no claim is left out
+     */
+    static @NonNull Map<Integer, List<InstanceEndpointView>> endpointsOfAll(@NonNull List<Row> instances,
+                                                                         boolean delegated) {
+        List<Integer> ids = new ArrayList<>();
+        for (Row instance : instances) {
+            ids.add(instance.get(InstanceModel.ID));
+        }
+        Map<Integer, List<Row>> claims = PortLedger.claimsOfAll(InstanceModel.MODEL_ID, ids);
+        List<Row> every = new ArrayList<>();
+        claims.values().forEach(every::addAll);
+        Map<Integer, Row> hosts = hostsOf(every);
+        Map<Integer, List<InstanceEndpointView>> endpoints = new LinkedHashMap<>();
+        for (Row instance : instances) {
+            Integer id = instance.get(InstanceModel.ID);
+            List<Row> held = claims.get(id);
+            if (held == null) {
+                continue;
+            }
+            InstanceStatus status = InstanceStatus.forToken(instance.get(InstanceModel.STATUS));
+            endpoints.put(id, endpointsOf(held, hosts, namedPorts(InstanceModel.settingsOf(instance)),
+                status != null && status.servable(), delegated));
+        }
+        return endpoints;
+    }
+
+    /**
+     * Where players connect, as the Connect to card leads with it: the game address, else the game port at its host's
+     * address ("203.0.113.25:30000").
+     *
+     * @return null when it has neither, as while its game port holds no address
+     */
+    static @Nullable String playersAddress(@NonNull Row instance, boolean delegated) {
+        String gameAddress = instance.get(InstanceModel.GAME_ADDRESS);
+        if (gameAddress != null && !gameAddress.isBlank()) {
+            return gameAddress;
+        }
+        List<InstanceEndpointView> endpoints = endpointsOf(instance.get(InstanceModel.ID), delegated);
+        for (PublishedPort published : namedPorts(InstanceModel.settingsOf(instance))) {
+            if (published.purpose() != PortPurpose.GAME || published.hostPort() == null) {
+                continue;
+            }
+            for (InstanceEndpointView endpoint : endpoints) {
+                if (endpoint.port() == published.hostPort() && !endpoint.address().isEmpty()) {
+                    return endpoint.address() + ":" + endpoint.port();
+                }
+            }
+        }
+        return null;
     }
 
     /** The card listing where clients connect: each port an owner holds, its protocol, purpose and state. */
@@ -561,6 +660,11 @@ public final class InstanceOverview {
             : new WidgetInstance(HohenheimWidgets.INSTANCE_LIVE_FIGURE.id(), Map.of()).withData(view);
     }
 
+    /** @return the endpoints players may connect to: every one but those only its host reaches */
+    static @NonNull List<InstanceEndpointView> forPlayers(@NonNull List<InstanceEndpointView> endpoints) {
+        return endpoints.stream().filter(endpoint -> !endpoint.loopback()).toList();
+    }
+
     /**
      * Every port one owner holds in the ledger, as the Connect to card lists it: a workload's published ports, a
      * stream's public port.
@@ -570,15 +674,23 @@ public final class InstanceOverview {
     static @NonNull List<InstanceEndpointView> endpointsOf(@NonNull Identifier ownerModel, int ownerId,
                                                            @NonNull List<PublishedPort> named, boolean live,
                                                            boolean delegated) {
+        List<Row> claims = PortLedger.claimsOf(ownerModel, ownerId);
+        return endpointsOf(claims, hostsOf(claims), named, live, delegated);
+    }
+
+    /** The endpoints of one owner's claims, their hosts read already. */
+    private static @NonNull List<InstanceEndpointView> endpointsOf(@NonNull List<Row> claims,
+                                                                   @NonNull Map<Integer, Row> hosts,
+                                                                   @NonNull List<PublishedPort> named,
+                                                                   boolean workloadLive, boolean delegated) {
         List<InstanceEndpointView> endpoints = new ArrayList<>();
-        boolean workloadLive = live;
-        for (Row claim : PortLedger.claimsOf(ownerModel, ownerId)) {
+        for (Row claim : claims) {
             Integer port = claim.get(PortAllocationModel.PORT);
             if (port == null) {
                 continue;
             }
             PortState state = PortState.of(claim, workloadLive);
-            String address = addressOf(claim);
+            String address = addressOf(hosts.get(claim.get(PortAllocationModel.HOST_ID)));
             String protocol = Objects.toString(claim.get(PortAllocationModel.PROTOCOL), "");
             // A loopback port is reached by its host alone: no public address would change that, so none is asked.
             boolean loopback = PublishedPort.LOOPBACK.equals(claim.get(PortAllocationModel.HOST_IP));
@@ -597,9 +709,28 @@ public final class InstanceOverview {
                         .withArg("host", HostModel.labelOf(claim.get(PortAllocationModel.HOST_ID))),
                 purposeOf(named, port, protocol),
                 !asksAddress || delegated ? null : CmsRoutes.detail(HohenheimSlugs.ADMIN,
-                    HohenheimSlugs.HOSTS, claim.get(PortAllocationModel.HOST_ID)).toUrl()));
+                    HohenheimSlugs.HOSTS, claim.get(PortAllocationModel.HOST_ID)).toUrl(),
+                loopback));
         }
         return endpoints;
+    }
+
+    /** @return the hosts these claims are on, by id, in one read per key chunk */
+    private static @NonNull Map<Integer, Row> hostsOf(@NonNull List<Row> claims) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        for (Row claim : claims) {
+            Integer host = claim.get(PortAllocationModel.HOST_ID);
+            if (host != null) {
+                ids.add(host);
+            }
+        }
+        Map<Integer, Row> hosts = new HashMap<>();
+        for (List<Integer> chunk : BlastCollection.batches(new ArrayList<>(ids), OrmConstants.KEY_CHUNK)) {
+            for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(chunk)).all()) {
+                hosts.put(server.get(HostModel.ID), server);
+            }
+        }
+        return hosts;
     }
 
     /** @return what the published port on this host port and protocol is for, or null when none names it */
@@ -654,13 +785,11 @@ public final class InstanceOverview {
     }
 
     /**
-     * The address the claim is reachable at: the host's declared public IPv4, then its
-     * IPv6, then BLANK. Never a fabricated {@code localhost} -- on a remote host that
-     * would be a reachable-looking lie, and the template says so out loud instead.
+     * The address a claim on this host is reachable at: the host's declared public IPv4, then its IPv6, then BLANK.
+     * Never a fabricated {@code localhost} -- on a remote host that would be a reachable-looking lie, and the template
+     * says so out loud instead.
      */
-    private static @NonNull String addressOf(@NonNull Row claim) {
-        Row server = Models.get(HostModel.class)
-            .findById(claim.get(PortAllocationModel.HOST_ID));
+    private static @NonNull String addressOf(@Nullable Row server) {
         if (server == null) {
             return "";
         }

@@ -128,6 +128,26 @@
                                 <input type="hidden" name="path" value={% entry.get("path") %}>
                                 <pl-button size="sm" variant="destructive" type={% "submit" %}>{{ t("delete", scope: "instance_files") }}</pl-button>
                             </form>
+                            {% if entry.get("archive") %}
+                            <form use:Zenit.form={% actionTarget %} class="instance-files-inline" data-files-extract="1">
+                                <input type="hidden" name={% returnParam %} value={% returnUrl %}>
+                                <input type="hidden" name="action" value="extract">
+                                <input type="hidden" name="directory" value={% path %}>
+                                <input type="hidden" name="path" value={% entry.get("path") %}>
+                                <input type="hidden" name="target" value={% path %}>
+                                <pl-button size="sm" variant="ghost" type={% "submit" %}>{{ t("extract_here", scope: "instance_files") }}</pl-button>
+                            </form>
+                            {% /if %}
+                            {% if entry.get("directory") %}
+                            <form use:Zenit.form={% actionTarget %} class="instance-files-inline" data-files-pack="1">
+                                <input type="hidden" name={% returnParam %} value={% returnUrl %}>
+                                <input type="hidden" name="action" value="archive">
+                                <input type="hidden" name="directory" value={% path %}>
+                                <input type="hidden" name="path" value={% entry.get("path") %}>
+                                <input type="hidden" name="target" value={% entry.get("archivePath") %}>
+                                <pl-button size="sm" variant="ghost" type={% "submit" %}>{{ t("make_archive", scope: "instance_files") }}</pl-button>
+                            </form>
+                            {% /if %}
                             {% /if %}
                         </pl-table-cell>
                     </pl-table-row>

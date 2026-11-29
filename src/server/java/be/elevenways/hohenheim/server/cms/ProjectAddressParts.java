@@ -1,0 +1,299 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.project.ProjectDoors;
+import be.elevenways.hohenheim.server.upstream.kinds.PanelUpstreamKind;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.CmsActionResult;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.resource.ChildList;
+import be.elevenways.zenit.cms.common.resource.ListChrome;
+import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.ResourceForm;
+import be.elevenways.zenit.cms.common.resource.ResourceList;
+import be.elevenways.zenit.cms.common.resource.ResourceParent;
+import be.elevenways.zenit.cms.common.resource.ResourceReads;
+import be.elevenways.zenit.cms.common.resource.StorePages;
+import be.elevenways.zenit.cms.common.schema.ColumnSpec;
+import be.elevenways.zenit.cms.common.schema.TableSpec;
+import be.elevenways.zenit.cms.common.schema.TableView;
+import be.elevenways.zenit.cms.server.panel.PartsReads;
+import be.elevenways.zenit.common.data.RecordPage;
+import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.live.LiveFeed;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.routing.RouteTarget;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationHandlers;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * The Address and look tab of a project's operator page: the project's addresses, where its people sign in and find
+ * only its things (ProjectDoors), the action that gives it one, and the one that sets the name and mark they carry.
+ *
+ * AIDEV-NOTE: an address is a domain of the project's address site (a site of {@link PanelUpstreamKind} whose settings
+ * name the project), so its certificate, DNS, route claims and quarantine are the site's and its domains', unchanged.
+ * The operator never meets that site: the first address makes it (the site create, its first domain included) as the
+ * operator's own, held by nobody, so the project's people neither see nor change it; a further one is that site's
+ * next domain, the Domains tab's own minimal row. The name the addresses show is the project's own name; the mark and
+ * its colour are that site's settings (no column), so they wait for a first address. A look (a theme) is a later slice.
+ *
+ * @author Jelle De Loecker
+ * @since 0.10.0
+ */
+public final class ProjectAddressParts {
+
+    /** One address of a project, keyed by its domain row. */
+    public record Address(@NonNull String key, int projectId, @NonNull String hostname) {
+    }
+
+    private static final StringField HOSTNAME = StringField.builder("hostname")
+        .label(HohenheimMicrocopy.PROJECT.of("project_address")).build();
+
+    /** Unparented, the list holds nothing: an address is only ever listed on its own project's page. */
+    private static final StorePages<Address> PAGES = new StorePages<>() {
+        @Override public @NonNull List<Field<?, ?>> fields() { return List.of(HOSTNAME); }
+        @Override public @NonNull RecordPage<Address> page(TableView.@NonNull Applied<Address> applied,
+                                                            @NonNull AccessContext access) {
+            return inMemory(applied, List.of(), ProjectAddressParts::cell, access);
+        }
+    };
+
+    private static final FormSpec ADD_FORM = FormSpec.builder()
+        .add(StringField.builder("hostname").required().placeholder("feeny.example.com")
+            .label(HohenheimMicrocopy.PROJECT.of("project_address"))
+            .help(HohenheimMicrocopy.PROJECT.of("project_address_help")).build())
+        .build();
+
+    /** The add form, one component per form entry as the operation boot check requires. */
+    public record AddInput(@Nullable String hostname) {
+    }
+
+    /** Gives a project an address: its people sign in there and find only its things. */
+    public static final Operation<Row, AddInput, String> ADD = Operation.declare(HohenheimIds.id("project_address_add"))
+        .happened(OperationSentences.of("project_address_add"))
+        .label(HohenheimMicrocopy.PROJECT.of("project_address_add"))
+        .description(HohenheimMicrocopy.PROJECT.of("project_address_add_description"))
+        .icon(Icon.of("globe"))
+        .one(ProjectParts.SUBJECT)
+        .gate(HohenheimSources.OPERATOR)
+        .input(OperationInput.of(ADD_FORM, AddInput.class,
+            values -> new AddInput(values.get("hostname") instanceof String hostname ? hostname : null)))
+        .result(String.class)
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
+    static {
+        OperationHandlers.attach(ADD).handle(call -> {
+            String hostname = Objects.requireNonNull(Objects.requireNonNull(call.input(), "the add form is the input")
+                .hostname(), "the address is required");
+            add(call.subject(), hostname, Objects.requireNonNull(call.access(), "an add has its caller"));
+            return hostname;
+        });
+    }
+
+    /** The name and mark form: a blank name keeps the project's, a blank mark draws none. */
+    private static final FormSpec LOOK_FORM = FormSpec.builder()
+        .add(StringField.builder("name").label(HohenheimMicrocopy.PROJECT.of("project_look_name"))
+            .help(HohenheimMicrocopy.PROJECT.of("project_look_name_help")).build())
+        .add(PanelUpstreamKind.MARK)
+        .add(PanelUpstreamKind.MARK_HUE)
+        .build();
+
+    /** The name and mark form, one component per form entry. */
+    public record LookInput(@Nullable String name, @Nullable String mark, @Nullable String hue) {
+    }
+
+    /** Sets the name and mark a project's addresses carry. */
+    public static final Operation<Row, LookInput, String> LOOK = Operation.declare(HohenheimIds.id("project_look"))
+        .happened(OperationSentences.of("project_look"))
+        .label(HohenheimMicrocopy.PROJECT.of("project_look"))
+        .description(HohenheimMicrocopy.PROJECT.of("project_look_description"))
+        .icon(Icon.of("pen-to-square"))
+        .one(ProjectParts.SUBJECT)
+        .gate(HohenheimSources.OPERATOR)
+        .input(OperationInput.of(LOOK_FORM, LookInput.class, values -> new LookInput(
+            values.get("name") instanceof String name ? name : null,
+            values.get(PanelUpstreamKind.MARK.getName()) instanceof String mark ? mark : null,
+            values.get(PanelUpstreamKind.MARK_HUE.getName()) instanceof String hue ? hue : null)))
+        .result(String.class)
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
+    static {
+        OperationHandlers.attach(LOOK).handle(call -> look(call.subject(),
+            Objects.requireNonNull(call.input(), "the look form is the input")));
+    }
+
+    /**
+     * Writes the project's name (when one is given) and its address site's mark and colour.
+     *
+     * @return the name the addresses carry now
+     * @throws Violations on the mark when the project has no address yet or the mark is longer than two letters
+     */
+    static @NonNull String look(@NonNull Row project, @NonNull LookInput input) {
+        List<Row> sites = ProjectDoors.addressSitesOf(project);
+        String mark = Texts.trimmedOrNull(input.mark());
+        if (sites.isEmpty()) {
+            throw Violations.ofField(PanelUpstreamKind.MARK.getName(), mark,
+                HohenheimMicrocopy.PROJECT.of("project_look_needs_address"));
+        }
+        if (mark != null && mark.codePointCount(0, mark.length()) > 2) {
+            throw Violations.ofField(PanelUpstreamKind.MARK.getName(), mark,
+                HohenheimMicrocopy.PROJECT.of("project_mark_too_long"));
+        }
+        String name = Texts.trimmedOrNull(input.name());
+        if (name != null) {
+            project.set(ProjectModel.NAME, name);
+            Models.get(ProjectModel.class).save(project);
+        }
+        Row site = sites.getFirst();
+        Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(site.get(SiteModel.SETTINGS)));
+        settings.remove(PanelUpstreamKind.MARK.getName());
+        settings.remove(PanelUpstreamKind.MARK_HUE.getName());
+        if (mark != null) {
+            settings.put(PanelUpstreamKind.MARK.getName(), mark);
+        }
+        String hue = Texts.trimmedOrNull(input.hue());
+        if (hue != null) {
+            settings.put(PanelUpstreamKind.MARK_HUE.getName(), hue);
+        }
+        site.set(SiteModel.SETTINGS, settings);
+        Models.get(SiteModel.class).save(site);
+        return String.valueOf((Object) project.get(ProjectModel.NAME));
+    }
+
+    /** The project page's action that sets the name and mark its addresses carry. */
+    static @NonNull PanelAction<Row> lookAction() {
+        return PanelAction.<Row, String>places(LOOK, ActionPlacement.ROW,
+                (request, name) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.PROJECT.of("project_look_saved").withArg("name", name)))
+            .label(HohenheimMicrocopy.PROJECT.of("project_look"))
+            .icon(Icon.of("pen-to-square"))
+            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PROJECT.of("project_look"))
+                .confirmLabel(HohenheimMicrocopy.PROJECT.of("project_look")).build())
+            .build();
+    }
+
+    private ProjectAddressParts() {}
+
+    /**
+     * Adds the address to the project's address site, making that site with it, the operator's and naming the
+     * project, when the project has none yet.
+     */
+    static void add(@NonNull Row project, @NonNull String hostname, @NonNull AccessContext caller) {
+        List<Row> sites = ProjectDoors.addressSitesOf(project);
+        if (!sites.isEmpty()) {
+            SiteOperationHandlers.createFirstDomain(sites.getFirst().get(SiteModel.ID), hostname);
+            return;
+        }
+        String name = String.valueOf((Object) project.get(ProjectModel.NAME));
+        SiteOperationHandlers.createSite(new SiteWrites.CreateInput(name, hostname, PanelUpstreamKind.ID.toString(),
+            null, Map.of(PanelUpstreamKind.PROJECT.getName(), project.get(ProjectModel.ID)), null, true, null, null,
+            null), caller);
+    }
+
+    /** The tab on a project's operator page, with the add action in its header. */
+    static @NonNull ChildList<Row> addressTab() {
+        return ChildList.<Row>of(admin())
+            .label(HohenheimMicrocopy.PROJECT.of("project_address_and_look"))
+            .icon(Icon.of("globe"))
+            .lead(HohenheimMicrocopy.PROJECT.of("project_addresses_lead"));
+    }
+
+    /** The project page's action that gives it an address. */
+    static @NonNull PanelAction<Row> addAction() {
+        return PanelAction.<Row, String>places(ADD, ActionPlacement.ROW,
+                (request, hostname) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.PROJECT.of("project_address_added").withArg("address", hostname)))
+            .label(HohenheimMicrocopy.PROJECT.of("project_address_add"))
+            .icon(Icon.of("globe"))
+            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PROJECT.of("project_address_add"))
+                .confirmLabel(HohenheimMicrocopy.PROJECT.of("project_address_add")).build())
+            .build();
+    }
+
+    /** The feed the address lists hear: a site, an address or a grant written. */
+    private static final LiveFeed ADDRESSES_FEED = LiveFeed.of(AccessContext::isAccount, SiteModel.MODEL_ID,
+        SiteDomainModel.MODEL_ID, ProjectModel.MODEL_ID);
+
+    /** @return the operator's list of a project's addresses, listed on the project's page and never in the sidebar */
+    public static @NonNull PanelResource<Address> admin() {
+        return PanelResource.builder(HohenheimIds.id("project_address"), HohenheimSlugs.PROJECT_ADDRESSES,
+                SubjectType.of(HohenheimIds.id("project_address_row"), Address.class, Address::key))
+            .label(HohenheimMicrocopy.PROJECT.of("project_addresses"))
+            .recordLabel(HohenheimMicrocopy.PROJECT.of("project_address"))
+            .icon(Icon.of("globe"))
+            .showInNav(false)
+            .standsUnder(HohenheimSlugs.PROJECTS)
+            .parent(ResourceParent.<Address>of(HohenheimSlugs.PROJECTS, Address::projectId)
+                .tab(HohenheimSlugs.Tab.ADDRESS))
+            .form(ResourceForm.<Address>of(FormSpec.builder().add(HOSTNAME).build()).build())
+            .list(ResourceList.store(TableSpec.<Address>builder()
+                    .column(ColumnSpec.fromField(HOSTNAME).build()).build(), PAGES,
+                    (projectKey, applied, access) -> PAGES.inMemory(applied, addressesOf(projectKey),
+                        ProjectAddressParts::cell, access), ADDRESSES_FEED)
+                .chrome(ListChrome.MINIMAL).rowLink(ProjectAddressParts::domainPage).build())
+            .reads(ResourceReads.<Address>typed(Address::key)
+                .load((key, access) -> null)
+                .values(ProjectAddressParts::values).build()
+                .title(address -> Microcopy.literal(address.hostname())))
+            .build();
+    }
+
+    /** @return the addresses of the project the key names, none for a key naming no project */
+    private static @NonNull List<Address> addressesOf(@NonNull Object projectKey) {
+        Row project = Models.get(ProjectModel.class).findById(Integer.valueOf(String.valueOf(projectKey)));
+        if (project == null) {
+            return List.of();
+        }
+        int projectId = project.get(ProjectModel.ID);
+        List<Address> addresses = new ArrayList<>();
+        for (Row domain : ProjectDoors.addressesOf(project)) {
+            addresses.add(new Address(String.valueOf((Object) domain.get(SiteDomainModel.ID)), projectId,
+                String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME))));
+        }
+        return addresses;
+    }
+
+    private static @NonNull Map<String, Object> values(@NonNull Address row) {
+        return Map.of(HOSTNAME.getName(), row.hostname());
+    }
+
+    private static @Nullable Object cell(@NonNull Address row, @NonNull ColumnSpec column) {
+        return values(row).get(column.name());
+    }
+
+    /** The address's own page, where its certificate and the rest of its settings are. */
+    private static @Nullable RouteTarget domainPage(@NonNull Address row, @NonNull PanelRequest request) {
+        return PartsReads.openRoute(request.panel(), SiteDomainModel.MODEL_ID, Integer.valueOf(row.key()),
+            request.access());
+    }
+}

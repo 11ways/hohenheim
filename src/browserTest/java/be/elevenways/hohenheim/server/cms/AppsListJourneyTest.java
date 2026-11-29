@@ -86,7 +86,9 @@ class AppsListJourneyTest extends HohenheimHttpTestBase {
                 Map.of("image", "images:debian/12"), InstanceModel.STATUS_STOPPED, incus);
             Row vm = instance(cleanup, "vm", "hohenheim:vm", Map.of("image", "debian-12"),
                 InstanceModel.STATUS_STOPPED, incus);
-            PortLedger.recordObserved(incus, "127.0.0.1", 25588, "tcp", InstanceModel.MODEL_ID,
+            // Published on the whole host (PortPublication.ledgerBindAddress ""): a loopback port only its host
+            // reaches is no address anyone connects to.
+            PortLedger.recordObserved(incus, "", 25588, "tcp", InstanceModel.MODEL_ID,
                 vm.get(InstanceModel.ID), "apps journey");
             cleanup.add(() -> Models.get(PortAllocationModel.class).find()
                 .where(PortAllocationModel.OWNER_ID.eq(vm.get(InstanceModel.ID))).all()

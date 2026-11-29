@@ -184,7 +184,6 @@ class InstanceVolumeMigrationTest {
             mapping.set(GameDomainModel.SITE_DOMAIN_ID, 999999);
             mapping.set(GameDomainModel.BACKEND_INSTANCE_ID, backend);
             mapping.set(GameDomainModel.PROXY_INSTANCE_ID, proxy);
-            mapping.set(GameDomainModel.BACKEND_PORT, 25565);
             mapping.set(GameDomainModel.ENABLED, true);
             Models.get(GameDomainModel.class).save(mapping);
             InstanceMigrations.Destination paired = destinationFor(backend, dst);

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.BuildHookModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cms.BuildHookParts;
+import be.elevenways.hohenheim.server.cms.GameProxyBackendParts;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
 import be.elevenways.hohenheim.server.cms.CertificateParts;
 import be.elevenways.hohenheim.server.cms.DnsOperations;
@@ -27,8 +28,9 @@ import java.util.UUID;
 
 /**
  * Hohenheim's hand-declared tools that set up what apps are made from and reached by: a template's variables and
- * databases, game addresses, build hooks, owners' limits, certificates and DNS zone imports and peers, each over the
- * operations the panel's forms and buttons run; {@link HohenheimTools} offers them beside its own.
+ * databases, game addresses and a proxy's backends, build hooks, owners' limits, certificates and DNS zone imports
+ * and peers, each over the operations the panel's forms and buttons run; {@link HohenheimTools} offers them beside
+ * its own.
  *
  * AIDEV-NOTE: declarations only, as in HohenheimTools: a gate, a check or a writer of a tool here is its operation's.
  *
@@ -38,6 +40,7 @@ import java.util.UUID;
 final class HohenheimSetupTools {
 
     private static final String TEMPLATE = "template";
+    private static final String PROXY_APP = "proxy_app";
     private static final String NEGOTIATE_KEY = "negotiate_key";
 
     private HohenheimSetupTools() {
@@ -62,6 +65,12 @@ final class HohenheimSetupTools {
             .creates(GameDomainResource.WRITES.create(), null, List.of("address", "backend_app", "proxy_app"),
                 HohenheimTools.words("game_address_thing"))
             .route(GameDomainResource.WRITES.change(), HohenheimMcpAnswers::changed)
+            .build();
+        // A proxy's backend is named by its proxy app's code and its name.
+        McpHostTool proxyBackendSet = McpCodeTool.builder("proxy_backend_set",
+                HohenheimTools.words("mcp_tool_proxy_backend_set"), HohenheimTools.writes())
+            .subject(PROXY_APP, HohenheimTools.words("mcp_code_proxy_backend_set"))
+            .route(GameProxyBackendParts.WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
         // A hook's URL is a credential: it waits on the app's Build hooks tab, never in the answer.
         McpHostTool buildHookSet = McpCodeTool.builder("build_hook_set",
@@ -104,8 +113,8 @@ final class HohenheimSetupTools {
             .route(DnsPeerParts.WRITES.change(), HohenheimMcpAnswers::changed, NEGOTIATE_KEY, "false")
             .route(DnsOperations.NEGOTIATE_KEY, HohenheimMcpAnswers::told, NEGOTIATE_KEY, "true")
             .build();
-        return List.of(templateVariableSet, templateDatabaseSet, gameAddressSet, buildHookSet, quotaSet,
-            certificateSet, certificateSign, zoneImport, peerSet);
+        return List.of(templateVariableSet, templateDatabaseSet, gameAddressSet, proxyBackendSet, buildHookSet,
+            quotaSet, certificateSet, certificateSign, zoneImport, peerSet);
     }
 
     /** A hook made or given a new URL, by its code: the URL waits for the caller's account on its app's tab. */

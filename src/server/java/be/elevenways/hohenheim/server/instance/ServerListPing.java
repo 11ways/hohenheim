@@ -20,28 +20,19 @@ import java.util.Map;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-final class MinecraftStatusPing {
+public final class ServerListPing {
 
     /** The largest answer read: the status JSON with a server icon fits many times over. */
-    static final int MAX_ANSWER = 256 * 1024;
+    public static final int MAX_ANSWER = 256 * 1024;
 
     /** The address the handshake names: the probe asks the workload host's loopback. */
     private static final String ADDRESS = "127.0.0.1";
 
-    /**
-     * What a status answer reports.
-     *
-     * @param online   the players online
-     * @param capacity the most players the server says it takes
-     */
-    record Reading(int online, int capacity) {
-    }
-
-    private MinecraftStatusPing() {
+    private ServerListPing() {
     }
 
     /** @return the handshake and status request for a server on {@code port} */
-    static byte @NonNull [] request(int port) {
+    public static byte @NonNull [] request(int port) {
         ByteArrayOutputStream handshake = new ByteArrayOutputStream();
         writeVarInt(handshake, 0x00);
         writeVarInt(handshake, -1);
@@ -58,7 +49,7 @@ final class MinecraftStatusPing {
     }
 
     /** @return whether the bytes hold one whole packet, or a length prefix no answer could have */
-    static boolean complete(byte @NonNull [] soFar) {
+    public static boolean complete(byte @NonNull [] soFar) {
         int[] length = readVarInt(soFar, 0);
         if (length == null) {
             return soFar.length >= 5;
@@ -67,12 +58,13 @@ final class MinecraftStatusPing {
     }
 
     /**
-     * The players the answer reports; a malformed or hostile answer (lengths past its end, an overlong VarInt, JSON
-     * nested past the parser's depth) reads as no answer, never as a failure.
+     * The status the answer reports, a structured value a package's facts read paths of; a malformed or hostile
+     * answer (lengths past its end, an overlong VarInt, JSON nested past the parser's depth, no player count) reads
+     * as no answer, never as a failure.
      *
      * @return null when the bytes are no status answer
      */
-    static @Nullable Reading read(byte @NonNull [] answer) {
+    public static @Nullable Map<String, Object> read(byte @NonNull [] answer) {
         try {
             return decode(answer);
         } catch (RuntimeException | StackOverflowError malformed) {
@@ -80,7 +72,7 @@ final class MinecraftStatusPing {
         }
     }
 
-    private static @Nullable Reading decode(byte @NonNull [] answer) {
+    private static @Nullable Map<String, Object> decode(byte @NonNull [] answer) {
         int[] length = readVarInt(answer, 0);
         if (length == null || length[0] <= 0 || length[0] > answer.length - length[1]) {
             return null;
@@ -98,19 +90,10 @@ final class MinecraftStatusPing {
         // Strict JSON with the parser's own depth bound and no revivers: the text comes from whatever answers the port.
         Map<String, Object> status = RawValues.mapOrNull(new Dry().parseJsonTree(json));
         Map<String, Object> players = status == null ? null : RawValues.mapOrNull(status.get("players"));
-        if (players == null || !(players.get("online") instanceof Number online)) {
+        if (players == null || !(players.get("online") instanceof Number)) {
             return null;
         }
-        return new Reading(count(online), players.get("max") instanceof Number max ? count(max) : 0);
-    }
-
-    /** @return the number as a count: negative reads as 0, past {@link Integer#MAX_VALUE} as that */
-    static int count(@NonNull Number number) {
-        double value = number.doubleValue();
-        if (!(value > 0)) {
-            return 0;
-        }
-        return value >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) value;
+        return status;
     }
 
     private static void frame(@NonNull ByteArrayOutputStream out, byte @NonNull [] packet) {

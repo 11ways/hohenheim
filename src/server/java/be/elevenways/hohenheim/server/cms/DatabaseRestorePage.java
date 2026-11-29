@@ -21,6 +21,7 @@ import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -47,13 +48,9 @@ public final class DatabaseRestorePage implements RecordTab.Rendered<Row> {
         Map<String, Object> vars = new HashMap<>(DatabaseConnectionCard.facts(record,
             !CmsSupport.isDelegatedPanel(conduit)));
         vars.put("title", CmsSupport.pageTitle(conduit, HohenheimMicrocopy.DATABASE_RESTORE, name));
-        DatabaseVerdict verdict = DatabaseVerdict.ofDatabase(record);
-        Microcopy noTarget = DatabaseBackups.targetRefusal(record);
-        if (!verdict.serves()) {
-            vars.put("restoreRefusal", HohenheimMicrocopy.DATABASE_TAB.of("restore_needs_running")
-                .withArg("state", verdict.state().label()));
-        } else if (noTarget != null) {
-            vars.put("restoreRefusal", noTarget);
+        Microcopy refusal = restoreRefusal(record);
+        if (refusal != null) {
+            vars.put("restoreRefusal", refusal);
         } else {
             vars.put("restoreUrl", HohenheimEndpoints.DATABASES_RESTORE
                 .with(HohenheimEndpoints.DATABASE_NAME, name).toUrl());
@@ -63,6 +60,19 @@ public final class DatabaseRestorePage implements RecordTab.Rendered<Row> {
         vars.put("usedBy", usedBy(record.get(DatabaseModel.ID)));
         vars.put("head", recordHead(conduit));
         return new RenderTemplateResult(HohenheimTemplateIds.DATABASE_RESTORE, vars);
+    }
+
+    /**
+     * Why no outside dump can be restored into the database now, null when one can: it must serve, and a dump of it
+     * must have somewhere to go (the pre-restore dump). The tab's own words, and the restore operation's availability.
+     */
+    static @Nullable Microcopy restoreRefusal(@NonNull Row record) {
+        DatabaseVerdict verdict = DatabaseVerdict.ofDatabase(record);
+        if (!verdict.serves()) {
+            return HohenheimMicrocopy.DATABASE_TAB.of("restore_needs_running").withArg("state",
+                verdict.state().label());
+        }
+        return DatabaseBackups.targetRefusal(record);
     }
 
     /** Live INSTANCES this database is attached to (env injection), for the "Used by" line. */

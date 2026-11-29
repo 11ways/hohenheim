@@ -108,8 +108,8 @@ class PaasApiTest extends HohenheimHttpTestBase {
         RecordGrants.grant(GrantSubjectType.USER, tenantAId, InstanceModel.MODEL_ID, instanceAId,
             HohenheimCapabilities.MANAGE, true);
 
-        projectOneId = project(PREFIX + "one");
-        projectTwoId = project(PREFIX + "two");
+        projectOneId = ApiSupport.project(PREFIX + "one");
+        projectTwoId = ApiSupport.project(PREFIX + "two");
         Projects.addMember(Models.get(ProjectModel.class).findById(projectOneId), tenantAId);
         Projects.addMember(Models.get(ProjectModel.class).findById(projectTwoId), tenantBId);
 
@@ -237,13 +237,6 @@ class PaasApiTest extends HohenheimHttpTestBase {
 
     private static int applicationOf(int siteId) {
         return Models.get(SiteModel.class).findById(siteId).get(SiteModel.INSTANCE_ID);
-    }
-
-    private static int project(String name) {
-        Row row = Models.get(ProjectModel.class).createEmptyRow();
-        row.set(ProjectModel.NAME, name);
-        Models.get(ProjectModel.class).save(row);
-        return row.get(ProjectModel.ID);
     }
 
     private static int releaseOperation(int applicationId, String stepLog) {

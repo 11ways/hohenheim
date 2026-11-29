@@ -545,12 +545,7 @@ class AdminActivityListTest extends HohenheimTestBase {
 
     /** @return the action's heading as a reader in {@code locale} reads it */
     private static @NonNull String heading(@NonNull String actionId, @NonNull String locale) {
-        EndpointConduit conduit = new EndpointConduit();
-        conduit.setLocales(LocaleChain.ofTags(locale));
-        AccessContext reader = AccessContext.of(conduit, TestAccessContexts.authenticated(
-            TestAccessContexts.TEST_ACCOUNT, "operator"), TestAccessContexts.allowAll());
-        HistoryEntry entry = Objects.requireNonNull(History.ofAction(actionId, reader), "action " + actionId);
-        return HistoryText.heading(entry, reader).text();
+        return RecordedChanges.heading(actionId, locale);
     }
 
     /** @return a new account whose display name is {@code name} */

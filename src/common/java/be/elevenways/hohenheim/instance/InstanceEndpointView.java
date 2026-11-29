@@ -21,6 +21,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * @param purpose      what the port is for (Game, Query) when its published-port settings name it; null otherwise
  * @param fixUrl       where an operator sets the missing public address (the host's page); null with an address or
  *                     for a tenant
+ * @param loopback     whether its host alone reaches it (an app's own port, as an RCON port is): never a place players
+ *                     connect, so where players are told where to connect it is left out
  */
 @HawkeyeClass
 public record InstanceEndpointView(
@@ -32,6 +34,7 @@ public record InstanceEndpointView(
     boolean preallocated,
     @Nullable Microcopy note,
     @Nullable Microcopy purpose,
-    @Nullable String fixUrl
+    @Nullable String fixUrl,
+    boolean loopback
 ) {
 }

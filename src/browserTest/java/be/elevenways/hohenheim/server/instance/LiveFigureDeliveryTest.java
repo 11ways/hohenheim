@@ -4,9 +4,10 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimFigureFunctions;
 import be.elevenways.hohenheim.instance.LiveFigureState;
-import be.elevenways.hohenheim.instance.StatusProbe;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.MonitorLink;
@@ -92,7 +93,7 @@ class LiveFigureDeliveryTest extends HohenheimHttpTestBase {
                 PREFIX + "link").principal(viewer);
             AtomicReference<InstanceFigureHandler> made = new AtomicReference<>();
             ChannelHandler<Object, Object> guarded = HohenheimChannels.INSTANCE_FIGURE_KEYS.guard(link, guardedLink -> {
-                made.set(new InstanceFigureHandler(guardedLink));
+                made.set(new InstanceFigureHandler(guardedLink, false));
                 return made.get();
             });
             InstanceFigureHandler handler = made.get();
@@ -104,14 +105,14 @@ class LiveFigureDeliveryTest extends HohenheimHttpTestBase {
                 // 4. The instance's probe is removed: its session says there is no figure and ends, and the link
                 //    lets go of the id instead of holding it admitted with no session behind it.
                 Map<String, Object> settings = LiveFigureSessionTest.settingsOf(instanceId);
-                settings.remove(StatusProbe.SETTING);
+                settings.remove(GamePackages.SETTING);
                 LiveFigureSessionTest.save(instanceId, settings);
                 awaitSkippingWaits(() -> !handler.follows(instanceId));
                 assertThat(handler.follows(instanceId)).as("step 4: the ended session's id is let go").isFalse();
                 link.awaitSubmitted(state(LiveFigureState.SILENT), 1, WAIT);
 
                 // 5. The probe comes back and the page names the instance again: the link subscribes it afresh.
-                settings.put(StatusProbe.SETTING, StatusProbe.MINECRAFT_JAVA.token());
+                settings.put(GamePackages.SETTING, GameTemplateSeeder.MINECRAFT_PACKAGE);
                 LiveFigureSessionTest.save(instanceId, settings);
                 guarded.onMessage(List.of(instanceId));
                 assertThat(handler.follows(instanceId)).as("step 5: the link follows the instance again").isTrue();

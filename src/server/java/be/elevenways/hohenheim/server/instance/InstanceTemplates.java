@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -9,16 +10,25 @@ import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypeHandler;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.edit.EditContext;
+import be.elevenways.zenit.common.edit.FieldFormEntryDefaults;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.edit.submit.FormValidator;
 import be.elevenways.zenit.common.edit.submit.SubmittedValueCoercion;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
@@ -87,10 +97,70 @@ public final class InstanceTemplates {
             String label = labelOf(declared);
             boolean required = Boolean.TRUE.equals(
                 declared.get(InstanceTemplateVariableModel.REQUIRED));
-            builder.add(handler.buildField(key, label, required,
-                RawValues.map(declared.get(InstanceTemplateVariableModel.SETTINGS))));
+            Field<?, ?> field = handler.buildField(key, label, declared.get(InstanceTemplateVariableModel.DESCRIPTION),
+                required, RawValues.map(declared.get(InstanceTemplateVariableModel.SETTINGS)));
+            if (!isMemoryQuestion(declared)) {
+                builder.add(field);
+            } else if (field instanceof EnumField choice) {
+                // The server's memory says what the project has left beside it, whatever its type draws.
+                builder.add(Select.of(choice).options(FieldFormEntryDefaults.enumOptionSource(choice))
+                    .contextHelp(InstanceTemplates::memoryLine).build());
+            } else {
+                builder.add(Plain.of(field).withContextHelp(InstanceTemplates::memoryLine));
+            }
         }
         return builder.build();
+    }
+
+    /** @return whether the question's answer is the new server's memory ({@link InstanceTemplateVariableModel#ROLE}) */
+    private static boolean isMemoryQuestion(@NonNull Row declared) {
+        return InstanceTemplateVariableModel.ROLE_MEMORY.equals(declared.get(InstanceTemplateVariableModel.ROLE));
+    }
+
+    /** @return the template's question whose answer is the server's memory, null for a template asking none */
+    public @Nullable Row memoryQuestion(int templateId) {
+        for (Row declared : declaredVariables(templateId)) {
+            if (isMemoryQuestion(declared)) {
+                return declared;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param answers the posted answers: a map by key, or the form's key and value pairs
+     * @return the memory, in MB, the template's memory question is answered with; null for a template asking none or
+     *         an answer that names no memory
+     */
+    public @Nullable Integer answeredMemory(int templateId, @Nullable Object answers) {
+        Row question = memoryQuestion(templateId);
+        return question == null ? null : memoryOf(question.get(InstanceTemplateVariableModel.KEY), answers);
+    }
+
+    /** @return the positive memory answered under {@code key}, null for none */
+    private static @Nullable Integer memoryOf(@Nullable String key, @Nullable Object answers) {
+        Object answer = null;
+        if (key == null) {
+            return null;
+        } else if (answers instanceof Map<?, ?> byKey) {
+            answer = byKey.get(key);
+        } else if (answers instanceof List<?> pairs) {
+            for (Object pair : pairs) {
+                if (pair instanceof Map<?, ?> posted && key.equals(posted.get("key"))) answer = posted.get("value");
+            }
+        }
+        Integer memoryMb = RawValues.positiveInt(answer);
+        return memoryMb == null || memoryMb <= 0 ? null : memoryMb;
+    }
+
+    /**
+     * The memory line beside the server's memory question at a project's address: what the project has left and what
+     * one server may take; null elsewhere, where no one project is the owner a create charges.
+     */
+    private static @Nullable Microcopy memoryLine(@NonNull EditContext context) {
+        Integer projectId = Projects.doorProjectId(context.accessContext());
+        Row project = projectId == null ? null : Models.get(ProjectModel.class).findById(projectId);
+        return project == null ? null : ProjectAllowanceParts.memoryLead(project);
     }
 
     /**
@@ -217,13 +287,15 @@ public final class InstanceTemplates {
     private int create(@NonNull Row template, @NonNull String name, @Nullable Integer serverId,
                        @Nullable Integer projectId, @Nullable Integer environmentId, @NonNull OwnerFields fields,
                        @NonNull IntFunction<Map<String, Object>> variableValues, @Nullable AccessContext ctx) {
-        if (ctx != null && !HohenheimAccess.canCreateInstances(ctx)) {
+        projectId = Projects.intoDoor(projectId, environmentId, ctx);
+        // The global permission, or a role in the named project that may create there (Projects.mayCreate).
+        if (ctx != null && !Projects.mayCreate(ctx, projectId, environmentId)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_create_not_permitted"));
         }
         requireSelectable(template, ctx);
 
         // A create INTO a project rides the one ownership funnel every create-into lane shares.
-        return Projects.createInto(projectId, environmentId, ctx, fields.project(), fields.environment(),
+        return Projects.createInto(projectId, environmentId, ctx, template, fields.project(), fields.environment(),
             () -> createRecord(template, name, serverId, environmentId, variableValues, ctx));
     }
 
@@ -239,14 +311,16 @@ public final class InstanceTemplates {
         InstanceKindHandler kindHandler = InstanceKinds.getHandler(
             template.get(InstanceTemplateModel.KIND));
         Map<String, Object> placedSettings = copiedSettings(template);
+        int templateId = template.get(InstanceTemplateModel.ID);
+        // The answers are coerced BEFORE placement: the server's memory question prices the workload on its host.
+        Map<String, Object> coerced = variableValues.apply(templateId);
+        askedMemory(templateId, coerced, placedSettings);
         // The settings travel WITH the runtime: they price the workload against each
         // host's memory budget and answer the kind's own host requirements (a prepared
         // image must already be published on the host that gets chosen).
         int placement = InstancePlacement.forActor(ctx, serverId,
             InstancePlacement.Workload.of(kindHandler, placedSettings));
-        int templateId = template.get(InstanceTemplateModel.ID);
 
-        Map<String, Object> coerced = variableValues.apply(templateId);
         // The declared databases' cheap refusals (engine, injectability, label taken)
         // come BEFORE the instance row exists, so the common failures never need the
         // compensation below. The declared VOLUMES answer the same way, for the same
@@ -294,6 +368,29 @@ public final class InstanceTemplates {
             attachDeclaredDatabases(template, instance, placement, ctx);
         });
         return instanceId;
+    }
+
+    /**
+     * Gives the new server the memory its memory question was answered with ({@link #memoryQuestion}), judged at that
+     * question against what one server of its owner may take, so the form refuses it where it was asked.
+     *
+     * @throws Violations {@code app_memory_ceiling} on the question's own entry
+     */
+    private void askedMemory(int templateId, @NonNull Map<String, Object> answers,
+                             @NonNull Map<String, Object> settings) {
+        Row question = memoryQuestion(templateId);
+        String key = question == null ? null : question.get(InstanceTemplateVariableModel.KEY);
+        Integer memoryMb = memoryOf(key, answers);
+        if (memoryMb == null) {
+            return;
+        }
+        settings.put(InstanceKindFields.MEMORY_LIMIT_MB, memoryMb);
+        try {
+            InstanceQuota.requireWithinAppCeiling(InstanceQuota.creationBucket(), memoryMb);
+        } catch (Violations beyond) {
+            throw Violations.ofField(key, InstanceTemplateOperations.VARIABLES + "." + key, answers.get(key),
+                beyond.all().getFirst().message());
+        }
     }
 
     /**
@@ -481,18 +578,31 @@ public final class InstanceTemplates {
     /**
      * Why this template's workload cannot be created on this host when charged to that bucket: THE create verdict
      * ({@link InstancePlacement#createRefusalOn}) for the template's kind and the settings its create places with, so
-     * a host without room for the template's memory (its own, else its kind's default) is refused before the run.
+     * a host without room for the template's memory (the answered memory, else its own, else its kind's default) is
+     * refused before the run.
+     *
+     * @param memoryMb the memory its memory question was answered with ({@link #answeredMemory}), null for none
      */
-    public static @Nullable Microcopy hostRefusal(@NonNull Row template, int serverId, @NonNull String bucket) {
+    public static @Nullable Microcopy hostRefusal(@NonNull Row template, int serverId, @NonNull String bucket,
+                                                  @Nullable Integer memoryMb) {
         String kind = template.get(InstanceTemplateModel.KIND);
         InstanceKindHandler handler = InstanceKinds.getHandler(kind);
         if (handler == null) {
             return HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", String.valueOf(kind));
         }
-        return InstancePlacement.createRefusalOn(serverId, handler, bucket, copiedSettings(template));
+        Map<String, Object> settings = copiedSettings(template);
+        if (memoryMb != null) {
+            settings.put(InstanceKindFields.MEMORY_LIMIT_MB, memoryMb);
+        }
+        return InstancePlacement.createRefusalOn(serverId, handler, bucket, settings);
     }
 
-    /** A deep-enough copy of the template's settings map (never the shared instance). */
+    /**
+     * A deep-enough copy of the template's settings map (never the shared instance).
+     *
+     * AIDEV-NOTE: the game package is not copied: an app made from the template draws from the template's own
+     * ({@link GamePackages#of}), so a package the template replaces reaches every app made from it.
+     */
     @SuppressWarnings("unchecked")
     private static @NonNull Map<String, Object> copiedSettings(@NonNull Row template) {
         Object settings = template.get(InstanceTemplateModel.SETTINGS);
@@ -501,6 +611,9 @@ public final class InstanceTemplates {
         }
         Map<String, Object> copy = new LinkedHashMap<>();
         map.forEach((key, value) -> {
+            if (GamePackages.SETTING.equals(key)) {
+                return;
+            }
             if (value instanceof Map<?, ?> nested) {
                 copy.put(String.valueOf(key), new LinkedHashMap<>((Map<String, Object>) nested));
             } else {

@@ -13,6 +13,8 @@ import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
+import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -20,11 +22,17 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.io.DurableFiles;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.BufferedInputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -34,11 +42,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.ZipException;
 
 /**
  * Restores a dump into a managed database: a STORED dump ({@link DatabaseDumpModel}) into a new database of the
- * dump's kind and image, or in place into the database it was taken from; an uploaded dump in place into the database
- * the Restore tab names. Every in-place restore takes a fresh dump of the database first.
+ * dump's kind and image, or in place into the database it was taken from; an OUTSIDE dump (the Restore tab's upload,
+ * or a file of an app's or a site's tree) in place into the database it names. Every in-place restore takes a fresh
+ * dump of the database first.
  *
  * AIDEV-NOTE: there is ONE in-place restore ({@link #replace}): the Backups tab's and the Restore tab's upload both
  * take the database's {@link DatabaseContentLock} first, then fetch the dump, then take the pre-restore dump and load,
@@ -216,26 +227,150 @@ public final class DatabaseRestores {
     }
 
     /**
-     * Restores an uploaded dump into the named database in place: the same flow as a stored dump's, its pre-restore
-     * dump first.
-     *
-     * @return the pre-restore dump's row
-     * @throws DomainRefusal {@code database_busy} or {@code database_dump_whole_server} before anything was dumped;
-     *                       {@code database_restore_failed} when the load failed after the pre-restore dump
-     * @throws UncheckedIOException when there is no such database or the pre-restore dump failed; nothing was loaded
-     * @throws UnsupportedOperationException for an ephemeral database its engine cannot restore; nothing was dumped
+     * Where an outside dump is read from: a file of an app's volumes or a site's own files, read through the file
+     * manager's checks as the caller, or a file the panel's upload already staged.
      */
-    public static @NonNull Row restoreUploadInPlace(@NonNull DatabaseService service, @NonNull String name,
-                                                    @NonNull Path upload) {
-        Row database = Models.get(DatabaseModel.class).findByName(name);
-        if (database == null) {
-            throw new UncheckedIOException(new IOException("No managed database named '" + name + "'"));
+    public sealed interface OutsideDump {
+
+        /** A file of a tree, by its path there. */
+        record TreeFile(@NonNull FileRoot root, @NonNull String path) implements OutsideDump {
         }
+
+        /** A file in a staging directory of its own ({@link DatabaseBackups#stagingDirectory}), which goes with it. */
+        record Staged(@NonNull Path file) implements OutsideDump {
+        }
+    }
+
+    /**
+     * Restores an outside dump into the database in place: under its content lock the dump is brought into the
+     * staging area and, when gzip-compressed, inflated there, then the one in-place restore runs, its pre-restore dump
+     * first.
+     *
+     * AIDEV-NOTE: the dump never passes through the heap: a tree file streams to the staging disk through the file
+     * manager's bounded read, a gzip one inflates from there to there. Both writes are judged before they start
+     * against {@code database.max_dump_mb} (a dump larger than any this database could dump is refused, nothing
+     * transferred) and the staging disk's room ({@link DatabaseBackups#judgeRoom}), and watched as they write
+     * ({@link ReservedDiskOutput}, the cap): an inflated size is known only once inflated. A dump is gzip by its first
+     * two bytes, never by its name.
+     *
+     * @param fetched told once the dump is staged and readable, before the pre-restore dump
+     * @return the pre-restore dump's row
+     * @throws DomainRefusal {@code database_dump_unusable} naming why the dump was not staged (over the cap, no room,
+     *                       not a gzip stream it claims to be); {@code database_busy} or
+     *                       {@code database_dump_whole_server} before anything was dumped;
+     *                       {@code database_restore_failed} when the load failed after the pre-restore dump
+     * @throws UncheckedIOException when the pre-restore dump failed; nothing was loaded
+     * @throws UnsupportedOperationException for an ephemeral database its engine cannot restore; nothing was dumped
+     * @throws Violations    the file manager's refusal of the file (missing, not a file, not readable by the caller)
+     */
+    public static @NonNull Row restoreOutsideInPlace(@NonNull DatabaseService service, @NonNull Row database,
+                                                     @NonNull OutsideDump dump, @NonNull Runnable fetched) {
+        String name = database.get(DatabaseModel.NAME);
+        Path work = null;
         try {
-            return replace(service, database, () -> upload);
+            Path directory = switch (dump) {
+                case OutsideDump.Staged staged -> Objects.requireNonNull(staged.file().getParent(),
+                    "a staged dump lies in its own staging directory");
+                case OutsideDump.TreeFile tree -> DatabaseBackups.stagingDirectory("outside-");
+            };
+            work = directory;
+            return replace(service, database, () -> {
+                Path plain = staged(name, dump, directory);
+                fetched.run();
+                return plain;
+            });
         } catch (IOException failed) {
             throw new UncheckedIOException(failed);
+        } finally {
+            FileTrees.deleteQuietly(work);
         }
+    }
+
+    /** The first two bytes of every gzip member (RFC 1952). */
+    private static final int GZIP_MAGIC_ONE = 0x1f;
+    private static final int GZIP_MAGIC_TWO = 0x8b;
+
+    /** @return the plain dump in {@code work}: the tree file read there, inflated when it is gzip */
+    private static @NonNull Path staged(@NonNull String name, @NonNull OutsideDump dump, @NonNull Path work)
+            throws IOException {
+        long cap = ManagedDatabase.maxDumpBytes();
+        Path source = switch (dump) {
+            case OutsideDump.Staged staged -> {
+                // An upload is over before it is judged: refused here all the same, as the tree's file is.
+                long size = Files.size(staged.file());
+                if (size > cap) {
+                    throw outsideUnusable(name, DumpOverCap.sized(name, size, cap).words());
+                }
+                yield staged.file();
+            }
+            case OutsideDump.TreeFile tree -> {
+                InstanceFiles files = new InstanceFiles();
+                InstanceFiles.Entry entry = files.stat(tree.root(), tree.path());
+                if (entry == null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_found"));
+                }
+                if (entry.size() > cap) {
+                    throw outsideUnusable(name, DumpOverCap.sized(name, entry.size(), cap).words());
+                }
+                judgeStagingRoom(name, work, entry.size());
+                Path read = work.resolve("source");
+                files.readTo(tree.root(), tree.path(), read, cap);
+                DurableFiles.restrictToOwner(read);
+                yield read;
+            }
+        };
+        if (!gzip(source)) {
+            return source;
+        }
+        Path plain = work.resolve("inflated");
+        judgeStagingRoom(name, work, Files.size(source));
+        Files.deleteIfExists(plain);
+        Files.createFile(plain);
+        DurableFiles.restrictToOwner(plain);
+        try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(source)), 64 * 1024);
+             OutputStream file = Files.newOutputStream(plain);
+             OutputStream out = ReservedDiskOutput.onDiskOf(file, plain, name,
+                 DatabaseBackups.DUMP_FREE_RESERVE_BYTES)) {
+            byte[] chunk = new byte[64 * 1024];
+            long written = 0;
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                written += read;
+                if (written > cap) {
+                    throw DumpOverCap.cutOff(name, cap, null);
+                }
+                out.write(chunk, 0, read);
+            }
+        } catch (DumpOverCap refused) {
+            throw outsideUnusable(name, refused.words());
+        } catch (ZipException | EOFException broken) {
+            // A stream that is no gzip past its first two bytes, or one cut short.
+            throw outsideUnusable(name, HohenheimMicrocopy.VIOLATIONS.of("database_dump_gzip_broken"));
+        }
+        Files.delete(source);
+        return plain;
+    }
+
+    /** @return whether the file starts as a gzip stream */
+    private static boolean gzip(@NonNull Path file) throws IOException {
+        try (InputStream in = Files.newInputStream(file)) {
+            return in.read() == GZIP_MAGIC_ONE && in.read() == GZIP_MAGIC_TWO;
+        }
+    }
+
+    /** Refuses a staging write its disk has no room for, in the dump's own words. */
+    private static void judgeStagingRoom(@NonNull String name, @NonNull Path work, long bytes) throws IOException {
+        try {
+            DatabaseBackups.judgeRoom(name, Files.getFileStore(work).getUsableSpace(), bytes);
+        } catch (DumpOverCap refused) {
+            throw outsideUnusable(name, refused.words());
+        }
+    }
+
+    /** @return {@code database_dump_unusable} for an outside dump, in words that say why */
+    private static @NonNull DomainRefusal outsideUnusable(@NonNull String name, @NonNull Microcopy why) {
+        return new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE, "outside dump for " + name
+            + " refused", HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail").withArg("reason", why));
     }
 
     /**

@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution.WorkloadClaim;
@@ -34,6 +35,7 @@ import be.elevenways.hohenheim.server.runtime.StatsStreamSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
@@ -225,6 +227,9 @@ public final class FakeNativeDaemons {
     /** handle -> what the one-shot console tail answers. */
     static final Map<String, String> TAILS = new ConcurrentHashMap<>();
 
+    /** handle -> the grace the newest stop of that workload gave it, in seconds. */
+    static final Map<String, Integer> STOP_GRACES = new ConcurrentHashMap<>();
+
     /** Whether the fake's console is exclusive, the Incus shape: one console per workload. */
     static volatile boolean exclusiveConsoles;
 
@@ -305,6 +310,12 @@ public final class FakeNativeDaemons {
         private final List<String> stdinWrites = new ArrayList<>();
         private volatile boolean closed;
         private volatile ConsoleStream.Termination termination = ConsoleStream.Termination.CONSUMER_CLOSED;
+        private volatile @Nullable String exitsOn;
+
+        /** The workload exits once this line reaches its stdin, as a game server does on its stop command. */
+        void exitOn(@NonNull String line) {
+            this.exitsOn = line;
+        }
 
         /** Deliver one output frame verbatim, chunk boundaries included. */
         void push(@NonNull String text) {
@@ -346,7 +357,11 @@ public final class FakeNativeDaemons {
             if (this.closed) {
                 throw new IOException("stream closed");
             }
-            this.stdinWrites.add(new String(data, StandardCharsets.UTF_8));
+            String written = new String(data, StandardCharsets.UTF_8);
+            this.stdinWrites.add(written);
+            if (this.exitsOn != null && written.strip().equals(this.exitsOn)) {
+                this.endFromDaemon();
+            }
         }
 
         /**
@@ -445,6 +460,7 @@ public final class FakeNativeDaemons {
 
         @Override
         public void stop(@NonNull String handle, int graceSeconds) throws IOException {
+            STOP_GRACES.put(handle, graceSeconds);
             require(handle).running = false;
         }
 
@@ -814,6 +830,9 @@ public final class FakeNativeDaemons {
         static final Schema SETTINGS_SCHEMA = new Schema();
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(
             StringField.builder().name("image").build());
+        /** How it stops, declared as the Docker kind declares it (WorkloadStop reads the app's own first). */
+        static final StringField STOP_COMMAND = SETTINGS_SCHEMA.addField(InstanceKindFields.stopCommand());
+        static final IntegerField STOP_GRACE = SETTINGS_SCHEMA.addField(InstanceKindFields.stopGrace());
 
         static void register() {
             if (InstanceKinds.getHandler(ID.toString()) == null) {

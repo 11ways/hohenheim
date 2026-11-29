@@ -14,12 +14,15 @@ import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Accountability;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -277,20 +280,19 @@ public final class ReleasedClaims {
             .all();
     }
 
-    /** Whether the principal performing this write is one of the former owner's subjects. */
+    /**
+     * Whether the principal performing this write is one of the former owner's subjects.
+     *
+     * AIDEV-NOTE: a caller is judged by the subjects its grants are read through (PermissionResolver.grantSubjects),
+     * never its account's own walk: at a project's door an account is only that project's member, so it never takes
+     * back a route a project it belongs to elsewhere released. Work with no caller is judged by its attributed account.
+     */
     private static boolean actorIsAmong(@NonNull Set<String> former) {
         if (former.isEmpty()) {
             return false;
         }
-        UUID accountId = Accountability.current().accountId();
-        if (accountId == null) {
-            // System/unattended work, or an actor that is no account, has no subject to match: never "the former
-            // owner".
-            return false;
-        }
         try {
-            for (PermissionResolver.Subject subject
-                    : PermissionResolver.expandSubjects(GrantSubjectType.USER, accountId)) {
+            for (PermissionResolver.Subject subject : actorSubjects()) {
                 if (former.contains(new SubjectTag(subject.type(), subject.id()).token())) {
                     return true;
                 }
@@ -300,6 +302,31 @@ public final class ReleasedClaims {
             return false;
         }
         return false;
+    }
+
+    /**
+     * @return the subjects the acting caller's grants are read through, with each group whose things its rights
+     *         manage (a project's Manager through rights: the only role storing manage), or its attributed account's
+     *         walk
+     */
+    private static @NonNull List<PermissionResolver.Subject> actorSubjects() {
+        ExecutionIdentity identity = ExecutionIdentity.current();
+        AccessContext caller = identity == null ? null
+            : identity.onBehalfOfCaller() != null ? identity.onBehalfOfCaller() : ExecutionIdentity.currentCaller();
+        if (caller != null) {
+            PermissionResolver.Holding holding = PermissionResolver.holding(caller.principal());
+            if (holding == null) {
+                return List.of();
+            }
+            List<PermissionResolver.Subject> subjects = new ArrayList<>(holding.subjects());
+            for (UUID group : holding.managedGroups()) {
+                subjects.add(new PermissionResolver.Subject(GrantSubjectType.GROUP, group));
+            }
+            return subjects;
+        }
+        UUID accountId = Accountability.current().accountId();
+        // System/unattended work, or an actor that is no account, has no subject to match: never "the former owner".
+        return accountId == null ? List.of() : PermissionResolver.expandSubjects(GrantSubjectType.USER, accountId);
     }
 
     /** The ONE subject-set packing, shared with the quota bucket keys (HohenheimAccess). */

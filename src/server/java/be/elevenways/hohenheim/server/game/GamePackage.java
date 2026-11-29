@@ -1,0 +1,164 @@
+package be.elevenways.hohenheim.server.game;
+
+import be.elevenways.protoblast.common.registry.Identifier;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * What a game package declares, read from its document by {@link GamePackages#parse}: how the server is asked, the
+ * facts it tells, the actions sent to it and the cards its app's Play tab draws. Nothing here names a game.
+ *
+ * @param text     the document as its author wrote it, which an export hands back unchanged
+ * @param name     the package's own name, the author's words
+ * @param headline the count fact the app's overview and list say, null for none
+ * @param asks     the ways of asking, by name, in document order
+ * @param facts    the facts, by name, in document order
+ * @param actions  the actions, by name, in document order
+ * @param cards    the Play tab's cards, in order
+ * @param lists    the Players tab's lists, by name, in document order; none draws no Players tab
+ * @param commands the actions Play offers as buttons by the console, in order; each asks at most one input
+ * @param basis    what it builds on and what it declares over that, null for a package building on none
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public record GamePackage(@NonNull String text, @NonNull String name, @Nullable String headline,
+                          @NonNull Map<String, Ask> asks, @NonNull Map<String, Fact> facts,
+                          @NonNull Map<String, Action> actions, @NonNull List<Card> cards,
+                          @NonNull Map<String, PlayerList> lists, @NonNull List<String> commands,
+                          @Nullable Basis basis) {
+
+    /**
+     * What a package builds on ({@code "extends"}) and what it declares over it.
+     *
+     * @param parent     the parent as the package names it (a starter's name or a template's code)
+     * @param parentName the parent package's own name
+     * @param added      the entries it declares that its parent has not, each {@code section.name} (a card by its
+     *                   title, a quick command by its action)
+     * @param changed    the entries it declares in its parent's place, spelled alike
+     */
+    public record Basis(@NonNull String parent, @NonNull String parentName, @NonNull Set<String> added,
+                        @NonNull Set<String> changed) {
+
+        /** @return how this package marks {@code section.name} over its parent, null for its parent's own */
+        public @Nullable Mark markOf(@NonNull String section, @NonNull String name) {
+            String entry = section + "." + name;
+            return this.added.contains(entry) ? Mark.ADDED : this.changed.contains(entry) ? Mark.CHANGED : null;
+        }
+    }
+
+    /** How a package building on another marks one of its entries. */
+    public enum Mark {
+        ADDED,
+        CHANGED
+    }
+
+    /**
+     * One way of asking the running server.
+     *
+     * @param protocol  the registered protocol that asks
+     * @param port      the name of the app's published port it asks on, null for a protocol that asks on none
+     * @param every     how long an answer stands before it is asked again
+     * @param settings  the protocol's own settings, as declared; a setting the protocol reads as a variable NAME holds
+     *                  the name, never the value
+     */
+    public record Ask(@NonNull String name, @NonNull GameAsk protocol, @Nullable String port, @NonNull Duration every,
+                      @NonNull Map<String, String> settings) {
+    }
+
+    /**
+     * One fact the server tells.
+     *
+     * @param type    how its answer reads as a value
+     * @param label   the author's words for it
+     * @param ask     the {@link Ask} it is read from
+     * @param read    the path into a structured answer, null when it is read from a line's answer
+     * @param maximum the path to the most it can be, for a count; null for none
+     * @param send    the line sent for it, null when it is read from a structured answer
+     * @param pattern the pattern whose first group is the value and whose optional second group the maximum, null when
+     *                the whole answer is the value or it is read from a structured answer
+     * @param each    whether every match of the pattern is one entry (its first group), for an answer listing names
+     *                in sentences of their own rather than after one colon
+     */
+    public record Fact(@NonNull String name, @NonNull GameFactType type, @NonNull String label, @NonNull String ask,
+                       @Nullable String read, @Nullable String maximum, @Nullable String send,
+                       @Nullable Pattern pattern, boolean each) {
+    }
+
+    /**
+     * One action: a line sent to the server, its holes filled from typed inputs.
+     *
+     * @param label   the author's words for it
+     * @param send    the line, holes named after its inputs ({@code {player}}, {@code {text}})
+     * @param inputs  what it asks for, by kind, in order
+     * @param right   the capability a sender needs
+     * @param confirm whether it destroys something, so it is confirmed before it runs
+     */
+    public record Action(@NonNull String name, @NonNull String label, @NonNull String send,
+                         @NonNull Map<GameInputKind, Input> inputs, @NonNull String right, boolean confirm) {
+    }
+
+    /**
+     * One input of an action.
+     *
+     * @param label    the author's words for it
+     * @param optional whether the line may be sent without it
+     */
+    public record Input(@NonNull String label, boolean optional) {
+    }
+
+    /**
+     * One card of the Play tab.
+     *
+     * @param widget  the registered widget type that draws it
+     * @param title   the author's words over it
+     * @param facts   the facts it shows, in order
+     * @param actions the actions it offers, in order
+     */
+    public record Card(@NonNull Identifier widget, @NonNull String title, @NonNull List<String> facts,
+                       @NonNull List<String> actions) {
+    }
+    /**
+     * One list of the Players tab: the names a players fact holds, each with a menu of actions.
+     *
+     * @param label   the author's words for it
+     * @param fact    the players fact whose names are its rows
+     * @param actions the actions each row's menu offers, each filling the player alone
+     * @param add     the action its own field sends with a typed name ("add to whitelist"), null for none
+     * @param side    whether it stands in the card beside the main one instead of being a view of the main one
+     */
+    public record PlayerList(@NonNull String name, @NonNull String label, @NonNull String fact,
+                             @NonNull List<String> actions, @Nullable String add, boolean side) {
+    }
+
+    /** @return the facts read from one ask, in document order */
+    public @NonNull List<Fact> factsOf(@NonNull String askName) {
+        return this.facts.values().stream().filter(fact -> fact.ask().equals(askName)).toList();
+    }
+
+    /**
+     * @return whether only the Players tab's lists show the fact, so a round asks it only while someone has that tab
+     *         open; a fact the headline or a card shows is asked whenever the app is watched
+     */
+    public boolean listOnly(@NonNull String fact) {
+        if (fact.equals(this.headline) || this.cards.stream().anyMatch(card -> card.facts().contains(fact))) {
+            return false;
+        }
+        return this.lists.values().stream().anyMatch(list -> list.fact().equals(fact));
+    }
+
+    /** @return the list that stands beside the main card, null for none */
+    public @Nullable PlayerList sideList() {
+        return this.lists.values().stream().filter(PlayerList::side).findFirst().orElse(null);
+    }
+
+    /** @return the lists the main card switches between, in document order */
+    public @NonNull List<PlayerList> mainLists() {
+        return this.lists.values().stream().filter(list -> !list.side()).toList();
+    }
+}

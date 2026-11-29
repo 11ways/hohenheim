@@ -59,7 +59,9 @@ public final class GameDomainOperationHandlers {
         mapping.set(GameDomainModel.SITE_DOMAIN_ID, key(input.site_domain_id()));
         mapping.set(GameDomainModel.BACKEND_INSTANCE_ID, key(input.backend_instance_id()));
         mapping.set(GameDomainModel.PROXY_INSTANCE_ID, key(input.proxy_instance_id()));
-        mapping.set(GameDomainModel.BACKEND_PORT, input.backend_port());
+        if (input.fallbacks() != null) {
+            mapping.set(GameDomainModel.FALLBACKS, input.fallbacks());
+        }
         mapping.set(GameDomainModel.ENABLED, input.enabled());
     }
 

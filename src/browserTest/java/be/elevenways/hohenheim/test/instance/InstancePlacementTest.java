@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.PermissionChecker;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -868,15 +869,22 @@ class InstancePlacementTest {
                 .isEqualTo(local);
 
             // 5. THE TENANT PATH IS UNCHANGED: a submitted host is ignored outright and
-            //    the chooser answers, so the cordoned daemon is not reachable by asking.
-            AccessContext tenant = TestAccessContexts.contextFor(
-                new UserPrincipal(Uuids.v7(), "Placement Tenant"));
+            //    the chooser answers, so the cordoned daemon is not reachable by asking. The tenant holds the global
+            //    create permission: one whose creating a project's role authorizes is placed nowhere outside it.
+            UserPrincipal placing = new UserPrincipal(Uuids.v7(), "Placement Tenant");
+            AccessContext tenant = AccessContext.of(TestAccessContexts.contextFor(placing).conduit(), placing,
+                PermissionChecker.forPrincipals((principal, permission) ->
+                    HohenheimAccess.INSTANCES_CREATE.value().equals(permission.value())));
             assertThat(HohenheimAccess.isAdmin(tenant))
                 .as("fixture: the tenant holds no operator permission")
                 .isFalse();
             assertThat(InstancePlacement.forActor(tenant, local, workload(512)))
                 .as("step 5: a tenant-submitted host is ignored and the chooser decides")
                 .isEqualTo(roomier);
+            AccessContext bound = TestAccessContexts.contextFor(new UserPrincipal(Uuids.v7(), "Bound Tenant"));
+            assertThat(catchThrowable(() -> InstancePlacement.forActor(bound, null, workload(512))))
+                .as("step 5: one without it, outside any project, is placed nowhere")
+                .isInstanceOf(Violations.class);
 
             // 6. THE SEAM: no actor at all is in-process work -- no form, no picker, no
             //    refusal to show anyone -- and it still gets the local daemon even now

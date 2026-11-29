@@ -8,9 +8,14 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.protoblast.common.key.IdentityKey;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
@@ -22,10 +27,12 @@ import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
 import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
+import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
+import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.OperationSteps;
@@ -33,19 +40,24 @@ import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
 /**
  * The stored dumps of the managed databases on the operator's panel: a database's Backups tab lists them, and each
- * complete one restores into a NEW database or in place, both background runs.
+ * complete one restores into a NEW database or in place, both background runs; an OUTSIDE dump (a file of an app's or a
+ * site's tree, or the Restore tab's upload) restores in place into a database, a background run as well.
  *
  * AIDEV-NOTE: both restores are OPERATOR-ONLY, twice: their authorizer refuses anyone else and
  * {@code DatabaseService.restoreFromFile} refuses a tenant-originated call underneath (an uploaded or stored dump is
@@ -113,6 +125,63 @@ public final class DatabaseDumpParts {
                 OperationSteps.step("restore", HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_in_place_step"))))
             .register();
 
+    /** The app whose volumes hold an outside dump. */
+    private static final FormEntry DUMP_APP = OperationForms.recordId("app",
+        HohenheimMicrocopy.DATABASE_DUMP.of("dump_file_app_help"), InstanceModel.MODEL_ID, false);
+
+    /** The site whose own files hold an outside dump. */
+    private static final FormEntry DUMP_SITE = OperationForms.recordId("site",
+        HohenheimMicrocopy.DATABASE_DUMP.of("dump_file_site_help"), SiteModel.MODEL_ID, false);
+
+    /** The outside dump's path in its app's or site's files. */
+    public static final StringField DUMP_PATH = StringField.builder("path")
+        .label(HohenheimMicrocopy.DATABASE_DUMP.of("dump_file_path"))
+        .help(HohenheimMicrocopy.DATABASE_DUMP.of("dump_file_path_help"))
+        .build();
+
+    /**
+     * The upload the Restore tab staged ({@link DatabaseRestores.OutsideDump.Staged}), attached by that route only
+     * after the pipeline admitted the call; the run owns it, and its staging directory, from then on.
+     */
+    public static final IdentityKey<Path> STAGED_DUMP = IdentityKey.create("hohenheim_database_staged_dump");
+
+    /**
+     * @param app  the app holding the dump, by its full id once the pipeline read its code
+     * @param site the site holding the dump, by its full id
+     * @param path the dump's path there
+     */
+    public record FileInput(@Nullable String app, @Nullable String site, @Nullable String path) {
+    }
+
+    /**
+     * Restores an outside dump into the database in place, after a fresh dump of it; answers the fresh dump's id.
+     *
+     * AIDEV-NOTE: THE restore of a dump made elsewhere, for every surface: an assistant names a file it put in an
+     * app's volumes or a site's files (SFTP, an extract), the Restore tab's upload rides {@link #STAGED_DUMP}. Like the
+     * stored dump's restores it is the operator's alone ({@code DatabaseService.restoreFromFile} refuses a tenant
+     * underneath: a dump is SQL run as the engine's superuser); the file is read as the caller, through the file
+     * manager's own checks.
+     */
+    public static final Operation<Row, FileInput, Integer> RESTORE_FILE =
+        Operation.declare(HohenheimIds.id("restore_database_from_file"))
+            .happened(OperationSentences.of("restore_database_from_file"))
+            .label(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_file"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("restore_database_from_file_description"))
+            .icon(Icon.of("upload"))
+            .one(DATABASE)
+            .verb(HohenheimVerbs.RESTORE_IN_PLACE)
+            .gate(HohenheimSources.OPERATOR)
+            .facts(OperationFact.DESTRUCTIVE)
+            .input(OperationInput.of(FormSpec.builder().add(DUMP_APP).add(DUMP_SITE).add(DUMP_PATH).build(),
+                FileInput.class, values -> new FileInput(text(values.get(DUMP_APP.name())),
+                    text(values.get(DUMP_SITE.name())), values.get(DUMP_PATH))))
+            .result(Integer.class)
+            .command(COMMAND)
+            .background(OperationSteps.of(
+                OperationSteps.step("fetch", HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_file_fetch_step")),
+                OperationSteps.step("restore", HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_in_place_step"))))
+            .register();
+
     /** Removes a settled dump's artifact from its target with the row; refused while the target cannot be reached. */
     public static final Operation<Row, Void, Integer> DELETE =
         Operation.declare(HohenheimIds.id("delete_database_dump"))
@@ -151,6 +220,23 @@ public final class DatabaseDumpParts {
                 call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
                     .withArg("name", call.subject().get(DatabaseDumpModel.DATABASE_NAME))
                     .withArg("before", taken(before)));
+                return before.get(DatabaseDumpModel.ID);
+            });
+        // The Restore tab's own preconditions (it serves, a dump of it can be stored), then a dump or restore of it
+        // already running: each refuses the call before a run starts, in its words.
+        OperationHandlers.attach(RESTORE_FILE)
+            .availability(Availability.batch((databases, access) -> restoreFileUnavailable(databases)))
+            .handle(call -> {
+                Path staged = call.attachment(STAGED_DUMP);
+                DatabaseRestores.OutsideDump dump = staged != null ? new DatabaseRestores.OutsideDump.Staged(staged)
+                    : treeFile(Objects.requireNonNull(call.input(), "the restore names its file"));
+                Row database = call.subject();
+                Row before = DatabaseRestores.restoreOutsideInPlace(new DatabaseService(), database, dump,
+                    () -> call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_file_fetched")));
+                Microcopy restored = HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
+                    .withArg("name", database.get(DatabaseModel.NAME)).withArg("before", taken(before));
+                call.reportStepDone(restored);
+                call.reportOutcome(restored);
                 return before.get(DatabaseDumpModel.ID);
             });
         // A row still uploading is its upload's to settle: deleting it would orphan the artifact the upload commits.
@@ -203,6 +289,45 @@ public final class DatabaseDumpParts {
         Instant at = dump.get(DatabaseDumpModel.CREATED_AT);
         return at != null ? HohenheimMicrocopy.DATABASE_DUMP.of("dump_title_taken").withArg("at", at)
             : Microcopy.literal("#" + dump.get(DatabaseDumpModel.ID));
+    }
+
+    /**
+     * @return per database: why an outside dump cannot be restored into it now, null where it can; a dump or
+     *         restore of it running first, then the Restore tab's own preconditions ({@link DatabaseRestorePage})
+     */
+    private static @NonNull List<@Nullable Microcopy> restoreFileUnavailable(@NonNull List<? extends Row> databases) {
+        List<@Nullable Microcopy> refusals = new ArrayList<>();
+        for (Row database : databases) {
+            Microcopy refusal;
+            try {
+                DatabaseContentLock.requireIdle(database.get(DatabaseModel.ID));
+                refusal = DatabaseRestorePage.restoreRefusal(database);
+            } catch (DomainRefusal busy) {
+                refusal = busy.shown();
+            }
+            refusals.add(refusal);
+        }
+        return refusals;
+    }
+
+    /**
+     * @return the tree file the call names: one of its app or site, and a path
+     * @throws Violations {@code database_dump_file_source} naming what is missing
+     */
+    private static DatabaseRestores.@NonNull OutsideDump treeFile(@NonNull FileInput input) {
+        boolean app = input.app() != null;
+        boolean site = input.site() != null;
+        if (app == site || input.path() == null || input.path().isBlank()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_dump_file_source"));
+        }
+        FileRoot root = app ? FileRoot.app(Integer.parseInt(input.app()))
+            : FileRoot.site(Integer.parseInt(Objects.requireNonNull(input.site())));
+        return new DatabaseRestores.OutsideDump.TreeFile(root, input.path());
+    }
+
+    /** @return a record entry's value as text, null when left out or blank */
+    private static @Nullable String text(@Nullable Object value) {
+        return value == null || String.valueOf(value).isBlank() ? null : String.valueOf(value);
     }
 
     /** Restore into a new database: creative, so confirmed without a typed phrase; the run opens the new database. */

@@ -1,0 +1,16 @@
+{#- A project's "What it may use", the operator's: the project's one allowance operation's PAGE form
+    (ProjectAllowanceParts.SET), opened with what it may use now and posted through the hosting panel's one invoke
+    route. -#}
+{% declare title: String %}
+{% declare document: PageFormState = null %}
+{% declare head: RecordHeadState = null %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+    <section class="cms-resource-list-page">
+        {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+        {% if document != null %}
+            {% render "zenitcms:form/page-action" var:page=document %}
+        {% /if %}
+    </section>
+{% /block %}

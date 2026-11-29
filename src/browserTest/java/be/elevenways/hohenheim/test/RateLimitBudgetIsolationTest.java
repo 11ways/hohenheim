@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.CallerBudgets;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -33,7 +35,7 @@ class RateLimitBudgetIsolationTest extends HohenheimHttpTestBase {
     @BeforeAll
     static void switchLetsEncryptOn() {
         letsEncryptWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED);
-        // On, the order reaches the orderer, which spends the budget first and then refuses the email: no CA is asked.
+        // On, the order reaches the orderer, which refuses the email before it would spend: no CA is asked.
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, true);
     }
 
@@ -50,12 +52,14 @@ class RateLimitBudgetIsolationTest extends HohenheimHttpTestBase {
         assertThat(refusedAsMalformed).as("step 1: refused as malformed, not as over budget")
             .isGreaterThanOrEqualTo(400).isNotEqualTo(429);
 
-        // 2. The admin spends the rest of the budget, as earlier classes of a combined run do, and is refused 429.
-        boolean limited = false;
-        for (int i = 0; i < HohenheimEndpoints.LE_REQUEST_LIMIT.requests() && !limited; i++) {
-            limited = request().statusCode() == 429;
+        // 2. The admin's hour of orders is spent, as the orders of earlier classes of a combined run spend it, and the
+        //    same malformed order is now refused 429 before its email is judged.
+        AccessContext admin = TenantConduits.operator();
+        for (int i = 0; i < HohenheimEndpoints.LE_REQUEST_LIMIT.requests(); i++) {
+            CallerBudgets.spend(HohenheimEndpoints.LE_REQUEST_LIMIT, admin, "test:spent_by_earlier_orders");
         }
-        assertThat(limited).as("step 2: the spent budget refuses the admin within this test").isTrue();
+        assertThat(request().statusCode()).as("step 2: the spent budget refuses the admin within this test")
+            .isEqualTo(429);
     }
 
     @Test

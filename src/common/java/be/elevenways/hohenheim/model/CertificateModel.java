@@ -188,6 +188,14 @@ public class CertificateModel extends Model {
      */
     public static final TextField SIGNING_REQUEST_PEM = SCHEMA.addField(TextField.builder("signing_request_pem")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("cert_signing_request_pem")).build());
+
+    /**
+     * The address of the manual DNS-01 order the certificate waits on, kept while it waits so a restart asks the CA for
+     * the same order again (AcmeService.resumeManualDnsOrder); null once it was issued, failed or expired, and for
+     * every other certificate. Only this account's key reads the order there.
+     */
+    public static final StringField ACME_ORDER_URL = SCHEMA.addField(StringField.builder().name("acme_order_url")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("cert_acme_order_url")).build());
     /** Absent until a certificate is issued; list, record and the admin overview say so in the same words. */
     public static final DateTimeField EXPIRES_ON = SCHEMA.addField(DateTimeField.builder().name("expires_on")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("cert_expires_on"))

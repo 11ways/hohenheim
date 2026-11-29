@@ -1,0 +1,33 @@
+{#- An app's Startup tab (InstanceStartupPage): its template's questions as the placed save's form, each with its one
+    line of help, a secret never shown; for a reader who may not change them, the plain answers as a list. Under it,
+    read only, how the app starts as its template says. -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare form: PageFormState = null %}
+{% declare answers: List<WidgetFact> %}
+{% declare starts: WidgetTree %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page hh-startup" data-hh-startup>
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    <div class="hh-startup-cards">
+        <pl-card data-startup-questions>
+            <pl-card-header>
+                <pl-card-title>{{ t("startup_questions", scope: "instance_startup") }}</pl-card-title>
+                <pl-card-description>{{ t("startup_questions_lead", scope: "instance_startup") }}</pl-card-description>
+            </pl-card-header>
+            <pl-card-content>
+                {% if form != null %}
+                {% render "zenitcms:form/page-action" var:page=form %}
+                {% else %}
+                <pl-property-list class="widget-facts-list" variant="grid" data-startup-answers>
+                    {% render "zenitwidget:widget-display/fact-entries" var:facts=answers %}
+                </pl-property-list>
+                {% /if %}
+            </pl-card-content>
+        </pl-card>
+        {% render "zenitwidget:widget-display/tree" var:tree=starts %}
+    </div>
+</section>
+{% /block %}

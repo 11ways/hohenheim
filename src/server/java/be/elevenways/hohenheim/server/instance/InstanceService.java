@@ -635,22 +635,23 @@ public final class InstanceService {
 
     /**
      * The stop of a workload, shared by a Stop and a restart's halt: the coming exit marked OBSERVED (crash detection
-     * must not fire on an operator stop), shells ended, the template's stop command tried over stdin, then the
-     * daemon's stop -- its idempotent no-op after a successful console stop, and the enforcement (SIGTERM, then
-     * SIGKILL after the grace) when there was none.
+     * must not fire on an operator stop), shells ended, its stop command tried over stdin, then the daemon's stop --
+     * its idempotent no-op after a successful console stop, and the enforcement (the stop signal, then SIGKILL after
+     * the grace) when there was none. The command and the grace are the app's, else its template's
+     * ({@link WorkloadStop}).
      *
      * @throws IOException when the daemon did not confirm the stop
      */
     private void halt(@NonNull Resolved resolved, int instanceId) throws IOException {
         InstanceConsoles.markStopExpected(instanceId);
         InstanceShell.closeSessionsOf(instanceId, InstanceShell.EndReason.WORKLOAD_ENDED);
-        boolean graceful = InstanceConsoles.tryGracefulStop(resolved, instanceId,
-            InstanceKindFields.STOP_GRACE_SECONDS, this.leases);
+        int grace = WorkloadStop.of(resolved.row()).graceSeconds();
+        boolean graceful = InstanceConsoles.tryGracefulStop(resolved, instanceId, grace, this.leases);
         if (graceful) {
             Blast.log("INSTANCE: stop of", resolved.spec().handle(),
                 "settled via the console stop command");
         }
-        resolved.runtime().stop(resolved.spec().handle(), InstanceKindFields.STOP_GRACE_SECONDS);
+        resolved.runtime().stop(resolved.spec().handle(), grace);
         this.beforeOutcomeWrite.run();
     }
 

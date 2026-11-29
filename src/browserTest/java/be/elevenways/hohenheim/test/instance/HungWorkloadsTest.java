@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
@@ -162,6 +163,12 @@ class HungWorkloadsTest {
             public byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete,
                                              int maxBytes, @NonNull Duration wait) {
                 return new byte[0];
+            }
+
+            @Override
+            public PublishedPortProbe.HttpAnswer get(int port, @NonNull String path, Secret bearer, int maxBytes,
+                                                     @NonNull Duration wait) {
+                return null;
             }
         };
     }

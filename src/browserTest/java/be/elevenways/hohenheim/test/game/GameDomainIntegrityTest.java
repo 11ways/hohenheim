@@ -47,17 +47,16 @@ class GameDomainIntegrityTest extends HohenheimHttpTestBase {
     private static final String PRIMARY_ORIGIN = "gamezone.test";
     private static final String REPLICA_ORIGIN = "replica.gamezone.test";
     private static final String REPLICA_HOST = "srv.replica.gamezone.test";
-    private static final String PLAY_HOST = "play.gamezone.test";
     private static final String MOVE_HOST = "move.gamezone.test";
 
     private static int primaryZoneId;
     private static int replicaZoneId;
     private static int replicaDomainId;
-    private static int playDomainId;
     private static int moveDomainId;
     private static int backendId;
     private static int proxyId;
     private static int secondProxyId;
+    private static int legacyProxyId;
     private static UUID tenantId;
 
     @BeforeAll
@@ -74,17 +73,17 @@ class GameDomainIntegrityTest extends HohenheimHttpTestBase {
         int siteId = site.get(SiteModel.ID);
 
         replicaDomainId = domain(siteId, REPLICA_HOST);
-        playDomainId = domain(siteId, PLAY_HOST);
         moveDomainId = domain(siteId, MOVE_HOST);
 
         backendId = instance("game-integrity-backend");
         proxyId = instance("game-integrity-proxy");
         secondProxyId = instance("game-integrity-proxy-2");
+        legacyProxyId = instance("game-integrity-proxy-legacy");
 
         tenantId = ApiSupport.user("tenant@game-integrity.test");
         RecordGrants.grant(GrantSubjectType.USER, tenantId, SiteModel.MODEL_ID, siteId,
             HohenheimCapabilities.MANAGE, true);
-        for (int instance : List.of(backendId, proxyId, secondProxyId)) {
+        for (int instance : List.of(backendId, proxyId, secondProxyId, legacyProxyId)) {
             RecordGrants.grant(GrantSubjectType.USER, tenantId, InstanceModel.MODEL_ID, instance,
                 HohenheimCapabilities.MANAGE, true);
         }
@@ -101,24 +100,27 @@ class GameDomainIntegrityTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Take every mapping this class made down again: the database is shared with the other
-     * shared-server classes, and GameDomainAuthorityTest counts mappings and generated rows
-     * globally.
+     * Take every mapping and proxy backend this class made down again, then the proxy files: the database is shared
+     * with the other shared-server classes, and GameDomainAuthorityTest counts mappings and generated rows globally.
      */
     @AfterAll
     static void removeMappings() {
+        List<Integer> proxies = List.of(proxyId, secondProxyId, legacyProxyId);
+        for (int instance : proxies) {
+            for (Row mapping : Models.get(GameDomainModel.class).findByProxyId(instance)) {
+                GameDomains.deleteAuthorized(tenant(), mapping.get(GameDomainModel.ID));
+            }
+            for (Row backend : Models.get(GameProxyBackendModel.class).findByProxyId(instance)) {
+                Models.get(GameProxyBackendModel.class).delete(backend);
+            }
+        }
         var files = Models.get(InstanceFileModel.class);
         for (Row stray : files.find()
                 .where(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH))
                 .and(InstanceFileModel.GENERATED_BY.isNull()).all()) {
             Integer owner = stray.get(InstanceFileModel.INSTANCE_ID);
-            if (owner != null && (owner == proxyId || owner == secondProxyId)) {
+            if (owner != null && proxies.contains(owner)) {
                 files.delete(stray);
-            }
-        }
-        for (int instance : List.of(proxyId, secondProxyId)) {
-            for (Row mapping : Models.get(GameDomainModel.class).findByProxyId(instance)) {
-                GameDomains.deleteAuthorized(tenant(), mapping.get(GameDomainModel.ID));
             }
         }
     }
@@ -161,38 +163,31 @@ class GameDomainIntegrityTest extends HohenheimHttpTestBase {
 
     /**
      * A refusal AFTER the save rolls the whole write back: the mapping keeps its old
-     * proxy, the new proxy got no generated file, and the retry succeeds.
+     * proxy, the new proxy's file is as its operator left it, and the retry succeeds.
      */
     @Test
     void aRefusalAfterTheSaveLeavesTheMappingAsItWas() {
         var files = Models.get(InstanceFileModel.class);
 
-        // 1. The mapping that will move, plus a second one that keeps the first proxy's
-        //    generated config non-empty after the move.
+        // 1. The mapping that will move.
         int movingMappingId = GameDomains.applyAuthorized(tenant(),
             mappingRow(moveDomainId, backendId, proxyId)).get(GameDomainModel.ID);
-        GameDomains.applyAuthorized(tenant(), mappingRow(playDomainId, backendId, proxyId));
 
-        // 2. The operator replaces the first proxy's generated config by hand, AFTER the
-        //    mappings existed. Re-rendering that proxy now refuses (game_file_conflict).
-        Row generated = configRow(proxyId);
-        assertThat((String) generated.get(InstanceFileModel.GENERATED_BY))
-            .as("step 2: fixture: the first proxy's config is generated")
-            .isEqualTo(GameDomains.SOURCE);
-        GeneratedRows.sweeping(() -> files.delete(generated));
+        // 2. The operator writes a file Hohenheim cannot read onto the SECOND proxy, which no mapping uses yet, so
+        //    it is stored as written. Writing that proxy's servers into it now refuses (game_file_unreadable).
+        String unreadable = "# mine\nmotd = \"never closed\n";
         Row handAuthored = files.createEmptyRow();
-        handAuthored.set(InstanceFileModel.INSTANCE_ID, proxyId);
+        handAuthored.set(InstanceFileModel.INSTANCE_ID, secondProxyId);
         handAuthored.set(InstanceFileModel.CONTAINER_PATH, VelocityConfigs.CONFIG_PATH);
-        handAuthored.set(InstanceFileModel.CONTENT, "# operator-authored velocity.toml");
+        handAuthored.set(InstanceFileModel.CONTENT, unreadable);
         files.save(handAuthored);
 
-        // 3. Moving the first mapping to the second proxy SAVES first and re-renders the
-        //    OLD proxy after: that re-render refuses.
+        // 3. Moving the mapping to the second proxy SAVES first and writes that proxy's file after: that refuses.
         Row move = Models.get(GameDomainModel.class).findById(movingMappingId);
         move.set(GameDomainModel.PROXY_INSTANCE_ID, secondProxyId);
         Throwable refused = catchThrowable(() -> GameDomains.applyAuthorized(tenant(), move));
         assertThat(refused)
-            .as("step 3: the old proxy's re-render refuses the move")
+            .as("step 3: the second proxy's unreadable file refuses the move")
             .isInstanceOf(Violations.class);
 
         // 4. THE DEFECT: nothing of the refused write survives.
@@ -200,13 +195,15 @@ class GameDomainIntegrityTest extends HohenheimHttpTestBase {
                 .get(GameDomainModel.PROXY_INSTANCE_ID))
             .as("step 4: the stored mapping still names the first proxy")
             .isEqualTo(proxyId);
-        assertThat(configRow(secondProxyId))
-            .as("step 4: the second proxy's generated config was rolled back too")
-            .isNull();
+        assertThat((String) configRow(secondProxyId).get(InstanceFileModel.CONTENT))
+            .as("step 4: the second proxy's file is as its operator wrote it")
+            .isEqualTo(unreadable);
 
-        // 5. POSITIVE ANCHOR: with the conflict gone the SAME move succeeds, so step 3's
-        //    refusal was the conflict and a retry is never refused as a duplicate.
-        files.delete(handAuthored);
+        // 5. POSITIVE ANCHOR: with the file readable the SAME move succeeds, so step 3's
+        //    refusal was the file and a retry is never refused as a duplicate.
+        Row fixed = configRow(secondProxyId);
+        fixed.set(InstanceFileModel.CONTENT, "# mine\nmotd = \"closed\"\n");
+        files.save(fixed);
         Row retry = Models.get(GameDomainModel.class).findById(movingMappingId);
         retry.set(GameDomainModel.PROXY_INSTANCE_ID, secondProxyId);
         assertThat(catchThrowable(() -> GameDomains.applyAuthorized(tenant(), retry)))
@@ -214,8 +211,59 @@ class GameDomainIntegrityTest extends HohenheimHttpTestBase {
         assertThat((Integer) Models.get(GameDomainModel.class).findById(movingMappingId)
                 .get(GameDomainModel.PROXY_INSTANCE_ID))
             .as("step 5: and is stored").isEqualTo(secondProxyId);
-        assertThat(configRow(secondProxyId))
-            .as("step 5: the second proxy now carries its generated config").isNotNull();
+        assertThat((String) configRow(secondProxyId).get(InstanceFileModel.CONTENT))
+            .as("step 5: the second proxy's file keeps the operator's lines and now names the backend")
+            .startsWith("# mine\nmotd = \"closed\"\n\n[servers]\ngame-integrity-backend = ");
+    }
+
+    /**
+     * A proxy file an earlier version generated wholly (attributed, read-only to everyone) is handed to its
+     * operator at boot without anyone acting: the starting document with the same servers and forced hosts.
+     */
+    @Test
+    void aProxyFileAnEarlierVersionGeneratedIsHandedToItsOperator() throws Exception {
+        var files = Models.get(InstanceFileModel.class);
+        int mappingId = GameDomains.applyAuthorized(tenant(),
+            mappingRow(moveDomainId, backendId, legacyProxyId)).get(GameDomainModel.ID);
+        try {
+            // 1. The proxy file as an earlier version left it: wholly rendered, attributed game_domain.
+            Row current = configRow(legacyProxyId);
+            files.delete(current);
+            Row legacy = files.createEmptyRow();
+            legacy.set(InstanceFileModel.INSTANCE_ID, legacyProxyId);
+            legacy.set(InstanceFileModel.CONTAINER_PATH, VelocityConfigs.CONFIG_PATH);
+            legacy.set(InstanceFileModel.MODE, "0644");
+            legacy.set(InstanceFileModel.CONTENT, "# Generated by hohenheim (game-domains). Manual edits are"
+                + " overwritten\n# on every mapping change; edit the mappings instead.\nconfig-version = \"2.6\"\n"
+                + "[servers]\nbackend-" + backendId + " = \"old:25565\"\n");
+            GeneratedRows.as(new GeneratedRows.Attribution(GameDomains.SOURCE, InstanceModel.MODEL_ID.toString(),
+                legacyProxyId), () -> files.save(legacy));
+            Row guarded = configRow(legacyProxyId);
+            guarded.set(InstanceFileModel.CONTENT, "motd = \"mine\"\n");
+            assertThat(catchThrowable(() -> files.save(guarded)))
+                .as("step 1: such a row is read-only to the operator").isInstanceOf(Violations.class);
+
+            // 2. The boot step hands it over: no attribution, the starting document with the mapping's tables.
+            GameDomains.adoptGeneratedProxyFiles();
+            Row adopted = configRow(legacyProxyId);
+            assertThat((String) adopted.get(InstanceFileModel.GENERATED_BY))
+                .as("step 2: the file is the operator's").isNull();
+            assertThat((String) adopted.get(InstanceFileModel.CONTENT))
+                .as("step 2: the starting document with the same server and forced host")
+                .startsWith("# Velocity proxy configuration.")
+                .contains("bind = \"0.0.0.0:" + VelocityConfigs.DEFAULT_BIND_PORT + "\"")
+                .contains("[forced-hosts]\n\"" + MOVE_HOST + "\" = [\"game-integrity-backend\"]\n")
+                .doesNotContain("Manual edits are overwritten").doesNotContain("old:25565");
+
+            // 3. The operator's edit now saves, Hohenheim's tables written into it.
+            adopted.set(InstanceFileModel.CONTENT, "motd = \"mine\"\n");
+            files.save(adopted);
+            assertThat((String) configRow(legacyProxyId).get(InstanceFileModel.CONTENT))
+                .as("step 3: the edit kept, the servers written")
+                .startsWith("motd = \"mine\"\n\n[servers]\ngame-integrity-backend = ");
+        } finally {
+            GameDomains.deleteAuthorized(tenant(), mappingId);
+        }
     }
 
     // -- fixtures -------------------------------------------------------------
@@ -266,7 +314,6 @@ class GameDomainIntegrityTest extends HohenheimHttpTestBase {
         row.set(GameDomainModel.SITE_DOMAIN_ID, domain);
         row.set(GameDomainModel.BACKEND_INSTANCE_ID, backend);
         row.set(GameDomainModel.PROXY_INSTANCE_ID, proxy);
-        row.set(GameDomainModel.BACKEND_PORT, 25565);
         row.set(GameDomainModel.ENABLED, true);
         return row;
     }

@@ -8,6 +8,7 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.model.ModelChanges;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.server.live.LiveServer;
+import be.elevenways.zenit.server.security.SignedPathTokens;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.AttachmentKey;
 import io.undertow.util.Headers;
@@ -141,13 +142,18 @@ public final class AccessLog {
      * The original's line up to its user agent; every client-controlled field is escaped so no field can end early or
      * forge a line.
      *
+     * AIDEV-NOTE: a signed token in the target or the referer (a door's sign-in code, a shared link) is a bearer
+     * credential until it expires, so it reads {@link SignedPathTokens#REDACTED} here, as in every log of core's.
+     *
      * @param target the path the client sent, with its query
      */
     static @NonNull String line(String hostname, String clientIp, @NonNull Instant at, String method, String target,
                                 String protocol, int status, long bytes, String referer, String userAgent) {
         return LogFile.escape(hostname) + ": " + LogFile.escape(clientIp) + " - - ["
             + TIMESTAMP.format(at.atZone(OfficeZone.office())) + "] \""
-            + LogFile.escape(method) + " " + LogFile.escape(target) + " " + LogFile.escape(protocol) + "\" " + status
-            + " " + bytes + " \"" + LogFile.quote(referer) + "\"" + " \"" + LogFile.quote(userAgent) + "\"";
+            + LogFile.escape(method) + " " + LogFile.escape(SignedPathTokens.redactPath(target)) + " "
+            + LogFile.escape(protocol) + "\" " + status + " " + bytes + " \""
+            + LogFile.quote(referer == null ? null : SignedPathTokens.redactPath(referer)) + "\"" + " \""
+            + LogFile.quote(userAgent) + "\"";
     }
 }

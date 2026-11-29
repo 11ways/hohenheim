@@ -26,6 +26,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class RecordTabSetJourneyTest extends HohenheimHttpTestBase {
 
+    /** The app's state, which its heading draws beside its title (the verdict's headline); a site draws none. */
+    private static final String STATE_BESIDE_TITLE = "( <span class=\"cms-title-badge\"[^>]*>.*?</span>)?";
+
     @Test
     void anInstanceKeepsItsDailyTabsInViewAndItsConsoleSwitchesModesInOneTab() throws Exception {
         Row instance = instance("tab-set-workload");
@@ -132,7 +135,7 @@ class RecordTabSetJourneyTest extends HohenheimHttpTestBase {
                 String body = adminGet(record + "/page/" + tab).body();
                 assertThat(body).as("step 1: the %s tab heads with the record", tab)
                     .contains("data-cms-record-head")
-                    .containsPattern("<h1[^>]*>tab-set-heading(<wbr>)?</h1>");
+                    .containsPattern("<h1[^>]*>tab-set-heading(<wbr>)?" + STATE_BESIDE_TITLE + "</h1>");
                 assertThat(body.split("data-cms-record-head", -1).length - 1)
                     .as("step 1: the %s tab draws ONE heading", tab).isEqualTo(1);
                 assertThat(body).as("step 1: the %s tab keeps no heading of its own", tab)
@@ -161,7 +164,7 @@ class RecordTabSetJourneyTest extends HohenheimHttpTestBase {
             assertThat(adminGet(siteRecord + "/page/" + SiteParts.DOMAINS_TAB).body())
                 .as("step 3: the Addresses tab heads with the site")
                 .contains("data-cms-record-head")
-                .containsPattern("<h1[^>]*>tab-set-site(<wbr>)?</h1>");
+                .containsPattern("<h1[^>]*>tab-set-site(<wbr>)?" + STATE_BESIDE_TITLE + "</h1>");
         } finally {
             HardDeletes.row(Models.get(SiteModel.class), site);
             HardDeletes.row(Models.get(InstanceModel.class), instance);

@@ -16,6 +16,7 @@ import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.auth.model.ApiKeyPrincipal;
 import be.elevenways.zenit.auth.model.GrantModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.GroupDoorPrincipal;
 import be.elevenways.zenit.auth.model.GroupMembershipToken;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
@@ -38,6 +39,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -104,6 +106,24 @@ public final class Projects {
         return projectForSubjects(HohenheimAccess.manageSubjectsOf(model, recordId));
     }
 
+    /**
+     * The forward reading of {@link #projectOf}: the ids of a model's records a group's held allow grants manage, each
+     * a record (a grant on a whole model names none).
+     *
+     * @param heldGrants a group's live allowing record grants (RecordGrants.liveAllowsHeldBy), null for none
+     */
+    public static @NonNull List<Object> managedIds(@Nullable List<Row> heldGrants, @NonNull Identifier model) {
+        List<Object> ids = new ArrayList<>();
+        for (Row grant : heldGrants == null ? List.<Row>of() : heldGrants) {
+            Object record = grant.get(RecordGrantModel.RECORD_ID);
+            if (record != null && model.toString().equals(grant.get(RecordGrantModel.MODEL))
+                    && HohenheimCapabilities.MANAGE.equals(grant.get(RecordGrantModel.CAPABILITY))) {
+                ids.add(record);
+            }
+        }
+        return ids;
+    }
+
     // -- membership -----------------------------------------------------------
 
     /** The membership permission of a project's group ({@code group.<slug>}). */
@@ -146,8 +166,13 @@ public final class Projects {
     }
 
     /**
-     * Whether the context may create records INTO this project: an admin always, a
-     * member (the group is among the context's expanded subjects) otherwise.
+     * Whether the context may create records INTO this project: an admin always, otherwise a person whose role in the
+     * project may create ({@link ProjectPeople#roleOf}), or a whole member of before roles (as he always could).
+     *
+     * AIDEV-NOTE: the role is read through the principal's grant holding (PermissionResolver.holding), never the
+     * account's own walk: at a project's door an account is only that project's member, so it may never create into
+     * another project it belongs to elsewhere. The project's allowed templates, servers and limits are the next
+     * slice's hook here.
      */
     public static boolean mayCreateInto(@Nullable AccessContext ctx, @NonNull Row project) {
         if (ctx == null) {
@@ -156,38 +181,75 @@ public final class Projects {
         if (HohenheimAccess.isAdmin(ctx)) {
             return true;
         }
-        UUID accountId = ctx.accountId();
-        if (accountId == null) {
+        UUID group = project.get(ProjectModel.GROUP_ID);
+        if (group == null) {
             return false;
         }
-        String subject = subjectOf(project);
-        for (PermissionResolver.Subject expanded
-                : PermissionResolver.expandSubjects(GrantSubjectType.USER, accountId)) {
-            if (subject.equals(new SubjectTag(expanded.type(), expanded.id()).token())) {
-                return true;
-            }
+        ProjectRoles.Role role = ProjectPeople.roleOf(ctx, group);
+        return role != null ? role.mayCreate() : ProjectPeople.holdsWhole(ctx, group);
+    }
+
+    /**
+     * Whether the context may create an instance at all: the global create permission, or a role that may create in
+     * the project the submit names (or the chosen environment's); a whole member of before roles still needs the
+     * global permission, as he always did.
+     */
+    public static boolean mayCreate(@NonNull AccessContext ctx, @Nullable Integer projectId,
+                                    @Nullable Integer environmentId) {
+        if (HohenheimAccess.canCreateInstances(ctx)) {
+            return true;
         }
-        return false;
+        Row project = projectId == null && environmentId == null ? null : projectFor(projectId, environmentId);
+        ProjectRoles.Role role = project == null ? null : ProjectPeople.roleOf(ctx, project);
+        return role != null && role.mayCreate();
+    }
+
+    /**
+     * @return the project whose address the context stands at, null away from one: what is created there is created
+     *         into it
+     */
+    public static @Nullable Integer doorProjectId(@Nullable AccessContext ctx) {
+        if (ctx == null || !(ctx.principal() instanceof GroupDoorPrincipal door)) {
+            return null;
+        }
+        Row project = projectForGroup(door.groupId());
+        return project == null ? null : project.get(ProjectModel.ID);
+    }
+
+    /**
+     * @return whether the context, at a project's address, may create into that project from something it allows:
+     *         its "New server"; a project allowing nothing offers it to nobody it binds
+     */
+    public static boolean mayCreateAtDoor(@NonNull AccessContext ctx) {
+        Integer project = doorProjectId(ctx);
+        Set<Integer> allowed = project == null ? null : ProjectAllowances.templatesAtDoor(ctx);
+        return project != null && mayCreate(ctx, project, null) && (allowed == null || !allowed.isEmpty());
     }
 
     /**
      * THE create INTO a project: the submitted project (or the chosen environment's) becomes the creation OWNER for
      * {@code create}, so the quota charge, the placement decision, the environment-grouping guard and the planted
      * manage grant all follow the one pinned derivation ({@link HohenheimAccess#withCreationOwner}); membership
-     * ({@link #mayCreateInto}) is the gate. With neither named, {@code create} runs as the caller's own create.
+     * ({@link #mayCreateInto}) and what the project may use ({@link ProjectAllowances}) are the gate. At a project's
+     * address naming neither means that address's project ({@link #intoDoor}); elsewhere, with neither named,
+     * {@code create} runs as the caller's own create.
      *
      * AIDEV-NOTE: ONE refusal for an unknown project, an unknown environment, an environment of another project and a
      * project the actor is not a member of, on the field the submit itself named and carrying only the value it
      * submitted. Distinct keys (or a refusal carrying the environment's real project id) were an existence oracle: a
      * tenant could enumerate the installation's project and environment ids by probing.
      *
+     * @param template         the template the create makes the record from, null for a create from none (which a
+     *                         create bound by the project's allowance is refused)
      * @param projectField     the field a refusal lands on when the submit named a project
      * @param environmentField the field a refusal lands on when it named only an environment
-     * @throws Violations {@code project_member_required} when the actor may not create into what the submit named
+     * @throws Violations {@code project_member_required} when the actor may not create into what the submit named,
+     *                    {@code template_not_allowed} when the project does not let him use the template
      */
     public static <T> T createInto(@Nullable Integer projectId, @Nullable Integer environmentId,
-                                   @Nullable AccessContext ctx, @NonNull String projectField,
+                                   @Nullable AccessContext ctx, @Nullable Row template, @NonNull String projectField,
                                    @NonNull String environmentField, @NonNull Supplier<T> create) {
+        projectId = intoDoor(projectId, environmentId, ctx);
         if (projectId == null && environmentId == null) {
             return create.get();
         }
@@ -198,9 +260,19 @@ public final class Projects {
                 : Violations.ofField(environmentField, environmentId,
                     HohenheimMicrocopy.VIOLATIONS.of("project_member_required"));
         }
+        ProjectAllowances.requireTemplate(ctx, project, template);
         List<T> created = new ArrayList<>(1);
         HohenheimAccess.withCreationOwner(ownerSubjectsOf(project), () -> created.add(create.get()));
         return created.getFirst();
+    }
+
+    /**
+     * @return the project a create names, and at a project's address with neither a project nor an environment named
+     *         that address's project: what is made there is made into it, on every surface (a tool, a forged post)
+     */
+    public static @Nullable Integer intoDoor(@Nullable Integer projectId, @Nullable Integer environmentId,
+                                             @Nullable AccessContext ctx) {
+        return projectId == null && environmentId == null ? doorProjectId(ctx) : projectId;
     }
 
     /**
@@ -223,16 +295,17 @@ public final class Projects {
         return owning == null ? null : Models.get(ProjectModel.class).findById(owning);
     }
 
-    /** Add a user as a project member (a positive membership grant on its group). */
+    /**
+     * Add a user as a whole project member, the spelling of before roles: he holds the project's whole authority (manage
+     * on what it holds) and no role. What the project adoption writes for the owners it moves into a project.
+     */
     public static void addMember(@NonNull Row project, @NonNull UUID userId) {
-        GrantService.createDirectGrant(GrantSubjectType.USER, userId,
-            membershipPermissionOf(project), true);
+        GrantService.createDirectGrant(GrantSubjectType.USER, userId, membershipPermissionOf(project), true);
     }
 
-    /** Add a whole permission group as a member (groups nest through the same walk). */
+    /** Add a whole permission group as a whole member (groups nest through the same walk). */
     public static void addMemberGroup(@NonNull Row project, @NonNull UUID groupId) {
-        GrantService.createDirectGrant(GrantSubjectType.GROUP, groupId,
-            membershipPermissionOf(project), true);
+        GrantService.createDirectGrant(GrantSubjectType.GROUP, groupId, membershipPermissionOf(project), true);
     }
 
     /**
@@ -254,11 +327,10 @@ public final class Projects {
             return Models.get(ProjectModel.class).find()
                 .orderBy(ProjectModel.ID, SortOrder.ASC).all();
         }
-        UUID accountId = ctx.accountId();
-        if (accountId == null || !coversOwnedVocabulary(ctx)) {
+        if (!coversOwnedVocabulary(ctx)) {
             return List.of();
         }
-        return projectsOf(accountId);
+        return projectsOf(PermissionResolver.holding(ctx.principal()));
     }
 
     /**
@@ -295,20 +367,23 @@ public final class Projects {
     }
 
     /**
-     * Every project the user is a member of (direct or through nested groups).
+     * Every project among the holding's groups: one it holds whole (direct or through nested groups) and one it
+     * joined through rights that carry something.
      *
-     * AIDEV-NOTE: package-private ON PURPOSE. This is the raw membership walk, with no
+     * AIDEV-NOTE: private ON PURPOSE. This is the raw membership walk, with no
      * credential narrowing on it; the only supported entry point for a listing surface
      * is {@link #visibleTo}. Widening this back to public re-opens the hole by making
      * the unguarded derivation reachable again.
      */
-    static @NonNull List<Row> projectsOf(@NonNull UUID userId) {
+    private static @NonNull List<Row> projectsOf(PermissionResolver.@Nullable Holding holding) {
         Set<UUID> groupIds = new LinkedHashSet<>();
-        for (PermissionResolver.Subject expanded
-                : PermissionResolver.expandSubjects(GrantSubjectType.USER, userId)) {
-            if (expanded.type() == GrantSubjectType.GROUP) {
-                groupIds.add(expanded.id());
+        if (holding != null) {
+            for (PermissionResolver.Subject expanded : holding.subjects()) {
+                if (expanded.type() == GrantSubjectType.GROUP) {
+                    groupIds.add(expanded.id());
+                }
             }
+            groupIds.addAll(holding.carried().keySet());
         }
         if (groupIds.isEmpty()) {
             return List.of();
@@ -318,10 +393,10 @@ public final class Projects {
     }
 
     /**
-     * The DIRECT members of a project: every subject holding a positive membership grant,
-     * users and nested groups alike (a group's own members are not expanded -- they reach
-     * the project through the resolver's walk, not through a row here). A grant naming a
-     * subject type this build does not know is no member it can name, and is left out.
+     * The DIRECT members of a project: every subject holding a positive membership grant of either spelling (whole,
+     * or through rights), users and nested groups alike (a group's own members are not expanded -- they reach the
+     * project through the resolver's walk, not through a row here). A grant naming a subject type this build does
+     * not know is no member it can name, and is left out.
      */
     public static @NonNull List<SubjectTag> directMembersOf(@NonNull Row project) {
         return directMembersOf(List.of(project)).getFirst();
@@ -332,22 +407,55 @@ public final class Projects {
      * grants per key chunk, never a read per project.
      */
     public static @NonNull List<List<SubjectTag>> directMembersOf(@NonNull List<Row> projects) {
+        List<List<SubjectTag>> members = new ArrayList<>(projects.size());
+        for (List<Membership> memberships : membershipsOf(projects)) {
+            List<SubjectTag> tags = new ArrayList<>(memberships.size());
+            for (Membership membership : memberships) {
+                tags.add(membership.subject());
+            }
+            members.add(List.copyOf(tags));
+        }
+        return members;
+    }
+
+    /**
+     * One direct membership of a project.
+     *
+     * @param throughRights whether it is a membership through rights; else the subject holds the project whole
+     */
+    public record Membership(@NonNull SubjectTag subject, boolean throughRights) {
+    }
+
+    /**
+     * The direct memberships of each project, in order, a subject listed once (whole when it holds both spellings):
+     * one read of their groups and one of their membership grants per key chunk.
+     */
+    public static @NonNull List<List<Membership>> membershipsOf(@NonNull List<Row> projects) {
         List<String> permissions = membershipPermissionsOf(projects);
-        Map<String, List<SubjectTag>> byPermission = new HashMap<>();
-        for (List<String> chunk : BlastCollection.batches(new ArrayList<>(new LinkedHashSet<>(permissions)),
-                OrmConstants.KEY_CHUNK)) {
+        List<String> asked = new ArrayList<>();
+        for (String permission : new LinkedHashSet<>(permissions)) {
+            asked.add(permission);
+            asked.add(GroupMembershipToken.throughRights(GroupMembershipToken.slugOf(permission)));
+        }
+        Map<String, Map<SubjectTag, Boolean>> bySlug = new HashMap<>();
+        for (List<String> chunk : BlastCollection.batches(asked, OrmConstants.KEY_CHUNK)) {
             for (Row grant : Models.get(GrantModel.class).find().where(GrantModel.PERMISSION.in(chunk)).all()) {
                 GrantSubjectType type = GrantSubjectType.fromStored(grant.get(GrantModel.SUBJECT_TYPE));
                 UUID id = grant.get(GrantModel.SUBJECT_ID);
+                String permission = grant.get(GrantModel.PERMISSION);
                 if (Boolean.TRUE.equals(grant.get(GrantModel.VALUE)) && type != null && id != null) {
-                    byPermission.computeIfAbsent(grant.get(GrantModel.PERMISSION), key -> new ArrayList<>())
-                        .add(new SubjectTag(type, id));
+                    bySlug.computeIfAbsent(GroupMembershipToken.slugOf(permission), key -> new LinkedHashMap<>())
+                        .merge(new SubjectTag(type, id), GroupMembershipToken.isThroughRights(permission),
+                            (a, b) -> a && b);
                 }
             }
         }
-        List<List<SubjectTag>> members = new ArrayList<>(projects.size());
+        List<List<Membership>> members = new ArrayList<>(projects.size());
         for (String permission : permissions) {
-            members.add(List.copyOf(byPermission.getOrDefault(permission, List.of())));
+            List<Membership> memberships = new ArrayList<>();
+            bySlug.getOrDefault(GroupMembershipToken.slugOf(permission), Map.of())
+                .forEach((subject, rights) -> memberships.add(new Membership(subject, rights)));
+            members.add(List.copyOf(memberships));
         }
         return members;
     }
@@ -465,7 +573,7 @@ public final class Projects {
     }
 
     /** The project whose backing auth group this is, if any. */
-    static @Nullable Row projectForGroup(@NonNull UUID groupId) {
+    public static @Nullable Row projectForGroup(@NonNull UUID groupId) {
         return Models.get(ProjectModel.class).findFirst(ProjectModel.GROUP_ID, groupId);
     }
 
@@ -480,10 +588,10 @@ public final class Projects {
         String slug = group == null ? null : group.get(PermissionGroupModel.SLUG);
         // A slug-less group names no membership token, so there is nothing to sweep.
         if (slug != null) {
-            String permission = GroupMembershipToken.of(slug);
+            List<String> permissions = List.of(GroupMembershipToken.of(slug), GroupMembershipToken.throughRights(slug));
             List<UUID> doomed = new ArrayList<>();
             for (Row grant : Models.get(GrantModel.class).find()
-                    .where(GrantModel.PERMISSION.eq(permission)).all()) {
+                    .where(GrantModel.PERMISSION.in(permissions)).all()) {
                 doomed.add(grant.get(GrantModel.ID));
             }
             for (UUID grantId : doomed) {
@@ -491,6 +599,8 @@ public final class Projects {
             }
         }
         RecordGrants.revokeAllForSubject(GrantSubjectType.GROUP, groupId);
+        // The rights its people held on the group's own row go with it.
+        RecordGrants.revokeAllForRecord(PermissionGroupModel.MODEL_ID, groupId);
         if (group != null) {
             Models.get(PermissionGroupModel.class).delete(groupId);
         }

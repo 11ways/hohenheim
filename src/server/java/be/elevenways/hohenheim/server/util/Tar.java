@@ -60,9 +60,10 @@ public final class Tar {
      * @param linkName the link target for SYMLINK/HARDLINK, else empty
      * @param mode     the permission bits (low 12 bits)
      * @param owner    the numeric uid and gid the header carries, which a daemon applies at extraction
+     * @param modified the epoch seconds the header carries
      */
     public record Entry(@NonNull String name, @NonNull Kind kind, long size,
-                        @NonNull String linkName, int mode, @NonNull Owner owner) {}
+                        @NonNull String linkName, int mode, @NonNull Owner owner, long modified) {}
 
     private static final int BLOCK = 512;
     private static final long MAX_OCTAL_SIZE = 077777777777L;
@@ -225,6 +226,37 @@ public final class Tar {
             String directoryName = entryName.endsWith("/") ? entryName : entryName + "/";
             writeEntryHeader(directoryName, '5', 0, "", ownership.mode(), ownership,
                 attributes.lastModifiedTime().toMillis() / 1000);
+        }
+
+        /**
+         * Add a regular file entry whose bytes stream from {@code body}: an entry of an archive being repacked, never
+         * a host path.
+         *
+         * @param mode permission bits; setuid, setgid and sticky are never written
+         * @throws IOException when {@code body} holds fewer than {@code size} bytes
+         */
+        public void addFile(@NonNull String entryName, long size, int mode, long mtime, @NonNull InputStream body)
+                throws IOException {
+            writeEntryHeader(entryName, '0', size, "", mode & 0777, this.streamed(), mtime);
+            copyExactly(body, size, Path.of(entryName));
+            pad(size);
+        }
+
+        /** Add a directory entry of its own, never what a host directory holds. */
+        public void addDirectory(@NonNull String entryName, int mode, long mtime) throws IOException {
+            String directoryName = entryName.endsWith("/") ? entryName : entryName + "/";
+            writeEntryHeader(directoryName, '5', 0, "", mode & 0777, this.streamed(), mtime);
+        }
+
+        /** Add a symbolic link entry naming {@code target}, which is stored as given and never followed. */
+        public void addSymlink(@NonNull String entryName, @NonNull String target, long mtime) throws IOException {
+            writeEntryHeader(entryName, '2', 0, target, 0777, this.streamed(), mtime);
+        }
+
+        /** @return the owner of an entry that has no host file: the fixed owner, else root */
+        private @NonNull Ownership streamed() {
+            return this.owner == null ? new Ownership(0, 0, 0, 0)
+                : new Ownership(0, 0, this.owner.uid(), this.owner.gid());
         }
 
         /** Write the end-of-archive marker (two zero blocks) and flush. */
@@ -482,7 +514,7 @@ public final class Tar {
                 this.padding = paddingOf(size);
                 int mode = (int) (parseNumber(header, 100, 8) & 07777);
                 Owner owner = new Owner(parseNumber(header, 108, 8), parseNumber(header, 116, 8));
-                return new Entry(name, kind, size, link, mode, owner);
+                return new Entry(name, kind, size, link, mode, owner, parseNumber(header, 136, 12));
             }
         }
 

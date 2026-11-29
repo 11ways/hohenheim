@@ -74,8 +74,8 @@ class ManageProjectSurfaceTest extends HohenheimHttpTestBase {
         // Both projects own NOTHING. That is deliberate: the only thing that can put
         // member A inside /manage is the project membership itself, so step 1 is also
         // the eligibility proof.
-        projectOneId = project(PREFIX + "one");
-        projectTwoId = project(PREFIX + "two");
+        projectOneId = ApiSupport.project(PREFIX + "one");
+        projectTwoId = ApiSupport.project(PREFIX + "two");
         Projects.addMember(Models.get(ProjectModel.class).findById(projectOneId), memberAId);
         Projects.addMember(Models.get(ProjectModel.class).findById(projectTwoId), memberBId);
 
@@ -247,14 +247,5 @@ class ManageProjectSurfaceTest extends HohenheimHttpTestBase {
             .as("step 3: no delete route").isEqualTo(404);
         assertThat(Models.get(ProjectModel.class).findById(projectOneId))
             .as("step 3: and the project is still there").isNotNull();
-    }
-
-    // -- fixtures -------------------------------------------------------------
-
-    private static int project(String name) {
-        Row row = Models.get(ProjectModel.class).createEmptyRow();
-        row.set(ProjectModel.NAME, name);
-        Models.get(ProjectModel.class).save(row);
-        return row.get(ProjectModel.ID);
     }
 }

@@ -14,6 +14,8 @@ import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.ListField;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -26,9 +28,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A game-domains mapping: one domain record aimed at one backend instance through one
- * Velocity proxy instance, MATERIALIZED as generated forced-hosts config on the proxy
- * and generated SRV/A rows in the DNS tier.
+ * A game address: one domain record aimed at one backend app through one proxy app, MATERIALIZED as a forced host
+ * of the proxy's file (the backend's own name on the proxy, then the address's fallbacks) and generated SRV/A rows in
+ * the DNS tier. The backend's name and port on the proxy are its {@link GameProxyBackendModel} entry's.
  *
  * AIDEV-NOTE: deliberately NO capability vocabulary of its own (the SiteDomainModel
  * precedent): authority over a mapping is fully derived from its two sides -- manage on
@@ -72,10 +74,14 @@ public class GameDomainModel extends Model {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("game_proxy"))
             .help(HohenheimMicrocopy.HELP.of("game_proxy")).build());
 
-    public static final IntegerField BACKEND_PORT = SCHEMA.addField(
-        IntegerField.builder().name("backend_port").defaultValue(25565)
-            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("game_backend_port"))
-            .help(HohenheimMicrocopy.HELP.of("game_backend_port")).build());
+    /**
+     * The names of the proxy's backends players fall back to, in order, when the address's own backend is down: the
+     * forced host's list after that backend's own name.
+     */
+    public static final ListField<String> FALLBACKS = SCHEMA.addField(
+        ListField.builder(StringField.builder().name("fallback").build()).name("fallbacks")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("game_address_fallbacks"))
+            .help(HohenheimMicrocopy.HELP.of("game_address_fallbacks")).build());
 
     public static final BooleanField ENABLED = SCHEMA.addField(
         BooleanField.builder("enabled").defaultValue(true)

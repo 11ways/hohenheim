@@ -9,15 +9,17 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
-import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.cms.HohenheimFlash;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.zenit.common.data.DataPage;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -37,7 +39,6 @@ import be.elevenways.zenit.server.http.ReturnTarget;
 import be.elevenways.zenit.server.http.body.FormSubmissionRawValues;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
-import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -49,7 +50,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Set;
 import java.util.function.IntFunction;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
@@ -130,9 +131,12 @@ public final class InstanceFileEndpoints {
             String verb = string(form, "action");
             String path = string(form, "path");
             String back = string(form, "directory");
+            if (ARCHIVE_VERBS.contains(verb)) {
+                return startArchiveRun(conduit, root, verb, path, string(form, "target"), back);
+            }
             try {
                 if (END_SFTP_SESSION.equals(verb)) {
-                    HohenheimSftp.end(AccessContext.of(conduit), sftpMountOf(root), string(form, "session"));
+                    HohenheimSftp.end(AccessContext.of(conduit), root, string(form, "session"));
                 } else {
                     perform(root, verb, form, path);
                 }
@@ -145,13 +149,39 @@ public final class InstanceFileEndpoints {
         });
     }
 
-    /** @return the SFTP mount name a root's sessions sign in to: an app's id, a site's code */
-    private static @NonNull String sftpMountOf(@NonNull FileRoot root) {
-        return switch (root) {
-            case FileRoot.App app -> String.valueOf(app.instanceId());
-            case FileRoot.Site site -> Objects.requireNonNullElse(
-                RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(site.siteId())), "");
+    /** The Files tab's two background verbs: unpack the archive at path into target, pack the folder at path. */
+    private static final Set<String> ARCHIVE_VERBS = Set.of("extract", "archive");
+
+    /**
+     * Starts the verb's operation in the background through the pipeline, as every placed operation is run, and
+     * draws the tab again with the run named, which the record's heading then follows live; a refusal is the tab's
+     * flash, as every other verb's.
+     */
+    private static @NonNull ActionResult<Object> startArchiveRun(@NonNull Conduit conduit, @NonNull FileRoot root,
+                                                                 @NonNull String verb, @NonNull String path,
+                                                                 @NonNull String target, @NonNull String back) {
+        boolean extract = "extract".equals(verb);
+        Operation<Row, InstanceFileOperations.MoveInput, String> operation = switch (root) {
+            case FileRoot.App app -> extract ? InstanceFileOperations.EXTRACT : InstanceFileOperations.PACK;
+            case FileRoot.Site site -> extract ? InstanceFileOperations.EXTRACT_SITE : InstanceFileOperations.PACK_SITE;
         };
+        String directory = back.isEmpty() ? parentOf(path) : back;
+        Row subject = root.model().findById(root.recordId());
+        Long run;
+        try {
+            run = OperationPipeline.invoke(OperationRequest.of(operation, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(AccessContext.of(conduit))
+                .subjects(subject == null ? List.of() : List.of(subject))
+                .form(Map.of(InstanceFileOperations.PATH.getName(), path,
+                    InstanceFileOperations.TO.getName(), target))).run();
+        } catch (Violations refused) {
+            return HandlerSupport.redirectUntyped(filesUrl(conduit, root, directory, refused));
+        } catch (DomainRefusal refused) {
+            HohenheimFlash.error(conduit, refused.shown());
+            return HandlerSupport.redirectUntyped(filesUrl(conduit, root, directory, null));
+        }
+        String url = filesUrl(conduit, root, directory, null);
+        return HandlerSupport.redirectUntyped(run == null ? url : RouteLocation.with(url, CmsEndpoints.RUN_PARAM, run));
     }
 
     // -- API lane -------------------------------------------------------------

@@ -1,0 +1,277 @@
+package be.elevenways.hohenheim.server.game;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.GameDomainModel;
+import be.elevenways.hohenheim.model.GameProxyBackendModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.text.SlugText;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * The rules of a proxy's backends ({@link GameProxyBackendModel}), installed on its schema so the panel, the tool and
+ * the game-address funnel all answer to them, and what follows a change: the proxy's file, the link network and the
+ * secret hand-off.
+ *
+ * AIDEV-NOTE: a backend's proxy and app are its identity and never change; its name is the operator's, unique per
+ * proxy and in the proxy's grammar (ProxyConfigFile.admitsName), refused naming the clash. A create without a name
+ * takes the app's name folded to the grammar, numbered when taken. A rename rewrites the fallbacks of the proxy's
+ * addresses; a removal is refused while an address routes to the backend and otherwise leaves no fallback naming it.
+ * The system sweep of a removed app (GameDomains.deleteForInstance) removes the addresses first, so it never meets
+ * that refusal, and tolerates a daemon it cannot reach.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class GameProxyBackends {
+
+    private static final String RENAMED = "hohenheim.game.backend-renamed";
+    private static final String DOOMED = "hohenheim.game.backends-doomed";
+
+    /** Set while an app's teardown removes its backends: a daemon it cannot reach is logged, not refused. */
+    private static final ThreadLocal<Boolean> SWEEPING = ThreadLocal.withInitial(() -> false);
+
+    private static volatile boolean installed;
+
+    private GameProxyBackends() {
+    }
+
+    /** Installs the rules on the backend schema; idempotent. */
+    static synchronized void install() {
+        if (installed) {
+            return;
+        }
+        installed = true;
+        GameProxyBackendModel.SCHEMA.addBeforeWriteHook(GameProxyBackends::beforeWrite);
+        GameProxyBackendModel.SCHEMA.addAfterSaveHook(GameProxyBackends::afterSave);
+        GameProxyBackendModel.SCHEMA.addBeforeRemoveHook(GameProxyBackends::beforeRemove);
+        GameProxyBackendModel.SCHEMA.addAfterRemoveHook(GameProxyBackends::afterRemove);
+    }
+
+    /**
+     * The app's backend on the proxy, made with the default name, port and a place last in the order when it has none.
+     *
+     * @return whether it was made (its save already wrote the proxy's file, link and secret)
+     */
+    static boolean ensureFor(int proxyId, int backendId) {
+        GameProxyBackendModel model = Models.get(GameProxyBackendModel.class);
+        if (model.findPair(proxyId, backendId) != null) {
+            return false;
+        }
+        Row row = model.createEmptyRow();
+        row.set(GameProxyBackendModel.PROXY_INSTANCE_ID, proxyId);
+        row.set(GameProxyBackendModel.BACKEND_INSTANCE_ID, backendId);
+        model.save(row);
+        return true;
+    }
+
+    /** Removes every backend whose proxy or app is the instance, as the app's teardown does. */
+    static void deleteFor(int instanceId) {
+        GameProxyBackendModel model = Models.get(GameProxyBackendModel.class);
+        SWEEPING.set(true);
+        try {
+            for (Row backend : model.findByInstanceId(instanceId)) {
+                model.delete(backend);
+            }
+        } finally {
+            SWEEPING.remove();
+        }
+    }
+
+    // -- the rules ------------------------------------------------------------
+
+    private static void beforeWrite(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null) {
+            return;
+        }
+        GameProxyBackendModel model = Models.get(GameProxyBackendModel.class);
+        Row stored = StoredRows.of(model, row);
+        if (row.afterWrite(GameProxyBackendModel.PARENT_ID, stored) != null) {
+            throw Violations.ofField(GameProxyBackendModel.PARENT_ID.getName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_parent"));
+        }
+        Integer proxyId = row.afterWrite(GameProxyBackendModel.PROXY_INSTANCE_ID, stored);
+        Integer backendId = row.afterWrite(GameProxyBackendModel.BACKEND_INSTANCE_ID, stored);
+        if (proxyId == null || backendId == null) {
+            throw Violations.ofField(proxyId == null ? GameProxyBackendModel.PROXY_INSTANCE_ID.getName()
+                : GameProxyBackendModel.BACKEND_INSTANCE_ID.getName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_apps_required"));
+        }
+        if (stored != null) {
+            if (row.changes(GameProxyBackendModel.PROXY_INSTANCE_ID, stored)
+                    || row.changes(GameProxyBackendModel.BACKEND_INSTANCE_ID, stored)) {
+                throw Violations.ofField(GameProxyBackendModel.BACKEND_INSTANCE_ID.getName(), backendId,
+                    HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_pair_fixed"));
+            }
+        } else {
+            requirePlaceable(model, proxyId, backendId);
+        }
+        String name = row.afterWrite(GameProxyBackendModel.NAME, stored);
+        if ((name == null || name.isBlank()) && stored == null) {
+            name = defaultName(model, proxyId, backendId);
+            row.set(GameProxyBackendModel.NAME, name);
+        }
+        requireName(model, proxyId, row.get(GameProxyBackendModel.ID), name);
+        Integer port = row.afterWrite(GameProxyBackendModel.PORT, stored);
+        if (port != null && (port < 1 || port > 65535)) {
+            throw Violations.ofField(GameProxyBackendModel.PORT.getName(), port,
+                HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_port_range"));
+        }
+        String old = stored == null ? null : stored.get(GameProxyBackendModel.NAME);
+        if (old != null && !old.equals(name)) {
+            context.setAttribute(RENAMED, old);
+        }
+    }
+
+    /** A new backend's two apps: both exist, they differ, they share a host, and the app is not on the proxy yet. */
+    private static void requirePlaceable(@NonNull GameProxyBackendModel model, int proxyId, int backendId) {
+        String backendField = GameProxyBackendModel.BACKEND_INSTANCE_ID.getName();
+        if (proxyId == backendId) {
+            throw Violations.ofField(backendField, backendId,
+                HohenheimMicrocopy.VIOLATIONS.of("game_domain_same_instance"));
+        }
+        InstanceModel instances = Models.get(InstanceModel.class);
+        Row proxy = instances.findById(proxyId);
+        Row backend = instances.findById(backendId);
+        if (proxy == null || backend == null) {
+            throw Violations.ofField(proxy == null ? GameProxyBackendModel.PROXY_INSTANCE_ID.getName() : backendField,
+                proxy == null ? proxyId : backendId, HohenheimMicrocopy.VIOLATIONS.of("game_instance_missing"));
+        }
+        // Docker networks are per host: a proxy cannot reach a backend on another one.
+        if (HostModel.canonicalHostId(backend.get(InstanceModel.HOST_ID))
+                != HostModel.canonicalHostId(proxy.get(InstanceModel.HOST_ID))) {
+            throw Violations.ofField(backendField, backendId,
+                HohenheimMicrocopy.VIOLATIONS.of("game_domain_cross_host"));
+        }
+        Row taken = model.findPair(proxyId, backendId);
+        if (taken != null) {
+            throw Violations.ofField(backendField, backendId, HohenheimMicrocopy.VIOLATIONS.of(
+                "proxy_backend_pair_taken").withArg("name", String.valueOf((Object) taken.get(
+                    GameProxyBackendModel.NAME))));
+        }
+    }
+
+    /** The name is the proxy's grammar's and no other backend of the proxy carries it. */
+    private static void requireName(@NonNull GameProxyBackendModel model, int proxyId, @Nullable Integer id,
+                                    @Nullable String name) {
+        String field = GameProxyBackendModel.NAME.getName();
+        if (name == null || !VelocityConfigs.FILE.admitsName(name)) {
+            throw Violations.ofField(field, name, HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_name_invalid")
+                .withArg("name", String.valueOf(name)));
+        }
+        Row holder = model.find().where(GameProxyBackendModel.PROXY_INSTANCE_ID.eq(proxyId))
+            .and(GameProxyBackendModel.NAME.eq(name)).first();
+        if (holder != null && !Objects.equals(holder.get(GameProxyBackendModel.ID), id)) {
+            throw Violations.ofField(field, name, HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_name_taken")
+                .withArg("name", name));
+        }
+    }
+
+    /** @return the app's name folded to the grammar, numbered after the first that is free on the proxy */
+    private static @NonNull String defaultName(@NonNull GameProxyBackendModel model, int proxyId, int backendId) {
+        Row app = Models.get(InstanceModel.class).findById(backendId);
+        String named = app == null ? null : app.get(InstanceModel.NAME);
+        String base = named == null ? "" : SlugText.slugify(named).replaceAll("[^A-Za-z0-9_-]", "");
+        base = base.replaceAll("^[_-]+", "");
+        if (base.length() > 56) base = base.substring(0, 56);
+        if (base.isEmpty() || !VelocityConfigs.FILE.admitsName(base)) base = "backend";
+        List<String> taken = new ArrayList<>();
+        for (Row other : model.findByProxyId(proxyId)) {
+            taken.add(other.get(GameProxyBackendModel.NAME));
+        }
+        String candidate = base;
+        for (int number = 2; taken.contains(candidate); number++) {
+            candidate = base + "-" + number;
+        }
+        return candidate;
+    }
+
+    // -- what follows a change ------------------------------------------------
+
+    private static void afterSave(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null) {
+            return;
+        }
+        int proxyId = row.get(GameProxyBackendModel.PROXY_INSTANCE_ID);
+        int backendId = row.get(GameProxyBackendModel.BACKEND_INSTANCE_ID);
+        if (context.getAttribute(RENAMED) instanceof String old) {
+            rewriteFallbacks(proxyId, old, row.get(GameProxyBackendModel.NAME));
+        }
+        GameDomains.backendChanged(proxyId, backendId, false);
+    }
+
+    private static void beforeRemove(@NonNull RemoveFromDatasource context) {
+        List<Gone> doomed = new ArrayList<>();
+        GameDomainModel mappings = Models.get(GameDomainModel.class);
+        context.eachDoomedRow(row -> {
+            Integer proxyId = row.get(GameProxyBackendModel.PROXY_INSTANCE_ID);
+            Integer backendId = row.get(GameProxyBackendModel.BACKEND_INSTANCE_ID);
+            String name = row.get(GameProxyBackendModel.NAME);
+            if (proxyId == null || backendId == null || name == null) {
+                return;
+            }
+            for (Row mapping : mappings.findByProxyId(proxyId)) {
+                if (Objects.equals(mapping.get(GameDomainModel.BACKEND_INSTANCE_ID), backendId)) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_routed")
+                        .withArg("name", name));
+                }
+            }
+            doomed.add(new Gone(proxyId, backendId, name));
+        });
+        context.setAttribute(DOOMED, List.copyOf(doomed));
+    }
+
+    /** One backend a removal takes, kept from before its statement to after it. */
+    private record Gone(int proxyId, int backendId, @NonNull String name) {
+    }
+
+    private static void afterRemove(@NonNull RemoveFromDatasource context) {
+        if (!(context.getAttribute(DOOMED) instanceof List<?> doomed)) {
+            return;
+        }
+        boolean sweeping = SWEEPING.get();
+        for (Object each : doomed) {
+            if (each instanceof Gone gone) {
+                rewriteFallbacks(gone.proxyId(), gone.name(), null);
+                GameDomains.backendRemoved(gone.proxyId(), gone.backendId(), sweeping);
+            }
+        }
+    }
+
+    /** Renames or drops one backend name in the fallbacks of every address of the proxy. */
+    private static void rewriteFallbacks(int proxyId, @NonNull String name, @Nullable String renamed) {
+        GameDomainModel mappings = Models.get(GameDomainModel.class);
+        for (Row mapping : mappings.findByProxyId(proxyId)) {
+            List<String> fallbacks = mapping.get(GameDomainModel.FALLBACKS);
+            if (fallbacks == null || !fallbacks.contains(name)) {
+                continue;
+            }
+            List<String> written = new ArrayList<>();
+            for (String each : fallbacks) {
+                if (!each.equals(name)) {
+                    written.add(each);
+                } else if (renamed != null) {
+                    written.add(renamed);
+                }
+            }
+            mapping.set(GameDomainModel.FALLBACKS, written);
+            mappings.save(mapping);
+            Blast.log("GAME: address", mapping.get(GameDomainModel.ID), "fallbacks follow backend", name, "->",
+                renamed);
+        }
+    }
+}

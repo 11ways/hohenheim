@@ -12,8 +12,9 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceLogModel;
+import be.elevenways.hohenheim.instance.LiveConsoleView;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.server.instance.WorkloadStop;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
@@ -95,48 +96,76 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
             }
             return other.render(request, instance);
         }
+        Integer instanceId = instance.get(InstanceModel.ID);
+        // An application runs nothing itself: its stored episodes are its serving release's.
+        Row runtime = ApplicationReleases.runtimeRowOf(instance);
+        Map<String, Object> vars = this.modes.vars(request, instance, this);
+        this.addStoredLogs(request.conduit(), request.panelSlug(), vars, instanceId, runtime.get(InstanceModel.ID));
+        vars.put("console", liveConsole(request, instance));
+        return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_CONSOLE, vars);
+    }
+
+    /** How many of its last lines a stopped app's console shows, quiet, where its live output stood. */
+    private static final int LAST_LINES = 14;
+
+    /**
+     * The app's live console as every page showing it draws it ({@code hohenheim:cms/live-console}): this tab and a
+     * game server's Play tab, one console in two places. Its command line lands back on the page it is drawn on. While
+     * nothing runs it shows the last lines its newest kept episode ended with.
+     *
+     * AIDEV-NOTE: no gate of its own: a page draws it only where {@link #offers} holds, the console operation's own
+     * offer, which its socket and its command form's POST demand again.
+     */
+    static @NonNull LiveConsoleView liveConsole(@NonNull PanelRequest request, @NonNull Row instance) {
         Conduit conduit = request.conduit();
         Integer instanceId = instance.get(InstanceModel.ID);
-        // An application runs nothing itself: its console, stored episodes and status are its serving release's.
+        // An application runs nothing itself: its console and status are its serving release's.
         Row runtime = ApplicationReleases.runtimeRowOf(instance);
         String status = runtime.get(InstanceModel.STATUS);
-
-        Object templateId = instance.get(InstanceModel.TEMPLATE_ID);
-        Row template = templateId instanceof Integer id
-            ? Models.get(InstanceTemplateModel.class).findById(id) : null;
-        String stopCommand = template != null
-            ? template.get(InstanceTemplateModel.STOP_COMMAND) : null;
-
-        Map<String, Object> vars = this.modes.vars(request, instance, this);
-        this.addStoredLogs(conduit, request.panelSlug(), vars, instanceId, runtime.get(InstanceModel.ID));
-        vars.put("status", status == null ? InstanceModel.STATUS_CREATED : status);
-        vars.put("running", InstanceModel.STATUS_RUNNING.equals(status)
-            || InstanceModel.STATUS_STARTING.equals(status));
-        vars.put("stopCommand", stopCommand == null ? "" : stopCommand);
+        boolean running = InstanceModel.STATUS_RUNNING.equals(status) || InstanceModel.STATUS_STARTING.equals(status);
+        String stopCommand = WorkloadStop.of(instance).command();
         // The console's shape is the kind setting's fact (ConsoleKind, one home): an
         // interactive terminal takes keystrokes on the socket and has no command form.
         // An unknown token renders the plain shape; the deploy already refused it.
         Object settings = instance.get(InstanceModel.SETTINGS);
         ConsoleKind consoleKind = settings instanceof Map<?, ?> map
             ? ConsoleKind.declaredIn(RawValues.map(map)) : ConsoleKind.PLAIN;
-        vars.put("interactive", consoleKind != null && consoleKind.interactive());
-        vars.put("returnUrl", ReturnTarget.capture(conduit));
-        // AIDEV-NOTE: the hidden field NAME comes from the framework constant --
-        // ReturnTarget is server-only, so the common template cannot reach it.
-        vars.put("returnParam", ReturnTarget.PARAM);
-        // The command form is the placed console operation's own invoke, its line asked here instead of in the
-        // action's dialog: the form posts the confirmation proof the dialog would, and lands back on this tab.
-        vars.put("commandTarget", CmsRoutes.invoke(request.panelSlug(), HohenheimSlugs.INSTANCES,
-                InstanceOperations.CONSOLE_COMMAND.id())
-            .with(CmsEndpoints.SUBJECT_PARAM, String.valueOf(instanceId)));
-        vars.put("confirmParam", CmsConfirmation.FIELD);
-        vars.put("confirmProof", CmsConfirmation.PLAIN_PROOF);
-        // AIDEV-NOTE: WebSocketEndpoint is not a RouteTarget and has no with(...), and
-        // pl-terminal takes a wsUrl STRING anyway, so the socket route is RENDERED from
-        // its own declaration here -- endpoint-derived, never concatenated.
-        vars.put("consoleWsUrl", HohenheimEndpoints.INSTANCE_CONSOLE.toUrl(
-            Map.of(HohenheimEndpoints.INSTANCE_ID, instanceId)));
-        return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_CONSOLE, vars);
+        return new LiveConsoleView(
+            running,
+            consoleKind != null && consoleKind.interactive(),
+            stopCommand == null ? "" : stopCommand,
+            running ? "" : lastLines(runtime.get(InstanceModel.ID)),
+            // AIDEV-NOTE: WebSocketEndpoint is not a RouteTarget and has no with(...), and
+            // pl-terminal takes a wsUrl STRING anyway, so the socket route is RENDERED from
+            // its own declaration here -- endpoint-derived, never concatenated.
+            HohenheimEndpoints.INSTANCE_CONSOLE.toUrl(Map.of(HohenheimEndpoints.INSTANCE_ID, instanceId)),
+            // The command form is the placed console operation's own invoke, its line asked here instead of in the
+            // action's dialog: the form posts the confirmation proof the dialog would, and lands back on this page.
+            CmsRoutes.invoke(request.panelSlug(), HohenheimSlugs.INSTANCES, InstanceOperations.CONSOLE_COMMAND.id())
+                .with(CmsEndpoints.SUBJECT_PARAM, String.valueOf(instanceId)),
+            CmsConfirmation.FIELD,
+            CmsConfirmation.PLAIN_PROOF,
+            // AIDEV-NOTE: the hidden field NAME comes from the framework constant --
+            // ReturnTarget is server-only, so the common template cannot reach it.
+            ReturnTarget.PARAM,
+            ReturnTarget.capture(conduit));
+    }
+
+    /**
+     * @param runtimeId the record whose workload printed its console
+     * @return the last lines of its newest kept console episode (redacted at ingest), empty when it kept none
+     */
+    private static @NonNull String lastLines(@Nullable Integer runtimeId) {
+        if (runtimeId == null) {
+            return "";
+        }
+        List<Row> newest = Models.get(InstanceLogModel.class).findByInstanceId(runtimeId, 1);
+        String text = newest.isEmpty() ? null : newest.getFirst().get(InstanceLogModel.LOG_TEXT);
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        List<String> lines = text.strip().lines().toList();
+        return String.join("\n", lines.subList(Math.max(0, lines.size() - LAST_LINES), lines.size()));
     }
 
     /**

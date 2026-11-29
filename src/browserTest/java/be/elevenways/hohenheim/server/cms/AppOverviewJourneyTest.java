@@ -191,7 +191,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
         HostFixtures.LocalHostState localBefore = HostFixtures.captureLocal();
         try {
             // 1. Just created on a host that takes it: nothing went wrong, so no attention verdict; it is not deployed
-            //    yet, and Deploy is its fix. Restart, which needs something to stop, is not offered.
+            //    yet, and Deploy is its fix. Restart, which needs something to stop, stays in sight, dead.
             HostFixtures.admitLocal();
             status(id, InstanceModel.STATUS_CREATED);
             String created = adminGet("/admin/instances/" + id + "/page/overview").body();
@@ -202,9 +202,9 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 .doesNotContain(">Not running<");
             assertThat(created).as("step 1: Deploy is offered")
                 .contains("/invoke/hohenheim.deploy_instance");
-            assertThat(created).as("step 1: Restart is not")
-                .doesNotContain("/invoke/hohenheim.restart_instance");
-            assertThat(statusFact(created)).as("step 1: the Details card's Status agrees with the band")
+            assertThat(created).as("step 1: Restart is in sight, dead, saying nothing runs")
+                .contains("/invoke/hohenheim.restart_instance").contains("It is not running");
+            assertThat(statusFact(created)).as("step 1: the state beside the title agrees with the band")
                 .contains("Not deployed yet")
                 .doesNotContain(">Unknown<");
 
@@ -223,8 +223,8 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             assertThat(statusFact(adminGet("/admin/instances/" + id + "/page/overview").body()))
                 .as("step 1b: the run gone, it is not deployed yet again").contains("Not deployed yet");
 
-            // 2. Once it ran and was stopped, it reads as stopped (a deliberate stop is no problem), and Restart is
-            //    offered again.
+            // 2. Once it ran and was stopped, it reads as stopped (a deliberate stop is no problem); Restart stays in
+            //    sight, dead, Start bringing it up.
             status(id, InstanceModel.STATUS_STOPPED);
             String stopped = adminGet("/admin/instances/" + id + "/page/overview").body();
             assertThat(stopped).as("step 2: a stopped workload is no attention verdict")
@@ -233,8 +233,8 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             assertThat(statusFact(stopped)).as("step 2: the Details card's Status says Stopped, not Needs attention")
                 .contains("Stopped")
                 .doesNotContain("Needs attention");
-            assertThat(stopped).as("step 2: and offers Restart")
-                .contains("/invoke/hohenheim.restart_instance");
+            assertThat(stopped).as("step 2: Restart in sight, dead")
+                .contains("/invoke/hohenheim.restart_instance").contains("It is not running");
         } finally {
             localBefore.restore();
             HardDeletes.row(Models.get(InstanceModel.class), instance);
@@ -324,7 +324,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 .as("step 6: and the certificate latch stays disarmed").isFalse();
             String liveAgain = adminGet("/admin/instances/" + instance.get(InstanceModel.ID) + "/page/overview").body();
             assertThat(liveAgain).as("step 6: the workload is live at its address over HTTP again")
-                .contains("data-cms-record-health=\"ok\"")
+                .contains("data-cms-health-state=\"ok\"")
                 .contains("Live at http://served.app-journey.test")
                 .as("step 6: nothing ever deployed it, so the band names no deploy").doesNotContain("Last deployed");
 
@@ -719,8 +719,8 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
         int id = instance.get(InstanceModel.ID);
         try {
             // 1. Never started and never checked: the Details card says so in words, not "Created" beside "Never
-            //    checked against the host"; its Status is the band's verdict in one word, never the stored token's
-            //    label, and never the band's whole sentence, which outgrew the card.
+            //    checked against the host"; its state is the verdict's headline beside the title, never the stored
+            //    token's label, and no second word in the card.
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
                 .assign(InstanceModel.STATUS, InstanceModel.STATUS_CREATED)
                 .assign(InstanceModel.STATUS_OBSERVED_AT, null).bypassBehaviours().updateAll();
@@ -728,9 +728,11 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             RecordHealth verdict = AppHealth.instances(false).read(Models.get(InstanceModel.class).findById(id),
                 TenantConduits.operator());
             assertThat(statusFact(created))
-                .as("step 1: the Status says the band's verdict in one word")
-                .contains(AppParts.stateWord(verdict).resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver()))
+                .as("step 1: the state beside the title is the verdict's headline")
+                .contains(verdict.headline().resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver()))
                 .doesNotContain("Not started yet");
+            assertThat(STATUS_FACT.matcher(created).find()).as("step 1: the Details card says no second state word")
+                .isFalse();
             assertThat(created).as("step 1: a workload never started reads so, and when it was last checked")
                 .contains("Last checked")
                 .contains("Not yet")
@@ -853,7 +855,7 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             assertThat(AppHealth.instanceServes(instances.findById(id))).as("step 2: and it serves").isTrue();
             String live = adminGet("/admin/instances/" + id + "/page/overview").body();
             assertThat(live).as("step 2: the overview's band reads healthy, its resources running")
-                .contains("data-cms-record-health=\"ok\"")
+                .contains("data-cms-health-state=\"ok\"")
                 .doesNotContain("It is not running, so it uses none.");
 
             // 2b. The Instances list draws and filters the release's status: the app is among the running ones, read
@@ -925,14 +927,14 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             TenantConduits.operator()).headline().key();
     }
 
-    /** @return the Details card's Status fact of an overview page, its label through its value */
+    /** @return the state the heading draws beside the app's title, its one state word */
     private static String statusFact(String page) {
-        Matcher status = STATUS_FACT.matcher(page);
-        assertThat(status.find()).as("the overview draws a Status fact").isTrue();
-        return page.substring(status.start(), page.indexOf("</pl-property>", status.start()));
+        int at = page.indexOf("data-cms-record-state");
+        assertThat(at).as("the heading draws the state beside the title").isGreaterThan(-1);
+        return page.substring(at, page.indexOf("</span>", at));
     }
 
-    /** The Details card's Status fact: the facts grid row's label. */
+    /** A Details card's Status fact, which the card no longer draws: the facts grid row's label. */
     private static final Pattern STATUS_FACT =
         Pattern.compile("class=\"label\"[^>]*>(?:<!--[^>]*-->)*Status(?:<!--[^>]*-->)*</span>");
 

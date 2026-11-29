@@ -27,13 +27,13 @@ chrome - views=false advanced=false search=true columns=false rail=false selecti
 column site_domain_id at=0 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
 column backend_instance_id at=1 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
 column proxy_instance_id at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
-column backend_port at=3 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column fallbacks at=3 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column enabled at=4 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 tab history at=0 landing=false view=false
 control CREATE%20site_domain_id at=0 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.site_domain,rules:,siblings:,resolver:,clearable:false,creatable:false
 control CREATE%20backend_instance_id at=1 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control CREATE%20proxy_instance_id at=2 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
-control CREATE%20backend_port at=3 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20fallbacks at=3 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control CREATE%20enabled at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 
 case admin.game-domains.tenant-git admin game-domains tenant-git
@@ -142,7 +142,7 @@ chrome - views=false advanced=false search=true columns=false rail=false selecti
 column site_domain_id at=0 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
 column backend_instance_id at=1 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
 column proxy_instance_id at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
-column backend_port at=3 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column fallbacks at=3 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column enabled at=4 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 row zenit:edit at=0 verb=link band=overflow style=DEFAULT disabled= confirm= target=/{panel}/{entry}/{record}
 row zenit:delete at=1 verb=invoke band=destructive style=DESTRUCTIVE disabled= confirm=style:DESTRUCTIVE,title:confirm_title%252Cscope%3Dcms,body:delete_confirm%252Cscope%3Dcms%25252Ctarget%3Dtitled,confirm:delete%252Cscope%3Dcms,cancel:cancel%252Cscope%3Dcms%25252Ctarget%3Daction,typed:,input:false target=/{panel}/{entry}/{record}/delete
@@ -150,12 +150,12 @@ tab history at=0 landing=false view=false
 control CREATE%20site_domain_id at=0 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.site_domain,rules:,siblings:,resolver:,clearable:false,creatable:false
 control CREATE%20backend_instance_id at=1 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control CREATE%20proxy_instance_id at=2 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
-control CREATE%20backend_port at=3 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20fallbacks at=3 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control CREATE%20enabled at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 control EDIT%20site_domain_id at=0 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.site_domain,rules:,siblings:,resolver:,clearable:false,creatable:false
 control EDIT%20backend_instance_id at=1 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
 control EDIT%20proxy_instance_id at=2 kind=zenitforms:form/relation-pick input=number required=true readonly=false options= binding=source:hohenheim.instance,rules:,siblings:,resolver:,clearable:false,creatable:false
-control EDIT%20backend_port at=3 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20fallbacks at=3 kind=zenitforms:form/array input=text required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false
 control EDIT%20enabled at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
 
 case admin.dns-zone-peers.operator.link admin dns-zone-peers operator

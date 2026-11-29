@@ -322,9 +322,17 @@ public class ProxyServer {
                 .setServerOption(UndertowOptions.ENABLE_HTTP2, true)
                 .setIoThreads(IO_THREADS)
                 .setHandler(handler);
-            httpServer = builder.build();
-
-            httpServer.start();
+            // A restart's predecessor may still hold the public port for a moment: the bind holds on for it.
+            httpServer = ListenerBindFailures.holding("HTTP", httpPort, () -> {
+                Undertow server = builder.build();
+                try {
+                    server.start();
+                } catch (RuntimeException failure) {
+                    server.stop();
+                    throw failure;
+                }
+                return server;
+            });
             InetSocketAddress undertowAddress = (InetSocketAddress) getHttpListenerInfo().getAddress();
             if (socketMode) {
                 String permissions = Zenit.SETTINGS_VALUES.getValue(
@@ -333,7 +341,7 @@ public class ProxyServer {
                     Path.of(socketPath.trim()), undertowAddress.getPort(), permissions);
             } else if (frontedIngress) {
                 httpTerminationAddress = undertowAddress;
-                startPublicListeners(httpFrontListeners, httpPort,
+                startPublicListeners("HTTP", httpFrontListeners, httpPort,
                     new InternalListenerRouter(() -> httpTerminationAddress),
                     this::handleHttpListenerFailure);
                 publicHttpAddress = httpFrontListeners.get(0).getLocalAddress();
@@ -378,12 +386,12 @@ public class ProxyServer {
      * down. Without an IPv6 address the wildcard keeps serving both families; with one, the wildcard is IPv4 only and
      * IPv6 is served on that address alone, as the setting says.
      *
-     * @throws IOException when a listener cannot bind; already-bound ones stay in the list
-     *                     so the caller's teardown closes them
+     * @throws Exception when a listener cannot bind (one still in use after {@link ListenerBindFailures#HOLD_BUDGET}
+     *                   included); each attempt closes what it bound, so nothing of a failed start stays open
      */
-    private void startPublicListeners(List<PublicTcpListener> target, int port,
+    private void startPublicListeners(String name, List<PublicTcpListener> target, int port,
                                       ConnectionRouter router,
-                                      Consumer<IOException> failureHandler) throws IOException {
+                                      Consumer<IOException> failureHandler) throws Exception {
         int prologueTimeout = boundedSetting(HohenheimSettings.Proxy.CONNECTION_PROLOGUE_TIMEOUT_SECONDS,
             "proxy.connection_prologue_timeout_seconds", 1, 300) * 1000;
         int maxPending = boundedSetting(HohenheimSettings.Proxy.MAX_PENDING_CONNECTIONS,
@@ -392,20 +400,33 @@ public class ProxyServer {
             "proxy.max_public_connections", 1, 1_000_000);
         String ipv6Address = dedicatedIpv6Address();
 
-        PublicTcpListener ipv4 = new PublicTcpListener("0.0.0.0", port, prologueTimeout, router,
-            ProxyServer::trustedProxyProtocolSources, connectionIdentities, dispatcher::isBanned,
-            maxConnections, maxPending, failureHandler,
-            ipv6Address == null ? PublicTcpListener.EVERY_FAMILY : PublicTcpListener.IPV4_ONLY);
-        ipv4.start();
-        target.add(ipv4);
-
-        if (ipv6Address == null) return;
-        int ipv6Port = port == 0 ? ipv4.getLocalAddress().getPort() : port;
-        PublicTcpListener ipv6 = new PublicTcpListener(ipv6Address, ipv6Port, prologueTimeout,
-            router, ProxyServer::trustedProxyProtocolSources, connectionIdentities,
-            dispatcher::isBanned, maxConnections, maxPending, failureHandler, PublicTcpListener.EVERY_FAMILY);
-        ipv6.start();
-        target.add(ipv6);
+        // A restart's predecessor may still hold the port for a moment: the binds hold on for it.
+        target.addAll(ListenerBindFailures.holding(name, port, () -> {
+            List<PublicTcpListener> bound = new ArrayList<>();
+            try {
+                PublicTcpListener ipv4 = new PublicTcpListener("0.0.0.0", port, prologueTimeout, router,
+                    ProxyServer::trustedProxyProtocolSources, connectionIdentities, dispatcher::isBanned,
+                    maxConnections, maxPending, failureHandler,
+                    ipv6Address == null ? PublicTcpListener.EVERY_FAMILY : PublicTcpListener.IPV4_ONLY);
+                ipv4.start();
+                bound.add(ipv4);
+                if (ipv6Address != null) {
+                    int ipv6Port = port == 0 ? ipv4.getLocalAddress().getPort() : port;
+                    PublicTcpListener ipv6 = new PublicTcpListener(ipv6Address, ipv6Port, prologueTimeout,
+                        router, ProxyServer::trustedProxyProtocolSources, connectionIdentities,
+                        dispatcher::isBanned, maxConnections, maxPending, failureHandler,
+                        PublicTcpListener.EVERY_FAMILY);
+                    ipv6.start();
+                    bound.add(ipv6);
+                }
+            } catch (IOException | RuntimeException failure) {
+                for (PublicTcpListener listener : bound) {
+                    listener.close();
+                }
+                throw failure;
+            }
+            return bound;
+        }));
     }
 
     /** @return the trimmed proxy.ipv6_address, or null when unset */
@@ -464,7 +485,7 @@ public class ProxyServer {
                 }
             }
 
-            startPublicListeners(httpsFrontListeners, httpsPort,
+            startPublicListeners("HTTPS", httpsFrontListeners, httpsPort,
                 new TlsSniRouter(dispatcher::resolveTlsRoute, () -> httpsTerminationAddress),
                 this::handleHttpsListenerFailure);
             publicHttpsAddress = httpsFrontListeners.get(0).getLocalAddress();

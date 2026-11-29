@@ -2,17 +2,19 @@ package be.elevenways.hohenheim.server.instance.variable;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.StringMapField;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,13 @@ public final class SelectVariableType implements VariableTypeHandler {
             .help(HohenheimMicrocopy.HELP.of("variable_options"))
             .build());
 
+    /** The words a choice is offered by ("Paper" for PAPER, "14 GB" for 14G); an option without any reads as itself. */
+    public static final StringMapField LABELS = SETTINGS_SCHEMA.addField(
+        StringMapField.builder("labels")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_option_labels"))
+            .help(HohenheimMicrocopy.HELP.of("variable_option_labels"))
+            .entries(InstanceKindFields.keyValues()).build());
+
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
@@ -48,14 +57,17 @@ public final class SelectVariableType implements VariableTypeHandler {
     public Schema getSchema() { return SETTINGS_SCHEMA; }
 
     @Override
-    public @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label,
+    public @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label, @Nullable String help,
                                            boolean required, @NonNull Map<String, Object> settings) {
-        EnumField.Builder builder = EnumField.builder(key).label(Microcopy.literal(label));
+        EnumField.Builder builder = VariableTypeHandler.worded(EnumField.builder(key), label, help);
+        Map<?, ?> labels = settings.get(LABELS.getName()) instanceof Map<?, ?> declared ? declared : Map.of();
         if (settings.get("options") instanceof List<?> options) {
             for (Object option : options) {
                 if (option instanceof String value && !value.isBlank()) {
                     String trimmed = value.trim();
-                    builder.value(trimmed, v -> v.displayName(trimmed));
+                    String words = labels.get(trimmed) instanceof String word && !word.isBlank() ? word.strip()
+                        : trimmed;
+                    builder.value(trimmed, v -> v.displayName(words));
                 }
             }
         }

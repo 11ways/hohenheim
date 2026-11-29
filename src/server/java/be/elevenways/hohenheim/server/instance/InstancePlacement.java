@@ -9,11 +9,13 @@ import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.PlacementRefusal;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.Permission;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -189,6 +191,15 @@ public final class InstancePlacement {
      */
     public static int forActor(@Nullable AccessContext ctx, @Nullable Integer requested,
                                @NonNull Workload workload) {
+        return forActor(ctx, requested, workload, HohenheimAccess.INSTANCES_CREATE);
+    }
+
+    /**
+     * {@link #forActor(AccessContext, Integer, Workload)} for a thing whose global create permission is
+     * {@code unbound} (a managed database's is its own): a create without it is bound by a project's allowance.
+     */
+    public static int forActor(@Nullable AccessContext ctx, @Nullable Integer requested,
+                               @NonNull Workload workload, @NonNull Permission unbound) {
         if (requested != null && (ctx == null || HohenheimAccess.isAdmin(ctx))) {
             return requested;
         }
@@ -197,8 +208,10 @@ public final class InstancePlacement {
             // has no implicit default and walks the chooser even here.
             return HostModel.localHostId();
         }
-        return chooseForOwner(HohenheimAccess.packSubjects(
-            HohenheimAccess.creationOwnerSubjects(ctx)), workload);
+        // A create a project's allowance binds (a role's, into the project) is placed on the project's hosts only.
+        Set<String> owner = HohenheimAccess.creationOwnerSubjects(ctx);
+        return chooseAmong(OwnerBudget.INSTANCES.bucketOf(HohenheimAccess.packSubjects(owner)), workload, null,
+            ProjectAllowances.placeableHosts(ctx, owner, unbound));
     }
 
     /**
@@ -223,6 +236,16 @@ public final class InstancePlacement {
      */
     public static int chooseForBucket(@NonNull String bucket, @NonNull Workload workload,
                                       @Nullable Integer excludeServerId) {
+        return chooseAmong(bucket, workload, excludeServerId, null);
+    }
+
+    /**
+     * {@link #chooseForBucket} among the allowed hosts only.
+     *
+     * @param allowed the hosts that may be chosen, null for every host; empty chooses none
+     */
+    private static int chooseAmong(@NonNull String bucket, @NonNull Workload workload,
+                                   @Nullable Integer excludeServerId, @Nullable Set<Integer> allowed) {
         Integer chosen = null;
         long chosenFreeMb = Long.MIN_VALUE;
         // Distinguishing "nothing accepts this workload" from "everything is full" is the
@@ -243,7 +266,7 @@ public final class InstancePlacement {
         for (Row server : Models.get(HostModel.class).find()
                 .orderBy(HostModel.ID, SortOrder.ASC).all()) {
             Integer serverId = server.get(HostModel.ID);
-            if (serverId == null || serverId.equals(excludeServerId)
+            if (serverId == null || serverId.equals(excludeServerId) || allowed != null && !allowed.contains(serverId)
                     || !workload.supportedRuntimes().contains(HostModel.runtimeOf(server))) {
                 continue;
             }

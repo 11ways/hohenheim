@@ -8,6 +8,7 @@ import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.instance.StopKind;
@@ -214,7 +215,8 @@ public class InstanceTemplateModel extends Model {
             .build());
 
     public static final IntegerField STOP_GRACE_SECONDS = SCHEMA.addField(
-        IntegerField.builder().name("stop_grace_seconds").defaultValue(10).suffix("s")
+        IntegerField.builder().name("stop_grace_seconds").defaultValue(InstanceKindFields.STOP_GRACE_SECONDS)
+            .suffix("s")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("stop_grace_seconds"))
             .help(HohenheimMicrocopy.HELP.of("stop_grace_seconds"))
             .build());

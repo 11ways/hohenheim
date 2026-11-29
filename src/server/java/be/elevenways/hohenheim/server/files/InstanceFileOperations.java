@@ -15,6 +15,8 @@ import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationGate;
 import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.operation.OperationSteps;
+import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -269,11 +271,62 @@ public final class InstanceFileOperations {
         .command(SITE_COMMAND)
         .register();
 
+    /**
+     * One archive's run: two of them may never race on one record (the subject's own lease), while every other verb
+     * of the record goes on beside it.
+     */
+    private static final OperationCommand ARCHIVE_COMMAND = OperationCommand.perSubject()
+        .execution(CommandExecution.OUTSIDE_TRANSACTION);
+
+    /** Unpacks an archive of an app's volumes into one of its folders, in the background. */
+    public static final Operation<Row, MoveInput, String> EXTRACT = archiveOperation("extract_app_archive",
+        "app_archive_extract", InstanceOperations.INSTANCE, InstanceOperations.gate(HohenheimCapabilities.FILES_WRITE),
+        "file-zipper");
+
+    /** Packs a folder of an app's volumes into a new archive beside it, in the background. */
+    public static final Operation<Row, MoveInput, String> PACK = archiveOperation("pack_app_folder",
+        "app_folder_pack", InstanceOperations.INSTANCE, InstanceOperations.gate(HohenheimCapabilities.FILES_WRITE),
+        "box-archive");
+
+    /** Unpacks an archive of a site's own files into one of its folders, in the background. */
+    public static final Operation<Row, MoveInput, String> EXTRACT_SITE = archiveOperation("extract_site_archive",
+        "site_archive_extract", SiteOperations.SITE, SITE_GATE, "file-zipper");
+
+    /** Packs a folder of a site's own files into a new archive beside it, in the background. */
+    public static final Operation<Row, MoveInput, String> PACK_SITE = archiveOperation("pack_site_folder",
+        "site_folder_pack", SiteOperations.SITE, SITE_GATE, "box-archive");
+
+    /**
+     * @param words the label's key; its description is the same key with {@code _description}, its one step's line
+     *              the same key with {@code _step}
+     */
+    private static @NonNull Operation<Row, MoveInput, String> archiveOperation(
+            @NonNull String id, @NonNull String words, @NonNull SubjectType<Row> subject, @NonNull OperationGate gate,
+            @NonNull String icon) {
+        return Operation.declare(HohenheimIds.id(id))
+            .label(HohenheimMicrocopy.HOHENHEIM.of(words))
+            .description(HohenheimMicrocopy.HOHENHEIM.of(words + "_description"))
+            .happened(OperationSentences.of(id))
+            .icon(Icon.of(icon))
+            .one(subject)
+            .gate(gate)
+            .input(MOVE_INPUT)
+            .result(String.class)
+            .facts(OperationFact.REACHES_OUTSIDE)
+            .command(ARCHIVE_COMMAND)
+            .background(OperationSteps.of(OperationSteps.step(id, HohenheimMicrocopy.HOHENHEIM.of(words + "_step"))))
+            .register();
+    }
+
     static {
         attach(READ, WRITE, MAKE_FOLDER, DELETE, MOVE, app -> FileRoot.app(
             Objects.requireNonNull(app.get(InstanceModel.ID))), app -> true);
         attach(READ_SITE, WRITE_SITE, MAKE_SITE_FOLDER, DELETE_SITE, MOVE_SITE, site -> FileRoot.site(
             Objects.requireNonNull(site.get(SiteModel.ID))), SiteFiles::servesOwnFiles);
+        attachArchives(EXTRACT, PACK, app -> FileRoot.app(Objects.requireNonNull(app.get(InstanceModel.ID))),
+            app -> true);
+        attachArchives(EXTRACT_SITE, PACK_SITE, site -> FileRoot.site(Objects.requireNonNull(site.get(SiteModel.ID))),
+            SiteFiles::servesOwnFiles);
     }
 
     private InstanceFileOperations() {
@@ -315,6 +368,35 @@ public final class InstanceFileOperations {
             String to = Objects.requireNonNull(input.to());
             new FileVerbs().rename(rootOf.apply(call.subject()), from, to);
             return from + " -> " + to;
+        });
+    }
+
+    /**
+     * THE handlers of one subject kind's two archive verbs: {@code path} is what is read (the archive, the folder) and
+     * {@code to} what is written (the folder unpacked into, the new archive); the run's outcome says what was written.
+     */
+    private static void attachArchives(@NonNull Operation<Row, MoveInput, String> extract,
+                                       @NonNull Operation<Row, MoveInput, String> pack,
+                                       @NonNull Function<Row, FileRoot> rootOf, @NonNull Predicate<Row> offered) {
+        OperationHandlers.attach(extract).applies(offered::test).handle(call -> {
+            MoveInput input = Objects.requireNonNull(call.input());
+            String folder = Objects.requireNonNull(input.to());
+            InstanceFiles.Archived unpacked = new FileVerbs().extract(rootOf.apply(call.subject()),
+                Objects.requireNonNull(input.path()), folder, call.progress());
+            call.reportOutcome(HohenheimMicrocopy.HOHENHEIM.of("archive_unpacked").withArg("files", unpacked.files())
+                .withArg("folders", unpacked.folders()).withArg("links", unpacked.links())
+                .withArg("left", unpacked.leftOut()).withArg("bytes", unpacked.bytes()).withArg("folder", folder));
+            return folder;
+        });
+        OperationHandlers.attach(pack).applies(offered::test).handle(call -> {
+            MoveInput input = Objects.requireNonNull(call.input());
+            String archive = Objects.requireNonNull(input.to());
+            InstanceFiles.Archived packed = new FileVerbs().pack(rootOf.apply(call.subject()),
+                Objects.requireNonNull(input.path()), archive, call.progress());
+            call.reportOutcome(HohenheimMicrocopy.HOHENHEIM.of("archive_packed").withArg("files", packed.files())
+                .withArg("folders", packed.folders()).withArg("links", packed.links())
+                .withArg("left", packed.leftOut()).withArg("bytes", packed.bytes()).withArg("archive", archive));
+            return archive;
         });
     }
 

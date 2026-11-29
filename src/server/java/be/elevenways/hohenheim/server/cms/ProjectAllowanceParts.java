@@ -1,0 +1,395 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceQuotaModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
+import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.quota.OwnerBudget;
+import be.elevenways.hohenheim.server.quota.OwnerQuota;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.CmsActionResult;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.common.edit.Array;
+import be.elevenways.zenit.common.edit.EditContext;
+import be.elevenways.zenit.common.edit.FieldGroup;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.OptionMeter;
+import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.orm.code.RecordModels;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.ListField;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
+import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.PatchBase;
+import be.elevenways.zenit.server.operation.RecordReadLines;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+
+/**
+ * A project's "What it may use", the operator's: the templates its people may make a new server from, the hosts those
+ * servers are placed on (ProjectAllowances) and its quota, which is its group's own owner limits, written through the
+ * quota page's one writer (InstanceQuotaParts.setLimits), "one server may take up to" among them. The project page's
+ * tab (ProjectAllowancePage), the tool {@code project_allowance_set}, and the lines a project's {@code read} says.
+ *
+ * AIDEV-NOTE: a patch: an entry left out stays as it is, so a tool may set the templates alone. The templates and
+ * hosts are one closed choice each, every record a checkbox on the tab; their options need a reader to resolve, so a
+ * tool's schema lists no values and names the records by their codes, which the pipeline reads into the ids the
+ * choice holds (RecordHandles). The quota's caps are the quota tool's own entries by their names.
+ *
+ * @author Jelle De Loecker
+ * @since 0.10.0
+ */
+public final class ProjectAllowanceParts {
+
+    private static final String TEMPLATES = "templates";
+    private static final String HOSTS = "hosts";
+    private static final String QUOTA = "quota";
+
+    /** The quota's caps a project's page sets, by the quota tool's names, in the order the board draws them. */
+    private static final List<String> QUOTA_CAPS = List.of("max_memory_mb", "max_disk_gb", "max_apps", "max_sites",
+        "max_app_memory_mb");
+
+    /** The budget each cap of the tab bounds, whose use its line says; a cap absent here has no use to say. */
+    private static final Map<String, OwnerBudget> BUDGETS = Map.of("max_memory_mb", OwnerBudget.OWNER_MEMORY,
+        "max_disk_gb", OwnerBudget.DISK_GB, "max_apps", OwnerBudget.INSTANCES, "max_sites", OwnerBudget.SITES);
+
+    /** Sets what a project may use: its templates, its hosts, its quota; an entry left out stays as it is. */
+    public static final Operation<Row, OperationInput.Values, String> SET = Operation.declare(
+            HohenheimIds.id("project_allowance_set"))
+        .happened(OperationSentences.of("project_allowance_set"))
+        .label(HohenheimMicrocopy.PROJECT.of("allowance"))
+        .description(HohenheimMicrocopy.PROJECT.of("allowance_description"))
+        .icon(Icon.of("list-check"))
+        .one(ProjectParts.SUBJECT)
+        .gate(HohenheimSources.OPERATOR)
+        .input(OperationInput.derived(form()))
+        .result(String.class)
+        .patchable()
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
+    static {
+        OperationHandlers.attach(SET)
+            .patchBase(PatchBase.ofValues(SET, (project, access) -> Map.of()))
+            .handle(call -> set(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
+                Objects.requireNonNull(call.access(), "the operator sets it")));
+    }
+
+    private ProjectAllowanceParts() {
+    }
+
+    /** The tab's save: the one operation over the tab's own project, its form drawn in the page. */
+    static @NonNull PanelAction<Row> pageAction() {
+        return PanelAction.<Row, String>places(SET, ActionPlacement.PAGE,
+                (request, said) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.PROJECT.of("allowance_saved")))
+            .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PROJECT.of("allowance"))
+                .confirmLabel(HohenheimMicrocopy.PROJECT.of("allowance_save")).build())
+            .selectedByRoute(project -> String.valueOf((Object) project.get(ProjectModel.ID)))
+            .build();
+    }
+
+    /**
+     * @return what the project may use now, as the form's entries hold it: its choices and its group's own caps; a cap
+     *         it has none of is left out
+     */
+    static @NonNull Map<String, Object> currentValues(@NonNull Row project) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        ProjectAllowances.Allowance allowance = ProjectAllowances.of(project);
+        values.put(TEMPLATES, texts(allowance.templates()));
+        values.put(HOSTS, texts(allowance.hosts()));
+        Row limits = OwnerBudget.INSTANCES.overrideIn(OwnerBudget.INSTANCES.bucketOf(
+            HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(project))));
+        for (String cap : QUOTA_CAPS) {
+            Object value = limits == null ? null
+                : limits.get(Objects.requireNonNull(InstanceQuotaParts.CAPS.get(cap)).getName());
+            if (value != null) {
+                values.put(cap, value);
+            }
+        }
+        return values;
+    }
+
+    /**
+     * The project's memory as its "New server" says it once: what is left of its memory quota and what one server may
+     * take, each only when the project has it.
+     *
+     * @return null for a project with neither
+     */
+    public static @Nullable Microcopy memoryLead(@NonNull Row project) {
+        String pack = HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(project));
+        String bucket = OwnerBudget.OWNER_MEMORY.bucketOf(pack);
+        Integer limit = OwnerBudget.OWNER_MEMORY.limitIn(bucket);
+        Row limits = OwnerBudget.OWNER_MEMORY.overrideIn(bucket);
+        Integer ceiling = limits == null ? null : limits.get(InstanceQuotaModel.MAX_APP_MEMORY_MB);
+        String name = String.valueOf((Object) project.get(ProjectModel.NAME));
+        long left = limit == null ? 0 : Math.max(0, limit - OwnerBudget.OWNER_MEMORY.usedBy(pack));
+        String key = limit != null && ceiling != null ? "new_server_memory_both"
+            : limit != null ? "new_server_memory_left" : ceiling != null ? "new_server_memory_ceiling" : null;
+        return key == null ? null : HohenheimMicrocopy.PROJECT.of(key).withArg("project", name)
+            .withArg("left", OwnerBudget.OWNER_MEMORY.worded(left))
+            .withArg("limit", OwnerBudget.OWNER_MEMORY.worded(limit == null ? 0 : limit))
+            .withArg("ceiling", OwnerBudget.OWNER_MEMORY.worded(ceiling == null ? 0 : ceiling));
+    }
+
+    private static @NonNull FormSpec form() {
+        FormSpec.Builder form = FormSpec.builder()
+            // The board's two cards side by side: the templates, and beside them the servers things are placed on;
+            // each card's title is its entry's only heading, its help the one line under it.
+            .group(FieldGroup.of(TEMPLATES, HohenheimMicrocopy.PROJECT.of("allowance_templates")))
+            .group(FieldGroup.of(HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts")).beside())
+            // The quota in a card of its own under them, each cap with its "in use" gauge (board FO135 May-Use); the
+            // card is this form's fact, so the quota tool's other forms keep the caps' own grouping.
+            .group(FieldGroup.of(QUOTA, HohenheimMicrocopy.PROJECT.of("allowance_quota"))
+                .describe(HohenheimMicrocopy.PROJECT.of("allowance_quota_help")))
+            .add(choice(TEMPLATES, HohenheimMicrocopy.PROJECT.of("allowance_templates_help"),
+                HohenheimMicrocopy.PROJECT.of("allowance_templates_choose"), InstanceTemplateModel.MODEL_ID,
+                context -> templateOptions()))
+            .add(choice(HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts_help"),
+                HohenheimMicrocopy.PROJECT.of("allowance_hosts_choose"), HostModel.MODEL_ID,
+                context -> options(HostModel.class, HostModel.ID, HostModel.NAME, row -> null)));
+        for (String cap : QUOTA_CAPS) {
+            // On screen a cap shows how much the project's things use of it now; its tool keeps the field's own words.
+            OwnerBudget budget = BUDGETS.get(cap);
+            Plain entry = Plain.of(Objects.requireNonNull(InstanceQuotaParts.CAPS.get(cap))).named(cap).inGroup(QUOTA);
+            form.add(budget == null ? entry : entry
+                .withMeter(context -> context.record() instanceof Row project ? meter(project, budget) : null)
+                // A cap without a limit has no whole to fill: its use is said in words alone.
+                .withHelp(record -> record instanceof Row project && meter(project, budget) == null
+                    ? inUse(project, budget) : null));
+        }
+        return form.build();
+    }
+
+    /** @return the gauge of one budget the project's things use, against the project's limit; null without one */
+    private static @Nullable OptionMeter meter(@NonNull Row project, @NonNull OwnerBudget budget) {
+        String pack = HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(project));
+        Integer limit = budget.limitIn(budget.bucketOf(pack));
+        return limit == null || limit <= 0 ? null : new OptionMeter(budget.usedBy(pack), limit, inUse(project, budget));
+    }
+
+    /** @return how much of one budget the project's things use now, in its own unit's words */
+    private static @NonNull Microcopy inUse(@NonNull Row project, @NonNull OwnerBudget budget) {
+        long used = budget.usedBy(HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(project)));
+        return budget.isSize()
+            ? HohenheimMicrocopy.PROJECT.of("allowance_in_use_size").withArg("used", budget.worded(used))
+            : HohenheimMicrocopy.PROJECT.of("allowance_in_use_count").withArg("used", used);
+    }
+
+    /**
+     * @param help   what a tool reads: the records named by their codes
+     * @param chosen what a person reads on screen, where the records are choices by their names
+     * @return the records of one model as one closed choice in its own group (named as the entry), each record a
+     *         checkbox
+     */
+    private static @NonNull Array<String> choice(@NonNull String name, @NonNull Microcopy help,
+                                                 @NonNull Microcopy chosen, @NonNull Identifier model,
+                                                 @NonNull Function<EditContext, List<FieldOption<String>>> options) {
+        StringField item = StringField.builder("text").build();
+        return Array.of(ListField.builder(item).name(name).label(Microcopy.literal("")).help(help)
+                .attribute(FieldAttributes.GROUP, name)
+                .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(model)).build(), item)
+            .options(OptionSource.dynamic(options)).toggles()
+            .contextHelp(context -> context.record() instanceof Row project
+                ? chosen.withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null)
+            .build();
+    }
+
+    /**
+     * @return every template as a choice, one not approved yet said so: allowing it lets nobody make a server from it
+     *         until the operator approves it (the catalog lists approved templates alone)
+     */
+    private static @NonNull List<FieldOption<String>> templateOptions() {
+        return options(InstanceTemplateModel.class, InstanceTemplateModel.ID, InstanceTemplateModel.NAME,
+            row -> row.get(InstanceTemplateModel.APPROVED_AT) == null
+                ? HohenheimMicrocopy.PROJECT.of("allowance_unapproved") : null);
+    }
+
+    /**
+     * @param note what an option says beside its name, null for nothing
+     * @return every record of the model as a choice by its id, named by its name, in name order, in one read
+     */
+    private static @NonNull List<FieldOption<String>> options(@NonNull Class<? extends Model> model,
+                                                              @NonNull Field<Integer, ?> id,
+                                                              @NonNull Field<String, ?> name,
+                                                              @NonNull Function<Row, @Nullable Microcopy> note) {
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (Row row : Models.get(model).find().orderBy(name, SortOrder.ASC).all()) {
+            String named = String.valueOf((Object) row.get(name));
+            Microcopy said = note.apply(row);
+            options.add(FieldOption.of(String.valueOf((Object) row.get(id)),
+                said == null ? Microcopy.literal(named) : said.withArg("name", named)));
+        }
+        return options;
+    }
+
+    /**
+     * Writes the entries the call named: the templates and hosts through ProjectAllowances, the caps as the project
+     * group's own limits.
+     *
+     * @param sent the entries the call named, null for a full input
+     * @return the project's name
+     */
+    private static @NonNull String set(@NonNull Row project, OperationInput.@NonNull Values input,
+                                       @Nullable Set<String> sent, @NonNull AccessContext caller) {
+        Set<String> given = sent != null ? sent : input.coerced().keySet();
+        ProjectAllowances.Allowance before = ProjectAllowances.of(project);
+        ProjectAllowances.set(caller, project,
+            given.contains(TEMPLATES) ? ids(input.get(TEMPLATES)) : before.templates(),
+            given.contains(HOSTS) ? ids(input.get(HOSTS)) : before.hosts());
+        Map<String, Object> caps = new LinkedHashMap<>();
+        for (String cap : QUOTA_CAPS) {
+            if (given.contains(cap)) {
+                caps.put(cap, input.get(cap));
+            }
+        }
+        if (!caps.isEmpty()) {
+            InstanceQuotaParts.setLimits(Projects.ownerSubjectsOf(project), caps, false, caller);
+        }
+        return String.valueOf((Object) project.get(ProjectModel.NAME));
+    }
+
+    /** @return the record ids a list of texts names, each a number; anything else names nothing */
+    private static @NonNull Set<Integer> ids(@Nullable Object texts) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        if (texts instanceof Collection<?> list) {
+            for (Object text : list) {
+                try {
+                    ids.add(Integer.valueOf(String.valueOf(text).trim()));
+                } catch (NumberFormatException notAnId) {
+                    // The pipeline read every code into its record's id; a text that is none names no record.
+                }
+            }
+        }
+        return ids;
+    }
+
+    private static @NonNull List<String> texts(@NonNull Set<Integer> ids) {
+        List<String> texts = new ArrayList<>(ids.size());
+        for (Integer id : ids) texts.add(String.valueOf(id));
+        return texts;
+    }
+
+    /**
+     * What each project may use as its read says it, for the operator alone: its templates, its hosts, its quota and
+     * one server's ceiling, one line each, in one read of the grants, the names and the limits for every project
+     * asked. A project's read lines have one reader (ProjectMembershipParts), which adds these.
+     */
+    static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        if (!HohenheimAccess.isAdmin(access)) {
+            return lines;
+        }
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            try {
+                ids.add(Integer.valueOf(key));
+            } catch (NumberFormatException notAProject) {
+                // A key naming no project says nothing.
+            }
+        }
+        List<Row> projects = ids.isEmpty() ? List.of()
+            : Models.get(ProjectModel.class).find().where(ProjectModel.ID.in(ids)).all();
+        List<UUID> groups = new ArrayList<>();
+        for (Row project : projects) {
+            UUID group = project.get(ProjectModel.GROUP_ID);
+            if (group != null) groups.add(group);
+        }
+        Map<UUID, ProjectAllowances.Allowance> allowances = ProjectAllowances.ofGroups(groups);
+        Set<Integer> templateIds = new LinkedHashSet<>();
+        Set<Integer> hostIds = new LinkedHashSet<>();
+        allowances.values().forEach(allowance -> {
+            templateIds.addAll(allowance.templates());
+            hostIds.addAll(allowance.hosts());
+        });
+        Map<Integer, String> templateNames = names(InstanceTemplateModel.class, InstanceTemplateModel.ID,
+            InstanceTemplateModel.NAME, templateIds);
+        Map<Integer, String> hostNames = names(HostModel.class, HostModel.ID, HostModel.NAME, hostIds);
+        Map<String, String> buckets = new LinkedHashMap<>();
+        for (Row project : projects) {
+            if (project.get(ProjectModel.GROUP_ID) != null) {
+                buckets.put(String.valueOf((Object) project.get(ProjectModel.ID)),
+                    OwnerBudget.INSTANCES.bucketOf(HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(project))));
+            }
+        }
+        Map<String, @Nullable Integer> limits = OwnerBudget.INSTANCES.limitsIn(buckets.values());
+        Map<String, Row> overrides = OwnerQuota.overrideRowsOf(OwnerBudget.INSTANCES.prefix(), buckets.values());
+        for (Row project : projects) {
+            UUID group = project.get(ProjectModel.GROUP_ID);
+            if (group == null) {
+                continue;
+            }
+            String key = String.valueOf((Object) project.get(ProjectModel.ID));
+            ProjectAllowances.Allowance allowance = Objects.requireNonNull(allowances.get(group));
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            said.add(new RecordReadLines.Line("may use templates", listed(allowance.templates(), templateNames,
+                access)));
+            said.add(new RecordReadLines.Line("places new apps on", listed(allowance.hosts(), hostNames, access)));
+            Integer apps = limits.get(buckets.get(key));
+            said.add(new RecordReadLines.Line("apps at most", apps == null ? "no limit" : String.valueOf(apps)));
+            Row override = overrides.get(buckets.get(key));
+            Integer ceiling = override == null ? null : override.get(InstanceQuotaModel.MAX_APP_MEMORY_MB);
+            said.add(new RecordReadLines.Line("one app's memory at most",
+                ceiling == null ? "no limit" : ceiling + " MB"));
+            lines.put(key, said);
+        }
+        return lines;
+    }
+
+    private static @NonNull String listed(@NonNull Set<Integer> ids, @NonNull Map<Integer, String> names,
+                                          @NonNull AccessContext access) {
+        if (ids.isEmpty()) {
+            return access.text(HohenheimMicrocopy.PROJECT.of("allowance_none"));
+        }
+        List<String> said = new ArrayList<>();
+        for (Integer id : ids) {
+            said.add(names.getOrDefault(id, "#" + id));
+        }
+        return String.join(", ", said);
+    }
+
+    private static @NonNull Map<Integer, String> names(@NonNull Class<? extends Model> model,
+                                                       @NonNull Field<Integer, ?> id, @NonNull Field<String, ?> name,
+                                                       @NonNull Set<Integer> ids) {
+        Map<Integer, String> names = new LinkedHashMap<>();
+        if (ids.isEmpty()) {
+            return names;
+        }
+        for (Row row : Models.get(model).find().where(id.in(new ArrayList<>(ids))).all()) {
+            names.put(row.get(id), String.valueOf((Object) row.get(name)));
+        }
+        return names;
+    }
+}

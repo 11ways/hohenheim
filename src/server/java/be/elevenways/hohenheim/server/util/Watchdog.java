@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.util;
 
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.thread.ScheduledJob;
+import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -32,9 +33,14 @@ public final class Watchdog {
     public static final class Deadline {
 
         private final AtomicBoolean expired = new AtomicBoolean();
+        private final long idleMs;
         private volatile @Nullable ScheduledJob job;
+        private volatile long touchedAt;
+        private volatile boolean cancelled;
 
-        private Deadline() {
+        private Deadline(long idleMs) {
+            this.idleMs = idleMs;
+            this.touchedAt = Now.millis();
         }
 
         /** @return whether the deadline fired; how a caller tells its own timeout apart from any other failure */
@@ -42,22 +48,57 @@ public final class Watchdog {
             return this.expired.get();
         }
 
+        /**
+         * Says the exchange moved: an {@link #idle} deadline then fires only once it stays still for its whole
+         * window; a no-op on a {@link #schedule}d one.
+         */
+        public void touch() {
+            this.touchedAt = Now.millis();
+        }
+
         /** Disarms it; a no-op once it fired. */
         public void cancel() {
+            this.cancelled = true;
             ScheduledJob armed = this.job;
             if (armed != null) {
                 armed.cancel();
             }
         }
+
+        private void arm(@NonNull Runnable onExpiry, long delayMs) {
+            this.job = RUNNER.schedule(() -> {
+                long still = Now.millis() - this.touchedAt;
+                if (this.cancelled) {
+                    return;
+                }
+                if (this.idleMs > 0 && still < this.idleMs) {
+                    this.arm(onExpiry, this.idleMs - still);
+                    return;
+                }
+                this.expired.set(true);
+                onExpiry.run();
+            }, delayMs);
+        }
     }
 
     /** Run {@code onExpiry} once after {@code timeoutMs} unless the returned deadline is cancelled first. */
     public static @NonNull Deadline schedule(@NonNull Runnable onExpiry, long timeoutMs) {
-        Deadline deadline = new Deadline();
-        deadline.job = RUNNER.schedule(() -> {
-            deadline.expired.set(true);
-            onExpiry.run();
-        }, timeoutMs);
+        Deadline deadline = new Deadline(0);
+        deadline.arm(onExpiry, timeoutMs);
+        return deadline;
+    }
+
+    /**
+     * Run {@code onExpiry} once the returned deadline has not been {@link Deadline#touch touched} for {@code idleMs},
+     * unless it is cancelled first: the bound of an exchange whose length grows with its payload (a dump of many
+     * gigabytes), which only a STALL may end.
+     *
+     * AIDEV-NOTE: a touch only stamps the time; the one armed job re-arms itself for what is left of the window when
+     * it finds the exchange moved, so a touch per 64 KiB chunk costs no scheduling.
+     */
+    public static @NonNull Deadline idle(@NonNull Runnable onExpiry, long idleMs) {
+        Deadline deadline = new Deadline(idleMs);
+        deadline.arm(onExpiry, idleMs);
         return deadline;
     }
 

@@ -65,31 +65,66 @@ public final class InstanceVariables {
                     && SecretVariableType.generates(settings)) {
                 value = SecureTokens.randomToken(SecretVariableType.generateBytes(settings));
             }
+            writeAnswer(model, instanceId, key, handler, value);
+        }
+    }
 
-            for (Row existing : model.find()
-                    .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
-                    .where(InstanceVariableModel.KEY.eq(key)).all()) {
-                model.delete(existing.get(InstanceVariableModel.ID));
+    /**
+     * Answers the template's questions again on an existing app (its Startup tab): every declared variable answered
+     * takes its value, except a secret left blank, which keeps the value it holds, since nobody can see it to type it
+     * again; a question left out keeps its answer. Each written key is recorded on the app.
+     *
+     * @param coercedValues the answers, already coerced against the template's variable form, secrets revealed
+     * @return the keys it wrote
+     */
+    public @NonNull List<String> answer(int instanceId, @NonNull List<Row> declaredVariables,
+                                        @NonNull Map<String, Object> coercedValues) {
+        requireVariableAuthority(instanceId);
+        InstanceVariableModel model = Models.get(InstanceVariableModel.class);
+        List<String> written = new ArrayList<>();
+        for (Row declared : declaredVariables) {
+            String key = declared.get(InstanceTemplateVariableModel.KEY);
+            if (!coercedValues.containsKey(key)) {
+                continue;
             }
-
-            // Optional, non-generating secrets have no stored carrier until supplied by their owning flow.
+            VariableTypeHandler handler = handlerOf(declared);
+            String value = handler.toStoredString(coercedValues.get(key));
             if (handler.isSecretValue() && (value == null || value.isEmpty())) {
                 continue;
             }
-
-            Row row = model.createEmptyRow();
-            row.set(InstanceVariableModel.INSTANCE_ID, instanceId);
-            row.set(InstanceVariableModel.KEY, key);
-            if (handler.isSecretValue()) {
-                row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
-                row.set(InstanceVariableModel.SECRET_VALUE, value);
-                InstanceConsoles.registerSecret(instanceId, key, value);
-            } else {
-                row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_PLAIN);
-                row.set(InstanceVariableModel.PLAIN_VALUE, value);
-            }
-            model.save(row);
+            writeAnswer(model, instanceId, key, handler, value);
+            recordSet(instanceId, key);
+            written.add(key);
         }
+        return written;
+    }
+
+    /** Makes {@code value} the one row answering for one declared variable of the app; an empty secret stores none. */
+    private static void writeAnswer(@NonNull InstanceVariableModel model, int instanceId, @NonNull String key,
+                                    @NonNull VariableTypeHandler handler, @Nullable String value) {
+        for (Row existing : model.find()
+                .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
+                .where(InstanceVariableModel.KEY.eq(key)).all()) {
+            model.delete(existing.get(InstanceVariableModel.ID));
+        }
+
+        // Optional, non-generating secrets have no stored carrier until supplied by their owning flow.
+        if (handler.isSecretValue() && (value == null || value.isEmpty())) {
+            return;
+        }
+
+        Row row = model.createEmptyRow();
+        row.set(InstanceVariableModel.INSTANCE_ID, instanceId);
+        row.set(InstanceVariableModel.KEY, key);
+        if (handler.isSecretValue()) {
+            row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
+            row.set(InstanceVariableModel.SECRET_VALUE, value);
+            InstanceConsoles.registerSecret(instanceId, key, value);
+        } else {
+            row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_PLAIN);
+            row.set(InstanceVariableModel.PLAIN_VALUE, value);
+        }
+        model.save(row);
     }
 
     /**
@@ -297,6 +332,16 @@ public final class InstanceVariables {
             collect(values, Models.get(InstanceVariableModel.class)
                 .findByEnvironmentId(environmentId));
         }
+        values.putAll(ownValuesFor(instanceId));
+        return values;
+    }
+
+    /**
+     * The values of one instance's own rows alone, never its environment's: what a game package's asks may name, so
+     * a package (an app manager may write one) never sends a value set on the environment by somebody else.
+     */
+    public @NonNull Map<String, String> ownValuesFor(int instanceId) {
+        Map<String, String> values = new LinkedHashMap<>();
         collect(values, Models.get(InstanceVariableModel.class).findByInstanceId(instanceId));
         return values;
     }
@@ -419,18 +464,20 @@ public final class InstanceVariables {
         }
         Map<String, Object> applied = new LinkedHashMap<>(settings);
 
+        Map<String, String> substitutions = layered(derived, declared);
         Map<String, String> env = new LinkedHashMap<>(derived);
         if (settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES) instanceof Map<?, ?> baseline) {
+            // A settings value may name a variable ({{KEY}}), as a command or a config file may: a template's
+            // APP_SECRET={{SHARED_SECRET}} gives the container that variable's value under the image's own name.
             baseline.forEach((name, value) -> {
                 if (name != null && value != null) {
-                    env.put(String.valueOf(name), String.valueOf(value));
+                    env.put(String.valueOf(name), substitute(String.valueOf(value), substitutions));
                 }
             });
         }
         env.putAll(declared);
         applied.put(InstanceKindFields.ENVIRONMENT_VARIABLES, env);
 
-        Map<String, String> substitutions = layered(derived, declared);
         if (settings.get("command") instanceof String command && !command.isEmpty()) {
             applied.put("command", substitute(command, substitutions));
         }

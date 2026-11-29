@@ -156,7 +156,7 @@ public final class InstanceConsoles {
         // workload stamped `starting` forever while its port probe had already passed.
         String readiness = InstanceReadiness.declaredKind(row) == ReadinessKind.CONSOLE_LINE
             ? Texts.trimmedOrNull(templateValue(row, InstanceTemplateModel.READINESS_LINE)) : null;
-        String stopCommand = Texts.trimmedOrNull(templateValue(row, InstanceTemplateModel.STOP_COMMAND));
+        String stopCommand = WorkloadStop.of(row).command();
         boolean restartPolicy = InstanceModel.CRASH_RESTART
             .equals(row.get(InstanceModel.CRASH_POLICY));
         if (readiness == null && stopCommand == null && !restartPolicy) {
@@ -418,8 +418,7 @@ public final class InstanceConsoles {
         if (!resolved.liveStatus().running()) {
             throw HohenheimViolations.instanceRefusal("console_not_running", resolved.row(), null);
         }
-        String stopCommand = Texts.trimmedOrNull(
-            templateValue(resolved.row(), InstanceTemplateModel.STOP_COMMAND));
+        String stopCommand = WorkloadStop.of(resolved.row()).command();
         return open(support, resolved, workloadId, stopCommand,
             service.leases(), Db.currentOrDefault());
     }
@@ -660,7 +659,7 @@ public final class InstanceConsoles {
      */
     private static @Nullable InstanceConsoleSession openForStop(InstanceService.@NonNull Resolved resolved,
                                                                 int instanceId, @NonNull HostLeases leases) {
-        String stopCommand = Texts.trimmedOrNull(templateValue(resolved.row(), InstanceTemplateModel.STOP_COMMAND));
+        String stopCommand = WorkloadStop.of(resolved.row()).command();
         if (stopCommand == null || !(resolved.runtime() instanceof ConsoleStreamSupport support)
                 || !support.consoleExclusive()) {
             return null;

@@ -1,0 +1,96 @@
+{#- A game server's Play tab (InstancePlayPage): the page is a fill (pl-page-fill), so the console takes the height the
+    window leaves under the heading and the strip, and its command line stays in view without the page scrolling; on a
+    phone it scrolls as a page (board FO134 Play-Phone), the console at a height of its own.
+    The strip: the address players type, copyable, then the memory, CPU and disk gauges side by side. The game
+    package's quick commands stand under the console, each a button posting the placed game action with its one input
+    beside it; its cards stand beside the console once a package declares them, in the order a manager left them,
+    with a quiet link under them into arranging mode (zenit-widget's: the bar under the tabs, the cards in its
+    arranging element, the console and the strip as they are); until then that place draws nothing. -#}
+{% declare title: String %}
+{% declare instanceId: Integer %}
+{% declare head: RecordHeadState = null %}
+{% declare address: String = null %}
+{% declare gauges: WidgetTree %}
+{% declare console: LiveConsoleView = null %}
+{% declare packageCards: WidgetTree %}
+{% declare quickCommands: GameCommandsView = null %}
+{% declare arrange: WidgetArrangeView = null %}
+{% declare arrangeUrl: String = null %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<pl-page-fill>
+    <section class="hh-play" data-hh-play>
+        {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+        {% if arrange != null %}{% render "zenitwidget:widget-arrange-bar" var:view=arrange %}{% /if %}
+        <div class="hh-play-body">
+            <div class="hh-play-main">
+                {#- The strip only holds something to say: a stopped server without an address or a measured disk draws
+                    no empty card above its console. -#}
+                {% if address != null or gauges.widgets %}
+                <pl-card class="hh-play-strip" data-play-strip>
+                    <pl-card-content>
+                        {% if address != null %}
+                        <div class="hh-play-address" data-play-address>
+                            <span class="hh-play-address-label">{{ t("play_connect_to", scope: "instance_play") }}</span>
+                            <span class="hh-play-address-value">
+                                <code>{{ address }}</code>
+                                <pl-copy-button value={% address %} ariaLabel={% t("copy", scope: "instance_overview") %}></pl-copy-button>
+                            </span>
+                        </div>
+                        {% /if %}
+                        <div class="hh-play-gauges" data-play-gauges>
+                            {% render "zenitwidget:widget-display/tree" var:tree=gauges %}
+                        </div>
+                    </pl-card-content>
+                </pl-card>
+                {% /if %}
+                {% if console != null %}
+                {% render "hohenheim:cms/live-console" var:console=console var:fill=true %}
+                {% /if %}
+                {% if quickCommands != null %}
+                <div class="hh-game-commands" data-game-commands>
+                    {% each quickCommands.commands as command %}
+                    {% if command.confirm %}
+                    <form use:Zenit.form={% quickCommands.target %} class="hh-game-command" data-game-command={% command.name %}
+                          use:CmsConfirm.destructive={% t("game_command_confirm", scope: "instance_play", command: command.label) %}>
+                        <input type="hidden" name={% quickCommands.returnParam %} value={% quickCommands.returnUrl %}>
+                        <input type="hidden" name="action" value={% command.name %}>
+                        {% if command.input != null %}
+                        <pl-input type="text" name={% command.input ?? "" %} size="sm" required={% not command.optional %}
+                                  placeholder={% command.inputLabel ?? "" %} ariaLabel={% command.inputLabel ?? "" %}></pl-input>
+                        {% /if %}
+                        <pl-button type="submit" size="sm" variant="outline">{{ command.label }}</pl-button>
+                    </form>
+                    {% else %}
+                    <form use:Zenit.form={% quickCommands.target %} class="hh-game-command" data-game-command={% command.name %}>
+                        <input type="hidden" name={% quickCommands.returnParam %} value={% quickCommands.returnUrl %}>
+                        <input type="hidden" name={% quickCommands.confirmParam %} value={% quickCommands.confirmProof %}>
+                        <input type="hidden" name="action" value={% command.name %}>
+                        {% if command.input != null %}
+                        <pl-input type="text" name={% command.input ?? "" %} size="sm" required={% not command.optional %}
+                                  placeholder={% command.inputLabel ?? "" %} ariaLabel={% command.inputLabel ?? "" %}></pl-input>
+                        {% /if %}
+                        <pl-button type="submit" size="sm" variant="outline">{{ command.label }}</pl-button>
+                    </form>
+                    {% /if %}
+                    {% /each %}
+                </div>
+                {% /if %}
+            </div>
+            {% if arrange != null %}
+            <div class="hh-play-package" data-play-package data-play-arranging>
+                <zn-widget-arrange view={% arrange %} shown={% arrange.shown %} hidden={% arrange.hidden %}></zn-widget-arrange>
+            </div>
+            {% elseif packageCards.widgets or arrangeUrl != null %}
+            <div class="hh-play-package" data-play-package>
+                {% render "zenitwidget:widget-display/tree" var:tree=packageCards %}
+                {% if arrangeUrl != null %}
+                <a class="hh-play-arrange" href={% arrangeUrl %} data-play-arrange>{{ t("arrange_link", scope: "instance_play") }}</a>
+                {% /if %}
+            </div>
+            {% /if %}
+        </div>
+    </section>
+</pl-page-fill>
+{% /block %}

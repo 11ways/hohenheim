@@ -250,6 +250,7 @@ class ContainerEscapeKeyTest {
         legitimate.put("Image", "alpine:latest");
         legitimate.put("Labels", instanceLabels(41));
         legitimate.put("Cmd", List.of("sleep", "30"));
+        legitimate.put("Entrypoint", List.of("sleep"));
         legitimate.put("WorkingDir", "/home/site");
         legitimate.put("Env", List.of("HOME=/home/site"));
         legitimate.put("User", "10041");
@@ -280,7 +281,6 @@ class ContainerEscapeKeyTest {
         //    and never reaches the daemon -- including a made-up one standing in for
         //    whatever the next API version adds.
         Map<String, Object> refused = new LinkedHashMap<>();
-        refused.put("Entrypoint", List.of("/bin/sh"));
         refused.put("MacAddress", "02:42:ac:11:00:02");
         refused.put("Hostname", "impersonator");
         refused.put("Domainname", "internal");
@@ -315,16 +315,16 @@ class ContainerEscapeKeyTest {
         }
 
         // 3. THE CASE FOLD, both directions: Go decodes the create body the same way it
-        //    decodes HostConfig, so "entrypoint" is the same field and "image" is still
+        //    decodes HostConfig, so "macaddress" is the same field and "image" is still
         //    the permitted one.
         Map<String, Object> foldedRefusal = spec();
-        foldedRefusal.put("entrypoint", List.of("/bin/sh"));
+        foldedRefusal.put("macaddress", "02:42:ac:11:00:02");
         transport.lastCreateBody = null;
         assertThatThrownBy(() -> docker.createContainer("body-fold-refused", foldedRefusal,
                 DockerContainerKind.HARDENING))
-            .as("step 3: a lowercase entrypoint is the same field to the daemon")
+            .as("step 3: a lowercase macaddress is the same field to the daemon")
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("entrypoint");
+            .hasMessageContaining("macaddress");
         assertThat(transport.lastCreateBody)
             .as("step 3: STATE -- the folded body escape never reached the daemon").isNull();
 

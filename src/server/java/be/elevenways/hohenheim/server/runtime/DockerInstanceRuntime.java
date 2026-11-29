@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.*;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.PermissionBits;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 
@@ -16,6 +17,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import java.time.Duration;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,7 +28,9 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Set;
+import java.util.function.LongConsumer;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -166,7 +170,32 @@ public final class DockerInstanceRuntime
             : null;
         this.docker.ensureImage(spec.image(), null);
         OwnerLabels.removeIfOwnedBy(this.docker, spec.handle(), owner.model(), owner.id());
+        boolean freshVolume = false;
+        for (String volume : spec.volumes().keySet()) {
+            try {
+                this.docker.inspectVolume(volume);
+            } catch (DockerClient.ApiException e) {
+                if (!e.isNotFound()) {
+                    throw e;
+                }
+                freshVolume = true;
+            }
+        }
         this.docker.createContainer(spec.handle(), buildSpec(spec, network), spec.hardening());
+        if (freshVolume) {
+            // A new volume over an empty image directory is root-owned: its root goes to the workload's own user
+            // before the first start, through the files sibling (adoptEmptyVolumeRoots), which then goes. An image
+            // the sibling cannot run in (no sleep, no shell) starts as it always did: logged, never a refused deploy.
+            try {
+                this.browsableHandle(spec);
+            } catch (IOException unadopted) {
+                Blast.log("FILES: could not give the new volumes of", spec.handle(), "to its user -",
+                    unadopted.getMessage());
+            } finally {
+                OwnerLabels.removeIfOwnedBy(this.docker, OneShot.FILES.beside(spec.handle()), owner.model(),
+                    owner.id());
+            }
+        }
         return spec.handle();
     }
 
@@ -432,6 +461,8 @@ public final class DockerInstanceRuntime
             throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid owner"
                 + " labels; a restore cannot verify volume ownership without them");
         }
+        // A files sibling still sleeping on these volumes would hold them: the daemon refuses to remove a volume in use.
+        OwnerLabels.removeIfOwnedBy(this.docker, OneShot.FILES.beside(spec.handle()), owner.model(), owner.id());
         for (String name : names) {
             String containerPath = logicalVolumes.get(name);
             if (containerPath == null) {
@@ -756,9 +787,78 @@ public final class DockerInstanceRuntime
             Map.of("HH_FM_PATH", path), recursive ? DockerClient.LONG_OP_TIMEOUT_MS : FILE_SCRIPT_TIMEOUT_MS);
     }
 
-    /** A workload that cannot be reached by exec right now (stopped, or shell-less). */
-    public static final class WorkloadNotBrowsableException extends IOException {
+    /**
+     * The most bytes one archive PUT of an unpack carries; the next entries go in the next PUT, so no request outlasts
+     * the daemon client's long-operation bound however large the archive.
+     */
+    private static final long UNPACK_BATCH_BYTES = 1024L * 1024 * 1024;
+
+    /** The most entries one archive PUT of an unpack carries, for the same reason as {@link #UNPACK_BATCH_BYTES}. */
+    private static final int UNPACK_BATCH_ENTRIES = 50_000;
+
+    /**
+     * AIDEV-NOTE: the daemon extracts each batch as the container's root, every entry owned by the directory's owner
+     * as a written file is (read first, so no chown follows). That is the file manager's existing write lane (the
+     * class note of InstanceFiles bounds what it can reach: this container's own rootfs and volumes); the archive
+     * service has refused every entry that could leave the directory before the first byte is sent.
+     */
+    @Override
+    public void unpack(@NonNull String handle, @NonNull String directory, ArchiveTree.@NonNull Reader tree,
+                       @NonNull Map<String, String> ownerLabels, @NonNull LongConsumer progress) throws IOException {
+        requireOurs(handle, ownerLabels, "unpack an archive into");
+        Tar.Owner owner = ownerOf(handle, directory, directory);
+        if (owner == null) {
+            // Without the folder's owner nothing is unpacked: the entries would land as root, whatever the app is.
+            throw new WorkloadNotBrowsableException("The owner of '" + directory + "' in '" + handle
+                + "' cannot be read, so nothing is unpacked");
+        }
+        ArchiveTree.Entry[] next = {tree.next()};
+        long[] written = {0};
+        while (next[0] != null) {
+            this.docker.putArchiveEntries(handle, directory, owner, writer -> {
+                long batch = 0;
+                int entries = 0;
+                while (next[0] != null && batch < UNPACK_BATCH_BYTES && entries < UNPACK_BATCH_ENTRIES) {
+                    ArchiveTree.Entry entry = next[0];
+                    switch (entry.kind()) {
+                        case DIRECTORY -> writer.addDirectory(entry.path(), entry.mode(), entry.modified());
+                        case SYMLINK -> writer.addSymlink(entry.path(), entry.linkTarget(), entry.modified());
+                        case FILE -> writer.addFile(entry.path(), entry.size(), entry.mode(), entry.modified(),
+                            tree.body());
+                        case HARDLINK, OTHER -> throw new IOException("Refusing archive entry '" + entry.path()
+                            + "': only files, folders and links are unpacked");
+                    }
+                    batch += entry.size();
+                    entries++;
+                    written[0] += entry.size();
+                    progress.accept(written[0]);
+                    next[0] = tree.next();
+                }
+            });
+        }
+    }
+
+    /** The daemon's own tar of the directory, which stores a link as a link and never follows it. */
+    @Override
+    public ArchiveTree.@NonNull Reader readTree(@NonNull String handle, @NonNull String directory,
+                                                @NonNull Path spool, long maxBytes) throws IOException {
+        this.docker.getArchiveTar(handle, directory, spool, maxBytes);
+        return ArchiveTree.ofTar(new BufferedInputStream(Files.newInputStream(spool)));
+    }
+
+    /** A workload that cannot be reached by exec right now: stopped, or {@link WorkloadLacksToolsException}. */
+    public static class WorkloadNotBrowsableException extends IOException {
         WorkloadNotBrowsableException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * A workload whose image lacks the POSIX shell or a tool the file scripts run ({@code find}, {@code stat},
+     * {@code mv}): its files are reachable, but not through this lane, which no restart changes.
+     */
+    public static final class WorkloadLacksToolsException extends WorkloadNotBrowsableException {
+        WorkloadLacksToolsException(String message) {
             super(message);
         }
     }
@@ -792,7 +892,7 @@ public final class DockerInstanceRuntime
                 + "' cannot be browsed right now: " + e.getMessage());
         }
         if (result.exitCode() == 126 || result.exitCode() == 127) {
-            throw new WorkloadNotBrowsableException("The workload '" + handle
+            throw new WorkloadLacksToolsException("The workload '" + handle
                 + "' carries no POSIX shell or coreutils, so its files cannot be browsed");
         }
         if (result.exitCode() != 0) {
@@ -962,7 +1062,9 @@ public final class DockerInstanceRuntime
      */
     private enum OneShot {
         INSTALL("install"),
-        PRE_DEPLOY("predeploy");
+        PRE_DEPLOY("predeploy"),
+        /** The sibling the file verbs reach a stopped or never-created workload's volumes through. */
+        FILES("files");
 
         private final String suffix;
 
@@ -973,6 +1075,113 @@ public final class DockerInstanceRuntime
         /** @return the sibling's container name beside the workload {@code handle} */
         String beside(String handle) {
             return handle + "-" + this.suffix;
+        }
+    }
+
+    /** How long a files sibling lives at most: it ends by itself, so a controller that dies leaves nothing running. */
+    static final int FILES_SIBLING_SECONDS = 3600;
+
+    /** One lock per files sibling name, so its check-then-start is never raced by a second request. */
+    private static final Map<String, Object> FILES_SIBLING_LOCKS = new ConcurrentHashMap<>();
+
+    /**
+     * The workload's own handle while it runs; otherwise its files sibling, started when none runs: the workload's
+     * own image and identity (its declared run user, else the image's), its volumes and binds, no network, no port,
+     * no environment, the image's entrypoint replaced by a sleep.
+     *
+     * AIDEV-NOTE: the image and user are the workload's so a directory made and a file written land owned as the
+     * workload itself would own them, and so an EMPTY named volume first mounted here is filled from the image as the
+     * workload's own first start would fill it (the volume root then belongs to the image's user, which an alpine
+     * helper running as root would never give). One sibling per workload, under a name derived from its handle, so
+     * every request of an SFTP session reuses it; it sleeps out by itself ({@link #FILES_SIBLING_SECONDS}), an exited
+     * one is replaced by the next verb, and {@link #destroy} and a volume restore remove it. An image without a shell
+     * or sleep refuses by name through the file scripts, as a running workload without one does.
+     */
+    @Override
+    public @NonNull String browsableHandle(@NonNull InstanceSpec spec) throws IOException {
+        if (this.status(spec.handle()).state() == ContainerState.RUNNING) {
+            return spec.handle();
+        }
+        OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
+        if (owner == null) {
+            throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid owner"
+                + " labels; an unattributable files container is forbidden by design");
+        }
+        String sibling = OneShot.FILES.beside(spec.handle());
+        // Two requests of one session may both find none: one of them starts it, the other reuses it.
+        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(sibling, name -> new Object())) {
+            return this.filesSibling(spec, owner, sibling);
+        }
+    }
+
+    /** The running files sibling, started when none runs; under its lock. */
+    private @NonNull String filesSibling(@NonNull InstanceSpec spec, OwnerLabels.@NonNull Owner owner,
+                                         @NonNull String sibling) throws IOException {
+        if (this.status(sibling).state() == ContainerState.RUNNING) {
+            requireOurs(sibling, spec.ownerLabels(), "reach the files through");
+            // A sibling of an image or user the app has since left would write as someone the app no longer is.
+            Map<String, Object> config = RawValues.map(this.docker.inspectContainer(sibling).get("Config"));
+            if (spec.image().equals(config.get("Image"))
+                    && (spec.runUser() == null || String.valueOf(spec.runUser()).equals(config.get("User")))) {
+                return sibling;
+            }
+        }
+        this.docker.ensureImage(spec.image(), null);
+        OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
+        Map<String, Object> containerSpec = buildSpec(spec.asOneShot(List.of(String.valueOf(FILES_SIBLING_SECONDS)),
+            Map.of()), null);
+        containerSpec.put("Entrypoint", List.of("sleep"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> hostConfig = (Map<String, Object>) containerSpec.get("HostConfig");
+        hostConfig.put("NetworkMode", "none");
+        try {
+            this.docker.createContainer(sibling, containerSpec, spec.hardening());
+        } catch (ContainerHardening.Refused refused) {
+            // The workload itself would be refused the same way; the files of it are then unreachable, not a crash.
+            throw new IOException("The files of '" + spec.handle() + "' cannot be reached while it is stopped: "
+                + refused.getMessage(), refused);
+        }
+        this.docker.startContainer(sibling);
+        this.adoptEmptyVolumeRoots(sibling, spec);
+        return sibling;
+    }
+
+    /** Asks the workload's identity of the sibling: "uid gid" as {@code id} reads them there. */
+    private static final String IDENTITY_SCRIPT = "echo \"$(id -u) $(id -g)\"";
+
+    /**
+     * Gives the root of every EMPTY named volume to the user the workload runs as, the only change this lane makes
+     * as the container's root.
+     *
+     * AIDEV-NOTE: a named volume a container creates is root-owned whenever the image holds nothing at its mount
+     * path (seen in SftpJourneyTest on the test daemon, 2026-11-28: a new volume over an EMPTY image directory owned
+     * by uid 1001 came out root-owned), so a non-root game image could neither start on nor be filled
+     * through a fresh volume. Only an empty root is given: a volume holding files keeps every owner it has, and
+     * this never runs on the host (the sibling's root is the container's, bounded by its hardening).
+     */
+    private void adoptEmptyVolumeRoots(@NonNull String sibling, @NonNull InstanceSpec spec) throws IOException {
+        if (spec.volumes().isEmpty()) {
+            return;
+        }
+        String[] identity = runFileScript(sibling, IDENTITY_SCRIPT, Map.of()).trim().split(" ");
+        if (identity.length != 2 || !identity[0].matches("\\d+") || !identity[1].matches("\\d+")) {
+            throw new IOException("The user of '" + spec.handle() + "' reads as '" + String.join(" ", identity) + "'");
+        }
+        if ("0".equals(identity[0])) {
+            return;
+        }
+        for (String root : spec.volumes().values()) {
+            if (root == null || root.isBlank()) {
+                continue;
+            }
+            DockerClient.ExecResult given = this.docker.exec(sibling, List.of("/bin/sh", "-c",
+                    "[ -n \"$(ls -A \"$HH_FM_PATH\")\" ] || chown \"$HH_FM_OWNER\" \"$HH_FM_PATH\""),
+                List.of("HH_FM_PATH=" + root, "HH_FM_OWNER=" + identity[0] + ":" + identity[1]), "0", null,
+                FILE_SCRIPT_TIMEOUT_MS);
+            if (given.exitCode() != 0) {
+                throw new IOException("Could not give the empty volume at '" + root + "' of '" + spec.handle()
+                    + "' to its user: " + given.stderr().trim());
+            }
         }
     }
 

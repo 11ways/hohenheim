@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.instance.variable;
 
 import be.elevenways.hohenheim.HohenheimIds;
-import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -10,6 +9,7 @@ import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Map;
 
@@ -35,14 +35,16 @@ public final class BooleanVariableType implements VariableTypeHandler {
     public Schema getSchema() { return SETTINGS_SCHEMA; }
 
     @Override
-    public @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label,
+    public @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label, @Nullable String help,
                                            boolean required, @NonNull Map<String, Object> settings) {
         // Required is meaningless for a switch (absent = false); it is not applied.
-        return BooleanField.builder(key).label(Microcopy.literal(label)).build();
+        return VariableTypeHandler.worded(BooleanField.builder(key), label, help).build();
     }
 
     @Override
     public String toStoredString(Object coerced) {
-        return Boolean.TRUE.equals(coerced) ? "true" : "false";
+        // Unanswered stays unanswered, so the declared default fills it; a form's switch always answers (its hidden
+        // false), so only a caller that left the question out reaches null.
+        return coerced == null ? null : Boolean.TRUE.equals(coerced) ? "true" : "false";
     }
 }

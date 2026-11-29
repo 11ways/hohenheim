@@ -24,6 +24,8 @@ import be.elevenways.hohenheim.server.dns.DnsPeerMirrors;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.files.SiteStorageGuards;
 import be.elevenways.hohenheim.server.game.GameDomains;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.ContainerFileRules;
 import be.elevenways.hohenheim.server.instance.GeneratedInstanceFiles;
 import be.elevenways.hohenheim.server.instance.InstanceCatalogGuards;
@@ -183,6 +185,11 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A container may take its image only from an app of its own owner on its own server, operators only, and an
         // app keeps its host and kind while containers take their image from it.
         AppImageFollowers.installGuards();
+        // A template's and an app's game package is judged on every write that changes it, and a template's changed or
+        // removed package against every package building on it.
+        GamePackages.installLineage();
+        // A save leaving an app not meant to run ends its held live figure as soon as it commits.
+        InstanceFigures.installStopHook();
         // An OWNED instance (a Docker site's lowered running release, a managed
         // database's lowered engine) carries derived attribution, is read-only outside
         // its owning tier's system scope, and a generatedOnly() kind cannot be authored

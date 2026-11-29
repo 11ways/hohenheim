@@ -10,20 +10,16 @@ import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.test.support.RawHttp;
 
 import java.io.BufferedInputStream;
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.File;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -125,37 +121,13 @@ public final class ProxyTestSupport {
     }
 
     /**
-     * Raw HTTP/1.1 exchange against one listener address; returns the full response (headers + body).
+     * Raw HTTP/1.1 exchange against one listener address (zenit's {@link RawHttp}); returns the full response.
      * @param address the literal address to connect to, IPv4 or IPv6
      * @param extraHeaderLines additional request header lines, without CRLF
      */
     public static String rawRequestAt(String address, int port, String method, String host, String path,
                                       String... extraHeaderLines) throws Exception {
-        try (Socket socket = new Socket(InetAddress.getByName(address), port)) {
-            socket.setSoTimeout(5000);
-
-            StringBuilder request = new StringBuilder()
-                .append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
-                .append("Host: ").append(host).append("\r\n");
-            for (String line : extraHeaderLines) {
-                request.append(line).append("\r\n");
-            }
-            request.append("Connection: close\r\n\r\n");
-
-            OutputStream out = socket.getOutputStream();
-            out.write(request.toString().getBytes(StandardCharsets.UTF_8));
-            out.flush();
-
-            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            StringBuilder response = new StringBuilder();
-            try {
-                readFramedResponse(reader, response);
-            } catch (java.net.SocketTimeoutException e) {
-                // A killed exchange may leave the connection open without EOF;
-                // whatever was read so far is the observable response.
-            }
-            return response.toString();
-        }
+        return RawHttp.text(address, port, RawHttp.request(method, host, path, List.of(extraHeaderLines), null));
     }
 
     /** @return the first value of a raw response's header, its name in any case, null when the answer has none */
@@ -184,14 +156,8 @@ public final class ProxyTestSupport {
             throws Exception {
         try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), port)) {
             socket.setSoTimeout(30_000);
-            StringBuilder request = new StringBuilder()
-                .append("GET ").append(path).append(" HTTP/1.1\r\n")
-                .append("Host: ").append(host).append("\r\n");
-            for (String line : extraHeaderLines) {
-                request.append(line).append("\r\n");
-            }
-            request.append("Connection: close\r\n\r\n");
-            socket.getOutputStream().write(request.toString().getBytes(StandardCharsets.UTF_8));
+            String request = RawHttp.request("GET", host, path, List.of(extraHeaderLines), null);
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8));
             socket.getOutputStream().flush();
 
             InputStream in = new BufferedInputStream(socket.getInputStream(), 64 * 1024);
@@ -218,88 +184,6 @@ public final class ProxyTestSupport {
                 body += read;
             }
             return new Counted(head.toString(), body);
-        }
-    }
-
-    /**
-     * Read one HTTP/1.1 response using its OWN framing, falling back to read-to-EOF.
-     *
-     * AIDEV-NOTE: this used to read to EOF unconditionally, relying on the appended
-     * "Connection: close". A caller that sends its own Connection header (three do -- the
-     * hop-by-hop test and the two websocket-upgrade tests) overrides it, so the server never
-     * closed and every one of those calls ate the full 5s soTimeout, silently swallowed by
-     * the catch above: 16.05s of SiteDispatcherTest's 17.42s body. Framing the read is also
-     * STRICTLY STRONGER than waiting -- a genuine upstream hang used to be indistinguishable
-     * from success, because "as much as arrived in 5s" and "the complete response" returned
-     * the same string.
-     */
-    private static void readFramedResponse(BufferedReader reader, StringBuilder response)
-            throws IOException {
-        int contentLength = -1;
-        boolean chunked = false;
-        String line;
-        while ((line = reader.readLine()) != null) {
-            response.append(line).append("\n");
-            if (line.isEmpty()) {
-                break;
-            }
-            int colon = line.indexOf(':');
-            if (colon <= 0) {
-                continue;
-            }
-            String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
-            String value = line.substring(colon + 1).trim();
-            if (name.equals("content-length")) {
-                try {
-                    contentLength = Integer.parseInt(value);
-                } catch (NumberFormatException ignored) {
-                    contentLength = -1;
-                }
-            } else if (name.equals("transfer-encoding")) {
-                chunked = value.toLowerCase(Locale.ROOT).contains("chunked");
-            }
-        }
-
-        if (line == null) {
-            return;
-        }
-        if (chunked) {
-            // Terminating chunk is a "0" size line...
-            while ((line = reader.readLine()) != null) {
-                response.append(line).append("\n");
-                if (line.trim().equals("0")) {
-                    break;
-                }
-            }
-            // ...and the TRAILER section follows it, ended by a blank line. Stopping at the
-            // "0" would drop exactly the grpc-status/grpc-message headers the trailer
-            // forwarding tests exist to assert.
-            while ((line = reader.readLine()) != null) {
-                response.append(line).append("\n");
-                if (line.isEmpty()) {
-                    break;
-                }
-            }
-            return;
-        }
-        if (contentLength >= 0) {
-            int remaining = contentLength;
-            char[] buffer = new char[Math.min(Math.max(contentLength, 1), 8192)];
-            while (remaining > 0) {
-                int read = reader.read(buffer, 0, Math.min(buffer.length, remaining));
-                if (read < 0) {
-                    break;
-                }
-                response.append(buffer, 0, read);
-                // Content-Length counts BYTES; the reader hands out chars. Decrement by the
-                // encoded width so a multi-byte body still terminates on the declared length.
-                remaining -= new String(buffer, 0, read).getBytes(StandardCharsets.UTF_8).length;
-            }
-            return;
-        }
-        // No self-framing: the appended Connection: close is the only terminator left.
-        while ((line = reader.readLine()) != null) {
-            response.append(line).append("\n");
         }
     }
 }

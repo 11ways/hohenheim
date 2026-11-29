@@ -17,6 +17,8 @@ import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import java.util.ArrayList;
+import java.util.List;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -41,7 +43,7 @@ public final class GameDomainOperations {
         .add(RelationPick.of(GameDomainModel.SITE_DOMAIN_ID, SiteDomainModel.MODEL_ID).build())
         .add(RelationPick.of(GameDomainModel.BACKEND_INSTANCE_ID, InstanceModel.MODEL_ID).build())
         .add(RelationPick.of(GameDomainModel.PROXY_INSTANCE_ID, InstanceModel.MODEL_ID).build())
-        .add(GameDomainModel.BACKEND_PORT)
+        .add(GameDomainModel.FALLBACKS)
         .add(GameDomainModel.ENABLED)
         .build();
 
@@ -49,21 +51,30 @@ public final class GameDomainOperations {
      * The mapping form's values, one component per form entry.
      *
      * @param site_domain_id      the hostname the mapping accelerates
-     * @param backend_instance_id the game server
+     * @param backend_instance_id the game app
      * @param proxy_instance_id   the proxy routing to it
-     * @param backend_port        the backend's port
+     * @param fallbacks           the proxy's backends players fall back to, by name, in order; null leaves them
      * @param enabled             whether the proxy routes it
      */
     public record MappingForm(@Nullable Object site_domain_id, @Nullable Object backend_instance_id,
-                              @Nullable Object proxy_instance_id, @Nullable Integer backend_port,
+                              @Nullable Object proxy_instance_id, @Nullable List<String> fallbacks,
                               @Nullable Boolean enabled) {
     }
 
     private static final OperationInput<MappingForm> INPUT = OperationInput.of(FORM, MappingForm.class,
         values -> new MappingForm(values.get("site_domain_id"), values.get("backend_instance_id"),
-            values.get("proxy_instance_id"),
-            values.get("backend_port") instanceof Integer port ? port : null,
+            values.get("proxy_instance_id"), names(values.get("fallbacks")),
             values.get("enabled") instanceof Boolean flag ? flag : null));
+
+    /** @return the given names, blank entries left out, or null when none was given */
+    private static @Nullable List<String> names(@Nullable Object given) {
+        if (!(given instanceof List<?> list)) return null;
+        List<String> names = new ArrayList<>();
+        for (Object each : list) {
+            if (each != null && !String.valueOf(each).isBlank()) names.add(String.valueOf(each).trim());
+        }
+        return names;
+    }
 
     /** Answers the new mapping's id. */
     public static final Operation<Void, MappingForm, Integer> CREATE =

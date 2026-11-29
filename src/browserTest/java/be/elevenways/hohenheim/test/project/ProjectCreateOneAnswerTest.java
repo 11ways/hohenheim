@@ -64,8 +64,8 @@ class ProjectCreateOneAnswerTest extends HohenheimHttpTestBase {
             HohenheimAccess.INSTANCES_CREATE.value(), true);
         member = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(memberId, "One Answer Member")));
 
-        ownProjectId = project(PREFIX + "own");
-        foreignProjectId = project(PREFIX + "foreign");
+        ownProjectId = ApiSupport.project(PREFIX + "own");
+        foreignProjectId = ApiSupport.project(PREFIX + "foreign");
         Projects.addMember(Models.get(ProjectModel.class).findById(ownProjectId), memberId);
 
         Row environment = Models.get(EnvironmentModel.class).createEmptyRow();
@@ -150,12 +150,5 @@ class ProjectCreateOneAnswerTest extends HohenheimHttpTestBase {
         assertThat(all).as("with exactly one violation").hasSize(1);
         Violation only = all.get(0);
         return only.fieldName() + "|" + only.message().key() + "|" + only.value();
-    }
-
-    private static int project(String name) {
-        Row row = Models.get(ProjectModel.class).createEmptyRow();
-        row.set(ProjectModel.NAME, name);
-        Models.get(ProjectModel.class).save(row);
-        return row.get(ProjectModel.ID);
     }
 }

@@ -4,12 +4,13 @@ import be.elevenways.hohenheim.HohenheimFigureFunctions;
 import be.elevenways.hohenheim.HohenheimStatsFunctions;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.instance.LiveFigureView;
-import be.elevenways.hohenheim.instance.StatusProbe;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.ports.PortPurpose;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.instance.FakeMinecraftServer;
@@ -31,6 +32,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -101,7 +104,7 @@ class LiveFigureSessionTest extends HohenheimTestBase {
 
             // 5. Its probe is removed: the session says there is no figure and ends.
             figures.clear();
-            settings.remove(StatusProbe.SETTING);
+            settings.remove(GamePackages.SETTING);
             save(movingId, settings);
             await(figures, figure -> figure.state() == LiveFigureState.SILENT, "step 5: a removed probe is silent");
             awaitEnded(movingId, "step 5: and its session ends");
@@ -265,8 +268,8 @@ class LiveFigureSessionTest extends HohenheimTestBase {
             //    port number belongs to another workload: nothing answers there.
             PublishedPortProbe gone = PublishedPortProbe.forHost(Integer.MAX_VALUE);
             assertThat(gone.accepts(server.port())).as("step 3: a missing host accepts nothing").isFalse();
-            assertThat(gone.exchange(server.port(), MinecraftStatusPing.request(server.port()),
-                    MinecraftStatusPing::complete, MinecraftStatusPing.MAX_ANSWER, InstanceFigures.PROBE_WAIT))
+            assertThat(gone.exchange(server.port(), ServerListPing.request(server.port()),
+                    ServerListPing::complete, ServerListPing.MAX_ANSWER, InstanceFigures.PROBE_WAIT))
                 .as("step 3: and answers nothing").isEmpty();
             assertThat(server.answered()).as("step 3: the local workload on that port was never asked").isZero();
         } finally {
@@ -286,8 +289,8 @@ class LiveFigureSessionTest extends HohenheimTestBase {
         assertThat(ended).as("step 1: and carries no count").doesNotContainKey(HohenheimFigureFunctions.ONLINE_KEY);
 
         // 2. It replaces whatever the element held, however recent, so a stale count never reads as live.
-        Map<String, Object> held = new InstanceFigures.Figure(Now.millis(), 42, StatusProbe.MINECRAFT_JAVA,
-            LiveFigureState.ANSWERING, 5, 10, null).toMap();
+        Map<String, Object> held = new InstanceFigures.Figure(Now.millis(), 42, LiveFigureState.ANSWERING, 5, 10,
+            "players online", Map.of(), Map.of(), Set.of(), null).toMap();
         assertThat(HohenheimStatsFunctions.newer(ended, held)).as("step 2: the end outdates the held figure").isTrue();
     }
 
@@ -335,6 +338,23 @@ class LiveFigureSessionTest extends HohenheimTestBase {
             assertThat(InstanceFigures.viewOf(status(instanceId, InstanceModel.STATUS_STOPPED)).seed())
                 .as("step 4: a page drawn now is seeded with the state, never a count from before")
                 .containsEntry(HohenheimFigureFunctions.STATE_KEY, LiveFigureState.NOT_RUNNING.token());
+
+            // 5. A stop ends the held figure at once: answering again, the stop's commit has the viewer hear its state
+            //    well inside a round's interval (the clock left alone), and a viewer joining then is handed that state,
+            //    never the count held from before.
+            status(instanceId, InstanceModel.STATUS_RUNNING);
+            await(figures, figure -> figure.state() == LiveFigureState.ANSWERING, "step 5: answering again");
+            figures.clear();
+            Row stoppedNow = status(instanceId, InstanceModel.STATUS_STOPPED);
+            InstanceFigures.Figure heard = figures.poll(InstanceFigures.INTERVAL.toMillis() / 2, TimeUnit.MILLISECONDS);
+            assertThat(heard).as("step 5: the viewer hears the stop before the next round is due").isNotNull()
+                .extracting(InstanceFigures.Figure::state).isEqualTo(LiveFigureState.NOT_RUNNING);
+            LinkedBlockingQueue<InstanceFigures.Figure> joined = new LinkedBlockingQueue<>();
+            InstanceFigures.Subscription joining = InstanceFigures.subscribe(List.of(stoppedNow), joined::add)
+                .get(instanceId);
+            assertThat(joined.poll(2, TimeUnit.SECONDS)).as("step 5: a joining viewer is handed the state first")
+                .isNotNull().extracting(InstanceFigures.Figure::state).isEqualTo(LiveFigureState.NOT_RUNNING);
+            Objects.requireNonNull(joining, "step 5: the joining viewer follows the instance").close();
             subscription.close();
         } finally {
             Now.setOffset(offset);
@@ -404,7 +424,7 @@ class LiveFigureSessionTest extends HohenheimTestBase {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", "itzg/minecraft-server");
         settings.put(PublishedPort.FIELD, Map.of(PortPurpose.GAME.token(), port + ":25565/" + PublishedPort.TCP));
-        settings.put(StatusProbe.SETTING, StatusProbe.MINECRAFT_JAVA.token());
+        settings.put(GamePackages.SETTING, GameTemplateSeeder.MINECRAFT_PACKAGE);
         row.set(InstanceModel.SETTINGS, settings);
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
         row.set(InstanceModel.HOST_ID, HostModel.localHostId());

@@ -1,0 +1,1676 @@
+package be.elevenways.hohenheim.test.project;
+
+import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimParams;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
+import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cms.InstancePlayPage;
+import be.elevenways.hohenheim.server.cms.ProjectAddressParts;
+import be.elevenways.hohenheim.server.cms.ProjectAllowancePage;
+import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
+import be.elevenways.hohenheim.server.cms.ProjectInvitationParts;
+import be.elevenways.hohenheim.server.cms.ProjectMembershipParts;
+import be.elevenways.hohenheim.server.cms.TenantScopes;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
+import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstancePlacement;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
+import be.elevenways.hohenheim.server.instance.variable.IntegerVariableType;
+import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
+import be.elevenways.hohenheim.server.project.ProjectDoors;
+import be.elevenways.hohenheim.server.project.ProjectPeople;
+import be.elevenways.hohenheim.server.project.ProjectRoles;
+import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.proxy.ReleasedClaims;
+import be.elevenways.hohenheim.server.quota.OwnerBudget;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.HohenheimMcpTest;
+import be.elevenways.hohenheim.test.ProxyTestSupport;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeMinecraftServer;
+import be.elevenways.hohenheim.test.instance.GameServerPutOnlineJourneyTest;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.browser.PlaywrightEngine;
+import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.CapabilityScopes;
+import be.elevenways.zenit.auth.cms.SubjectTag;
+import be.elevenways.zenit.auth.model.EmailVerificationModel;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.GroupMembershipToken;
+import be.elevenways.zenit.auth.model.PermissionGroupModel;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.GrantService;
+import be.elevenways.zenit.auth.server.GroupDoors;
+import be.elevenways.zenit.auth.server.Invitations;
+import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.auth.server.RecordSharing;
+import be.elevenways.zenit.auth.server.identity.AutoProvisioningSink;
+import be.elevenways.zenit.auth.server.identity.IdentityProviderRegistry;
+import be.elevenways.zenit.auth.server.identity.proteus.ProteusIdentityProvider;
+import be.elevenways.zenit.auth.test.FakeProteus;
+import be.elevenways.zenit.auth.test.RecordHistory;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.panel.Panel;
+import be.elevenways.zenit.cms.common.panel.PanelEntry;
+import be.elevenways.zenit.cms.common.panel.PanelNav;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.channel.ChannelGateway;
+import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.conduit.ConduitAttributes;
+import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
+import be.elevenways.zenit.common.orm.activity.ZenitActivityAction;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.Datasources;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.common.orm.quota.Quotas;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.routing.Door;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.CallerChannel;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.ui.ColorHue;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.delivery.server.DeliveryModel;
+import be.elevenways.zenit.server.http.Doors;
+import be.elevenways.zenit.server.http.RateLimitMiddleware;
+import be.elevenways.zenit.server.http.SessionCookies;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.test.support.DatasourceProbe;
+import be.elevenways.zenit.test.support.RawWebSocketUpgrade;
+import be.elevenways.zenit.test.support.SqliteLockWait;
+import com.microsoft.playwright.Browser;
+import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.Playwright;
+import com.microsoft.playwright.options.Cookie;
+import com.microsoft.playwright.options.LoadState;
+import com.microsoft.playwright.options.Proxy;
+import org.checkerframework.checker.nullness.qual.Nullable;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.net.Socket;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.Assertions.tuple;
+
+/**
+ * A project behind its own address: the operator gives it one on the project's page, and through the proxy that
+ * address is the project's own Hohenheim. Its sign-in page carries the project's name, a person of the project finds
+ * there what his role gives of the project's things (a Manager, a Creator, a Helper; an operator who is one of its
+ * people too) and the same on the main address, the address itself stays the operator's, every other route and every
+ * credential minted elsewhere is not found, an account that is not one of its people is told so, and the main
+ * address is untouched.
+ * @author Jelle De Loecker
+ * @since 0.10.0
+ */
+class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
+
+    private static final String PREFIX = "door-";
+    private static final String DOOR = "feeny.door.test";
+    private static final String MAIN_URL = "https://main.door.test";
+    private static final String MAIN_HOST = "main.door.test";
+    private static final String ROWAN = "rowan.door.test";
+    private static final String LARK = "lark.door.test";
+    private static final String QUARRY = "quarry.door.test";
+    /** The provider of the address sign-in journey: a Proteus realm the test plays. */
+    private static final String REALM = "door-proteus";
+
+    private static ProxyServer proxy;
+    private static Integer previousPort;
+    private static String previousMainUrl;
+
+    @BeforeAll
+    static void startProxy() {
+        // The address site forwards to the panel's own listener, which a test's served app answers on.
+        previousPort = ServerSettings.VALUES.getValue(ServerSettings.Network.PORT);
+        Zenit.SETTINGS_VALUES.setValue(ServerSettings.Network.PORT, APP.port());
+        // The main address the account page through a project's address leads to.
+        previousMainUrl = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
+        Zenit.SETTINGS_VALUES.setValue(ServerSettings.Network.MAIN_URL, MAIN_URL);
+    }
+
+    @AfterAll
+    static void stopProxy() {
+        if (proxy != null) {
+            proxy.stop();
+            proxy = null;
+        }
+        Zenit.SETTINGS_VALUES.setValue(ServerSettings.Network.PORT, previousPort);
+        Zenit.SETTINGS_VALUES.setValue(ServerSettings.Network.MAIN_URL, previousMainUrl);
+    }
+
+    @Test
+    void aProjectsAddressIsItsOwnHohenheimForItsPeopleAndNothingElse() throws Exception {
+        UUID memberId = ApiSupport.user(PREFIX + "member@door.test", PREFIX + "Member");
+        UUID strangerId = ApiSupport.user(PREFIX + "stranger@door.test", PREFIX + "Stranger");
+        Row feeny = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Feeny"));
+        Row other = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Other"));
+        ProjectPeople.setRole(TenantConduits.operator(), feeny, user(memberId), ProjectRoles.MANAGER, List.of());
+        Projects.addMember(other, memberId);
+        Projects.addMember(feeny, TenantConduits.operatorUser().get(UserModel.ID));
+        int feenySite = site(feeny, PREFIX + "feeny-game-page");
+        int otherSite = site(other, PREFIX + "other-shop");
+        String member = sessionFor(memberId).token();
+        String stranger = sessionFor(strangerId).token();
+        String key = ApiKeyService.create(memberId, PREFIX + "key", List.of(
+            CapabilityScopes.format(SiteModel.MODEL_ID, HohenheimCapabilities.MANAGE)), null).plaintext();
+
+        // 1. The operator gives Feeny an address on its page: one action, the address site made unseen, the
+        //    operator's own and naming the project, held by nobody.
+        OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD, ZenitPlacementSurface.HTTP_API)
+            .caller(TenantConduits.operator())
+            .subjects(List.of(feeny))
+            .form(Map.of("hostname", DOOR))).value();
+        assertThat(ProjectDoors.addressesOf(feeny)).as("step 1: the project has the address")
+            .extracting(row -> String.valueOf((Object) row.get(SiteDomainModel.HOSTNAME)))
+            .containsExactly(DOOR);
+        int addressSite = ProjectDoors.addressSitesOf(feeny).getFirst().get(SiteModel.ID);
+        assertThat(HohenheimAccess.manageSubjectsOf(SiteModel.MODEL_ID, addressSite))
+            .as("step 1: the address site is held by nobody, never adopted").isEmpty();
+        assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
+                + HohenheimSlugs.Tab.ADDRESS).body())
+            .as("step 1: and its Address and look tab lists it").contains(DOOR);
+        proxy = ProxyTestSupport.startProxy();
+        int port = ProxyTestSupport.httpPort(proxy);
+
+        // 2. Anyone opening the address gets the sign-in page under the project's name, asking the email address.
+        String signIn = ProxyTestSupport.rawRequest(port, DOOR, "/login");
+        assertThat(signIn).as("step 2: the sign-in page answers there").startsWith("HTTP/1.1 200")
+            .contains(PREFIX + "Feeny").contains("Email address");
+
+        // 3. A member finds Feeny's things there and nothing of the other project it is also in.
+        String sites = door(port, "/manage/sites", member);
+        assertThat(sites).as("step 3: the project's site is listed").startsWith("HTTP/1.1 200")
+            .contains(PREFIX + "feeny-game-page").doesNotContain(PREFIX + "other-shop");
+        assertThat(door(port, "/manage/sites/" + feenySite, member)).as("step 3: and opens")
+            .startsWith("HTTP/1.1 200");
+        assertThat(door(port, "/manage/sites/" + otherSite, member))
+            .as("step 3: the other project's site is not found by its address").startsWith("HTTP/1.1 404");
+
+        // 5. Guessing reaches nothing else: the operator panel, the API, the assistant tools, the account's own pages
+        //    (its Account page leads to the main address: step 13).
+        for (String guessed : List.of("/admin", "/admin/sites/" + otherSite, "/api/v1/projects", "/zn/mcp/hohenheim",
+                "/account/sessions")) {
+            assertThat(door(port, guessed, member)).as("step 5: " + guessed + " is not found there")
+                .startsWith("HTTP/1.1 404");
+        }
+        assertThat(ProxyTestSupport.rawRequest(port, DOOR, "/manage/sites", "X-Api-Key: " + key))
+            .as("step 5: a key minted elsewhere reads nothing there, not even what it may read").startsWith(
+                "HTTP/1.1 404");
+        assertThat(ProxyTestSupport.rawRequest(port, DOOR, "/api/v1/projects", "X-Api-Key: " + key))
+            .as("step 5: nor the API").startsWith("HTTP/1.1 404");
+
+        // 6. An operator who is one of Feeny's people is only that there.
+        String operatorSites = door(port, "/manage/sites", sessionToken);
+        assertThat(operatorSites).as("step 6: the operator sees Feeny's things").startsWith("HTTP/1.1 200")
+            .contains(PREFIX + "feeny-game-page").doesNotContain(PREFIX + "other-shop");
+        assertThat(door(port, "/admin", sessionToken)).as("step 6: and no operator page").startsWith("HTTP/1.1 404");
+
+        // 7. Someone signed in who is not one of Feeny's people is told so, under Feeny's name, by the account's name
+        //    and the address it signed in with, with only the way out.
+        String notOurs = door(port, "/manage/sites", stranger);
+        assertThat(notOurs).as("step 7: not a member").startsWith("HTTP/1.1 403")
+            .contains("Not part of " + PREFIX + "Feeny").contains("data-refusal-signout")
+            .contains(PREFIX + "Stranger, " + PREFIX + "stranger@door.test")
+            .doesNotContain("data-refusal-account");
+        assertThat(notOurs.substring(0, notOurs.indexOf("<h1"))).as("step 7: under the door's name")
+            .contains("auth-brand-name");
+
+        // 8. The main address is untouched: the same person sees both projects' things there.
+        assertThat(httpGet("/manage/sites", member).body()).as("step 8: the main address lists both")
+            .contains(PREFIX + "feeny-game-page").contains(PREFIX + "other-shop");
+        assertThat(httpGet("/admin/projects", sessionToken).statusCode()).as("step 8: and the operator's panel")
+            .isEqualTo(200);
+
+        // 9. The list through the address reads as many times whatever the projects and their sites number.
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+        Runnable list = () -> {
+            try {
+                door(port, "/manage/sites", member);
+            } catch (Exception failed) {
+                throw new IllegalStateException(failed);
+            }
+        };
+        int few = probe.warmedRoundTrips(list);
+        for (int more = 0; more < 3; more++) {
+            site(feeny, PREFIX + "feeny-more-" + more);
+            site(Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "grown-" + more)),
+                PREFIX + "grown-site-" + more);
+        }
+        assertThat(probe.warmedRoundTrips(list)).as("step 9: flat as projects and rows grow").isEqualTo(few);
+
+        // 10. Every file and route the page loads is served there: a page under the address is whole.
+        List<String> missing = new ArrayList<>();
+        for (String loaded : sameOriginLoads(sites)) {
+            if (door(port, loaded, member).startsWith("HTTP/1.1 404")) {
+                missing.add(loaded);
+            }
+        }
+        assertThat(missing).as("step 10: nothing the page loads is missing through the address").isEmpty();
+        // What its script fetches is served there too, its words; and so is the change of a password the operator set,
+        // which a sign-in there leads to first.
+        for (String fetched : List.of("/_microcopy/bundle/en", "/account/password")) {
+            assertThat(door(port, fetched, member)).as("step 10: " + fetched + " through the address")
+                .doesNotStartWith("HTTP/1.1 404");
+        }
+
+        // 11. Every request asks which door its host is, from a kept answer: warmed, neither the address nor the main
+        //     address reads an address again, and neither does a plain main-site page, as before doors existed.
+        assertThat(addressReads(probe, () -> Doors.resolve(DOOR))).as("step 11: the address, kept").isZero();
+        assertThat(addressReads(probe, () -> Doors.resolve("127.0.0.1"))).as("step 11: the main address, kept")
+            .isZero();
+        assertThat(addressReads(probe, () -> {
+            try {
+                httpGet("/login", null);
+            } catch (Exception failed) {
+                throw new IllegalStateException(failed);
+            }
+        })).as("step 11: a plain main-site page reads no address").isZero();
+
+        // 12. The operator sets the mark and colour the address carries: written, the kept answer is dropped and the
+        //     address's frame wears them; the main address does not.
+        OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.LOOK, ZenitPlacementSurface.HTTP_API)
+            .caller(TenantConduits.operator())
+            .subjects(List.of(feeny))
+            .form(Map.of("mark", "F", "hue", ColorHue.TEAL.token()))).value();
+        Door through = Doors.resolve(DOOR);
+        assertThat(through).as("step 12: the address is the project's door").isNotNull();
+        assertThat(through.name()).as("step 12: under the project's name").isEqualTo(PREFIX + "Feeny");
+        assertThat(through.mark()).as("step 12: with its mark").isEqualTo("F");
+        assertThat(through.hue()).as("step 12: in its colour").isEqualTo(ColorHue.TEAL);
+        String home = door(port, "/manage/apps", member);
+        assertThat(home).as("step 12: the home page is framed by the mark").startsWith("HTTP/1.1 200")
+            .contains("data-cms-brand-mark").contains(PREFIX + "Feeny");
+        assertThat(httpGet("/manage/apps", member).body()).as("step 12: the main address is not")
+            .doesNotContain("data-cms-brand-mark");
+        assertThat(ProxyTestSupport.rawRequest(port, DOOR, "/login"))
+            .as("step 12: its sign-in page wears the mark beside the name").contains("data-auth-brand-mark")
+            .contains(PREFIX + "Feeny");
+
+        // 13. Through the address the rail holds the project's one home (servers and sites) and My account, and the
+        //     panel lands on that home; the main address's rail is as it was. My account leads to the main address.
+        Panel manage = PanelRegistry.getBySlug(HohenheimSlugs.MANAGE);
+        AccessContext doorReader = doorOf(memberId, feeny, through);
+        assertThat(railOf(manage, doorReader)).as("step 13: the rail at the address, People for its Manager")
+            .containsExactly(HohenheimSlugs.APPS, HohenheimSlugs.PROJECT_MEMBERS, "my-account");
+        // Its home is named as the project's people read it, in the rail, the heading and the title alike
+        // (PanelEntry.doorLabel), and its lead says the same; the main address keeps "Apps" and its own lead.
+        assertThat(door(port, "/manage/" + HohenheimSlugs.APPS, member))
+            .as("step 13: Servers and sites at the address").contains("<title>Servers and sites")
+            .contains(">Servers and sites<").doesNotContain("<title>Apps")
+            .contains("servers and sites, and whether they work.</pb-microcopy>");
+        assertThat(httpGet("/manage/" + HohenheimSlugs.APPS, member).body()).as("step 13: Apps on the main address")
+            .contains("<title>Apps").doesNotContain("Servers and sites")
+            .contains("Your apps, with their addresses and whether they work.");
+        // The home draws Feeny's things in their bands (board FO135 Home): its stopped server, then its sites, each
+        // row opening its page; the main address keeps the table. It reads as often whatever the servers number,
+        // asking no server anything (players and load are what this server already holds).
+        Projects.adoptRecord(feeny, InstanceModel.MODEL_ID, ApiSupport.instance(PREFIX + "feeny-server"));
+        Runnable homeRead = () -> {
+            try {
+                door(port, "/manage/" + HohenheimSlugs.APPS, member);
+            } catch (Exception failed) {
+                throw new IllegalStateException(failed);
+            }
+        };
+        String banded = door(port, "/manage/" + HohenheimSlugs.APPS, member);
+        assertThat(banded).as("step 13: the home in bands").contains("data-cms-grouped-list")
+            .contains("data-cms-row-opener").doesNotContain(">Running<");
+        String bands = banded.substring(banded.indexOf("data-cms-grouped-list"));
+        assertThat(banded.indexOf(">Stopped<")).as("step 13: the stopped server first")
+            .withFailMessage(() -> "step 13: no Stopped band in " + bands.substring(0, Math.min(4000, bands.length())))
+            .isPositive().isLessThan(banded.indexOf(">Sites<"));
+        assertThat(banded.indexOf(PREFIX + "feeny-server", banded.indexOf(">Stopped<"))).as("step 13: under Stopped")
+            .isPositive().isLessThan(banded.indexOf(">Sites<"));
+        assertThat(httpGet("/manage/" + HohenheimSlugs.APPS, member).body()).as("step 13: the main address's table")
+            .doesNotContain("data-cms-grouped-list");
+        int fewHome = probe.warmedRoundTrips(homeRead);
+        for (int more = 0; more < 3; more++) {
+            Projects.adoptRecord(feeny, InstanceModel.MODEL_ID, ApiSupport.instance(PREFIX + "feeny-server-" + more));
+        }
+        assertThat(probe.warmedRoundTrips(homeRead)).as("step 13: the home flat as servers grow").isEqualTo(fewHome);
+        // There no cluster frames People: the page is headed People alone, the roles card under it, and the main
+        // address keeps its Team cluster.
+        assertThat(door(port, "/manage/" + HohenheimSlugs.PROJECT_MEMBERS, member))
+            .as("step 13: People at the address heads itself").startsWith("HTTP/1.1 200")
+            .contains("<title>People").contains("What a role may do")
+            .doesNotContain("The projects you are in and the people in them.");
+        assertThat(railOf(manage, mainOf(memberId))).as("step 13: the main address's Team")
+            .contains(HohenheimSlugs.Cluster.TEAM).doesNotContain(HohenheimSlugs.PROJECT_MEMBERS);
+        assertThat(PanelNav.landingEntry(manage, doorReader)).as("step 13: the landing is the home")
+            .extracting(PanelEntry::slug).isEqualTo(HohenheimSlugs.APPS);
+        assertThat(railOf(manage, AccessContext.of(TenantConduits.stubFor(new UserPrincipal(memberId,
+                PREFIX + "Member"))))).as("step 13: the main address's rail")
+            .contains(HohenheimSlugs.APPS).doesNotContain("my-account");
+        String account = door(port, "/account", member);
+        assertThat(account).as("step 13: My account opens at the main address").matches("(?s)HTTP/1.1 30\\d.*");
+        assertThat(ProxyTestSupport.headerValue(account, "Location")).as("step 13: its account page")
+            .isEqualTo(MAIN_URL + "/account");
+
+        // 14. Live updates come through the address: the channel socket opens there for a member, as the project's
+        //     member alone (the door admits no other principal), the machines' socket, opened by a key minted
+        //     elsewhere, never does, and what its links are judged by holds the project's things and no other's.
+        assertThat(upgradeThroughDoor(ChannelGateway.DEFAULT_PATH, Map.of("Cookie", sessionCookieHeader(member))))
+            .as("step 14: the member's socket opens").startsWith("HTTP/1.1 101");
+        assertThat(upgradeThroughDoor(ChannelGateway.MACHINE_PATH, Map.of("Authorization", "Bearer " + key)))
+            .as("step 14: a key's does not").startsWith("HTTP/1.1 404");
+        assertThat(doorReader.hasCapability(SiteModel.MODEL_ID, feenySite, HohenheimCapabilities.MANAGE))
+            .as("step 14: a link hears the project's site").isTrue();
+        assertThat(doorReader.hasCapability(SiteModel.MODEL_ID, otherSite, HohenheimCapabilities.MANAGE))
+            .as("step 14: never the other project's, which the same person holds elsewhere").isFalse();
+
+        // 15. The address site is out of every member's reach: neither at the address nor on the main address does a
+        //     Manager see or change it; the operator's tab still lists the addresses and adds one.
+        AccessContext mainReader = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(memberId,
+            PREFIX + "Member")));
+        for (AccessContext reader : List.of(doorReader, mainReader)) {
+            assertThat(reader.hasCapability(SiteModel.MODEL_ID, addressSite, HohenheimCapabilities.VIEW))
+                .as("step 15: the address site is not seen").isFalse();
+        }
+        assertThat(door(port, "/manage/sites/" + addressSite, member)).as("step 15: not opened at the address")
+            .startsWith("HTTP/1.1 404");
+        assertThat(httpGet("/manage/sites/" + addressSite, member).statusCode())
+            .as("step 15: nor on the main address").isEqualTo(404);
+        OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD, ZenitPlacementSurface.HTTP_API)
+            .caller(TenantConduits.operator())
+            .subjects(List.of(feeny))
+            .form(Map.of("hostname", "play." + DOOR))).value();
+        assertThat(ProjectDoors.addressesOf(feeny)).as("step 15: the operator adds a second address to the same site")
+            .extracting(row -> (Object) row.get(SiteDomainModel.SITE_ID)).containsOnly(addressSite);
+        assertThat(Doors.resolve("play." + DOOR)).as("step 15: and it is the project's door at once").isNotNull();
+
+        // 16. A Helper with "Console and power" only starts and stops the project's server, and neither reads its
+        //     files, changes its configuration nor deletes it, at the address and on the main address alike.
+        int feenyServer = ApiSupport.instance(PREFIX + "feeny-server");
+        int otherServer = ApiSupport.instance(PREFIX + "other-server");
+        Projects.adoptRecord(feeny, InstanceModel.MODEL_ID, feenyServer);
+        Projects.adoptRecord(other, InstanceModel.MODEL_ID, otherServer);
+        UUID helperId = ApiSupport.user(PREFIX + "helper@door.test", PREFIX + "Helper");
+        ProjectPeople.setRole(TenantConduits.operator(), feeny, user(helperId), ProjectRoles.HELPER,
+            List.of(Objects.requireNonNull(ProjectRoles.right("console_power"))));
+        AccessContext helperMain = mainOf(helperId);
+        AccessContext helperDoor = doorOf(helperId, feeny, through);
+        for (AccessContext helper : List.of(helperMain, helperDoor)) {
+            for (String verb : List.of(HohenheimCapabilities.CONSOLE, HohenheimCapabilities.POWER)) {
+                assertThat(helper.hasCapability(InstanceModel.MODEL_ID, feenyServer, verb))
+                    .as("step 16: the Helper may " + verb).isTrue();
+            }
+            for (String verb : List.of(HohenheimCapabilities.FILES_READ, HohenheimCapabilities.CONFIG,
+                    HohenheimCapabilities.DESTROY, HohenheimCapabilities.MANAGE)) {
+                assertThat(helper.hasCapability(InstanceModel.MODEL_ID, feenyServer, verb))
+                    .as("step 16: the Helper may not " + verb).isFalse();
+            }
+            assertThat(helper.hasCapability(InstanceModel.MODEL_ID, otherServer, HohenheimCapabilities.POWER))
+                .as("step 16: nor anything of another project").isFalse();
+            assertThat(Projects.mayCreate(helper, feeny.get(ProjectModel.ID), null))
+                .as("step 16: and creates nothing").isFalse();
+        }
+
+        // 17. A Creator creates into the project without the global permission, never into another project.
+        UUID creatorId = ApiSupport.user(PREFIX + "creator@door.test", PREFIX + "Creator");
+        ProjectPeople.setRole(TenantConduits.operator(), feeny, user(creatorId), ProjectRoles.CREATOR, List.of());
+        for (AccessContext creator : List.of(mainOf(creatorId), doorOf(creatorId, feeny, through))) {
+            assertThat(HohenheimAccess.canCreateInstances(creator)).as("step 17: no global permission").isFalse();
+            assertThat(Projects.mayCreate(creator, feeny.get(ProjectModel.ID), null))
+                .as("step 17: creates into Feeny").isTrue();
+            assertThat(Projects.mayCreate(creator, other.get(ProjectModel.ID), null))
+                .as("step 17: never into another project").isFalse();
+            assertThat(creator.hasCapability(InstanceModel.MODEL_ID, feenyServer, HohenheimCapabilities.DESTROY))
+                .as("step 17: and manages Feeny's servers").isTrue();
+        }
+
+        // 18. A Manager sets a person's role at the address by his address, through the operation every surface and
+        //     tool runs (inviting him: he holds nothing until he joins, then exactly the role picked; then changing
+        //     him), changes a listed person's role, takes one out by address (an address of nobody in the project is
+        //     refused alike whether an account has it or not), and cannot change his own role or leave the project
+        //     without a Manager.
+        UUID newcomerId = ApiSupport.user(PREFIX + "newcomer@door.test", PREFIX + "Newcomer");
+        setPerson(doorReader, Map.of("email", PREFIX + "newcomer@door.test", "role", ProjectRoles.HELPER.key(),
+            "files", "files_read"));
+        assertThat(roleIn(feeny, newcomerId)).as("step 18: invited, holding nothing yet").isNull();
+        assertThat(mainOf(newcomerId).hasCapability(InstanceModel.MODEL_ID, feenyServer,
+            HohenheimCapabilities.FILES_READ)).as("step 18: not even the right he is invited to").isFalse();
+        ProjectPeople.accept(mainOf(newcomerId), feeny);
+        assertThat(roleIn(feeny, newcomerId)).as("step 18: a Helper once he joins").isEqualTo(ProjectRoles.HELPER);
+        assertThat(mainOf(newcomerId).hasCapability(InstanceModel.MODEL_ID, feenyServer,
+            HohenheimCapabilities.FILES_READ)).as("step 18: holding exactly what was picked").isTrue();
+        OperationPipeline.invoke(OperationRequest.of(ProjectMembershipParts.CHANGE, ZenitPlacementSurface.HTTP_API)
+            .caller(doorReader)
+            .subjectKeys(List.of(feeny.get(ProjectModel.ID) + ":" + user(newcomerId).token()))
+            .form(Map.of("role", ProjectRoles.CREATOR.key()))).value();
+        assertThat(roleIn(feeny, newcomerId)).as("step 18: now a Creator").isEqualTo(ProjectRoles.CREATOR);
+        setPerson(doorReader, Map.of("email", PREFIX + "newcomer@door.test", "role", ProjectRoles.HELPER.key(),
+            "console_power", true));
+        assertThat(roleIn(feeny, newcomerId)).as("step 18: set again by his address, a Helper once more")
+            .isEqualTo(ProjectRoles.HELPER);
+        UUID leaverId = ApiSupport.user(PREFIX + "leaver@door.test", PREFIX + "Leaver");
+        setPerson(doorReader, Map.of("email", PREFIX + "leaver@door.test", "role", ProjectRoles.HELPER.key(),
+            "shell", true));
+        setPerson(doorReader, Map.of("email", PREFIX + "leaver@door.test", "remove", true));
+        assertThat(roleIn(feeny, leaverId)).as("step 18: taken out by his address").isNull();
+        assertThat(Projects.directMembersOf(feeny)).as("step 18: his membership is gone too")
+            .doesNotContain(user(leaverId));
+        for (String nobody : List.of(PREFIX + "leaver@door.test", PREFIX + "no-account@door.test")) {
+            assertThatThrownBy(() -> ProjectPeople.removeByAddress(doorReader, feeny, nobody))
+                .as("step 18: removing " + nobody + " says the same as any address of nobody here")
+                .isInstanceOf(Violations.class).hasMessageContaining("person_not_in");
+        }
+        assertThatThrownBy(() -> ProjectPeople.setRole(doorReader, feeny, user(memberId), ProjectRoles.CREATOR,
+            List.of())).as("step 18: never his own role").isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> setPerson(helperDoor, Map.of("email", PREFIX + "stranger@door.test", "role",
+            ProjectRoles.MANAGER.key()))).as("step 18: a Helper sets nobody").isInstanceOf(RuntimeException.class);
+        Row solo = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Solo"));
+        ProjectPeople.setRole(TenantConduits.operator(), solo, user(memberId), ProjectRoles.MANAGER, List.of());
+        assertThatThrownBy(() -> ProjectPeople.setRole(TenantConduits.operator(), solo, user(memberId),
+            ProjectRoles.HELPER, List.of(Objects.requireNonNull(ProjectRoles.right("console_power")))))
+            .as("step 18: the last Manager is never demoted").isInstanceOf(Violations.class);
+        assertThatThrownBy(() -> ProjectPeople.remove(TenantConduits.operator(), solo, user(memberId)))
+            .as("step 18: nor removed").isInstanceOf(Violations.class);
+
+        // 19. A member holding no role sees nothing, at the address and on the main address, and the operator's
+        //     People tab shows him with no role and what that holds.
+        UUID rolelessId = ApiSupport.user(PREFIX + "roleless@door.test", PREFIX + "Roleless");
+        GrantService.createDirectGrant(GrantSubjectType.USER, rolelessId,
+            GroupMembershipToken.throughRights(Objects.requireNonNull(GroupMembershipToken.slugOf(
+                Projects.membershipPermissionOf(feeny)))), true);
+        for (AccessContext roleless : List.of(mainOf(rolelessId), doorOf(rolelessId, feeny, through))) {
+            assertThat(Projects.visibleTo(roleless)).as("step 19: no project").isEmpty();
+            assertThat(roleless.hasCapability(SiteModel.MODEL_ID, feenySite, HohenheimCapabilities.VIEW))
+                .as("step 19: none of its things").isFalse();
+        }
+        assertThat(door(port, "/manage/apps", sessionFor(rolelessId).token()))
+            .as("step 19: its pages list nothing of the project").doesNotContain(PREFIX + "feeny-game-page");
+        assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
+                + HohenheimSlugs.Tab.MEMBERS).body())
+            .as("step 19: the operator finds him on People, with no role and nothing it holds")
+            .contains(PREFIX + "Roleless").contains("No role").contains("Nothing: no role holds these rights.");
+        // Its "Add a person" runs under the project the tab is drawn on (the invoke names it, the route admits it), so
+        // its dialog asks for no project.
+        assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
+                + HohenheimSlugs.Tab.MEMBERS).body())
+            .as("step 19: the tab's Add a person names the project it is drawn on")
+            .contains("invoke/hohenheim.project_person_set?parent=" + feeny.get(ProjectModel.ID));
+
+        // 20. A member of before roles (a whole membership) keeps exactly what he could do: manage on the project's
+        //     things and never its files or shell; he holds no role, still creates into it with the global permission
+        //     alone, and does not manage its people.
+        Row legacy = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Legacy"));
+        int legacySite = site(legacy, PREFIX + "legacy-site");
+        int legacyServer = ApiSupport.instance(PREFIX + "legacy-server");
+        Projects.adoptRecord(legacy, InstanceModel.MODEL_ID, legacyServer);
+        UUID oldMemberId = ApiSupport.user(PREFIX + "old@door.test", PREFIX + "Old");
+        Projects.addMember(legacy, oldMemberId);
+        AccessContext old = mainOf(oldMemberId);
+        assertThat(old.hasCapability(SiteModel.MODEL_ID, legacySite, HohenheimCapabilities.MANAGE))
+            .as("step 20: he manages its site").isTrue();
+        assertThat(old.hasCapability(InstanceModel.MODEL_ID, legacyServer, HohenheimCapabilities.POWER))
+            .as("step 20: and powers its server").isTrue();
+        for (String verb : List.of(HohenheimCapabilities.FILES_READ, HohenheimCapabilities.SHELL,
+                HohenheimCapabilities.BACKUPS)) {
+            assertThat(old.hasCapability(InstanceModel.MODEL_ID, legacyServer, verb))
+                .as("step 20: never " + verb + ", which he never held").isFalse();
+        }
+        assertThat(ProjectPeople.peopleOf(List.of(legacy)).getFirst()).as("step 20: a whole member, no role")
+            .extracting(ProjectPeople.Person::role, ProjectPeople.Person::whole)
+            .containsExactly(tuple(null, true));
+        assertThat(ProjectPeople.mayManagePeople(old, legacy)).as("step 20: not its people").isFalse();
+        assertThat(Projects.mayCreateInto(old, legacy)).as("step 20: creates into it as before").isTrue();
+        assertThat(Projects.mayCreate(old, legacy.get(ProjectModel.ID), null))
+            .as("step 20: with the global permission alone, as before").isFalse();
+
+        // 21. The People list through the address reads as many times whatever its people and servers number.
+        String people = "/manage/" + HohenheimSlugs.PROJECT_MEMBERS;
+        assertThat(door(port, people, member)).as("step 21: People opens for the Manager").startsWith("HTTP/1.1 200")
+            .contains(PREFIX + "Helper").contains(PREFIX + "Newcomer").doesNotContain(PREFIX + "Old")
+            // Each person as his face, name and address; a Manager's May in his role's own word.
+            .contains("zn-auth-person-cell").contains("Everything")
+            // A row opens the change dialog: its title is that dialog's button, never a link (PanelAction.rowDefault).
+            .containsPattern("<button[^>]*class=\"cms-row-link\"[^>]*data-action-id=\"hohenheim:project_person_role\"");
+        Runnable peopleList = () -> {
+            try {
+                door(port, people, member);
+            } catch (Exception failed) {
+                throw new IllegalStateException(failed);
+            }
+        };
+        peopleList.run();
+        DatasourceProbe.Statements fewPeople = probe.statementsOf(peopleList);
+        int fewTrips = probe.roundTrips();
+        for (int more = 0; more < 3; more++) {
+            Projects.adoptRecord(feeny, InstanceModel.MODEL_ID, ApiSupport.instance(PREFIX + "feeny-grown-" + more));
+            ProjectPeople.setRole(TenantConduits.operator(), feeny,
+                user(ApiSupport.user(PREFIX + "grown-" + more + "@door.test", PREFIX + "Grown " + more)),
+                ProjectRoles.HELPER, List.of(Objects.requireNonNull(ProjectRoles.right("backups"))));
+        }
+        peopleList.run();
+        DatasourceProbe.Statements morePeople = probe.statementsOf(peopleList);
+        System.out.println("People at the address: " + fewTrips + " round trips, by table " + tablesOf(fewPeople));
+        assertThat(probe.roundTrips()).as("step 21: flat as people and servers grow")
+            .withFailMessage(() -> "step 21: " + fewTrips + " round trips grew to " + probe.roundTrips()
+                + "\nfew: " + tablesOf(fewPeople) + "\nmore: " + tablesOf(morePeople))
+            .isEqualTo(fewTrips);
+        assertThat(door(port, people, sessionFor(helperId).token())).as("step 21: a Helper is shown no one")
+            .doesNotContain(PREFIX + "Newcomer").doesNotContain(PREFIX + "Grown 0");
+
+        // 22. Two Managers each demoting the other at once never leave the project without one: the second change
+        //     waits for the first one's commit behind the project's people fence and is refused as the last Manager.
+        Row pair = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Pair"));
+        UUID firstId = ApiSupport.user(PREFIX + "first@door.test", PREFIX + "First");
+        UUID secondId = ApiSupport.user(PREFIX + "second@door.test", PREFIX + "Second");
+        for (UUID manager : List.of(firstId, secondId)) {
+            ProjectPeople.setRole(TenantConduits.operator(), pair, user(manager), ProjectRoles.MANAGER, List.of());
+        }
+        List<ProjectRoles.Right> console = List.of(Objects.requireNonNull(ProjectRoles.right("console_power")));
+        Datasource datasource = Datasources.getDefault();
+        ExecutorService rival = Executors.newSingleThreadExecutor();
+        Future<?> rivalDemotion;
+        try (SqliteLockWait lockWait = probe.observeLockWait()) {
+            List<Future<?>> started = new ArrayList<>();
+            datasource.withTransaction(transaction -> {
+                ProjectPeople.setRole(TenantConduits.operator(), pair, user(firstId), ProjectRoles.HELPER, console);
+                started.add(rival.submit(() -> ProjectPeople.setRole(TenantConduits.operator(), pair,
+                    user(secondId), ProjectRoles.HELPER, console)));
+                try {
+                    assertThat(lockWait.await(Duration.ofSeconds(20)))
+                        .as("step 22: the second demotion waits for the first one's transaction").isTrue();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("step 22: interrupted awaiting the second demotion", interrupted);
+                }
+            });
+            rivalDemotion = started.getFirst();
+        }
+        try {
+            assertThatThrownBy(() -> rivalDemotion.get(20, TimeUnit.SECONDS))
+                .as("step 22: the second demotion reads the first and is refused")
+                .hasCauseInstanceOf(Violations.class).hasMessageContaining("last_manager");
+        } finally {
+            rival.shutdownNow();
+        }
+        assertThat(ProjectPeople.peopleOf(List.of(pair)).getFirst()).as("step 22: one Manager is left")
+            .filteredOn(person -> person.role() == ProjectRoles.MANAGER)
+            .extracting(ProjectPeople.Person::subject).containsExactly(user(secondId));
+
+        // 23. By tool: the operator gives a person a role in Feeny by its code and his address, reads the project's
+        //     people, and takes him out again; a Manager's own key sets a Helper in his project the same way.
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String feenyCode = Objects.requireNonNull(RecordCodes.codeUnjudged(ProjectModel.MODEL_ID,
+            String.valueOf((Object) feeny.get(ProjectModel.ID))));
+        UUID toolId = ApiSupport.user(PREFIX + "tool@door.test", PREFIX + "Tooled");
+        McpHttpSession.Answer set = admin.call("project_person_set", Map.of("project", feenyCode,
+            "email", PREFIX + "tool@door.test", "role", ProjectRoles.HELPER.key(), "shell", true,
+            "request", UUID.randomUUID().toString()));
+        assertThat(set.error()).as("step 23: " + set.text()).isFalse();
+        assertThat(set.text()).as("step 23: the answer names the address and the role")
+            .contains(PREFIX + "tool@door.test").contains("Helper");
+        assertThat(roleIn(feeny, toolId)).as("step 23: a Helper by tool").isEqualTo(ProjectRoles.HELPER);
+        McpHttpSession.Answer read = admin.call("read", Map.of("codes", List.of(feenyCode)));
+        assertThat(read.text()).as("step 23: read of the project lists its people with their roles")
+            .contains(PREFIX + "Tooled: Helper (Shell)").contains(PREFIX + "Member: Manager");
+        McpHttpSession.Answer out = admin.call("project_person_set", Map.of("project", feenyCode,
+            "email", PREFIX + "tool@door.test", "remove", true, "request", UUID.randomUUID().toString()));
+        assertThat(out.error()).as("step 23: " + out.text()).isFalse();
+        assertThat(roleIn(feeny, toolId)).as("step 23: and out again").isNull();
+        McpHttpSession manager = HohenheimMcpTest.presetSession(server, endpoint, memberId, PREFIX + "Member");
+        McpHttpSession.Answer byManager = manager.call("project_person_set", Map.of("project", feenyCode,
+            "email", PREFIX + "tool@door.test", "role", ProjectRoles.HELPER.key(), "console_power", true,
+            "request", UUID.randomUUID().toString()));
+        assertThat(byManager.error()).as("step 23: " + byManager.text()).isFalse();
+        assertThat(roleIn(feeny, toolId)).as("step 23: a Manager's key invites him, holding nothing yet").isNull();
+        ProjectPeople.accept(mainOf(toolId), feeny);
+        assertThat(roleIn(feeny, toolId)).as("step 23: a Helper once he joins").isEqualTo(ProjectRoles.HELPER);
+
+        // 24. A project's people are changed through People only: the sharing surfaces neither open on the project
+        //     group's row nor write it, the operator's included; and a role is a person's, never a group's.
+        UUID feenyGroup = Objects.requireNonNull(feeny.get(ProjectModel.GROUP_ID));
+        assertThat(RecordSharing.mayOpen(TenantConduits.operator(), PermissionGroupModel.MODEL_ID, feenyGroup))
+            .as("step 24: no sharing page opens on the row").isFalse();
+        assertThat(keyOf(catchThrowable(() -> RecordSharing.setCells(TenantConduits.operator(),
+                PermissionGroupModel.MODEL_ID, feenyGroup, GrantSubjectType.USER, strangerId,
+                Map.of(HohenheimCapabilities.CONSOLE, true)))))
+            .as("step 24: share_set's writer is refused there").isEqualTo("record_owned");
+        assertThat(roleIn(feeny, strangerId)).as("step 24: and wrote nothing").isNull();
+        UUID otherGroup = Objects.requireNonNull(other.get(ProjectModel.GROUP_ID));
+        assertThat(keyOf(catchThrowable(() -> ProjectPeople.setRole(TenantConduits.operator(), feeny,
+                new SubjectTag(GrantSubjectType.GROUP, otherGroup), ProjectRoles.HELPER,
+                List.of(Objects.requireNonNull(ProjectRoles.right("console_power")))))))
+            .as("step 24: a group holds no role").isEqualTo("role_person_only");
+
+        // 25. A Manager adds an address nobody has an account for and one an account has, as Helpers of his project,
+        //     without the right to create accounts: both alike all the way. The answers read the same, both are
+        //     invitations People shows by the typed address alone (no name, no face), neither holds anything until
+        //     he joins, and joining holds exactly the role picked; an address of the operator's own add is direct.
+        String unknown = PREFIX + "unknown@door.test";
+        String known = PREFIX + "known@door.test";
+        UUID knownId = ApiSupport.user(known, PREFIX + "Known");
+        String saidUnknown = doorReader.text(setPersonSaid(doorReader, Map.of("email", unknown,
+            "role", ProjectRoles.HELPER.key(), "console_power", true)));
+        String saidKnown = doorReader.text(setPersonSaid(doorReader, Map.of("email", known,
+            "role", ProjectRoles.HELPER.key(), "console_power", true)));
+        assertThat(saidUnknown.replace(unknown, "@")).as("step 25: both addresses answer alike")
+            .isEqualTo(saidKnown.replace(known, "@")).contains("invited");
+        Row invited = Objects.requireNonNull(Models.get(UserModel.class).findFirst(UserModel.EMAIL, unknown),
+            "step 25: the invitation is an account");
+        UUID invitedId = invited.get(UserModel.ID);
+        for (UUID person : List.of(invitedId, knownId)) {
+            assertThat(roleIn(feeny, person)).as("step 25: no role held before joining").isNull();
+            assertThat(mainOf(person).hasCapability(InstanceModel.MODEL_ID, feenyServer,
+                HohenheimCapabilities.POWER)).as("step 25: THE ASSERTION -- nothing of the project held").isFalse();
+        }
+        String listed = door(port, people, member);
+        assertThat(listed).as("step 25: People shows both by the typed address").contains(unknown).contains(known)
+            .contains("Invited: nothing until they accept.");
+        assertThat(listed).as("step 25: and nothing of the account the known address names")
+            .doesNotContain(PREFIX + "Known");
+        // The known account is told of its invitation as the unknown address is told of its own, through the
+        // notifications home; at Feeny's address the refusal leads it to its invitations on the main address.
+        assertThat(Models.get(DeliveryModel.class).find().noCache()
+            .where(DeliveryModel.NOTIFICATION_KEY.eq(HohenheimIds.id("project_invitation").toString()))
+            .and(DeliveryModel.RECIPIENT_NAME.eq(PREFIX + "Known")).count()).as("step 25: the known account is told")
+            .isPositive();
+        assertThat(door(port, "/manage/" + HohenheimSlugs.APPS, sessionFor(knownId).token()))
+            .as("step 25: at the address it is led to its invitation").startsWith("HTTP/1.1 403")
+            .contains("data-refusal-invitation").contains(MAIN_URL + "/manage/" + HohenheimSlugs.PROJECT_INVITATIONS);
+        assertThat(roleIn(other, invitedId)).as("step 25: of no other project").isNull();
+        String link = Objects.requireNonNull(Invitations.resend(TenantConduits.operator(), invitedId).link());
+        assertThat(Invitations.accept(link.substring(link.lastIndexOf('/') + 1), null, "a password long enough")
+            .outcome()).as("step 25: the account invitation is accepted").isEqualTo(Invitations.Outcome.ACCEPTED);
+        AccessContext invitee = mainOf(invitedId);
+        assertThat(invitee.hasCapability(InstanceModel.MODEL_ID, feenyServer, HohenheimCapabilities.POWER))
+            .as("step 25: an account now, still nothing of the project").isFalse();
+        assertThat(httpGet("/manage/" + HohenheimSlugs.PROJECT_INVITATIONS, sessionFor(invitedId).token()).body())
+            .as("step 25: his Invitations list the project with its Join").contains(PREFIX + "Feeny")
+            .contains("Helper").contains("Join");
+        OperationPipeline.invoke(OperationRequest.of(ProjectInvitationParts.ACCEPT, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(invitee).subjectKeys(List.of(String.valueOf((Object) feeny.get(ProjectModel.ID))))).value();
+        assertThat(invitee.hasCapability(InstanceModel.MODEL_ID, feenyServer, HohenheimCapabilities.POWER))
+            .as("step 25: joined, he holds what the role gives").isTrue();
+        assertThat(invitee.hasCapability(InstanceModel.MODEL_ID, feenyServer, HohenheimCapabilities.FILES_READ))
+            .as("step 25: and nothing more").isFalse();
+        ProjectPeople.decline(mainOf(knownId), feeny);
+        assertThat(ProjectPeople.peopleOf(List.of(feeny)).getFirst()).as("step 25: a declined invitation is gone")
+            .noneMatch(person -> person.subject().equals(user(knownId)));
+        assertThat(keyOf(catchThrowable(() -> ProjectPeople.accept(mainOf(knownId), feeny))))
+            .as("step 25: and joins nothing").isEqualTo("invitation_none");
+        // Withdrawn, an unknown address's invitation takes its never-used account with it; an account something else
+        // holds (a role the operator gave it in another project) stays.
+        String withdrawn = PREFIX + "withdrawn@door.test";
+        String kept = PREFIX + "kept@door.test";
+        ProjectPeople.set(TenantConduits.operator(), other, kept, ProjectRoles.HELPER,
+            List.of(Objects.requireNonNull(ProjectRoles.right("console_power"))));
+        for (String address : List.of(withdrawn, kept)) {
+            setPerson(doorReader, Map.of("email", address, "role", ProjectRoles.HELPER.key(), "console_power", true));
+            setPerson(doorReader, Map.of("email", address, "remove", true));
+        }
+        assertThat(Models.get(UserModel.class).findFirst(UserModel.EMAIL, withdrawn))
+            .as("step 25: the withdrawn address's account is gone").isNull();
+        assertThat(Models.get(UserModel.class).findFirst(UserModel.EMAIL, kept))
+            .as("step 25: one holding a role elsewhere stays").isNotNull();
+        // A refused role leaves nothing behind: the invitation and the grant are one transaction.
+        String refusedAddress = PREFIX + "refused@door.test";
+        assertThat(keyOf(catchThrowable(() -> ProjectPeople.set(doorReader, feeny, refusedAddress,
+                ProjectRoles.HELPER, List.of()))))
+            .as("step 25: a Helper of no right, refused after the invitation").isEqualTo("role_needs_rights");
+        assertThat(Models.get(UserModel.class).findFirst(UserModel.EMAIL, refusedAddress))
+            .as("step 25: and leaves no account").isNull();
+        assertThat(Models.get(EmailVerificationModel.class).find()
+            .where(EmailVerificationModel.EMAIL.eq(refusedAddress)).count())
+            .as("step 25: nor an invitation").isZero();
+
+        // 26. The operator sets what Feeny may use by tool: one template, one host, its quota; read says it.
+        Row allowedTemplate = template(PREFIX + "allowed-game");
+        Row otherTemplate = template(PREFIX + "other-game");
+        int allowedHost = HostFixtures.admittedDockerHost(PREFIX + "feeny-host", 16384);
+        int otherHost = HostFixtures.admittedDockerHost(PREFIX + "other-host", 65536);
+        String templateCode = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
+            String.valueOf((Object) allowedTemplate.get(InstanceTemplateModel.ID))));
+        String hostCode = Objects.requireNonNull(RecordCodes.codeUnjudged(HostModel.MODEL_ID,
+            String.valueOf(allowedHost)));
+        McpHttpSession.Answer allowed = admin.call("project_allowance_set", Map.of("code", feenyCode,
+            "templates", List.of(templateCode), "hosts", List.of(hostCode), "request", UUID.randomUUID().toString()));
+        assertThat(allowed.error()).as("step 26: " + allowed.text()).isFalse();
+        assertThat(ProjectAllowances.of(feeny)).as("step 26: stored as the group's grants")
+            .isEqualTo(new ProjectAllowances.Allowance(Set.of(allowedTemplate.get(InstanceTemplateModel.ID)),
+                Set.of(allowedHost)));
+        assertThat(admin.call("read", Map.of("codes", List.of(feenyCode))).text())
+            .as("step 26: read of the project says what it may use").contains(PREFIX + "allowed-game")
+            .contains(PREFIX + "feeny-host").doesNotContain(PREFIX + "other-game");
+        // The operator's "What it may use" tab is the same operation: his alone, its checkboxes posting the records'
+        //     ids on the panel's surface; there he sets that one server may take up to 256 MB.
+        ProjectAllowancePage useTab = new ProjectAllowancePage();
+        assertThat(useTab.visibleFor(feeny, TenantConduits.operator())).as("step 26: the operator's tab").isTrue();
+        assertThat(useTab.visibleFor(feeny, mainOf(memberId))).as("step 26: never a Manager's").isFalse();
+        Map<String, Object> onTab = new LinkedHashMap<>();
+        onTab.put("templates", List.of(String.valueOf((Object) allowedTemplate.get(InstanceTemplateModel.ID))));
+        onTab.put("hosts", List.of(String.valueOf(allowedHost)));
+        onTab.put("max_app_memory_mb", 256);
+        onTab.put("max_memory_mb", 4096);
+        OperationPipeline.invoke(OperationRequest.of(ProjectAllowanceParts.SET, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TenantConduits.operator())
+            .subjectKeys(List.of(String.valueOf((Object) feeny.get(ProjectModel.ID))))
+            .patch(onTab)).value();
+        assertThat(ProjectAllowances.of(feeny)).as("step 26: the tab keeps what it may use")
+            .isEqualTo(new ProjectAllowances.Allowance(Set.of(allowedTemplate.get(InstanceTemplateModel.ID)),
+                Set.of(allowedHost)));
+        assertThat(admin.call("read", Map.of("codes", List.of(feenyCode))).text())
+            .as("step 26: and read says one server's ceiling").contains("256 MB");
+        // On screen each choice says what it chooses in the project's words; the tool keeps naming codes.
+        String useTabPage = adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
+            + HohenheimSlugs.Tab.USE).body();
+        assertThat(useTabPage).as("step 26: the tab speaks of choices")
+            .contains("What a Creator of " + PREFIX + "Feeny may make a new server from.")
+            .contains("Where " + PREFIX + "Feeny").contains("new things run.").doesNotContain("by their codes")
+            // The quota in its own card, its memory with the "in use" gauge.
+            .contains("What all of the project's things may use together.").contains("data-zf-meter")
+            .containsPattern("<pl-usage-bar[^>]*value=\"0\"");
+        assertThat(TenantConduits.operator().text(Objects.requireNonNull(ProjectAllowanceParts.SET.input().form()
+                .entries().stream().filter(entry -> entry.name().equals("templates")).findFirst().orElseThrow()
+                .help()))).as("step 26: the tool's words name codes").contains("by their codes");
+        // The operator's People tab carries the roles card, as at the address.
+        assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
+                + HohenheimSlugs.Tab.MEMBERS).body()).as("step 26: the operator's People tab")
+            .contains("What a role may do").contains("Everything in " + PREFIX + "Feeny");
+
+        // 27. A Creator at the address sees only the allowed template, and "New server" on Home; a Helper does not.
+        AccessContext creatorDoor = doorOf(creatorId, feeny, through);
+        assertThat(templateNames(creatorDoor)).as("step 27: the catalog at the address is the project's")
+            .contains(PREFIX + "allowed-game").doesNotContain(PREFIX + "other-game");
+        String creatorSession = sessionFor(creatorId).token();
+        assertThat(door(port, "/manage/" + HohenheimSlugs.PUT_ONLINE, creatorSession))
+            .as("step 27: the New server chooser offers the allowed template alone").startsWith("HTTP/1.1 200")
+            .contains(PREFIX + "allowed-game").doesNotContain(PREFIX + "other-game")
+            .as("step 27: under the name of the button that opened it").contains("<title>New server")
+            .contains(">Servers and sites<")
+            .doesNotContain("Creates the app, its address and its certificate in one go.");
+        assertThat(Projects.mayCreateAtDoor(creatorDoor)).as("step 27: New server for the Creator").isTrue();
+        assertThat(Projects.mayCreateAtDoor(helperDoor)).as("step 27: never for a Helper").isFalse();
+        // A Creator of a project that has nothing yet still has its Home, where New server is.
+        Row empty = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Empty"));
+        ProjectPeople.setRole(TenantConduits.operator(), empty, user(creatorId), ProjectRoles.CREATOR, List.of());
+        ProjectAllowances.set(TenantConduits.operator(), empty, Set.of(allowedTemplate.get(InstanceTemplateModel.ID)),
+            Set.of(allowedHost));
+        AccessContext emptyDoor = doorOf(creatorId, empty, new Door(through.kind(), "empty", PREFIX + "Empty"));
+        assertThat(railOf(manage, emptyDoor)).as("step 27: Home for a Creator of a project with nothing yet")
+            .contains(HohenheimSlugs.APPS);
+
+        // 28. The Creator makes a server there: beyond what one server may take it is refused; within it, it lands in
+        //     Feeny, on Feeny's host; growing it beyond the ceiling later is refused alike.
+        assertThat(keyOf(catchThrowable(() -> new InstanceTemplates().createFromTemplate(allowedTemplate,
+                PREFIX + "too-big", null, Map.of(), creatorDoor))))
+            .as("step 28: a 512 MB server beyond the 256 MB ceiling").isEqualTo("app_memory_ceiling");
+        assertThat(admin.call("project_allowance_set", Map.of("code", feenyCode, "max_app_memory_mb", 512,
+            "request", UUID.randomUUID().toString())).error()).as("step 28: the ceiling raised").isFalse();
+        int made = new InstanceTemplates().createFromTemplate(allowedTemplate, PREFIX + "made-at-door", null,
+            Map.of(), creatorDoor);
+        Row madeRow = Objects.requireNonNull(Models.get(InstanceModel.class).findById(made));
+        assertThat(Projects.projectOf(InstanceModel.MODEL_ID, made)).as("step 28: it is Feeny's")
+            .extracting(row -> (Object) row.get(ProjectModel.ID)).isEqualTo(feeny.get(ProjectModel.ID));
+        assertThat((Object) madeRow.get(InstanceModel.HOST_ID)).as("step 28: on the allowed host")
+            .isEqualTo(allowedHost);
+        Map<String, Object> grown = new LinkedHashMap<>(InstanceModel.settingsOf(madeRow));
+        grown.put(InstanceKindFields.MEMORY_LIMIT_MB, 1024);
+        madeRow.set(InstanceModel.SETTINGS, grown);
+        assertThat(keyOf(catchThrowable(() -> Models.get(InstanceModel.class).save(madeRow))))
+            .as("step 28: grown beyond the ceiling").isEqualTo("app_memory_ceiling");
+        // A question the template marks as the server's memory gives the server its memory, judged at that question
+        // against the ceiling, and the New server form says beside it what Feeny has left.
+        Row memoryQuestion = Models.get(InstanceTemplateVariableModel.class).createEmptyRow();
+        memoryQuestion.set(InstanceTemplateVariableModel.TEMPLATE_ID, allowedTemplate.get(InstanceTemplateModel.ID));
+        memoryQuestion.set(InstanceTemplateVariableModel.KEY, "MEMORY_MB");
+        memoryQuestion.set(InstanceTemplateVariableModel.LABEL, "Memory");
+        memoryQuestion.set(InstanceTemplateVariableModel.TYPE, IntegerVariableType.ID.toString());
+        memoryQuestion.set(InstanceTemplateVariableModel.REQUIRED, false);
+        memoryQuestion.set(InstanceTemplateVariableModel.ROLE, InstanceTemplateVariableModel.ROLE_MEMORY);
+        Models.get(InstanceTemplateVariableModel.class).save(memoryQuestion);
+        Violations atQuestion = (Violations) catchThrowable(() -> new InstanceTemplates().createFromTemplate(
+            allowedTemplate, PREFIX + "asked-too-much", null, Map.of("MEMORY_MB", "2048"), creatorDoor));
+        assertThat(keyOf(atQuestion)).as("step 28: beyond the ceiling at the question").isEqualTo(
+            "app_memory_ceiling");
+        assertThat(atQuestion.all().getFirst().fieldName()).as("step 28: on the question itself")
+            .isEqualTo("MEMORY_MB");
+        int asked = new InstanceTemplates().createFromTemplate(allowedTemplate, PREFIX + "asked-memory", null,
+            Map.of("MEMORY_MB", "128"), creatorDoor);
+        assertThat(InstanceModel.settingsOf(Objects.requireNonNull(Models.get(InstanceModel.class).findById(asked)))
+            .get(InstanceKindFields.MEMORY_LIMIT_MB)).as("step 28: the server takes the answered memory")
+            .isEqualTo(128);
+        String newServer = door(port, "/manage/" + HohenheimSlugs.PUT_ONLINE + "?"
+            + HohenheimParams.FROM_TEMPLATE_TEMPLATE.getName() + "=" + allowedTemplate.get(InstanceTemplateModel.ID),
+            creatorSession);
+        assertThat(newServer).as("step 28: the memory line stands by the memory question")
+            .contains(PREFIX + "Feeny has").contains("One server may take up to");
+        assertThat(newServer).as("step 28: its Where step in the project's words, never the operator's")
+            .contains("Its name, as the people of " + PREFIX + "Feeny see it.")
+            .doesNotContain("App name").doesNotContain("address of the proxy");
+
+        // 29. Another template is refused alike by a forged post at the address, by the main address naming the
+        //     project, and by tool.
+        Map<String, Object> intoFeeny = Map.of("project_id", String.valueOf((Object) feeny.get(ProjectModel.ID)));
+        assertThat(keyOf(catchThrowable(() -> new InstanceTemplates().createFromTemplate(otherTemplate,
+                PREFIX + "forged", null, Map.of(), creatorDoor))))
+            .as("step 29: a forged post at the address").isEqualTo("template_not_allowed");
+        assertThat(keyOf(catchThrowable(() -> new InstanceTemplates().createFromTemplate(otherTemplate,
+                PREFIX + "forged-main", null, intoFeeny, mainOf(creatorId)))))
+            .as("step 29: the main address naming Feeny").isEqualTo("template_not_allowed");
+        McpHttpSession creatorTools = HohenheimMcpTest.presetSession(server, endpoint, creatorId, PREFIX + "Creator");
+        McpHttpSession.Answer byTool = creatorTools.call("app_create_from_template", Map.of("template",
+            Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
+                String.valueOf((Object) otherTemplate.get(InstanceTemplateModel.ID)))),
+            "name", PREFIX + "by-tool", "project", feenyCode, "request", UUID.randomUUID().toString()));
+        assertThat(byTool.error()).as("step 29: by tool, " + byTool.text()).isTrue();
+        assertThat(Models.get(InstanceModel.class).find().where(InstanceModel.NAME.startsWith(PREFIX + "forged"))
+            .count() + Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq(PREFIX + "by-tool")).count())
+            .as("step 29: nothing was made").isZero();
+
+        // 30. Beyond the quota the Creator is refused in the quota's own words; a project allowing nothing lets its
+        //     Creators make nothing (and offers them no New server); the operator is bound by none of it.
+        String bucket = OwnerBudget.INSTANCES.bucketOf(HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(feeny)));
+        long used = Quotas.usedOf(List.of(bucket)).getOrDefault(bucket, 0L);
+        assertThat(admin.call("project_allowance_set", Map.of("code", feenyCode, "max_apps", (int) used,
+            "request", UUID.randomUUID().toString())).error()).as("step 30: the quota is set").isFalse();
+        assertThat(keyOf(catchThrowable(() -> new InstanceTemplates().createFromTemplate(allowedTemplate,
+                PREFIX + "over-quota", null, Map.of(), creatorDoor))))
+            .as("step 30: beyond the quota").isEqualTo("quota_reached");
+        ProjectAllowances.set(TenantConduits.operator(), feeny, Set.of(), Set.of());
+        assertThat(keyOf(catchThrowable(() -> new InstanceTemplates().createFromTemplate(allowedTemplate,
+                PREFIX + "nothing-allowed", null, Map.of(), creatorDoor))))
+            .as("step 30: a project allowing nothing").isEqualTo("template_not_allowed");
+        assertThat(Projects.mayCreateAtDoor(creatorDoor)).as("step 30: and no New server").isFalse();
+        // A fresh request: a scope's criteria are kept per request.
+        assertThat(templateNames(doorOf(creatorId, feeny, through))).as("step 30: nor any template")
+            .doesNotContain(PREFIX + "allowed-game", PREFIX + "other-game");
+        assertThat(otherHost).as("fixture: a host Feeny never allowed").isNotEqualTo(allowedHost);
+
+        // 31. Work started at Feeny's address carries its door caller to the end: a route the member himself released
+        //     (his own grant on another project's site), claimed onto a site holding no grant yet (the one case the
+        //     ACTOR is judged, ReleasedClaims.allows), stays quarantined against him there, since at the address he is
+        //     Feeny's member alone, never his account's own walk; on the main address, his own authority, the same
+        //     claim is the former owner taking it back.
+        Model domains = Models.get(SiteDomainModel.class);
+        String releasedName = PREFIX + "released.door.test";
+        int releasing = site(other, PREFIX + "releasing");
+        RecordGrants.grant(GrantSubjectType.USER, memberId, SiteModel.MODEL_ID, releasing,
+            HohenheimCapabilities.MANAGE, true);
+        domains.save(domainOn(domains, releasing, releasedName));
+        PanelResourceCalls.delete(HohenheimSlugs.ADMIN, HohenheimSlugs.SITES, releasing, TenantConduits.operator());
+        int fresh = ProxyTestSupport.setupSite("hohenheim:static", PREFIX + "reclaiming", PREFIX + "reclaiming",
+            new LinkedHashMap<>()).get(SiteModel.ID);
+        String claimKey = Objects.requireNonNull(Models.get(ReleasedRouteClaimModel.class).find()
+            .where(ReleasedRouteClaimModel.HOSTNAME.eq(releasedName)).first(), "step 31: the release is ledgered")
+            .get(ReleasedRouteClaimModel.CLAIM_KEY);
+        AccessContext memberAtDoor = doorOf(memberId, feeny, through);
+        assertThat(ExecutionIdentity.supply(ExecutionIdentity.caller(memberAtDoor, CallerChannel.of(memberAtDoor)),
+                () -> ReleasedClaims.refusalFor(claimKey, SiteDomainModel.MATCH_EXACT, fresh)))
+            .as("step 31: at the address the released route stays quarantined against him").isNotNull();
+        AccessContext memberOnMain = mainOf(memberId);
+        assertThat(ExecutionIdentity.supply(ExecutionIdentity.caller(memberOnMain, CallerChannel.of(memberOnMain)),
+                () -> ReleasedClaims.refusalFor(claimKey, SiteDomainModel.MATCH_EXACT, fresh)))
+            .as("step 31: on the main address he, its former owner, may take it back").isNull();
+    }
+
+    /**
+     * A provider's sign-in started at a project's address: the provider knows the main address's one callback alone,
+     * which signs nobody in there and hands the sign-in to that address with a code it alone, in the browser that
+     * started, opens once and within seconds.
+     */
+    @Test
+    void aProvidersSignInAtTheAddressFinishesThereThroughTheMainAddressesOneCallback() throws Exception {
+        RateLimitMiddleware.limiter().clear();
+        Row rowan = addressed(PREFIX + "Rowan", ROWAN);
+        addressed(PREFIX + "Lark", LARK);
+        // The proxy reads its routes at start: one started before these addresses existed knows neither.
+        if (proxy != null) {
+            proxy.stop();
+        }
+        proxy = ProxyTestSupport.startProxy();
+        int port = ProxyTestSupport.httpPort(proxy);
+        Path accessLog = Files.createTempDirectory("hh-door-sign-in").resolve("access.log");
+        String previousLog = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Logging.ACCESS_PATH);
+        Boolean previousLogging = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Logging.ACCESS_TO_FILE);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_PATH, accessLog.toString());
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_TO_FILE, true);
+        FakeProteus realm = new FakeProteus("hohenheim-door");
+        IdentityProviderRegistry.register(new ProteusIdentityProvider(REALM, "Proteus", realm.client(), null, false),
+            AutoProvisioningSink.builder().build());
+        FakeProteus.Person person = FakeProteus.Person.of(4207).vouching(PREFIX + "realm@door.test");
+        String start = "/login/" + REALM + "/start";
+        try {
+            // 1. The address's sign-in page offers the provider the main address offers.
+            assertThat(ProxyTestSupport.rawRequest(port, ROWAN, "/login")).as("step 1: at the address")
+                .contains(start);
+            assertThat(httpGet("/login", null).body()).as("step 1: as on the main address").contains(start);
+
+            // 2. Starting there keeps the trip in the address's own session and sends the browser to the main
+            //    address, asking the provider nothing yet.
+            int asked = realm.requests().size();
+            String departed = ProxyTestSupport.rawRequest(port, ROWAN, start, "Accept: text/html");
+            assertThat(departed).as("step 2: a redirect").matches("(?s)HTTP/1.1 30\\d.*");
+            String doorBrowser = cookieOf(departed);
+            assertThat(doorBrowser).as("step 2: the address's own session").isNotNull();
+            assertThat(ProxyTestSupport.headerValue(departed, "Location")).as("step 2: to the main address")
+                .startsWith(MAIN_URL + start + "?door=");
+            assertThat(realm.requests()).as("step 2: the provider is not asked from the address").hasSize(asked);
+
+            // 3. There the provider's own trip starts in the main session, returning to the one registered callback.
+            String relayed = main(pathOf(ProxyTestSupport.headerValue(departed, "Location")), null);
+            assertThat(relayed).as("step 3: to the realm").matches("(?s)HTTP/1.1 30\\d.*");
+            String mainBrowser = cookieOf(relayed);
+            assertThat(realm.lastRequest("create_login_session").get("return_url"))
+                .as("step 3: the realm learns the main address's callback alone")
+                .isEqualTo(MAIN_URL + "/login/" + REALM + "/callback");
+
+            // 4a. A forged callback (no trip of this browser's) is refused and spends nothing of the door's sign-in.
+            assertThat(main("/login/" + REALM + "/callback?rlid=forged&code=forged", mainBrowser))
+                .as("step 4a: a forged callback").startsWith("HTTP/1.1 401");
+
+            // 4. The callback signs nobody in on the main address and sends the browser to the address with a code.
+            String called = main(pathOf(realm.signIn(ProxyTestSupport.headerValue(relayed, "Location"), person)),
+                mainBrowser);
+            assertThat(called).as("step 4: on to the address").matches("(?s)HTTP/1.1 30\\d.*");
+            String arrival = ProxyTestSupport.headerValue(called, "Location");
+            assertThat(arrival).as("step 4: its arrival, carrying the code")
+                .startsWith("http://" + ROWAN + "/login/" + REALM + "/arrive?code=");
+            assertThat(cookieOf(called)).as("step 4: no session cookie on the main address").isNull();
+            assertThat(ProxyTestSupport.headerValue(main("/manage/apps", mainBrowser), "Location"))
+                .as("step 4: where nobody is signed in").contains("/login");
+            String code = arrival.substring(arrival.indexOf("code=") + 5);
+            String arrive = pathOf(arrival);
+
+            // 5. The code opens nothing at another project's address, nor on the main address: a failed sign-in.
+            assertThat(ProxyTestSupport.rawRequest(port, LARK, arrive, "Accept: text/html"))
+                .as("step 5: at Lark's address").startsWith("HTTP/1.1 401");
+            assertThat(main(arrive, mainBrowser)).as("step 5: on the main address").startsWith("HTTP/1.1 401");
+
+            // 6. Nor in another browser it is handed to (login CSRF), even one with a sign-in of its own under way.
+            assertThat(ProxyTestSupport.rawRequest(port, ROWAN, arrive, "Accept: text/html"))
+                .as("step 6: a browser without the trip").startsWith("HTTP/1.1 401");
+            String otherBrowser = cookieOf(ProxyTestSupport.rawRequest(port, ROWAN, start, "Accept: text/html"));
+            assertThat(atDoor(port, ROWAN, arrive, otherBrowser)).as("step 6: a browser on its own trip")
+                .startsWith("HTTP/1.1 401").contains("not started here");
+
+            // 7. The browser that started opens the address's own session with it, a new one, and lands where it
+            //    began: an account that is none of Rowan's people is told so.
+            String opened = atDoor(port, ROWAN, arrive, doorBrowser);
+            assertThat(opened).as("step 7: signed in").matches("(?s)HTTP/1.1 30\\d.*");
+            assertThat(ProxyTestSupport.headerValue(opened, "Location")).as("step 7: back where it began")
+                .isEqualTo("/");
+            String signedIn = cookieOf(opened);
+            assertThat(signedIn).as("step 7: a new session of the address").isNotNull().isNotEqualTo(doorBrowser);
+            assertThat(atDoor(port, ROWAN, "/manage/apps", signedIn)).as("step 7: not part of Rowan")
+                .startsWith("HTTP/1.1 403").contains("Not part of " + PREFIX + "Rowan");
+
+            // 8. Used once: presented again it is a failed sign-in, whichever session carries it.
+            for (String browser : List.of(doorBrowser, signedIn)) {
+                assertThat(atDoor(port, ROWAN, arrive, browser)).as("step 8: replayed").startsWith("HTTP/1.1 401");
+            }
+
+            // 9. The account reads one sign-in, and neither its history nor any access-log line holds the code.
+            Row account = Models.get(UserModel.class).find()
+                .where(UserModel.EMAIL.eq(PREFIX + "realm@door.test")).first();
+            assertThat(account).as("step 9: the realm's person has an account").isNotNull();
+            UUID accountId = account.get(UserModel.ID);
+            assertThat(RecordHistory.factKinds(Models.get(UserModel.class), accountId))
+                .as("step 9: one sign-in, at the address").containsOnlyOnce(ZenitActivityAction.LOGIN);
+            assertThat(String.valueOf(RecordHistory.of(Models.get(UserModel.class), accountId)))
+                .as("step 9: no history line holds the code").doesNotContain(code);
+            assertThat(Files.readString(accessLog)).as("step 9: the access log names its place only")
+                .contains("/arrive?code=<token>").doesNotContain(code);
+
+            // 10. Made one of Rowan's people, the same person signs in there again and finds Rowan's home.
+            ProjectPeople.setRole(TenantConduits.operator(), rowan, user(accountId), ProjectRoles.MANAGER, List.of());
+            String[] member = tripTo(port, ROWAN, realm, person);
+            String home = cookieOf(atDoor(port, ROWAN, member[1], member[0]));
+            assertThat(atDoor(port, ROWAN, "/manage/apps", home)).as("step 10: Rowan's home").startsWith("HTTP/1.1 200")
+                .contains(PREFIX + "Rowan");
+
+            // 11. A code lives seconds: past them it is a failed sign-in.
+            String[] late = tripTo(port, ROWAN, realm, person);
+            Duration offset = Now.offset();
+            try {
+                Now.setOffset(offset.plusSeconds(31));
+                assertThat(atDoor(port, ROWAN, late[1], late[0])).as("step 11: too late").startsWith("HTTP/1.1 401");
+            } finally {
+                Now.setOffset(offset);
+            }
+
+            // 12. The address the callback sends to is read from data again, never from the request: an address
+            //     turned off while its person was at the realm gets no code, and a ticket nobody minted starts no trip.
+            String departedAgain = ProxyTestSupport.rawRequest(port, ROWAN, start, "Accept: text/html");
+            String relayedAgain = main(pathOf(ProxyTestSupport.headerValue(departedAgain, "Location")), null);
+            Row site = ProjectDoors.addressSitesOf(rowan).getFirst();
+            site.set(SiteModel.ENABLED, false);
+            Models.get(SiteModel.class).save(site);
+            try {
+                assertThat(main(pathOf(realm.signIn(ProxyTestSupport.headerValue(relayedAgain, "Location"), person)),
+                    cookieOf(relayedAgain))).as("step 12: an address that is gone gets no code")
+                    .startsWith("HTTP/1.1 401").doesNotContain("/arrive?code=");
+            } finally {
+                site.set(SiteModel.ENABLED, true);
+                Models.get(SiteModel.class).save(site);
+            }
+            int before = realm.requests().size();
+            assertThat(main(start + "?door=k1.Zm9yZ2Vk.ABCDEFGHIJKLMNOPQRSTUV", null))
+                .as("step 12: a forged ticket").startsWith("HTTP/1.1 401");
+            assertThat(realm.requests()).as("step 12: asks the realm nothing").hasSize(before);
+        } finally {
+            IdentityProviderRegistry.unregister(REALM);
+            realm.close();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_TO_FILE, previousLogging);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_PATH, previousLog);
+        }
+    }
+
+    /**
+     * A game server at a project's address, across both features: a Creator makes one from an allowed template with
+     * its questions in the template's order, held to the allowance and the one-server memory ceiling, on an allowed
+     * host, and it opens on Play; a Helper's rights decide exactly what Play and Players offer there, the operations
+     * refusing what is not offered; a stopped server's Files and Play say one state word; and only someone who manages
+     * the server arranges its Play cards, the same layout at the main address.
+     *
+     * AIDEV-NOTE: THE mapping of a Helper's rights to the game parts is the game action's gate: the "Console and
+     * power" pick holds the console right, which the game action asks (InstanceOperations.GAME_ACTION), and every
+     * game part (the action menus, quick commands, a list's Add) is drawn where that operation is offered; reading
+     * who is online asks only that the server be seen. Arranging asks manage (ARRANGE_CARDS), which no Helper holds.
+     */
+    @Test
+    void aGameServerAtTheAddressIsMadeAndPlayedAsFarAsItsPeoplesRightsGo() throws Exception {
+        Row quarry = addressed(PREFIX + "Quarry", QUARRY);
+        if (proxy != null) {
+            proxy.stop();
+        }
+        proxy = ProxyTestSupport.startProxy();
+        int port = ProxyTestSupport.httpPort(proxy);
+        Door through = Objects.requireNonNull(Doors.resolve(QUARRY), "the address is Quarry's door");
+        UUID creatorId = ApiSupport.user(PREFIX + "quarry-creator@door.test", PREFIX + "Quarry Creator");
+        UUID managerId = ApiSupport.user(PREFIX + "quarry-manager@door.test", PREFIX + "Quarry Manager");
+        UUID watcherId = ApiSupport.user(PREFIX + "quarry-watcher@door.test", PREFIX + "Quarry Watcher");
+        UUID consoleId = ApiSupport.user(PREFIX + "quarry-console@door.test", PREFIX + "Quarry Console");
+        ProjectPeople.setRole(TenantConduits.operator(), quarry, user(creatorId), ProjectRoles.CREATOR, List.of());
+        ProjectPeople.setRole(TenantConduits.operator(), quarry, user(managerId), ProjectRoles.MANAGER, List.of());
+        ProjectPeople.setRole(TenantConduits.operator(), quarry, user(watcherId), ProjectRoles.HELPER,
+            List.of(Objects.requireNonNull(ProjectRoles.right("files_read"))));
+        ProjectPeople.setRole(TenantConduits.operator(), quarry, user(consoleId), ProjectRoles.HELPER,
+            List.of(Objects.requireNonNull(ProjectRoles.right("console_power"))));
+
+        // a. The operator allows Quarry one game template and one host, one server at most 1024 MB. At the address
+        //    the Creator's New server asks the template's questions in its order, never the keys' order.
+        Row game = template(PREFIX + "quarry-game");
+        Map<String, Object> gameSettings = new LinkedHashMap<>(InstanceModel.settingsOf(game));
+        gameSettings.put(InstanceKindFields.PLAY_PAGE, true);
+        gameSettings.put(GamePackages.SETTING, QUARRY_PACKAGE);
+        game.set(InstanceTemplateModel.SETTINGS, gameSettings);
+        Models.get(InstanceTemplateModel.class).save(game);
+        int gameId = game.get(InstanceTemplateModel.ID);
+        question(gameId, "VERSION", StringVariableType.ID.toString(), 0, null);
+        question(gameId, "MEMORY_MB", IntegerVariableType.ID.toString(), 1, InstanceTemplateVariableModel.ROLE_MEMORY);
+        question(gameId, "EULA", StringVariableType.ID.toString(), 2, null);
+        int quarryHost = HostFixtures.admittedDockerHost(PREFIX + "quarry-host", 16384);
+        Map<String, Object> allowance = new LinkedHashMap<>();
+        allowance.put("templates", List.of(String.valueOf(gameId)));
+        allowance.put("hosts", List.of(String.valueOf(quarryHost)));
+        allowance.put("max_app_memory_mb", 1024);
+        allowance.put("max_memory_mb", 8192);
+        OperationPipeline.invoke(OperationRequest.of(ProjectAllowanceParts.SET, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TenantConduits.operator())
+            .subjectKeys(List.of(String.valueOf((Object) quarry.get(ProjectModel.ID))))
+            .patch(allowance)).value();
+        String creator = sessionFor(creatorId).token();
+        String newServer = atDoor(port, QUARRY, "/manage/" + HohenheimSlugs.PUT_ONLINE + "?"
+            + HohenheimParams.FROM_TEMPLATE_TEMPLATE.getName() + "=" + gameId, creator);
+        assertThat(newServer).as("step a: New server at the address").startsWith("HTTP/1.1 200");
+        assertThat(List.of("VERSION", "MEMORY_MB", "EULA")).as("step a: the questions in the template's order")
+            .allSatisfy(key -> assertThat(newServer).contains("name=\"variables." + key + "\""))
+            .isSortedAccordingTo(Comparator.comparingInt(key -> newServer.indexOf("name=\"variables." + key + "\"")));
+        AccessContext creatorDoor = doorOf(creatorId, quarry, through);
+        Violations tooMuch = (Violations) catchThrowable(() -> new InstanceTemplates().createFromTemplate(game,
+            PREFIX + "quarry-too-much", null, Map.of("VERSION", "1.21", "MEMORY_MB", "2048", "EULA", "true"),
+            creatorDoor));
+        assertThat(keyOf(tooMuch)).as("step a: beyond what one server may take, at the question")
+            .isEqualTo("app_memory_ceiling");
+        // The operator's own host pick prices the answered memory too: a host without room for it is refused there.
+        int smallHost = HostFixtures.admittedDockerHost(PREFIX + "quarry-small", 1024);
+        assertThat(InstanceTemplates.hostRefusal(game, smallHost, OwnerBudget.INSTANCES.bucketOf(
+                HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(quarry))), 4096))
+            .as("step a: a host without room for the answered memory is refused at the pick").isNotNull();
+        assertThat(InstanceTemplates.hostRefusal(game, quarryHost, OwnerBudget.INSTANCES.bucketOf(
+                HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(quarry))), 512))
+            .as("step a: one with room is not").isNull();
+        int made = new InstanceTemplates().createFromTemplate(game, PREFIX + "quarry-server", null,
+            Map.of("VERSION", "1.21", "MEMORY_MB", "512", "EULA", "true"), creatorDoor);
+        Row madeRow = Objects.requireNonNull(Models.get(InstanceModel.class).findById(made));
+        assertThat((Object) madeRow.get(InstanceModel.HOST_ID)).as("step a: on the allowed host").isEqualTo(quarryHost);
+        assertThat(Projects.projectOf(InstanceModel.MODEL_ID, made)).as("step a: Quarry's")
+            .extracting(row -> (Object) row.get(ProjectModel.ID)).isEqualTo(quarry.get(ProjectModel.ID));
+        assertThat(InstanceModel.settingsOf(madeRow).get(InstanceKindFields.MEMORY_LIMIT_MB))
+            .as("step a: with the answered memory").isEqualTo(512);
+        String opened = atDoor(port, QUARRY, CmsRoutes.open(HohenheimSlugs.MANAGE, HohenheimSlugs.INSTANCES, made)
+            .toUrl(), creator);
+        assertThat(ProxyTestSupport.headerValue(opened, "Location")).as("step a: it opens on Play")
+            .contains("/manage/" + HohenheimSlugs.INSTANCES + "/" + made + "/page/" + HohenheimSlugs.Tab.PLAY);
+
+        // b. A server of Quarry that answers: what Play and Players offer follows the Helper's rights, exactly.
+        // The workloads' daemon is the hermetic fake: Play's console and the Files tab's sibling reach it.
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        daemon.install();
+        daemon.installContainerKind();
+        try (FakeMinecraftServer server = FakeMinecraftServer.start(0, 20).withRcon("rcon-g2-secret")) {
+            server.playing("skerit", "Woutie_");
+            server.answer("banlist players", "There are 0 ban(s):");
+            server.answer("whitelist list", "There are 1 whitelisted player(s): LotteBuilds");
+            int appId = GameServerPutOnlineJourneyTest.packagedApp(PREFIX + "quarry-live", gameId, null, server,
+                "RCON_PASSWORD");
+            Projects.adoptRecord(quarry, InstanceModel.MODEL_ID, appId);
+            Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(appId));
+            List<InstanceFigures.Figure> figures = new CopyOnWriteArrayList<>();
+            Map<Integer, InstanceFigures.Subscription> watching = InstanceFigures.subscribe(List.of(app), figures::add,
+                id -> { }, true);
+            try {
+                Poll.until("step b: the server told its lists", Duration.ofSeconds(15), () -> figures.stream()
+                    .anyMatch(figure -> figure.facts().containsKey("whitelisted")));
+                String play = "/manage/" + HohenheimSlugs.INSTANCES + "/" + appId + "/page/" + HohenheimSlugs.Tab.PLAY;
+                String players = "/manage/" + HohenheimSlugs.INSTANCES + "/" + appId + "/page/"
+                    + HohenheimSlugs.Tab.PLAYERS;
+                String watcher = sessionFor(watcherId).token();
+                String watcherPlay = atDoor(port, QUARRY, play, watcher);
+                assertThat(watcherPlay).as("step b: a Helper without the console right sees Play")
+                    .startsWith("HTTP/1.1 200").contains("data-play-package").contains("data-game-player=\"skerit\"");
+                assertThat(watcherPlay).as("step b: with no action menu, no quick command, no console line")
+                    .doesNotContain("data-game-action=").doesNotContain("data-game-command=")
+                    .doesNotContain("data-console-command");
+                String watcherPlayers = atDoor(port, QUARRY, players, watcher);
+                assertThat(watcherPlayers).as("step b: and who is online, by the view right alone")
+                    .startsWith("HTTP/1.1 200").contains("data-game-row=\"skerit\"")
+                    .contains("data-game-row=\"LotteBuilds\"");
+                assertThat(watcherPlayers).as("step b: no whitelist Add, no row menu")
+                    .doesNotContain("data-game-list-add").doesNotContain("data-game-action=");
+                AccessContext watcherDoor = doorOf(watcherId, quarry, through);
+                assertThat(OperationPipeline.offer(InstanceOperations.GAME_ACTION, watcherDoor, app))
+                    .as("step b: the game action is not offered to him")
+                    .isNotInstanceOf(OperationPipeline.Offer.Available.class);
+                assertThat(catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                        InstanceOperations.GAME_ACTION, CmsPlacementSurface.ADMIN_ACTION).caller(watcherDoor)
+                    .subjects(List.of(app)).form(Map.of(InstanceOperations.GAME_ACTION_NAME.getName(), "kick",
+                        InstanceOperations.GAME_ACTION_PLAYER.getName(), "Woutie_"))).value()))
+                    .as("step b: and refused when called directly").isInstanceOf(DomainRefusal.class);
+                String console = sessionFor(consoleId).token();
+                String consolePlay = atDoor(port, QUARRY, play, console);
+                assertThat(consolePlay).as("step b: with the console right: the menus, the quick command, the console")
+                    .contains("data-game-action=\"kick\"").contains("data-game-command=\"say\"")
+                    .contains("data-console-command");
+                assertThat(atDoor(port, QUARRY, players, console)).as("step b: and the whitelist's Add")
+                    .contains("data-game-list-add=\"whitelist\"").contains("data-game-action=\"whitelist_remove\"");
+                AccessContext consoleDoor = doorOf(consoleId, quarry, through);
+                assertThat(OperationPipeline.offer(InstanceOperations.GAME_ACTION, consoleDoor, app))
+                    .as("step b: the game action is offered to him").isInstanceOf(OperationPipeline.Offer.Available.class);
+
+                // d. Arranging: never a Helper's, whatever his rights; the Manager arranges at the address, and the
+                //    layout is the server's, the same at the main address.
+                assertThat(consolePlay).as("step d: no arranging for a Helper").doesNotContain("data-play-arrange");
+                assertThat(OperationPipeline.offer(InstanceOperations.ARRANGE_CARDS, consoleDoor, app))
+                    .as("step d: nor its operation").isNotInstanceOf(OperationPipeline.Offer.Available.class);
+                String manager = sessionFor(managerId).token();
+                assertThat(atDoor(port, QUARRY, play, manager)).as("step d: the Manager's way into arranging")
+                    .contains("data-play-arrange");
+                OperationPipeline.invoke(OperationRequest.of(InstanceOperations.ARRANGE_CARDS,
+                        CmsPlacementSurface.ADMIN_ACTION).caller(doorOf(managerId, quarry, through))
+                    .subjects(List.of(app)).form(Map.of("order", List.of("World", "Players")))).value();
+                for (String page : List.of(atDoor(port, QUARRY, play, manager), httpGet(play, manager).body())) {
+                    Matcher first = Pattern.compile("data-game-card=\"([^\"]+)\"").matcher(
+                        page.substring(Math.max(0, page.indexOf("data-play-package"))));
+                    assertThat(first.find() ? first.group(1).strip() : "").as("step d: World first, at both addresses")
+                        .isEqualTo("World");
+                }
+                // The pages as drawn (hohenheim.screens): Play, arranging, Players, Startup and the address's Home
+                // with this running server beside the stopped one made in step a.
+                String startup = "/manage/" + HohenheimSlugs.INSTANCES + "/" + appId + "/page/"
+                    + HohenheimSlugs.Tab.STARTUP;
+                screens(port, QUARRY, play, manager, "play-running");
+                screens(port, QUARRY, play + "?" + InstancePlayPage.ARRANGE_PARAM + "=1", manager, "play-arrange");
+                screens(port, QUARRY, players, manager, "players");
+                screens(port, QUARRY, startup, manager, "startup");
+                screens(port, QUARRY, "/manage/" + HohenheimSlugs.APPS, manager, "home-running-and-stopped");
+                screens(null, "", "/admin/" + HohenheimSlugs.INSTANCE_TEMPLATES + "/" + gameId + "/page/"
+                    + HohenheimSlugs.Tab.GAME_PAGE, sessionToken, "template-game-page");
+            } finally {
+                watching.values().forEach(InstanceFigures.Subscription::close);
+            }
+
+            // c. Stopped: the Files tab (its sibling works while the server is down) and Play say one state word.
+            GameServerPutOnlineJourneyTest.running(appId, InstanceModel.STATUS_STOPPED);
+            String manager = sessionFor(managerId).token();
+            String stoppedPlay = atDoor(port, QUARRY, "/manage/" + HohenheimSlugs.INSTANCES + "/" + appId
+                + "/page/" + HohenheimSlugs.Tab.PLAY, manager);
+            String stoppedFiles = atDoor(port, QUARRY, "/manage/" + HohenheimSlugs.INSTANCES + "/" + appId
+                + "/page/" + HohenheimSlugs.Tab.FILES, manager);
+            assertThat(stoppedFiles).as("step c: the Files tab answers while stopped").startsWith("HTTP/1.1 200");
+            assertThat(stateWord(stoppedFiles)).as("step c: Files and Play say one state word")
+                .isNotEmpty().isEqualTo(stateWord(stoppedPlay));
+            assertThat(stoppedPlay).as("step c: Play quiet, naming no player").startsWith("HTTP/1.1 200")
+                .doesNotContain("data-game-player=");
+            screens(port, QUARRY, "/manage/" + HohenheimSlugs.INSTANCES + "/" + appId + "/page/"
+                + HohenheimSlugs.Tab.PLAY, manager, "play-stopped");
+        } finally {
+            FakeDockerDaemon.restore();
+            daemon.close();
+        }
+    }
+
+    /**
+     * What a project's people write and make reaches nothing beyond the project: a package's parent is one its writer
+     * may read, and a missing and an unreadable one answer alike; a Creator keeps the kind its template made; a
+     * create a role authorizes is placed nowhere outside its project, and at the project's address it is the
+     * project's, never the person's.
+     */
+    @Test
+    void aProjectsPeopleReachNothingBeyondTheirProject() throws Exception {
+        Row vault = addressed(PREFIX + "Vault", "vault.door.test");
+        UUID creatorId = ApiSupport.user(PREFIX + "vault-creator@door.test", PREFIX + "Vault Creator");
+        ProjectPeople.setRole(TenantConduits.operator(), vault, user(creatorId), ProjectRoles.CREATOR, List.of());
+        AccessContext creator = mainOf(creatorId);
+        int app = ApiSupport.instance(PREFIX + "vault-app");
+        Projects.adoptRecord(vault, InstanceModel.MODEL_ID, app);
+        Row open = template(PREFIX + "vault-open");
+        Map<String, Object> openSettings = new LinkedHashMap<>(InstanceModel.settingsOf(open));
+        openSettings.put(GamePackages.SETTING, GameTemplateSeeder.MINECRAFT_PACKAGE);
+        open.set(InstanceTemplateModel.SETTINGS, openSettings);
+        Models.get(InstanceTemplateModel.class).save(open);
+        Row hidden = template(PREFIX + "vault-hidden");
+        hidden.set(InstanceTemplateModel.APPROVED_AT, null);
+        hidden.set(InstanceTemplateModel.SETTINGS, openSettings);
+        Models.get(InstanceTemplateModel.class).save(hidden);
+
+        // 1. A Creator writes no package at all, whatever it builds on (an app's package is a member of its settings
+        //    frozen to every tenant, templates are the operator's): a template he may not read, one nobody has and
+        //    one he may read are refused alike, so no code is probed.
+        Map<String, String> refusals = new LinkedHashMap<>();
+        refusals.put("hidden", ownPackageAs(creator, app, Objects.requireNonNull(RecordCodes.codeUnjudged(
+            InstanceTemplateModel.MODEL_ID, String.valueOf((Object) hidden.get(InstanceTemplateModel.ID))))));
+        refusals.put("missing", ownPackageAs(creator, app, "TP999999"));
+        refusals.put("open", ownPackageAs(creator, app, Objects.requireNonNull(RecordCodes.codeUnjudged(
+            InstanceTemplateModel.MODEL_ID, String.valueOf((Object) open.get(InstanceTemplateModel.ID))))));
+        assertThat(refusals).as("step 1: THE ASSERTION -- an unreadable parent, a missing and a readable one alike")
+            .containsEntry("hidden", "tenant_field_frozen").containsEntry("missing", "tenant_field_frozen")
+            .containsEntry("open", "tenant_field_frozen");
+        // The merge is the server's: the operator's own write of the hidden parent stands for every reader after.
+        assertThat(ownPackageAs(TenantConduits.operator(), app, Objects.requireNonNull(RecordCodes.codeUnjudged(
+                InstanceTemplateModel.MODEL_ID, String.valueOf((Object) hidden.get(InstanceTemplateModel.ID))))))
+            .as("step 1: the operator names any template").isNull();
+        assertThat(GamePackages.of(Objects.requireNonNull(Models.get(InstanceModel.class).findById(app))))
+            .as("step 1: and the app draws it, whoever reads it").isNotNull();
+
+        // 2. A Creator keeps the kind its app was made with: no other kind is offered him, and a save changing it is
+        //    refused; the operator changes it as before.
+        Row stored = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
+        assertThat(ExecutionIdentity.supply(ExecutionIdentity.caller(creator, CallerChannel.of(creator)),
+                () -> InstanceKinds.kindChangesOf(stored)))
+            .as("step 2: only its own kind for the Creator").containsExactly("hohenheim:docker_container");
+        assertThat(InstanceKinds.kindChangesOf(stored)).as("step 2: more for the operator").hasSizeGreaterThan(1);
+        String otherKind = InstanceKinds.kindChangesOf(stored).stream()
+            .filter(kind -> !"hohenheim:docker_container".equals(kind)).findFirst().orElseThrow();
+        Throwable changed = ExecutionIdentity.supply(ExecutionIdentity.caller(creator, CallerChannel.of(creator)),
+            () -> catchThrowable(() -> {
+                Row changing = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
+                changing.set(InstanceModel.KIND, otherKind);
+                Models.get(InstanceModel.class).save(changing);
+            }));
+        assertThat(changed).as("step 2: THE ASSERTION -- his save changing it is refused").isInstanceOf(
+            Violations.class);
+        assertThat((Object) Objects.requireNonNull(Models.get(InstanceModel.class).findById(app))
+            .get(InstanceModel.KIND)).as("step 2: the kind stays").isEqualTo("hohenheim:docker_container");
+
+        // 3. A create his role authorizes outside any project is placed nowhere: outside the project he has none.
+        HostFixtures.admittedDockerHost(PREFIX + "vault-anywhere", 16384);
+        Throwable placed = catchThrowable(() -> InstancePlacement.forActor(creator, null,
+            InstancePlacement.Workload.of(InstanceKinds.getHandler("hohenheim:docker_container"),
+                Map.of("image", "alpine"))));
+        assertThat(placed).as("step 3: THE ASSERTION -- no host outside his project").isInstanceOf(Violations.class);
+
+        // 4. At the project's address, a create naming no project is the project's: its owner is the project's
+        //    group, never the person, and the one gate takes it into the project.
+        Door through = Objects.requireNonNull(Doors.resolve("vault.door.test"), "the address is Vault's door");
+        AccessContext atDoor = doorOf(creatorId, vault, through);
+        assertThat(Projects.intoDoor(null, null, atDoor)).as("step 4: a create there goes into Vault")
+            .isEqualTo(vault.get(ProjectModel.ID));
+        assertThat(HohenheimAccess.creationOwnerSubjects(atDoor)).as("step 4: owned by Vault, never by the person")
+            .isEqualTo(Projects.ownerSubjectsOf(vault));
+    }
+
+    /** @return the key of the refusal of the app's own package building on {@code parent}, written as the caller */
+    private static String ownPackageAs(AccessContext caller, int app, String parent) {
+        Throwable refused = ExecutionIdentity.supply(ExecutionIdentity.caller(caller, CallerChannel.of(caller)),
+            () -> catchThrowable(() -> {
+                Row row = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
+                Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+                settings.put(GamePackages.SETTING, "{\"v\": 1, \"name\": \"Vault\", \"extends\": \"" + parent + "\"}");
+                row.set(InstanceModel.SETTINGS, settings);
+                Models.get(InstanceModel.class).save(row);
+            }));
+        return refused == null ? null : keyOf(refused);
+    }
+
+    /** The package of the address's game: Minecraft's, with a quick command that asks a text. */
+    private static final String QUARRY_PACKAGE = GameTemplateSeeder.MINECRAFT_PACKAGE
+        .replace("\"actions\": {", "\"actions\": {\n    \"say\": {\"label\": \"Say\", \"send\": \"say {text}\","
+            + " \"inputs\": {\"text\": {\"label\": \"Message\"}}},")
+        .replace("\"cards\": [", "\"commands\": [\"say\"],\n  \"cards\": [");
+
+    /** Declares one question of the template at its place. */
+    private static void question(int templateId, String key, String type, int position, String role) {
+        Row question = Models.get(InstanceTemplateVariableModel.class).createEmptyRow();
+        question.set(InstanceTemplateVariableModel.TEMPLATE_ID, templateId);
+        question.set(InstanceTemplateVariableModel.KEY, key);
+        question.set(InstanceTemplateVariableModel.LABEL, key.toLowerCase(Locale.ROOT));
+        question.set(InstanceTemplateVariableModel.TYPE, type);
+        question.set(InstanceTemplateVariableModel.REQUIRED, false);
+        question.set(InstanceTemplateVariableModel.POSITION, position);
+        question.set(InstanceTemplateVariableModel.ROLE, role);
+        Models.get(InstanceTemplateVariableModel.class).save(question);
+    }
+
+    /** @return the state word beside a record page's title, its markup stripped */
+    private static String stateWord(String page) {
+        Matcher state = Pattern.compile("(?s)data-cms-record-state>(.*?)</span>").matcher(page);
+        return state.find() ? state.group(1).replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").strip() : "";
+    }
+
+    /** @return a project with the address {@code host}, given by the operator */
+    private static Row addressed(String name, String host) {
+        Row project = Models.get(ProjectModel.class).findById(ApiSupport.project(name));
+        OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD, ZenitPlacementSurface.HTTP_API)
+            .caller(TenantConduits.operator())
+            .subjects(List.of(project))
+            .form(Map.of("hostname", host))).value();
+        return project;
+    }
+
+    /**
+     * A provider's sign-in at {@code host} up to its arrival.
+     *
+     * @return the browser's session at the address and the path of the arrival the main address sent it to
+     */
+    private String[] tripTo(int port, String host, FakeProteus realm, FakeProteus.Person person) throws Exception {
+        String departed = ProxyTestSupport.rawRequest(port, host, "/login/" + REALM + "/start", "Accept: text/html");
+        String relayed = main(pathOf(ProxyTestSupport.headerValue(departed, "Location")), null);
+        String called = main(pathOf(realm.signIn(ProxyTestSupport.headerValue(relayed, "Location"), person)),
+            cookieOf(relayed));
+        return new String[] {cookieOf(departed), pathOf(ProxyTestSupport.headerValue(called, "Location"))};
+    }
+
+    /** @return the raw answer of a GET on the main address, in the browser holding {@code session} (null: none) */
+    private static String main(String path, String session) throws Exception {
+        return session == null ? ProxyTestSupport.rawRequest(APP.port(), MAIN_HOST, path, "Accept: text/html")
+            : ProxyTestSupport.rawRequest(APP.port(), MAIN_HOST, path, "Accept: text/html",
+                "Cookie: " + sessionCookieHeader(session));
+    }
+
+    /** @return the raw answer of a GET through an address, in the browser holding {@code session} */
+    private static String atDoor(int port, String host, String path, String session) throws Exception {
+        return ProxyTestSupport.rawRequest(port, host, path, "Accept: text/html",
+            "Cookie: " + sessionCookieHeader(session));
+    }
+
+    /** @return the session a raw answer sets, null when it sets none */
+    private static String cookieOf(String response) {
+        for (String line : response.split("\r?\n")) {
+            if (line.isEmpty()) {
+                break;
+            }
+            String prefix = "set-cookie: " + SessionCookies.name() + "=";
+            if (line.toLowerCase(Locale.ROOT).startsWith(prefix.toLowerCase(Locale.ROOT))) {
+                String value = line.substring(prefix.length()).split(";", 2)[0];
+                return value.isEmpty() ? null : value;
+            }
+        }
+        return null;
+    }
+
+    /** @return the path and query of an absolute URL */
+    private static String pathOf(String url) {
+        URI uri = URI.create(url);
+        return uri.getRawPath() + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
+    }
+
+    /** @return an exact name on a site, unsaved */
+    private static Row domainOn(Model domains, int siteId, String hostname) {
+        Row row = domains.createEmptyRow();
+        row.set(SiteDomainModel.SITE_ID, siteId);
+        row.set(SiteDomainModel.HOSTNAME, hostname);
+        row.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
+        return row;
+    }
+
+    /** @return the key of a refusal's first violation */
+    private static String keyOf(Throwable refused) {
+        assertThat(refused).as("refused").isInstanceOf(Violations.class);
+        Microcopy said = ((Violations) refused).all().getFirst().message();
+        // zenit-auth words every sharing refusal as "refused", its reason the copy's target.
+        return "refused".equals(said.key()) ? String.valueOf(said.filters().get("target")) : said.key();
+    }
+
+    /** @return the names of the templates the reader's catalog lists */
+    private static List<String> templateNames(AccessContext reader) {
+        List<String> names = new ArrayList<>();
+        Criteria scope = TenantScopes.INSTANCE_TEMPLATES.criteria(reader);
+        for (Row row : (scope == null ? Models.get(InstanceTemplateModel.class).find()
+                : Models.get(InstanceTemplateModel.class).find().where(scope)).all()) {
+            names.add(String.valueOf((Object) row.get(InstanceTemplateModel.NAME)));
+        }
+        return names;
+    }
+
+    /** @return a new approved Docker template */
+    private static Row template(String name) {
+        Row row = Models.get(InstanceTemplateModel.class).createEmptyRow();
+        row.set(InstanceTemplateModel.NAME, name);
+        row.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(
+            Map.of("image", "alpine", "tag", "latest", "command", "sleep 300")));
+        row.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
+        row.set(InstanceTemplateModel.APPROVED_BY_USER_ID, TenantConduits.operatorUser().get(UserModel.ID));
+        Models.get(InstanceTemplateModel.class).save(row);
+        return row;
+    }
+
+    /** @return what the people set answers the caller */
+    private static Microcopy setPersonSaid(AccessContext caller, Map<String, Object> form) {
+        return (Microcopy) OperationPipeline.invoke(OperationRequest.of(ProjectMembershipParts.SET,
+            ZenitPlacementSurface.HTTP_API).caller(caller).form(form)).value();
+    }
+
+    /** Runs the people set as the caller, through the operation every surface and tool runs. */
+    private static void setPerson(AccessContext caller, Map<String, Object> form) {
+        OperationPipeline.invoke(OperationRequest.of(ProjectMembershipParts.SET, ZenitPlacementSurface.HTTP_API)
+            .caller(caller)
+            .form(form)).value();
+    }
+
+    /** @return how many statements named each table first, the shape of a list's reads */
+    private static Map<String, Integer> tablesOf(DatasourceProbe.Statements statements) {
+        Map<String, Integer> tables = new TreeMap<>();
+        Pattern from = Pattern.compile("(?i)\\b(?:FROM|INTO|UPDATE)\\s+\"?([A-Za-z0-9_]+)");
+        for (String sql : statements.executed()) {
+            Matcher table = from.matcher(sql);
+            tables.merge(table.find() ? table.group(1) : sql.split("\\s+")[0], 1, Integer::sum);
+        }
+        return tables;
+    }
+
+    private static SubjectTag user(UUID id) {
+        return new SubjectTag(GrantSubjectType.USER, id);
+    }
+
+    /** @return the account on the main address */
+    private static AccessContext mainOf(UUID accountId) {
+        return AccessContext.of(TenantConduits.stubFor(new UserPrincipal(accountId, PREFIX + accountId)));
+    }
+
+    /** @return the account as it signs in at the project's address */
+    private static AccessContext doorOf(UUID accountId, Row project, Door through) {
+        Conduit conduit = TenantConduits.stubFor(GroupDoors.principal(new UserPrincipal(accountId,
+            PREFIX + accountId), project.get(ProjectModel.GROUP_ID)));
+        conduit.setAttribute(ConduitAttributes.DOOR, through);
+        return AccessContext.of(conduit);
+    }
+
+    /** @return the role the account holds in the project, as its People list reads it; none while only invited */
+    private static ProjectRoles.Role roleIn(Row project, UUID accountId) {
+        for (ProjectPeople.Person person : ProjectPeople.peopleOf(List.of(project)).getFirst()) {
+            if (person.subject().equals(user(accountId)) && !person.invited()) {
+                return person.role();
+            }
+        }
+        return null;
+    }
+
+    /** @return the response head of a socket's upgrade of {@code path} through the project's address, on the panel */
+    private static String upgradeThroughDoor(String path, Map<String, String> headers) throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", APP.port())) {
+            socket.setSoTimeout(10_000);
+            return RawWebSocketUpgrade.exchange(socket, RawWebSocketUpgrade.request("GET", path, DOOR, headers));
+        }
+    }
+
+    /** @return the slugs the panel's sidebar lists for the reader, in order */
+    private static List<String> railOf(Panel panel, AccessContext reader) {
+        List<String> slugs = new ArrayList<>();
+        for (PanelNav.Section section : PanelNav.sections(panel, reader)) {
+            for (PanelEntry entry : section.entries()) {
+                slugs.add(entry.slug());
+            }
+        }
+        return slugs;
+    }
+
+    /** @return the reads of addresses (site domains) by a second run of the read */
+    private static int addressReads(DatasourceProbe probe, Runnable read) {
+        probe.warmedRoundTrips(read);
+        return probe.queriesAgainst(SiteDomainModel.MODEL_ID);
+    }
+
+    /** @return the raw answer of a browser's GET through the project's address, signed in with the session */
+    private static String door(int port, String path, String session) throws Exception {
+        return ProxyTestSupport.rawRequest(port, DOOR, path, "Cookie: " + sessionCookieHeader(session),
+            "Accept: text/html");
+    }
+
+    /** @return a static site the project owns */
+    private static int site(Row project, String name) {
+        Row site = ProxyTestSupport.setupSite("hohenheim:static", name, name, new LinkedHashMap<>());
+        int id = site.get(SiteModel.ID);
+        Projects.adoptRecord(project, SiteModel.MODEL_ID, id);
+        return id;
+    }
+
+    /** @return the same-origin paths a page's markup loads: its scripts, stylesheets and icons */
+    private static List<String> sameOriginLoads(String page) {
+        List<String> loads = new ArrayList<>();
+        Matcher found = Pattern.compile("<(?:script|link)\\b[^>]*\\b(?:src|href)=\"(/[^/\"][^\"]*)\"").matcher(page);
+        while (found.find()) {
+            loads.add(found.group(1).replace("&amp;", "&"));
+        }
+        assertThat(loads).as("the page loads something").isNotEmpty();
+        return loads;
+    }
+
+    /**
+     * Screenshots of one page at a project's address, at 1280x800 and 390 wide, into {@code build/screens/}: only
+     * when the run declares {@code hohenheim.screens}, so a design pass can look at the pages the journey draws.
+     *
+     * AIDEV-NOTE: the browser reaches the address through the hermetic proxy as its HTTP proxy, so the request carries
+     * the address as its Host, as a real one would; the session is the address's own cookie. This class is served
+     * without the suite's browser, so the shots launch one of their own.
+     *
+     * @param port the proxy's port, null for the main address itself
+     */
+    private void screens(@Nullable Integer port, String host, String path, String session, String name)
+            throws Exception {
+        if (System.getProperty("hohenheim.screens") == null) {
+            return;
+        }
+        Path dir = Path.of("build", "screens");
+        Files.createDirectories(dir);
+        Browser.NewContextOptions options = new Browser.NewContextOptions().setViewportSize(1280, 800);
+        String url = port == null ? baseUrl() + path : "http://" + host + path;
+        try (Playwright playwright = Playwright.create();
+             Browser own = PlaywrightEngine.declared().launch(playwright);
+             BrowserContext context = own.newContext(port == null ? options
+                 : options.setProxy(new Proxy("http://127.0.0.1:" + port)))) {
+            context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
+                ? URI.create(url).getHost() : host).setPath("/")));
+            // Each width a page of its own, laid out from the start at that width, as a phone would load it.
+            for (int width : new int[] {1280, 390}) {
+                Page shown = context.newPage();
+                shown.setViewportSize(width, width == 390 ? 844 : 800);
+                shown.navigate(url);
+                shown.waitForLoadState(LoadState.LOAD);
+                shown.waitForFunction("() => document.fonts.status === 'loaded'");
+                shown.screenshot(new Page.ScreenshotOptions().setPath(dir.resolve(name + "-" + width + ".png"))
+                    .setFullPage(true));
+                shown.close();
+            }
+        }
+    }
+}

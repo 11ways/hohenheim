@@ -27,6 +27,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -288,8 +289,8 @@ class AcmeReissueContractTest {
 
     /**
      * The service's lane carries its two timers: the renewal sweep every six hours at a fixed rate, and a manual
-     * DNS-01 order's expiry thirty minutes after it was prepared. Each fires here on the test's word, never after
-     * real time passed.
+     * DNS-01 order's expiry at the instant the CA stops keeping the order (the fake CA keeps one a day). Each fires here
+     * on the test's word, never after real time passed.
      */
     @Test
     void theRenewalSweepAndTheManualDnsExpiryFireFromTheServiceLane() {
@@ -324,11 +325,24 @@ class AcmeReissueContractTest {
                 assertThat(renewedPem).as("step 2: the sweep renewed it").isNotEqualTo(firstPem);
                 assertThat(renewedUntil).as("step 2: past its old expiry").isAfter(dueOn);
 
-                // 3. Preparing a manual DNS-01 order arms its expiry thirty minutes out.
+                // 3. Preparing a manual DNS-01 order arms its expiry where the CA's order expires: a day out at the
+                //    fake CA, never the half hour that lost waiting orders.
+                Instant prepared = Now.instant();
                 AcmeService.ManualDnsRequest manual = prepareManual(timed, "Timer manual");
-                assertThat(timers.armed()).as("step 3: the sweep and the order's expiry")
-                    .containsExactly(new Armed(TimeUnit.HOURS.toMillis(6), true),
-                        new Armed(TimeUnit.MINUTES.toMillis(30), false));
+                assertThat(timers.armed()).as("step 3: the sweep and the order's expiry").hasSize(2);
+                assertThat(timers.armed().get(0)).as("step 3: the sweep first")
+                    .isEqualTo(new Armed(TimeUnit.HOURS.toMillis(6), true));
+                assertThat(timers.armed().get(1).at()).as("step 3: the expiry is the CA's, a day out")
+                    .isAfter(prepared.plus(23, ChronoUnit.HOURS))
+                    .isBeforeOrEqualTo(Now.instant().plus(1, ChronoUnit.DAYS));
+                Duration offset = Now.offset();
+                Now.setOffset(offset.plus(Duration.ofHours(1)));
+                try {
+                    assertThat(timed.manualDnsRequestFor(manual.certificateId()))
+                        .as("step 3: an hour on, the order still waits for its records").isNotNull();
+                } finally {
+                    Now.setOffset(offset);
+                }
                 assertThat(timed.manualDnsRequestFor(manual.certificateId())).as("step 3: the order waits")
                     .isNotNull();
 
@@ -341,11 +355,67 @@ class AcmeReissueContractTest {
                 String reason = expired.get(CertificateModel.RENEWAL_ERROR);
                 assertThat(status).as("step 4: the row failed").isEqualTo(CertificateModel.STATUS_ERROR);
                 assertThat(reason).as("step 4: saying it expired").contains("Manual DNS challenge expired");
+                assertThat((String) expired.get(CertificateModel.ACME_ORDER_URL))
+                    .as("step 4: and keeps no order address a restart would ask for").isNull();
                 assertThat(prepareManual(timed, "Timer manual again"))
                     .as("step 4: the expired order no longer holds its names").isNotNull();
             } finally {
                 timed.stop();
             }
+        });
+    }
+
+    /**
+     * A waiting manual DNS-01 order outlives its process: the next process asks the CA for the same order by the
+     * address the row keeps, so the TXT records its operator published are the ones it finishes with.
+     */
+    @Test
+    void aWaitingManualOrderSurvivesARestartWithTheSameRecords() {
+        Db.run(datasource, () -> {
+            var certModel = Models.get(CertificateModel.class);
+            domain(site("restart-owned"), "resumed." + ZONE);
+            AcmeService before = new AcmeService(new CertificateStore(), new RecordedTimers());
+            AcmeService.ManualDnsRequest asked;
+            try {
+                // 1. A manual order waits for its records; the row keeps where the order lives at the CA.
+                asked = before.prepareManualDnsCertificate(List.of("resumed." + ZONE), "Restarted manual", null,
+                    CertificateAuthority.Requester.SYSTEM);
+            } catch (Exception refused) {
+                throw new AssertionError("the manual DNS-01 order could not be prepared", refused);
+            }
+            assertThat(asked.records()).as("step 1: one TXT record to publish").hasSize(1);
+            assertThat((String) certModel.findById(asked.certificateId()).get(CertificateModel.ACME_ORDER_URL))
+                .as("step 1: the order's address is kept").startsWith(ca.directoryUrl().replace("/directory", ""));
+
+            // 2. The process stops: the order is not lost, the row still waits and says no failure.
+            before.stop();
+            Row stopped = certModel.findById(asked.certificateId());
+            assertThat((String) stopped.get(CertificateModel.STATUS)).as("step 2: still pending")
+                .isEqualTo(CertificateModel.STATUS_PENDING);
+            assertThat((String) stopped.get(CertificateModel.RENEWAL_ERROR)).as("step 2: no failure recorded")
+                .isNull();
+
+            // 3. The next process asks the CA for the same order: the very records the operator published.
+            AcmeService after = new AcmeService(new CertificateStore(), new RecordedTimers());
+            AcmeService.ManualDnsRequest resumed = after.manualDnsRequestFor(asked.certificateId());
+            assertThat(resumed).as("step 3: the order waits again").isNotNull();
+            assertThat(resumed.records()).as("step 3: with the same TXT records").isEqualTo(asked.records());
+
+            // 4. Verify and finish: the CA validates the published value, the certificate is issued and the row
+            //    keeps no order address any more.
+            ca.validateDnsWith((token, identifier) -> asked.records().stream()
+                .anyMatch(record -> record.name().equals("_acme-challenge." + identifier + ".")));
+            assertThat(after.completeManualDnsCertificate(resumed.token())).as("step 4: issued")
+                .isEqualTo(asked.certificateId());
+            Row issued = certModel.findById(asked.certificateId());
+            assertThat((String) issued.get(CertificateModel.STATUS)).as("step 4: active, %s",
+                issued.get(CertificateModel.RENEWAL_ERROR)).isEqualTo(CertificateModel.STATUS_ACTIVE);
+            assertThat((String) issued.get(CertificateModel.ACME_ORDER_URL)).as("step 4: no order address")
+                .isNull();
+
+            // 5. A third process finds nothing waiting on it.
+            assertThat(new AcmeService(new CertificateStore(), new RecordedTimers())
+                .manualDnsRequestFor(asked.certificateId())).as("step 5: nothing waits").isNull();
         });
     }
 

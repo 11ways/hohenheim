@@ -22,11 +22,15 @@ import be.elevenways.zenit.cms.common.resource.ResourceReads;
 import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
+import be.elevenways.zenit.common.edit.FieldFormEntryDefaults;
 import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
+import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.RelationPick;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.ui.Icon;
@@ -71,7 +75,8 @@ public final class TemplateChildParts {
             HohenheimMicrocopy.HELP.of("template_variable_new_key"))
         .settings(List.of(InstanceTemplateVariableModel.LABEL, InstanceTemplateVariableModel.DESCRIPTION))
         .byWord(InstanceTemplateVariableModel.TYPE)
-        .settings(List.of(InstanceTemplateVariableModel.REQUIRED, InstanceTemplateVariableModel.DEFAULT_VALUE))
+        .settings(List.of(InstanceTemplateVariableModel.REQUIRED, InstanceTemplateVariableModel.DEFAULT_VALUE,
+            InstanceTemplateVariableModel.POSITION, InstanceTemplateVariableModel.ROLE))
         .within(InstanceTemplateVariableModel.SETTINGS)
         .settings(List.of(IntegerVariableType.MIN, IntegerVariableType.MAX, SelectVariableType.OPTIONS,
             StringVariableType.PATTERN, StringVariableType.MAX_LENGTH))
@@ -110,7 +115,8 @@ public final class TemplateChildParts {
             .add(InstanceTemplateVariableModel.DESCRIPTION)
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(InstanceTemplateVariableModel.TYPE))
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(InstanceTemplateVariableModel.SETTINGS))
-            .add(InstanceTemplateVariableModel.REQUIRED).add(InstanceTemplateVariableModel.DEFAULT_VALUE).build();
+            .add(InstanceTemplateVariableModel.REQUIRED).add(InstanceTemplateVariableModel.DEFAULT_VALUE)
+            .add(InstanceTemplateVariableModel.POSITION).add(roleOnScreen()).build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(InstanceTemplateVariableModel.KEY).subtext("label").copyable().build())
             .column(ColumnSpec.fromField(InstanceTemplateVariableModel.LABEL).hidden().build())
@@ -136,6 +142,16 @@ public final class TemplateChildParts {
             .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL).search(InstanceTemplateVariableModel.KEY,
                 InstanceTemplateVariableModel.LABEL, InstanceTemplateVariableModel.DESCRIPTION)
                 .emptyDescription(HohenheimMicrocopy.TEMPLATE_CONTENTS.of("no_variables_description")).build()).build();
+    }
+
+    /**
+     * The role of a template's question as the Contents tab asks it: one fact, two audiences. The field's own help is
+     * the tool's argument description, in its words (an app); the screen says what the operator sees (a server).
+     */
+    private static @NonNull FormEntry roleOnScreen() {
+        EnumField role = InstanceTemplateVariableModel.ROLE;
+        return Select.of(role).options(FieldFormEntryDefaults.enumOptionSource(role))
+            .contextHelp(context -> HohenheimMicrocopy.HELP.of("variable_role_screen")).build();
     }
 
     /** A template's config files, with the template as their fixed parent like every declaration's. */

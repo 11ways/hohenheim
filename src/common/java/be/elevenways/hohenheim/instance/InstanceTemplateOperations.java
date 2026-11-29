@@ -7,10 +7,14 @@ import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimVerbs;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.Nested;
+import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
@@ -68,12 +72,23 @@ public final class InstanceTemplateOperations {
     /** The template's own typed variables, resolved per admitted template on the server. */
     public static final String VARIABLES = "variables";
 
+    /**
+     * AIDEV-NOTE: the host and the project are declared as picks of a record, so a surface taking short names (an
+     * assistant's tool) names them by code (SR1, PR3) and the pipeline reads the code as the record's id before
+     * anything else does. Every admitted template replaces both with its own choices
+     * ({@code InstanceTemplateHandlers.inputScope}), which the panel draws and judges as it always did, so the
+     * declared picks speak only where a code is resolved and a tool's argument is shaped: in the words every creating
+     * tool says its host and project in (the app kinds' create). The environment has no code yet, so no tool takes it.
+     */
     private static final FormSpec INPUT = FormSpec.builder()
         .add(NAME)
-        .add(HOST_ID)
-        .add(PROJECT_ID)
+        .add(RelationPick.of(IntegerField.builder(HOST_ID.getName())
+            .help(HohenheimMicrocopy.HELP.of("app_create_host")).build(), HostModel.MODEL_ID).build())
+        .add(RelationPick.of(IntegerField.builder(PROJECT_ID.getName())
+            .help(HohenheimMicrocopy.HELP.of("app_create_project")).build(), ProjectModel.MODEL_ID).build())
         .add(ENVIRONMENT_ID)
-        .add(Nested.of(VARIABLES).subSpec(FormSpec.builder().build()).build())
+        .add(Nested.of(VARIABLES).subSpec(FormSpec.builder().build()).answeredAsPairs()
+            .help(HohenheimMicrocopy.HELP.of("template_variables_answers")).build())
         .step(FormStep.of("details", HohenheimMicrocopy.INSTANCE_FROM_TEMPLATE.of("step_details"), NAME.getName(),
             HOST_ID.getName(),
             PROJECT_ID.getName(), ENVIRONMENT_ID.getName()))
@@ -96,6 +111,8 @@ public final class InstanceTemplateOperations {
                 values.get(NAME), values.get(HOST_ID), values.get(PROJECT_ID), values.get(ENVIRONMENT_ID),
                 variables(values.get(VARIABLES)))))
             .result(Integer.class)
+            // The new app is answered by its code (AP12), whatever surface asked.
+            .createdRecord(InstanceModel.MODEL_ID, id -> id)
             .rateLimit(HohenheimEndpoints.INSTANCE_CREATE_LIMIT)
             .facts(OperationFact.REACHES_OUTSIDE)
             .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))

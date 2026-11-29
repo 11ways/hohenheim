@@ -32,6 +32,7 @@ import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.SftpTestClient;
 import be.elevenways.hohenheim.test.SftpTestClient.Connection;
@@ -56,6 +57,22 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.files.InstanceFileOperations;
+import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.zenit.auth.server.SshKeys;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import org.apache.sshd.common.config.keys.KeyUtils;
+import org.apache.sshd.common.config.keys.PublicKeyEntry;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.util.Objects;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -69,6 +86,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -175,6 +193,292 @@ class SftpJourneyTest {
         }
     }
 
+    /** The uid the game-like image runs as, as Pterodactyl's images run as their own {@code container} user. */
+    private static final int GAME_UID = 1001;
+
+    /**
+     * Bringing an existing server in: an app made from a template is never started; its manager signs in with his SSH
+     * key as {@code <email>.AP<code>}, finds its empty volume, and puts a tree of many small files and one large one
+     * into it; another person's key is refused; then the app starts, runs on what was put there, and every file and
+     * directory is the container user's, never the controller's or root's.
+     */
+    @Test
+    void anAppsManagerImportsATreeIntoAnAppNeverStartedAndItRunsOnIt() throws Exception {
+        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET), "Docker socket not present");
+        DockerClient docker = new DockerClient();
+        LiveLane.requireImage(docker, TestImages.ALPINE);
+        LiveLane.require(LiveLane.Need.NETNS, netns != null,
+            "no private netns: the instance tier refuses to deploy unprotected");
+
+        String image = "hohenheim-test-game-" + System.nanoTime();
+        // It runs only on a readable server.jar, so a start on files it cannot read stops at once.
+        TestImages.loadNonRootShell(docker, image + ":latest", GAME_UID, "/data",
+            "test -r /data/server.jar && exec sleep 600");
+        AtomicReference<String> handleRef = new AtomicReference<>();
+        SftpTestClient client = SftpTestClient.start();
+        try {
+            Db.run(datasource, () -> {
+                try {
+                    importJourney(docker, client, image, handleRef);
+                } catch (IOException | GeneralSecurityException e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        } finally {
+            client.close();
+            HohenheimSftp.stop();
+            String handle = handleRef.get();
+            if (handle != null) {
+                try {
+                    docker.removeContainer(handle + "-files", true);
+                } catch (IOException ignored) {
+                    // the destroy removed it
+                }
+            }
+            cleanup(docker, handle, handle == null ? null : handle + "-vol-data");
+            docker.removeImage(image + ":latest", true);
+        }
+    }
+
+    /**
+     * The rehearsal's first deploy (REAL-SERVER-FINDINGS C, 2026-11-28 on Daystrom: instance 28 crashed with exit 1 on
+     * its fresh volume, ran once its files were copied and given to uid 1001): a game image that writes its volume as
+     * it starts, deployed at once on a fresh empty volume, finds that volume's root its own, so it runs.
+     */
+    @Test
+    void aGameAppDeployedFirstOnAFreshVolumeWritesItAsItsOwnUser() throws Exception {
+        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET), "Docker socket not present");
+        DockerClient docker = new DockerClient();
+        LiveLane.requireImage(docker, TestImages.ALPINE);
+        LiveLane.require(LiveLane.Need.NETNS, netns != null,
+            "no private netns: the instance tier refuses to deploy unprotected");
+
+        String image = "hohenheim-test-writer-" + System.nanoTime();
+        // It stops at once unless it may write its volume's root, as a game server writing its world does.
+        TestImages.loadNonRootShell(docker, image + ":latest", GAME_UID, "/data",
+            "touch /data/started && exec sleep 600");
+        AtomicReference<String> handleRef = new AtomicReference<>();
+        try {
+            Db.run(datasource, () -> {
+                int id = TestWorkloads.fromApprovedTemplate(image, "fresh-writer");
+                String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+                handleRef.set(handle);
+
+                try {
+                    // 1. The first deploy, nothing put in the volume before it: the app runs.
+                    new InstanceService().deploy(id);
+                    assertThat(docker.inspectContainer(handle).get("State")).as("step 1: it runs on its fresh volume")
+                        .satisfies(state -> assertThat(((Map<?, ?>) state).get("Running")).isEqualTo(true));
+
+                    // 2. What it wrote there is its own user's, as is the volume's root.
+                    assertThat(inContainer(docker, handle, "stat -c '%u' /data /data/started").trim())
+                        .as("step 2: the root and the file it wrote are the app user's").isEqualTo(GAME_UID + "\n"
+                            + GAME_UID);
+                    assertThat((String) Models.get(InstanceModel.class).findById(id).get(InstanceModel.STATUS))
+                        .as("step 2: and the record says it runs, no crash loop")
+                        .isEqualTo(InstanceModel.STATUS_RUNNING);
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+                new InstanceService().destroy(id);
+            });
+        } finally {
+            String handle = handleRef.get();
+            if (handle != null) {
+                try {
+                    docker.removeContainer(handle + "-files", true);
+                } catch (IOException ignored) {
+                    // no sibling was left
+                }
+            }
+            cleanup(docker, handle, handle == null ? null : handle + "-vol-data");
+            docker.removeImage(image + ":latest", true);
+        }
+    }
+
+    private static void importJourney(DockerClient docker, SftpTestClient client, String image,
+                                      AtomicReference<String> handleRef) throws IOException, GeneralSecurityException {
+        int id = TestWorkloads.fromApprovedTemplate(image, "sftp-import");
+        String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+        handleRef.set(handle);
+        String code = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)));
+
+        String email = "sftp-import-" + id + "@live.test";
+        UUID manager = ApiSupport.user(email);
+        UUID stranger = ApiSupport.user("sftp-import-stranger-" + id + "@live.test");
+        grant(manager, id, HohenheimCapabilities.FILES_READ);
+        grant(manager, id, HohenheimCapabilities.FILES_WRITE);
+        KeyPair laptop = KeyUtils.generateKeyPair("ssh-ed25519", 256);
+        SshKeys.add(manager, "laptop", PublicKeyEntry.toString(laptop.getPublic()));
+        KeyPair strangersKey = KeyUtils.generateKeyPair("ssh-ed25519", 256);
+        SshKeys.add(stranger, "desk", PublicKeyEntry.toString(strangersKey.getPublic()));
+        int port = startSftp();
+
+        // 1. The app was made and never started: no container of it exists.
+        assertThat(catchThrowable(() -> docker.inspectContainer(handle)))
+            .as("step 1: nothing of the app runs or ever ran").isInstanceOf(DockerClient.ApiException.class);
+
+        byte[] large = new byte[48 * 1024 * 1024];
+        for (int i = 0; i < large.length; i++) {
+            large[i] = (byte) (i * 13 + 5);
+        }
+        int regions = 120;
+        int perPlayer = 80;
+        try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop)) {
+            // 2. His key signs him in by the app's code; the volume is there, and empty.
+            assertThat(names(keyed.sftp(), "/")).as("step 2: the root leads to the volume").containsExactly("data");
+            assertThat(names(keyed.sftp(), "/data")).as("step 2: an empty volume lists empty").isEmpty();
+
+            // 3. A tree of many small files in nested folders, and one large file, while nothing runs.
+            long started = System.nanoTime();
+            keyed.sftp().mkdir("/data/world");
+            keyed.sftp().mkdir("/data/world/region");
+            keyed.sftp().mkdir("/data/world/playerdata");
+            for (int i = 0; i < regions; i++) {
+                writeBytes(keyed.sftp(), "/data/world/region/r." + i + ".0.mca", ("region " + i).getBytes(
+                    StandardCharsets.UTF_8));
+            }
+            for (int i = 0; i < perPlayer; i++) {
+                writeBytes(keyed.sftp(), "/data/world/playerdata/" + i + ".dat", ("player " + i).getBytes(
+                    StandardCharsets.UTF_8));
+            }
+            long small = System.nanoTime() - started;
+            started = System.nanoTime();
+            writeBytes(keyed.sftp(), "/data/server.jar", large);
+            long big = System.nanoTime() - started;
+            System.out.println("SFTP import: " + (regions + perPlayer) + " small files and 3 folders in "
+                + small / 1_000_000 + " ms (" + small / 1_000_000 / (regions + perPlayer) + " ms a file); "
+                + large.length / (1024 * 1024) + " MiB in " + big / 1_000_000 + " ms");
+            assertThat(names(keyed.sftp(), "/data/world/region")).as("step 3: every small file landed")
+                .hasSize(regions);
+            assertThat(readBytes(keyed.sftp(), "/data/server.jar")).as("step 3: the large one byte for byte")
+                .isEqualTo(large);
+        }
+
+        // 4. Another person's key is refused, his own login to it as well.
+        assertThat(catchThrowable(() -> client.signIn(port, InstanceSftpRealm.username(
+            "sftp-import-stranger-" + id + "@live.test", code), strangersKey)))
+            .as("step 4: who may not change the app's files cannot sign in to them").isNotNull();
+        assertThat(catchThrowable(() -> client.signIn(port, InstanceSftpRealm.username(email, code), strangersKey)))
+            .as("step 4: nor with another person's key under his name").isNotNull();
+
+        // 4b. A whole tree as ONE archive: thousands of small files in nested folders, one large file, a setuid
+        //     script, put over SFTP and unpacked where it lies while nothing runs, as the app's user.
+        int folders = 30;
+        int perFolder = 100;
+        byte[] world = gzipTar(tar -> {
+            tar.addDirectory("world2", 0755, 0);
+            for (int f = 0; f < folders; f++) {
+                for (int i = 0; i < perFolder; i++) {
+                    byte[] small = ("chunk " + f + "." + i).getBytes(StandardCharsets.UTF_8);
+                    tar.addFile("world2/region" + f + "/c." + i + ".mca", small.length, 0644, 0,
+                        new ByteArrayInputStream(small));
+                }
+            }
+            tar.addFile("world2/big.bin", large.length, 0644, 0, new ByteArrayInputStream(large));
+            tar.addFile("world2/start.sh", 3, 04755, 0, new ByteArrayInputStream("ok\n".getBytes(
+                StandardCharsets.US_ASCII)));
+            tar.addSymlink("world2/latest", "region0", 0);
+        });
+        Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(id));
+        try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop)) {
+            writeBytes(keyed.sftp(), "/data/world2.tar.gz", world);
+        }
+        long started = System.nanoTime();
+        OperationRun unpacked = PutOnlineJourneyTest.ended(extract(app, manager, "/data/world2.tar.gz", "/data"),
+            holder(manager), "step 4b");
+        long took = System.nanoTime() - started;
+        System.out.println("Archive import: " + (folders * perFolder + 2) + " files and " + (folders + 1)
+            + " folders, one of " + large.length / (1024 * 1024) + " MiB, from a " + world.length / 1024
+            + " KiB archive in " + took / 1_000_000 + " ms");
+        assertThat(unpacked.status()).as("step 4b: the archive is unpacked: " + unpacked.outcome())
+            .isEqualTo(OperationRunStatus.SUCCEEDED);
+
+        // 4c. A hostile archive is refused whole, nothing of it written: a climbing name, an absolute one, a link
+        //     pointing out and a file written through it, and a file landing on a link the folder already holds
+        //     (world2/latest, step 4b's), which would be written wherever that link points.
+        List<DockerClient.ArchiveContent> hostile = List.of(
+            tar -> tar.addFile("../escaped", 1, 0644, 0, new ByteArrayInputStream(new byte[] {1})),
+            tar -> tar.addFile("/etc/escaped", 1, 0644, 0, new ByteArrayInputStream(new byte[] {1})),
+            tar -> {
+                tar.addSymlink("out", "../../etc", 0);
+                tar.addFile("out/escaped", 1, 0644, 0, new ByteArrayInputStream(new byte[] {1}));
+            },
+            tar -> tar.addSymlink("away", "/etc", 0),
+            tar -> {
+                tar.addDirectory("d", 0755, 0);
+                tar.addSymlink("d/q", ".", 0);
+                tar.addSymlink("e", "d/q/../..", 0);
+            },
+            tar -> tar.addFile("latest", 1, 0644, 0, new ByteArrayInputStream(new byte[] {1})));
+        for (int i = 0; i < hostile.size(); i++) {
+            try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop)) {
+                writeBytes(keyed.sftp(), "/data/hostile" + i + ".tar.gz", gzipTar(hostile.get(i)));
+            }
+            OperationRun refused = PutOnlineJourneyTest.ended(extract(app, manager, "/data/hostile" + i
+                + ".tar.gz", "/data/world2"), holder(manager), "step 4c");
+            // A refusal inside a background run ends it in the refusal's own words (core's FAILED for a Violations).
+            assertThat(refused.status()).as("step 4c: hostile archive " + i + " is not unpacked")
+                .isEqualTo(OperationRunStatus.FAILED);
+            assertThat(Objects.requireNonNull(refused.outcome()).key()).as("step 4c: in the words of the refusal")
+                .isEqualTo("files_archive_escapes");
+        }
+
+        // 5. The app starts and runs on what was put there, as the container user, who owns every entry.
+        new InstanceService().deploy(id);
+        assertThat(docker.inspectContainer(handle).get("State")).as("step 5: it runs on the imported server.jar")
+            .satisfies(state -> assertThat(((Map<?, ?>) state).get("Running")).isEqualTo(true));
+        String identity = inContainer(docker, handle, "echo \"$(id -u):$(id -g)\"").trim();
+        assertThat(identity).as("step 5: the app runs as its own user").startsWith(GAME_UID + ":");
+        assertThat(inContainer(docker, handle, "find /data -exec stat -c '%u:%g' {} + | sort -u").trim())
+            .as("step 5: every entry of the volume is owned as the app runs, by nobody else")
+            .isEqualTo(identity);
+        assertThat(inContainer(docker, handle, "find /data -type f | wc -l").trim())
+            .as("step 5: every file is there, the archives beside them")
+            .isEqualTo(String.valueOf(regions + perPlayer + 1 + folders * perFolder + 2 + 1 + hostile.size()));
+        assertThat(inContainer(docker, handle, "cmp /data/server.jar /data/world2/big.bin && stat -c '%a' "
+            + "/data/world2/start.sh && readlink /data/world2/latest").trim())
+            .as("step 5: the large file byte for byte, its setuid bit dropped, its link kept")
+            .isEqualTo("755\nregion0");
+        assertThat(inContainer(docker, handle, "ls -d /escaped /etc/escaped /data/escaped /data/world2/out "
+            + "/data/world2/d /data/world2/e /data/world2/away 2>/dev/null | wc -l").trim())
+            .as("step 5: nothing of a hostile archive landed")
+            .isEqualTo("0");
+        new InstanceService().destroy(id);
+    }
+
+    /** Starts the app's archive unpack as {@code who}, as the Files tab's Extract here does. */
+    private static long extract(Row app, UUID who, String archive, String folder) {
+        return Objects.requireNonNull(OperationPipeline.invoke(OperationRequest.of(InstanceFileOperations.EXTRACT,
+                CmsPlacementSurface.ADMIN_ACTION)
+            .caller(holder(who))
+            .subjects(List.of(app))
+            .form(Map.of(InstanceFileOperations.PATH.getName(), archive, InstanceFileOperations.TO.getName(),
+                folder))).run(), "the unpack runs in the background");
+    }
+
+    /** @return a gzipped tar of what {@code content} writes */
+    private static byte[] gzipTar(DockerClient.ArchiveContent content) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
+            Tar.Writer tar = new Tar.Writer(gzip);
+            content.writeTo(tar);
+            tar.finish();
+        }
+        return bytes.toByteArray();
+    }
+
+    /** Starts the boot stage's server on a free loopback port, spooling under the class's data path. */
+    private static int startSftp() {
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.ENABLED, true);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, 0);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, LOOPBACK);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, work.toString());
+        HohenheimSftp.startIfEnabled();
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, dataPathBefore);
+        return Objects.requireNonNull(HohenheimSftp.server(), "the enabled server started").port();
+    }
+
     private static void journey(DockerClient docker, SftpTestClient client, List<SecurityEvent> events,
                                 AtomicReference<String> handleRef, AtomicReference<String> volumeRef)
         throws IOException {
@@ -202,15 +506,8 @@ class SftpJourneyTest {
             .plaintext();
 
         // 1. The boot stage starts the server from hohenheim.sftp.*, spooling under the data path.
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.ENABLED, true);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, 0);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, LOOPBACK);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, work.toString());
-        HohenheimSftp.startIfEnabled();
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, dataPathBefore);
+        int port = startSftp();
         assertThat(HohenheimSftp.failure()).as("step 1: the enabled server started").isNull();
-        assertThat(HohenheimSftp.server()).as("step 1: and is running").isNotNull();
-        int port = HohenheimSftp.server().port();
         assertThat(work.resolve("sftp").resolve("spool")).as("step 1: its spool lives under the data path")
             .isDirectory();
 
@@ -341,15 +638,15 @@ class SftpJourneyTest {
         try (Connection read = client.signIn(port,
                 InstanceSftpRealm.username("sftp-reader@live.test", String.valueOf(id)),
             readerPassword)) {
-            List<SftpSessionInfo> own = HohenheimSftp.openOn(readerAccess, String.valueOf(id));
+            List<SftpSessionInfo> own = HohenheimSftp.openOn(readerAccess, FileRoot.app(id));
             assertThat(own).as("step 9b: the reader's session is listed for the reader").hasSize(1);
             assertThat(own.get(0).attribution()).as("step 9b: named by who signed in")
                 .contains("sftp-reader@live.test");
-            assertThat(HohenheimSftp.openOn(writerAccess, String.valueOf(id)))
+            assertThat(HohenheimSftp.openOn(writerAccess, FileRoot.app(id)))
                 .as("step 9b: never for another person").isEmpty();
-            assertThat(catchThrowable(() -> HohenheimSftp.end(writerAccess, String.valueOf(id), own.get(0).id())))
+            assertThat(catchThrowable(() -> HohenheimSftp.end(writerAccess, FileRoot.app(id), own.get(0).id())))
                 .as("step 9b: nor can another person end it").isInstanceOf(Violations.class);
-            HohenheimSftp.end(readerAccess, String.valueOf(id), own.get(0).id());
+            HohenheimSftp.end(readerAccess, FileRoot.app(id), own.get(0).id());
             assertThat(catchThrowable(() -> names(read.sftp(), "/data")))
                 .as("step 9b: once ended, the connection answers nothing more").isNotNull();
         }

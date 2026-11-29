@@ -4,7 +4,10 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.SystemUserModel;
 import be.elevenways.hohenheim.ports.StreamProtocol;
 import be.elevenways.hohenheim.server.util.LoopbackPeers;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Backoff;
+import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.setting.SettingDefinition;
@@ -12,6 +15,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.net.BindException;
+import java.time.Duration;
 
 /**
  * A listener port the kernel refused, in the words of what an operator changes: the port, the setting that moves it,
@@ -32,7 +36,45 @@ final class ListenerBindFailures {
     private static final String PRIVILEGED = "port_privileged";
     private static final String IN_USE = "port_in_use";
 
+    /**
+     * How long a listener waits for its port while a predecessor still holds it: the process a restart replaces lets
+     * go of it while it shuts down.
+     */
+    static final Duration HOLD_BUDGET = Duration.ofSeconds(20);
+
+    /** The waits between binds of a port a predecessor holds. */
+    private static final Backoff HOLD_PACE = Backoff.exponential(Duration.ofMillis(250), 2, Duration.ofSeconds(2));
+
     private ListenerBindFailures() {}
+
+    /**
+     * Binds a listener port, holding on while a predecessor still has it: another process of this process's own
+     * account ({@link LoopbackPeers#heldByOwnAccountElsewhere}). A port another account or this process itself holds,
+     * any other refusal, and one still held after {@link #HOLD_BUDGET} are thrown as they came. The wait is said in the
+     * log once.
+     *
+     * @param listener the listener's name in the log ("HTTP", "HTTPS")
+     * @param bind     one bind attempt, releasing whatever it opened when it fails
+     * @return what the bind answered
+     */
+    static <T> T holding(@NonNull String listener, int port, Retry.@NonNull Attempt<T, Exception> bind)
+            throws Exception {
+        return Retry.of(HOLD_PACE, Integer.MAX_VALUE).within(HOLD_BUDGET)
+            .judgedBy(failure -> IN_USE.equals(refusalOf(failure)) && LoopbackPeers.heldByOwnAccountElsewhere(port)
+                ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL)
+            .run(new Retry.Observer() {
+                private boolean said;
+
+                @Override
+                public void retrying(int attempt, @NonNull Duration wait) {
+                    if (!this.said) {
+                        this.said = true;
+                        Blast.log("Proxy " + listener + " port " + port + " is still held by the process before this"
+                            + " one; trying again for up to " + HOLD_BUDGET.toSeconds() + "s while it lets go");
+                    }
+                }
+            }, bind);
+    }
 
     /**
      * @param failure the listener's start failure, its bind refusal anywhere in its cause chain

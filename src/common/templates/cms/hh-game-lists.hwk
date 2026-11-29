@@ -1,0 +1,49 @@
+{% tag HhGameLists {
+    /* The head of an app's Players tab: how many are online while the server answers, else quietly why nobody can be
+       listed (its own state, or that it does not answer: never an error look), and each list's own field. Showing it
+       joins the Players tab's figure link (InstanceFigure.connectLists), so the hub asks the facts the lists show while
+       this tab is open, in the same one round per app as every other viewer. The lists below re-read when a round's
+       lists change (InstanceFigures.LISTS_TOPIC). */
+    public required view: GameListsView
+
+    private transient latest: Map = null
+
+    private computed now = latest{:} ?? view{:}.seed
+
+    @mount
+    function connect() {
+        InstanceFigure.connectLists(this, view.instanceId, (figure) => { apply(figure) })
+    }
+
+    function apply(figure: Map) {
+        if InstanceStats.newer(figure, latest ?? view.seed) {
+            latest = figure
+        }
+    }
+
+    template {
+        <div class="hh-game-lists" data-game-lists>
+            {% if view{:}.state %}
+            {% if InstanceFigure.answering(now{:}) %}
+            {% if view{:}.count != null %}
+            <p class="hh-game-lists-state" data-game-lists-count>{{ InstanceFigure.online(now{:}, view{:}.count) }}</p>
+            {% /if %}
+            {% else %}
+            <p class="hh-game-lists-state hh-game-lists-quiet" data-game-lists-quiet>{{ InstanceFigure.words(now{:}) }}</p>
+            {% /if %}
+            {% /if %}
+            {% each view{:}.adds as add %}
+            <form use:Zenit.form={% view{:}.target %} class="hh-game-list-add" data-game-list-add={% add.list %}>
+                <input type="hidden" name={% view{:}.returnParam %} value={% view{:}.returnUrl %}>
+                {% if not add.confirm %}
+                <input type="hidden" name={% view{:}.confirmParam %} value={% view{:}.confirmProof %}>
+                {% /if %}
+                <input type="hidden" name="action" value={% add.action %}>
+                <pl-input type="text" name="player" size="sm" required={% true %}
+                          placeholder={{ t("game_list_add_player", scope: "instance_play", list: add.label) }}></pl-input>
+                <pl-button type="submit" size="sm">{{ add.button }}</pl-button>
+            </form>
+            {% /each %}
+        </div>
+    }
+} %}

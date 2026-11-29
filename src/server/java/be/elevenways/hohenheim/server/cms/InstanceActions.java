@@ -1,37 +1,38 @@
 package be.elevenways.hohenheim.server.cms;
 
-import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.app.PutOnlineGroup;
-import be.elevenways.hohenheim.instance.InstanceOperations;
-import be.elevenways.hohenheim.instance.WorkloadIsolation;
-import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceAppUpdates;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
-import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateCapture;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
 import be.elevenways.protoblast.common.http.Uri;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
-import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.server.page.CmsActionResultTranslator;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 
@@ -64,38 +65,42 @@ final class InstanceActions {
     }
 
     /**
-     * The operator panel's actions, Open site then Deploy first (the heading): the record band keeps
-     * declaration order inside the inline band, so the first declared verb leads.
+     * The operator panel's actions, Open site then the power verbs first (the heading): the record band keeps
+     * declaration order inside the inline band, so Start (or Deploy), Restart and Stop lead, in the order a game
+     * server's page draws them.
      */
     static @NonNull List<PanelAction<Row>> placedOperator() {
         return List.of(SiteActions.openSiteAction(OPEN_SITE, AppHealth::openInstances, InstanceModel.ID),
-            deployAction(false),
-            stopAction(), restartAction(false), snapshotAction(), backupAction(),
-            appUpdateAction(false), connectWebhookAction(), consoleCommandAction(), exposeAction(), rollbackAction(),
+            deployAction(false), restartAction(false), stopAction(),
+            snapshotAction(), backupAction(),
+            appUpdateAction(false), connectWebhookAction(), consoleCommandAction(), gameAction(), arrangeCardsAction(),
+            exposeAction(),
+            rollbackAction(),
             dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), migrateAction(),
             destroyWithDataAction(), checkHostAction());
     }
 
     /**
-     * The delegated panel's placed subset: power (deploy, restart, stop), the two artifact actions,
+     * The delegated panel's placed subset: power (start or deploy, restart, stop), the two artifact actions,
      * the app update and the console line.
      */
     static @NonNull List<PanelAction<Row>> placedDelegated() {
         return List.of(SiteActions.openSiteAction(OPEN_SITE, AppHealth::openInstances, InstanceModel.ID),
             deployAction(true), restartAction(true),
-            stopAction(), snapshotAction(), backupAction(), appUpdateAction(true), consoleCommandAction());
+            stopAction(), snapshotAction(), backupAction(), appUpdateAction(true), consoleCommandAction(), gameAction(),
+            arrangeCardsAction());
     }
 
     /**
-     * Deploy (the placed deploy operation, a background run that lands on the Deploys tab, where its live log streams,
-     * and whose finished run opens that tab, where the record has one), offered only where it means something: the
-     * record is not owned by a product tier, its KIND is one a
-     * person may power at all ({@link InstanceKinds#isUserDeployable}, which reads the kind's own
-     * {@code generatedOnly()} declaration), and a start would do something ({@link InstanceKinds#offersStart}: a
-     * running machine offers Restart and Stop instead). Dead, with the database and its state on screen, while an
-     * attached managed database is not active: the operation's own availability, the words a direct POST is refused
-     * with. Never on a record being destroyed ({@link InstanceModel#isTerminating}): no power action runs it, its
-     * Delete finishes it.
+     * Start, or Deploy where starting the record means deploying its code (the placed deploy operation, a background
+     * run that lands on the Deploys tab, where its live log streams, and whose finished run opens that tab, where the
+     * record has one), offered only where it means something: the record is not owned by a product tier and its KIND
+     * is one a person may power at all ({@link InstanceKinds#isUserDeployable}, which reads the kind's own
+     * {@code generatedOnly()} declaration). Where a start would do nothing ({@link InstanceKinds#offersStart}: an app
+     * that runs and deploys no code) it stays in sight, dead, saying it runs; dead too, with the database and its state
+     * on screen, while an attached managed database is not active: the operation's own availability, the words a
+     * direct POST is refused with. Never on a record being destroyed ({@link InstanceModel#isTerminating}): no power
+     * action runs it, its Delete finishes it.
      *
      * AIDEV-NOTE: deliberately NOT ActionStyle.PRIMARY (reverted 2026-08-22): the style renders the button FILLED, a
      * solid accent Deploy beside the red Delete on every row; it already leads as the first declared verb.
@@ -104,27 +109,29 @@ final class InstanceActions {
         return PanelAction.<Row, Void>placesRun(InstanceOperations.DEPLOY, ActionPlacement.ROW)
             .finishedRunOpens(Row.class, InstanceDeploymentsPage::tabOf)
             .startedRunOpens(Row.class, InstanceDeploymentsPage::tabOf)
-            .dynamicLabel(row -> startWords("deploy", row))
+            .dynamicLabel(InstanceActions::startWords)
             .hiddenWhen(row -> !InstanceKinds.isUserDeployable(row.get(InstanceModel.KIND))
-                || !InstanceKinds.offersStart(row) || InstanceModel.isTerminating(row))
-            .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, delegated, access))
+                || InstanceModel.isTerminating(row))
+            .disabledWhen((row, access) -> firstOf(busy(row), InstanceKinds.offersStart(row) ? null
+                : HohenheimMicrocopy.INSTANCE.of("start_running"), OwnedInstances.placementReasonOf(row, delegated,
+                access)))
             .build();
     }
 
     /**
      * The start verb's words for what this record is: deploying CODE reads "Deploy" ({@code InstanceKinds.deploysCode},
-     * a workspace that names a repository included); anything else reads its kind's "Put something online" group's
-     * words (a whole machine is started), and a kind with no group (only other machinery creates it) the app words.
+     * a workspace that names a repository included); anything else starts what it runs, and reads "Start".
      */
-    private static @NonNull Microcopy startWords(@NonNull String key, @NonNull Row row) {
-        PutOnlineGroup group = InstanceKinds.startGroupOf(row);
-        Microcopy words = HohenheimMicrocopy.INSTANCE.of(key);
-        return group == null ? words : group.words(words);
+    private static @NonNull Microcopy startWords(@NonNull Row row) {
+        return InstanceKinds.deploysCode(row) ? HohenheimMicrocopy.INSTANCE.of("deploy")
+            : InstanceOperations.START.label();
     }
 
     /**
-     * Stop rides the OVERFLOW menu: it is confirmed anyway, and keeping it out of the strip leaves ONE inline verb and
-     * one red button per row. Hidden unless the instance runs; a direct POST on a stopped one is a no-op success.
+     * Stop stands beside Start and Restart on the record (it is confirmed, and destroys nothing, so it takes an inline
+     * slot as a routine verb does: {@code inDestructiveTail(false)}), and stays in a row's menu. On a user-powerable
+     * record that is not being destroyed it is always in sight, dead with why while nothing runs; a direct POST on a
+     * stopped one is a no-op success.
      */
     private static @NonNull PanelAction<Row> stopAction() {
         return PanelAction.<Row, InstanceOperations.PowerResult>places(InstanceOperations.STOP, ActionPlacement.ROW,
@@ -133,16 +140,18 @@ final class InstanceActions {
             .label(HohenheimMicrocopy.INSTANCE.of("stop"))
             .icon(Icon.of("stop"))
             .inlineInRow(false)
-            .style(ActionStyle.DESTRUCTIVE)
-            .hiddenWhen(row -> !InstanceModel.STATUS_RUNNING.equals(row.get(InstanceModel.STATUS)))
+            .inDestructiveTail(false)
+            .hiddenWhen(InstanceActions::powerless)
+            .disabledWhen((row, access) -> firstOf(busy(row),
+                runs(row) ? null : HohenheimMicrocopy.INSTANCE.of("power_not_running")))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("stop"),
                 HohenheimMicrocopy.INSTANCE.of("stop_confirm"), ActionStyle.DESTRUCTIVE))
             .build();
     }
 
     /**
-     * Stop and start again: the restart operation, ONE lock hold across both halves. Hidden on a record nobody
-     * deployed yet: there is nothing to restart, and Deploy is its verb; and on a record being destroyed.
+     * Stop and start again: the restart operation, ONE lock hold across both halves. In sight wherever Stop is, dead
+     * with why while nothing runs (Start, or Deploy, brings it up), and on a record being destroyed hidden.
      *
      * @param delegated whether the button is drawn on /manage, where the host is operator inventory
      */
@@ -153,12 +162,44 @@ final class InstanceActions {
             .label(HohenheimMicrocopy.INSTANCE.of("restart"))
             .icon(Icon.of("rotate-right"))
             .inlineInRow(false)
-            .hiddenWhen(row -> !(InstanceStatus.forToken(row.get(InstanceModel.STATUS)) instanceof InstanceStatus status
-                && status.deployed() && !status.terminating()))
-            .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, delegated, access))
+            .hiddenWhen(InstanceActions::powerless)
+            // A host refusing the record says so before "not running": Start would not bring it up there either.
+            .disabledWhen((row, access) -> firstOf(busy(row), OwnedInstances.placementReasonOf(row, delegated, access),
+                runs(row) ? null : HohenheimMicrocopy.INSTANCE.of("power_not_running")))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("restart"),
                 HohenheimMicrocopy.INSTANCE.of("restart_confirm"), ActionStyle.DEFAULT))
             .build();
+    }
+
+    /** @return whether no person powers this record: a kind only machinery makes, or one being destroyed */
+    private static boolean powerless(@NonNull Row row) {
+        return !InstanceKinds.isUserDeployable(row.get(InstanceModel.KIND)) || InstanceModel.isTerminating(row);
+    }
+
+    /** @return whether something runs that Stop and Restart take down ({@link InstanceStatus#stoppable}) */
+    private static boolean runs(@NonNull Row row) {
+        return InstanceStatus.forToken(row.get(InstanceModel.STATUS)) instanceof InstanceStatus status
+            && status.stoppable();
+    }
+
+    /**
+     * @return the words a power verb is refused with while another operation holds the record (a capture, a restore,
+     *         a move), its stored status named; null while none does
+     */
+    private static @Nullable Microcopy busy(@NonNull Row row) {
+        return InstanceModel.isOperable(row) ? null
+            : HohenheimViolations.instanceRefusalText("instance_busy", row, null)
+                .withArg("status", String.valueOf((Object) row.get(InstanceModel.STATUS)));
+    }
+
+    /** @return the first reason of these that holds, null when none does */
+    private static @Nullable Microcopy firstOf(@Nullable Microcopy... reasons) {
+        for (Microcopy reason : reasons) {
+            if (reason != null) {
+                return reason;
+            }
+        }
+        return null;
     }
 
     /**
@@ -366,6 +407,44 @@ final class InstanceActions {
             .confirmation(ConfirmationSpec.of(InstanceOperations.CONSOLE_COMMAND.label(),
                 HohenheimMicrocopy.INSTANCE_CONSOLE.of("send"),
                 HohenheimMicrocopy.INSTANCE.of("console_command_confirm"), ActionStyle.DEFAULT))
+            .build();
+    }
+
+    /**
+     * One action of the app's game package, posted by the Play tab's cards (a player's menu); never drawn in the
+     * record's own menu, since its inputs are the card's. The confirmation is declared so a destructive action's card
+     * posts without the proof and the server's own interstitial asks first; the others post the proof.
+     */
+    private static @NonNull PanelAction<Row> gameAction() {
+        return PanelAction.<Row, String>places(InstanceOperations.GAME_ACTION, ActionPlacement.ROW,
+                (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE
+                    .of("console_command_sent_toast")
+                    .withArg("name", request.subject().get(InstanceModel.NAME))))
+            .inlineOnRecord(false)
+            .inlineInRow(false)
+            .hiddenWhen(row -> true)
+            .confirmation(ConfirmationSpec.of(InstanceOperations.GAME_ACTION.label(),
+                HohenheimMicrocopy.INSTANCE_CONSOLE.of("send"),
+                HohenheimMicrocopy.INSTANCE.of("console_command_confirm"), ActionStyle.DESTRUCTIVE))
+            .build();
+    }
+
+    /**
+     * The Play tab's cards as a manager arranged them, posted by the tab's arranging mode; never drawn in the record's
+     * own menu, since its inputs are the arranged cards. Done returns to the tab outside arranging mode.
+     */
+    private static @NonNull PanelAction<Row> arrangeCardsAction() {
+        return PanelAction.<Row, Void>places(InstanceOperations.ARRANGE_CARDS, ActionPlacement.ROW,
+                (request, result) -> CmsActionResult.redirect(new Uri(CmsRoutes.subpage(request.request().panelSlug(),
+                    HohenheimSlugs.INSTANCES, request.subject().get(InstanceModel.ID), HohenheimSlugs.Tab.PLAY)
+                    .toUrl())))
+            .inlineOnRecord(false)
+            .inlineInRow(false)
+            .hiddenWhen(row -> true)
+            // The arranging mode posts the plain proof: what it saves is what the manager just arranged in view.
+            .confirmation(ConfirmationSpec.of(InstanceOperations.ARRANGE_CARDS.label(),
+                HohenheimMicrocopy.INSTANCE_PLAY.of("arrange_save"), HohenheimMicrocopy.INSTANCE_PLAY
+                    .of("arrange_confirm"), ActionStyle.DEFAULT))
             .build();
     }
 

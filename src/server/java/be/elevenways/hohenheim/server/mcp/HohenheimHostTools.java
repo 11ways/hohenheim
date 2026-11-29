@@ -7,7 +7,10 @@ import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.cms.HostMediaOperations;
 import be.elevenways.hohenheim.server.cms.HostParts;
+import be.elevenways.hohenheim.server.cms.ProjectAddressParts;
+import be.elevenways.hohenheim.server.cms.ProjectMembershipParts;
 import be.elevenways.hohenheim.server.cms.HostingRecordWrites;
+import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
 import be.elevenways.hohenheim.server.cms.StackOperations;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
@@ -104,6 +107,26 @@ final class HohenheimHostTools {
                 HohenheimTools.words("project_thing"))
             .route(HostingRecordWrites.PROJECTS.change(), HohenheimMcpAnswers::changed)
             .build();
+        // A project's person has no code: the project's code and his address name him, his removal included.
+        McpHostTool personSet = McpCodeTool.single("project_person_set",
+            HohenheimTools.words("mcp_tool_project_person_set"), HohenheimTools.writes(), ProjectMembershipParts.SET,
+            HohenheimMcpAnswers::said);
+        // A project's own address and the look its addresses show: the operator's acts on the project's page.
+        McpHostTool addressSet = McpCodeTool.builder("project_address_set",
+                HohenheimTools.words("mcp_tool_project_address_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_project"))
+            .route(ProjectAddressParts.ADD, HohenheimMcpAnswers::changed)
+            .build();
+        McpHostTool lookSet = McpCodeTool.builder("project_look_set",
+                HohenheimTools.words("mcp_tool_project_look_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_project"))
+            .route(ProjectAddressParts.LOOK, HohenheimMcpAnswers::changed)
+            .build();
+        McpHostTool allowanceSet = McpCodeTool.builder("project_allowance_set",
+                HohenheimTools.words("mcp_tool_project_allowance_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_project"))
+            .route(ProjectAllowanceParts.SET, HohenheimMcpAnswers::changed)
+            .build();
         McpHostTool environmentSet = McpCodeTool.builder("environment_set",
                 HohenheimTools.words("mcp_tool_environment_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_environment_set"))
@@ -126,8 +149,8 @@ final class HohenheimHostTools {
                 HohenheimTools.words("stack_service_thing"))
             .route(HostingRecordWrites.SERVICES.change(), HohenheimMcpAnswers::changed)
             .build();
-        return List.of(hostSet, admission, trust, keyReset, leftovers, images, media, projectSet, environmentSet,
-            stackSet, serviceSet, purge);
+        return List.of(hostSet, admission, trust, keyReset, leftovers, images, media, projectSet, personSet,
+            addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet, purge);
     }
 
     /** The image cleanup runs on after the call: what it removed reaches only Hohenheim's own log. */

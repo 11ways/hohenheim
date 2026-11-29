@@ -1,0 +1,100 @@
+{#- A template's Game page tab (TemplateGamePage): its game package read to an operator, the facts, asks, actions and
+    cards as tables and the document itself; its export is the template's own action in the head. A package building
+    on another says on what, and marks each entry it adds or changes in quiet words after its name. -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare page: GamePageView = null %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+{% snippet mark(words: Microcopy) %} <span class="hh-game-page-mark" data-game-page-mark>{{ words }}</span>{% /snippet %}
+<section class="cms-resource-list-page hh-game-page" data-game-page>
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if page != null %}
+    <div class="hh-game-page-lead">
+        <p data-game-page-lead>{{ page.lead }}</p>
+        {% if page.buildsOn != null %}
+        <p data-game-page-builds-on>{{ page.buildsOn }}</p>
+        {% /if %}
+    </div>
+    <div class="hh-game-page-grid">
+        <pl-card data-game-page-asks>
+            <pl-card-header><pl-card-title>{{ t("game_page_asks", scope: "instance_template") }}</pl-card-title></pl-card-header>
+            <pl-card-content>
+                <dl class="hh-game-facts">
+                    {% each page.asks as line %}
+                    <div class="hh-game-fact"><dt>{{ line.name }}{% if line.mark != null %}{% render mark(line.mark) %}{% /if %}</dt><dd>{{ line.says }}</dd></div>
+                    {% /each %}
+                </dl>
+            </pl-card-content>
+        </pl-card>
+        <pl-card data-game-page-facts>
+            <pl-card-header><pl-card-title>{{ t("game_page_facts", scope: "instance_template") }}</pl-card-title></pl-card-header>
+            <pl-card-content>
+                <pl-table>
+                    <pl-table-header><pl-table-row>
+                        <pl-table-head>{{ t("game_page_col_fact", scope: "instance_template") }}</pl-table-head>
+                        <pl-table-head>{{ t("game_page_col_asked_by", scope: "instance_template") }}</pl-table-head>
+                    </pl-table-row></pl-table-header>
+                    <pl-table-body>
+                        {% each page.facts as line %}
+                        <pl-table-row><pl-table-cell>{{ line.name }}{% if line.mark != null %}{% render mark(line.mark) %}{% /if %}</pl-table-cell><pl-table-cell>{{ line.says }}</pl-table-cell></pl-table-row>
+                        {% /each %}
+                    </pl-table-body>
+                </pl-table>
+            </pl-card-content>
+        </pl-card>
+    </div>
+    {% if page.actions %}
+    <pl-card data-game-page-actions>
+        <pl-card-header>
+            <pl-card-title>{{ t("game_page_actions", scope: "instance_template") }}</pl-card-title>
+            <pl-card-description>{{ t("game_page_actions_lead", scope: "instance_template") }}</pl-card-description>
+        </pl-card-header>
+        <pl-card-content>
+            <pl-table>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head>{{ t("game_page_col_action", scope: "instance_template") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_sends", scope: "instance_template") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_asks_for", scope: "instance_template") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_right", scope: "instance_template") }}</pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each page.actions as action %}
+                    <pl-table-row data-game-page-action={% action.label %}>
+                        <pl-table-cell>{{ action.label }}{% if action.mark != null %}{% render mark(action.mark) %}{% /if %}</pl-table-cell>
+                        <pl-table-cell><code>{{ action.sends }}</code></pl-table-cell>
+                        <pl-table-cell>{{ action.asksFor }}</pl-table-cell>
+                        <pl-table-cell>{{ action.right }}</pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+        </pl-card-content>
+    </pl-card>
+    {% /if %}
+    {% if page.cards %}
+    <pl-card data-game-page-cards>
+        <pl-card-header>
+            <pl-card-title>{{ t("game_page_cards", scope: "instance_template") }}</pl-card-title>
+            <pl-card-description>{{ t("game_page_cards_lead", scope: "instance_template") }}</pl-card-description>
+        </pl-card-header>
+        <pl-card-content>
+            <pl-table>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head>{{ t("game_page_col_card", scope: "instance_template") }}</pl-table-head>
+                    <pl-table-head>{{ t("game_page_col_shows", scope: "instance_template") }}</pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each page.cards as line %}
+                    <pl-table-row><pl-table-cell>{{ line.name }}{% if line.mark != null %}{% render mark(line.mark) %}{% /if %}</pl-table-cell><pl-table-cell>{{ line.says }}</pl-table-cell></pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+        </pl-card-content>
+    </pl-card>
+    {% /if %}
+    <pl-code value={% page.text %} copy={% true %} label={% t("game_package", scope: "hohenheim_field") %} data-game-page-document></pl-code>
+    {% /if %}
+</section>
+{% /block %}

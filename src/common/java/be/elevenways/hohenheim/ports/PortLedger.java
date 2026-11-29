@@ -6,7 +6,9 @@ import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.common.util.BlastString;
+import be.elevenways.zenit.common.orm.OrmConstants;
 import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
@@ -20,8 +22,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
@@ -473,10 +478,24 @@ public final class PortLedger {
 
     /** Every claim held by one (model, record) owner. */
     public static @NonNull List<Row> claimsOf(@NonNull Identifier ownerModel, int ownerId) {
-        return Models.get(PortAllocationModel.class).find()
-            .where(PortAllocationModel.OWNER_MODEL.eq(ownerModel.toString()))
-            .and(PortAllocationModel.OWNER_ID.eq(ownerId))
-            .all();
+        return claimsOfAll(ownerModel, List.of(ownerId)).getOrDefault(ownerId, List.of());
+    }
+
+    /** @return every claim held by each of these owners of one model, by owner, in one read per key chunk */
+    public static @NonNull Map<Integer, List<Row>> claimsOfAll(@NonNull Identifier ownerModel,
+                                                              @NonNull Collection<Integer> ownerIds) {
+        Map<Integer, List<Row>> claims = new LinkedHashMap<>();
+        for (List<Integer> chunk : BlastCollection.batches(new ArrayList<>(new LinkedHashSet<>(ownerIds)),
+                OrmConstants.KEY_CHUNK)) {
+            for (Row claim : Models.get(PortAllocationModel.class).find()
+                    .where(PortAllocationModel.OWNER_MODEL.eq(ownerModel.toString()))
+                    .and(PortAllocationModel.OWNER_ID.in(chunk))
+                    .all()) {
+                claims.computeIfAbsent(claim.get(PortAllocationModel.OWNER_ID), ignored -> new ArrayList<>())
+                    .add(claim);
+            }
+        }
+        return claims;
     }
 
     /**

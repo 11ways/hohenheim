@@ -1281,11 +1281,6 @@
       "scope": "instance"
     },
     {
-      "scope": "instance",
-      "what": "machine",
-      "text": "Start"
-    },
-    {
       "text": "System",
       "scope": "deploy_trigger"
     }
@@ -1309,6 +1304,7 @@
     }
   ],
   "empty": [
+    {"text": "No backends yet. Add a game app under the name the proxy's plugins use, or give the proxy a game address.", "scope": "game_proxy_backend"},
     {"text": "No storages yet. Add one to keep site files or backups somewhere else.", "scope": "backup_target"},
     {
       "text": "No databases attached",
@@ -2572,6 +2568,8 @@
     "scope": "certificate_request_error"
   },
   "plural": [
+    {"text": "Proxy backends", "scope": "game_proxy_backend"},
+    {"text": "proxy backends", "scope": "game_proxy_backend", "case": "sentence"},
     {
       "text": "Variables",
       "scope": "instance_variable"
@@ -3998,8 +3996,8 @@
     "text": "Domain, backend and proxy are all required",
     "scope": "violations"
   },
-  "game_file_conflict": {
-    "text": "A hand-authored config file already occupies {$path} on the proxy",
+  "game_file_unreadable": {
+    "text": "The proxy's config file {$path} cannot be read at line {$line :integer}, column {$column :integer}, so Hohenheim cannot tell which lines are its servers and forced hosts. Fix the syntax there.",
     "scope": "violations"
   },
   "game_materialize_failed": {
@@ -4044,7 +4042,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "The proxy app whose forced-hosts config is generated from this mapping.",
+      "text": "The proxy app players connect to, which forwards them to its backends.",
       "scope": "help"
     }
   ],
@@ -4648,6 +4646,10 @@
   ],
   "cert_signing_request_pem": {
     "text": "Signing request (PEM)",
+    "scope": "hohenheim_field"
+  },
+  "cert_acme_order_url": {
+    "text": "Waiting order (ACME)",
     "scope": "hohenheim_field"
   },
   "cert_auto_renew": [
@@ -5955,10 +5957,6 @@
       "scope": "instance_migrate"
     },
     {
-      "text": "Status",
-      "scope": "app_overview"
-    },
-    {
       "text": "State",
       "scope": "app_list"
     },
@@ -6414,6 +6412,7 @@
     "scope": "help"
   },
   "app_name": { "text": "The app's name as people see it in the panel and in lists.", "scope": "help" },
+  "app_description": { "text": "A line under the app's name saying what it is. Left empty, the template's description stands there.", "scope": "help" },
   "app_workdir": { "text": "The working directory of the app's process inside its container.", "scope": "help" },
   "map_entry_key": { "text": "The name the value is set under; an entry naming a key already set replaces its value.", "scope": "help" },
   "map_entry_value": { "text": "The text the key is set to.", "scope": "help" },
@@ -6570,7 +6569,7 @@
   ],
   "max_instances": [
     {
-      "text": "Max apps",
+      "text": "Apps",
       "scope": "hohenheim_field"
     },
     {
@@ -6903,6 +6902,10 @@
   },
   "capacity_holder": {
     "text": "{$app} ({$booked :bytes})",
+    "scope": "violations"
+  },
+  "capacity_holder_stopped": {
+    "text": "{$app} (stopped, {$booked :bytes})",
     "scope": "violations"
   },
   "capacity_holders_other": {
@@ -7417,6 +7420,10 @@
     "text": "Template {$name} is not approved for use yet",
     "scope": "violations"
   },
+  "template_not_allowed": {
+    "text": "{$project} does not let its people make a server from this. Ask a manager of {$project} to allow it.",
+    "scope": "violations"
+  },
   "template_in_use": {
     "text": ".match {$count :integer}\none {{Template {$name} is still used by 1 app}}\n* {{Template {$name} is still used by {$count :integer} apps}}",
     "scope": "violations"
@@ -7669,6 +7676,16 @@
       "scope": "help"
     }
   ],
+  "variable_position": [
+    {
+      "text": "Order",
+      "scope": "hohenheim_field"
+    },
+    {
+      "text": "Where this question stands on the Startup tab and in the wizard: 0 is asked first",
+      "scope": "help"
+    }
+  ],
   "variable_pattern": [
     {
       "text": "Pattern",
@@ -7700,6 +7717,10 @@
       "text": "The closed set of allowed values",
       "scope": "help"
     }
+  ],
+  "variable_option_labels": [
+    {"text": "Option words", "scope": "hohenheim_field"},
+    {"text": "The words each option is shown with, such as Paper for PAPER; an option without any shows as itself.", "scope": "help"}
   ],
   "variable_generate": [
     {
@@ -7918,7 +7939,7 @@
     "scope": "instance_from_template"
   },
   "instance_name": [
-    {"text": "App name", "scope": "instance_from_template"},
+    {"text": "Name", "scope": "instance_from_template"},
     {"text": "The new app's name.", "scope": "help"}
   ],
   "host": [
@@ -8049,7 +8070,7 @@
   ],
   "command_placeholder": [
     {
-      "text": "Console command",
+      "text": "Type a command",
       "scope": "instance_console"
     }
   ],
@@ -8102,7 +8123,7 @@
   ],
   "not_running_description": [
     {
-      "text": "Deploy the app to see its console.",
+      "text": "Its console shows here while it runs.",
       "scope": "instance_console"
     },
     {
@@ -8424,6 +8445,16 @@
       "scope": "upstream_kind_description"
     }
   ],
+  "panel": [
+    {
+      "text": "This panel",
+      "scope": "upstream_kind"
+    },
+    {
+      "text": "Serve this Hohenheim's own panel; owned by a project, it shows only that project's things",
+      "scope": "upstream_kind_description"
+    }
+  ],
   "dev_namespace": [
     {
       "text": "Dev namespace",
@@ -8686,7 +8717,7 @@
     "scope": "violations"
   },
   "files_workload_not_browsable": {
-    "text": "The app must be running before you can browse or change its files.",
+    "text": "The app's files cannot be reached right now; try again in a moment.",
     "scope": "violations"
   },
   "files_managed_config": {
@@ -9633,7 +9664,7 @@
   },
   "max_disk_gb": [
     {
-      "text": "Max disk",
+      "text": "Disk",
       "scope": "hohenheim_field"
     },
     {
@@ -10194,6 +10225,8 @@
     "scope": "server"
   },
   "singular": [
+    {"text": "Proxy backend", "scope": "game_proxy_backend"},
+    {"text": "proxy backend", "scope": "game_proxy_backend", "case": "sentence"},
     {
       "text": "Variable",
       "scope": "instance_variable"
@@ -10681,14 +10714,6 @@
       "case": "sentence"
     }
   ],
-  "member": {
-    "text": "Member",
-    "scope": "project"
-  },
-  "member_kind": {
-    "text": "Kind",
-    "scope": "project"
-  },
   "config": [
     {
       "text": "Configure",
@@ -11079,6 +11104,10 @@
     {
       "text": "{$name} - Deployments",
       "scope": "instance_deployments"
+    },
+    {
+      "text": "{$name} - What it may use",
+      "scope": "project"
     }
   ],
   "not_found_title": {
@@ -11155,7 +11184,7 @@
   },
   "max_memory_mb": [
     {
-      "text": "Max memory",
+      "text": "Memory",
       "scope": "hohenheim_field"
     },
     {
@@ -11167,9 +11196,23 @@
     "text": "Memory quota reached: {$used :bytes} of {$limit :bytes} in use",
     "scope": "violations"
   },
+  "max_app_memory_mb": [
+    {
+      "text": "One server may take up to",
+      "scope": "hohenheim_field"
+    },
+    {
+      "text": "Cap on the memory one of this owner's apps may take, game servers included; 0 refuses every app, empty sets no cap",
+      "scope": "help"
+    }
+  ],
+  "app_memory_ceiling": {
+    "text": "One server may take up to {$limit :bytes} here; this one asks for {$asked :bytes}. Lower the memory to {$limit :bytes} or less.",
+    "scope": "violations"
+  },
   "max_sites": [
     {
-      "text": "Max sites",
+      "text": "Sites",
       "scope": "hohenheim_field"
     },
     {
@@ -11870,6 +11913,7 @@
     "scope": "spamservice"
   },
   "nav_hint": [
+    {"text": "The game apps a proxy forwards players to, by the names its plugins use.", "scope": "game_proxy_backend"},
     {"text": "Secret URLs that deploy an app when something POSTs them.", "scope": "build_hook"},
     {
       "text": "Fleet health at a glance: what needs attention, plus counts and recent changes.",
@@ -16503,6 +16547,23 @@
       "scope": "onboarding"
     }
   ],
+  "new_server": {"text": "New server", "scope": "app_list"},
+  "plural_at_door": [
+    {"text": "Servers and sites", "scope": "app_list"},
+    {"text": "servers and sites", "scope": "app_list", "case": "sentence"}
+  ],
+  "lead_at_door": {"text": "The project's servers and sites, and whether they work.", "scope": "app_list"},
+  "band": {"text": "What it is doing", "scope": "app_list"},
+  "band_running": {"text": "Running", "scope": "app_list"},
+  "band_stopped": {"text": "Stopped", "scope": "app_list"},
+  "band_sites": {"text": "Sites", "scope": "app_list"},
+  "online_column": {"text": "Online", "scope": "app_list"},
+  "app_memory_column": {"text": "Memory", "scope": "app_list"},
+  "app_cpu_column": {"text": "CPU", "scope": "app_list"},
+  "online_figure": {"text": "{$online :integer} of {$capacity :integer}", "scope": "app_list"},
+  "memory_of": {"text": "{$used :bytes} of {$limit :bytes}", "scope": "app_list"},
+  "memory_used": {"text": "{$used :bytes}", "scope": "app_list"},
+  "cpu_figure": {"text": "{$cpu :percent} CPU", "scope": "app_list"},
   "stack_kind": {
     "text": ".match {$count :integer}\none {{Stack with 1 service}}\n* {{Stack with {$count :integer} services}}",
     "scope": "app_list"
@@ -16584,6 +16645,7 @@
     "scope": "app_health"
   },
   "lead": [
+    {"text": "The proxy's servers: each game app under its name, in the order players are tried on.", "scope": "game_proxy_backend"},
     {
       "text": "Creates the app, its address and its certificate in one go.",
       "scope": "put_online"
@@ -17242,7 +17304,7 @@
     "scope": "violations"
   },
   "snapshot_instance": { "text": "{$actor} took a snapshot of {$subject}", "scope": "hohenheim", "target": "happened" },
-  "console_command_instance": { "text": "{$actor} sent a console command to {$subject}", "scope": "hohenheim", "target": "happened" },
+  "console_command_instance": { "text": "{$actor} sent the console command {$command} to {$subject}", "scope": "hohenheim", "target": "happened" },
   "exec_instance": { "text": "{$actor} ran a command in {$subject}", "scope": "hohenheim", "target": "happened" },
   "rollback_instance": { "text": "{$actor} rolled {$subject} back", "scope": "hohenheim", "target": "happened" },
   "drop_kept_release": [
@@ -19936,8 +19998,131 @@
   "stream_connect_hint": {"scope": "app_overview", "text": "Clients connect to these ports of the proxy's host; each forwards what arrives, unread, to the address its row names."},
   "variables_lead": {"scope": "environment", "text": "Every app in this environment gets these values at its next deploy; an app's own value for the same key wins."},
   "environments_lead": {"scope": "project", "text": "The environments this project deploys into, each with the variables its apps start with."},
-  "members_lead": {"scope": "project", "text": "Someone belongs to this project by holding its role: under Access, People, give them the role named after this project."},
-  "add_member": {"scope": "project", "text": "Add someone"},
+  "project_address": [{"scope": "project", "text": "Address"}, {"scope": "project", "text": "address", "case": "sentence"}],
+  "project_addresses": [{"scope": "project", "text": "Addresses"}, {"scope": "project", "text": "addresses", "case": "sentence"}],
+  "project_address_and_look": {"scope": "project", "text": "Address and look"},
+  "project_addresses_lead": {"scope": "project", "text": "Whoever opens one of these addresses gets this project's own sign-in page, then this project's things and nothing else. They carry the project's name."},
+  "project_address_help": {"scope": "project", "text": "A name that points at this server, such as feeny.example.com."},
+  "project_address_add": [{"text": "Give it an address", "scope": "project"}, {"text": "{$actor} gave a project an address", "scope": "hohenheim", "target": "happened"}],
+  "project_address_added": {"scope": "project", "text": "{$address} is now this project's address."},
+  "project_look": [{"text": "Name and mark", "scope": "project"}, {"text": "{$actor} changed the name and mark of a project's addresses", "scope": "hohenheim", "target": "happened"}],
+  "allowance": {"scope": "project", "text": "What it may use"},
+  "allowance_description": {"scope": "project", "text": "The templates the project's Creators may make a new server from, the servers they run on, and the project's quota. A project allowing nothing lets its Creators make nothing; the operator is not bound by it."},
+  "allowance_save": {"scope": "project", "text": "Save"},
+  "allowance_saved": {"scope": "project", "text": "What the project may use is saved."},
+  "allowance_in_use_size": {"scope": "project", "text": "{$used :bytes} in use"},
+  "allowance_in_use_count": {"scope": "project", "text": "{$used :number} in use"},
+  "allowance_templates_help": {"scope": "project", "text": "The templates a Creator of the project may make a new server from, by their codes. Any other is refused."},
+  "allowance_hosts_help": {"scope": "project", "text": "The servers the project's new things run on, by their codes. None: new things cannot run anywhere."},
+  "allowance_templates_choose": {"scope": "project", "text": "What a Creator of {$project} may make a new server from."},
+  "allowance_hosts_choose": {"scope": "project", "text": "Where {$project}'s new things run."},
+  "allowance_none": {"scope": "project", "text": "none"},
+  "allowance_templates": {"scope": "project", "text": "Templates"},
+  "allowance_hosts": {"scope": "project", "text": "Servers"},
+  "allowance_quota": {"scope": "project", "text": "Quota"},
+  "allowance_quota_help": {"scope": "project", "text": "What all of the project's things may use together."},
+  "variable_role": [{"text": "What the answer is", "scope": "hohenheim_field"}, {"text": "What the answer also sets. memory: the new app's memory in MB, priced on its host and limited by the owner's one-app ceiling.", "scope": "help"}],
+  "variable_role_screen": {"text": "What the answer means beyond its own variable: the server's memory, in MB, is what the server takes; the one-server limit is checked against it, and the project's memory left is shown.", "scope": "help"},
+  "variable_role_memory": {"text": "The server's memory (MB)", "scope": "hohenheim_field"},
+  "allowance_unapproved": {"scope": "project", "text": "{$name} (not approved yet)"},
+  "new_server_nothing": {"scope": "project", "text": "{$project} lets you make no server yet: the operator decides what it may use."},
+  "new_server_where_lead": {"scope": "project", "text": "Its name, as the people of {$project} see it."},
+  "new_server_name_help": {"scope": "project", "text": "The new server's name."},
+  "new_server_memory_both": {"scope": "project", "text": "{$project} has {$left :bytes} of its {$limit :bytes} left. One server may take up to {$ceiling :bytes}."},
+  "new_server_memory_left": {"scope": "project", "text": "{$project} has {$left :bytes} of its {$limit :bytes} left."},
+  "new_server_memory_ceiling": {"scope": "project", "text": "One server of {$project} may take up to {$ceiling :bytes}."},
+  "project_allowance_set": {"scope": "hohenheim", "target": "happened", "text": "{$actor} set what a project may use"},
+  "project_look_name": {"scope": "project", "text": "Name"},
+  "project_look_name_help": {"scope": "project", "text": "Shown on the sign-in page and in the frame of this project's addresses. Leave it empty to keep the project's name."},
+  "project_mark": {"scope": "project", "text": "Mark"},
+  "project_mark_help": {"scope": "project", "text": "One or two letters drawn beside the name. Leave it empty for none."},
+  "project_mark_hue_help": {"scope": "project", "text": "The colour the mark is drawn in."},
+  "project_mark_hue": {"scope": "project", "text": "Colour"},
+  "project_mark_too_long": {"scope": "project", "text": "A mark is one or two letters."},
+  "project_look_needs_address": {"scope": "project", "text": "Give the project an address first: the name and mark are shown there."},
+  "project_look_saved": {"scope": "project", "text": "{$name} and its mark are saved."},
+  "project_my_account": {"scope": "project", "text": "My account"},
+  "role_manager": {"scope": "project", "text": "Manager"},
+  "role_manager_description": {"scope": "project", "text": "Everything in {$project}, its people included."},
+  "role_manager_may": {"scope": "project", "text": "Everything"},
+  "role_creator": {"scope": "project", "text": "Creator"},
+  "role_creator_description": {"scope": "project", "text": "Makes new servers from the templates {$project} may use, and manages every server."},
+  "role_creator_may": {"scope": "project", "text": "Every server"},
+  "role_the_project": {"scope": "project", "text": "the project"},
+  "role_helper": {"scope": "project", "text": "Helper"},
+  "role_helper_description": {"scope": "project", "text": "Works on the existing servers, with the rights you pick. Cannot create or delete one."},
+  "right_console_power": {"scope": "project", "text": "Console and power"},
+  "right_console_power_description": {"scope": "project", "text": "See the console, send commands and a game's actions, start, stop and restart."},
+  "right_files_read": {"scope": "project", "text": "Files (read)"},
+  "right_files_read_description": {"scope": "project", "text": "Read the server's files, in the browser and over SFTP."},
+  "right_files_change": {"scope": "project", "text": "Files"},
+  "right_files_change_description": {"scope": "project", "text": "Read and change the server's files, in the browser and over SFTP."},
+  "right_backups": {"scope": "project", "text": "Backups"},
+  "right_backups_description": {"scope": "project", "text": "Make, download and restore backups and snapshots."},
+  "right_config": {"scope": "project", "text": "Startup and configuration"},
+  "right_config_description": {"scope": "project", "text": "Change what the template asks and the server's settings."},
+  "right_shell": {"scope": "project", "text": "Shell"},
+  "right_shell_description": {"scope": "project", "text": "A command line inside the server."},
+  "right_files": {"scope": "project", "text": "Files"},
+  "right_files_description": {"scope": "project", "text": "The server's files, in the browser and over SFTP."},
+  "right_console_power_option": {"scope": "project", "text": "Console and power"},
+  "right_files_read_option": {"scope": "project", "text": "Read"},
+  "right_files_change_option": {"scope": "project", "text": "Read and change"},
+  "right_backups_option": {"scope": "project", "text": "Backups"},
+  "right_config_option": {"scope": "project", "text": "Startup and configuration"},
+  "right_shell_option": {"scope": "project", "text": "Shell"},
+  "right_none_option": {"scope": "project", "text": "None"},
+  "person": {"scope": "project", "text": "Person"},
+  "role": {"scope": "project", "text": "Role"},
+  "may": {"scope": "project", "text": "May"},
+  "people": [{"scope": "project", "text": "People"}, {"scope": "project", "text": "people", "case": "sentence"}],
+  "person_project_help": {"scope": "project", "text": "The project to add the person to. At a project's own address it is that project."},
+  "person_email": {"scope": "project", "text": "Email address"},
+  "person_email_help": {"scope": "project", "text": "They sign in here with their own account; without one yet, they get an invitation by mail. Nothing else of Hohenheim opens for them."},
+  "person_add": {"scope": "project", "text": "Add a person"},
+  "person_add_confirm": {"scope": "project", "text": "Add"},
+  "person_set": {"scope": "project", "text": "{$email} is in the project as {$role}."},
+  "person_invited": {"scope": "project", "text": "{$email} is invited to the project as {$role}: they hold nothing of it until they accept."},
+  "may_invited": {"scope": "project", "text": "Invited: nothing until they accept."},
+  "invitation": {"scope": "project", "text": "Invitation"},
+  "invitations": [{"scope": "project", "text": "Invitations"}, {"scope": "project", "text": "invitations", "case": "sentence"}],
+  "invitations_hint": {"scope": "project", "text": "Projects you are invited to: join one to hold the role it names, or decline it."},
+  "invitation_accept": {"scope": "project", "text": "Join"},
+  "invitation_decline": {"scope": "project", "text": "Decline"},
+  "invitation_accepted": {"scope": "project", "text": "You are in {$project} as {$role}."},
+  "invitation_declined": {"scope": "project", "text": "You declined the invitation to {$project}."},
+  "invitation_none": {"scope": "project", "text": "You hold no invitation to this project."},
+  "invitation_lapsed": {"scope": "project", "text": "This invitation no longer stands: who sent it may no longer add people to the project."},
+  "invitation_at_door": {"scope": "project", "text": "You are invited to {$project} as {$role}. Join or decline it among your invitations, where you are signed in as yourself."},
+  "invitation_notice_title": {"scope": "project", "text": "You are invited to {$project}"},
+  "invitation_notice_body": {"scope": "project", "text": "{$inviter} invites you to {$project} as {$role}. Join or decline it among your invitations."},
+  "person_set_description": {"scope": "project", "text": "Gives the person at this email address a role in the project, adding them when they are not in it yet, or removes them."},
+  "person_not_in": {"scope": "project", "text": "Nobody with this address is in the project."},
+  "person_remove_help": {"scope": "project", "text": "To take the person at this address out of the project instead, leave out role and the rights: every right they hold there ends."},
+  "role_help": {"scope": "project", "text": "Manager, Creator or Helper. Someone already in the project gets this role instead of their own; anyone else is invited and holds nothing until they accept. A Helper needs at least one right."},
+  "role_change_help": {"scope": "project", "text": "Manager, Creator or Helper. A Helper needs at least one right."},
+  "role_none": {"scope": "project", "text": "No role"},
+  "may_whole": {"scope": "project", "text": "What every member could do before roles: manage the project's servers, without files, backups or shell. Give a role to change it."},
+  "may_nothing": {"scope": "project", "text": "Nothing: no role holds these rights. Give a role."},
+  "person_line": {"scope": "project", "text": "{$name}: {$role}"},
+  "person_line_may": {"scope": "project", "text": "{$name}: {$role} ({$may})"},
+  "person_change": {"scope": "project", "text": "Change"},
+  "person_change_confirm": {"scope": "project", "text": "Save"},
+  "person_changed": {"scope": "project", "text": "{$name} has a new role."},
+  "person_remove": {"scope": "project", "text": "Remove from the project"},
+  "person_remove_from": {"scope": "project", "text": "Remove from {$project}"},
+  "person_remove_confirm": {"scope": "project", "text": "They lose every right in this project."},
+  "person_removed": {"scope": "project", "text": "{$name} is removed from the project."},
+  "role_needs_rights": {"scope": "project", "text": "A Helper needs at least one right."},
+  "last_manager": {"scope": "project", "text": "A project keeps at least one Manager: make someone else Manager first."},
+  "role_person_only": {"scope": "project", "text": "A role belongs to one person: give it to each person in the group."},
+  "role_unknown": {"scope": "project", "text": "Choose a role."},
+  "roles_may": {"scope": "project", "text": "What a role may do"},
+  "project_person_set": {"scope": "hohenheim", "target": "happened", "text": "{$actor} set a person's role in a project"},
+  "project_person_role": {"scope": "hohenheim", "target": "happened", "text": "{$actor} changed a person's role in a project"},
+  "project_person_remove": {"scope": "hohenheim", "target": "happened", "text": "{$actor} removed a person from a project"},
+  "project_invitation_accept": {"scope": "hohenheim", "target": "happened", "text": "{$actor} joined a project they were invited to"},
+  "project_invitation_decline": {"scope": "hohenheim", "target": "happened", "text": "{$actor} declined an invitation to a project"},
   "quota_used_of": {"scope": "project", "text": "{$used :integer} of {$limit :integer}"},
   "quota_no_limit": {"scope": "project", "text": "{$used :integer}, no limit"},
   "value_withheld": {"scope": "instance_provisioning", "text": "Not shown"},
@@ -20117,13 +20302,85 @@
     "text": "Switch to the kept release, behind the health gate",
     "scope": "deployments"
   },
-  "status_probe": [
-    {"scope": "hohenheim_field", "text": "Live status"},
-    {"scope": "help", "text": "How Hohenheim asks this service for a small live figure, such as its players online, shown on its overview and in the list. It asks the published game port while somebody looks. Empty: no live figure."}
+  "game_package": [
+    {"scope": "hohenheim_field", "text": "Game package"},
+    {"scope": "help", "text": "A game package: how Hohenheim asks the running server, the facts it tells, the actions sent to it and the cards its Play tab shows. Set on a template, every app made from it draws from it; set on an app, it is that app's own."}
   ],
-  "minecraft_java": {"scope": "status_probe", "text": "Minecraft server list (Java edition)"},
-  "players_online": {"scope": "status_probe", "text": "{$online :integer} of {$capacity :integer} players online"},
-  "players_online_uncapped": {"scope": "status_probe", "text": ".match {$online :integer}\none {{1 player online}}\n* {{{$online :integer} players online}}"},
+  "figure_headline": {"scope": "status_probe", "text": "{$count :integer} of {$maximum :integer} {$label}"},
+  "figure_headline_uncapped": {"scope": "status_probe", "text": "{$count :integer} {$label}"},
+  "figure_count": {"scope": "status_probe", "text": "{$count :integer} of {$maximum :integer}"},
+  "figure_count_uncapped": {"scope": "status_probe", "text": "{$count :integer}"},
+  "game_players_card": {"scope": "instance_play", "text": "Players"},
+  "game_facts_card": {"scope": "instance_play", "text": "Facts"},
+  "game_players_none": {"scope": "instance_play", "text": "Nobody is online"},
+  "game_player_menu": {"scope": "instance_play", "text": "What to do with {$player}"},
+  "game_package_syntax": {"scope": "violations", "text": "The game package does not read as JSON at line {$line :integer}, column {$column :integer}: {$reason}"},
+  "game_package_version": {"scope": "violations", "text": "The game package says version {$version}; this Hohenheim reads version {$supported :integer}."},
+  "game_package_shape": {"scope": "violations", "text": "Line {$line :integer} of the game package: {$entry} is not what a package holds there."},
+  "game_package_form": {"scope": "violations", "text": "Line {$line :integer} of the game package: {$reason}"},
+  "game_package_unknown": {"scope": "violations", "text": "Line {$line :integer} of the game package: {$entry} names {$name}, which this Hohenheim does not know."},
+  "game_package_card_twice": {"scope": "violations", "text": "Line {$line :integer} of the game package: a card titled {$title} is there already; each card has a title of its own."},
+  "game_package_missing": {"scope": "violations", "text": "Line {$line :integer} of the game package: {$entry} needs {$what}."},
+  "game_package_pattern": {"scope": "violations", "text": "Line {$line :integer} of the game package: the pattern of {$entry} does not read: {$reason}"},
+  "game_package_hole": {"scope": "violations", "text": "Line {$line :integer} of the game package: {$entry} and its inputs do not agree on {$hole}."},
+  "game_package_parent_missing": {"scope": "violations", "text": "Line {$line :integer} of the game package: it builds on {$parent}, which names no package you may build on. Bring in the template holding that package first, or name another."},
+  "game_package_parent_unreadable": {"scope": "violations", "text": "Line {$line :integer} of the game package: it builds on {$parent}, whose own package does not read."},
+  "game_package_cycle": {"scope": "violations", "text": "Line {$line :integer} of the game package: it builds on {$parent}, which in turn builds on this package."},
+  "game_package_depth": {"scope": "violations", "text": "Line {$line :integer} of the game package: a package builds on at most {$limit :integer} others in a row."},
+  "game_package_too_large": {"scope": "violations", "text": "The game package is {$size :integer} characters long; a package holds at most {$limit :integer}."},
+  "game_package_too_many": {"scope": "violations", "text": "Line {$line :integer} of the game package: {$section} holds {$count :integer} entries; a package holds at most {$limit :integer} there."},
+  "game_package_children": {"scope": "violations", "text": "This change would leave the packages building on this one unreadable: {$children}. Change those first, or keep what they use."},
+  "game_package_parent_removed": {"scope": "violations", "text": "Other packages build on this template's package: {$children}. Change those first."},
+  "game_action_unknown": {"scope": "violations", "text": "This app's game package has no action {$action}. Pick one of the actions it lists."},
+  "game_action_input": {"scope": "violations", "text": "{$input} cannot be sent like this: one line, without control characters (a player's name is one word)."},
+  "game_action_instance_description": {"text": "Sends one of the app's game package actions, its line filled in from what is asked, through the app's console.", "scope": "hohenheim"},
+  "game_action": [
+    {"scope": "schedule_action", "text": "Game action"},
+    {"scope": "hohenheim_field", "text": "Action"},
+    {"scope": "help", "text": "The action's key as the app's game package declares it; the app's page lists them."}
+  ],
+  "game_action_player": [
+    {"scope": "hohenheim_field", "text": "Player"},
+    {"scope": "help", "text": "The player's name, one word, for an action that asks one."}
+  ],
+  "game_action_text": [
+    {"scope": "hohenheim_field", "text": "Text"},
+    {"scope": "help", "text": "The text on one line, for an action that asks one (a map's name, a message)."}
+  ],
+  "game_page_tab": {"scope": "instance_template", "text": "Game page"},
+  "game_page_lead": {"scope": "instance_template", "text": "{$name}. {$apps :integer} apps draw their page from it."},
+  "game_page_none": {"scope": "instance_template", "text": "This template carries no game package, so its apps open on their ordinary page."},
+  "game_page_asks": {"scope": "instance_template", "text": "How it asks"},
+  "game_page_facts": {"scope": "instance_template", "text": "Facts it tells"},
+  "game_page_actions": {"scope": "instance_template", "text": "Actions it takes"},
+  "game_page_actions_lead": {"scope": "instance_template", "text": "Each is a line sent for the person who asks, with what they filled in."},
+  "game_page_cards": {"scope": "instance_template", "text": "Cards it shows"},
+  "game_page_cards_lead": {"scope": "instance_template", "text": "In the package's own order."},
+  "game_page_col_fact": {"scope": "instance_template", "text": "Fact"},
+  "game_page_col_asked_by": {"scope": "instance_template", "text": "Asked by"},
+  "game_page_col_action": {"scope": "instance_template", "text": "Action"},
+  "game_page_col_sends": {"scope": "instance_template", "text": "Sends"},
+  "game_page_col_asks_for": {"scope": "instance_template", "text": "Asks for"},
+  "game_page_col_right": {"scope": "instance_template", "text": "Needs the right"},
+  "game_page_col_card": {"scope": "instance_template", "text": "Card"},
+  "game_page_col_shows": {"scope": "instance_template", "text": "Shows"},
+  "game_ask_server_list_ping": {"scope": "instance_template", "text": "Server list ping"},
+  "game_ask_rcon": {"scope": "instance_template", "text": "RCON"},
+  "game_page_ask_on": {"scope": "instance_template", "text": "Port {$port}, every {$every :duration style=hours precision=second}"},
+  "game_page_ask_on_password": {"scope": "instance_template", "text": "Port {$port}, every {$every :duration style=hours precision=second}, with the password of {$variable}"},
+  "game_page_asked": {"scope": "instance_template", "text": "{$ask}"},
+  "game_page_asked_line": {"scope": "instance_template", "text": "{$ask}, sending {$line}"},
+  "game_ask_console": {"scope": "instance_template", "text": "Console"},
+  "game_ask_http_json": {"scope": "instance_template", "text": "Web interface (JSON)"},
+  "game_page_ask_console": {"scope": "instance_template", "text": "A line typed into the console every {$every :duration style=hours precision=second}, its answer read from what it says next"},
+  "game_page_ask_http": {"scope": "instance_template", "text": "Port {$port}, asking {$path} every {$every :duration style=hours precision=second}"},
+  "game_page_ask_http_token": {"scope": "instance_template", "text": "Port {$port}, asking {$path} every {$every :duration style=hours precision=second}, with the token of {$variable}"},
+  "game_page_commands": {"scope": "instance_template", "text": "Quick commands"},
+  "game_page_builds_on": {"scope": "instance_template", "text": "Builds on {$parent} ({$name}). Marked below is what this package adds or changes."},
+  "game_page_added": {"scope": "instance_template", "text": "Added"},
+  "game_page_changed": {"scope": "instance_template", "text": "Changed"},
+  "game_command_confirm": {"scope": "instance_play", "text": "{$command}?"},
+  "game_action_confirm": {"scope": "instance_play", "text": "{$action} {$player}?"},
   "not_answering": {"scope": "status_probe", "text": "Not answering"},
   "checking": {"scope": "status_probe", "text": "Checking"},
   "live_figure": {"scope": "instance", "text": "Live"},
@@ -20163,6 +20420,8 @@
   "database_dump_kind_mismatch_detail": {"text": "This dump was taken from a {$dump} database; it cannot be restored into a {$database} database.", "scope": "violations"},
   "database_dump_unusable": {"text": "This dump cannot be restored.", "scope": "violations"},
   "database_dump_unusable_detail": {"text": "This dump cannot be restored: {$reason}", "scope": "violations"},
+  "database_dump_file_source": {"text": "Name where the dump file is: app or site, one of them, and its path there.", "scope": "violations"},
+  "database_dump_gzip_broken": {"text": "it starts as a gzip file but does not unpack whole; send it again", "scope": "violations"},
   "database_dump_source_gone": {"text": "The database this dump was taken from no longer exists; restore it into a new database instead.", "scope": "violations"},
   "database_restore_failed": {"text": "The restore failed.", "scope": "violations"},
   "database_restore_failed_unchanged_detail": {"text": "The restore of {$name} failed and was rolled back: the database is as it was. {$reason}", "scope": "violations"},
@@ -20178,6 +20437,7 @@
   "restore_upload_confirm": {"text": "A fresh backup of {$name} is stored on the backup target first; then the uploaded dump is loaded into it, replacing the tables the dump holds.", "scope": "database_tab"},
   "restore_database_dump": {"text": "{$actor} restored database backup {$subject} into a new database", "scope": "hohenheim", "target": "happened"},
   "restore_database_dump_in_place": {"text": "{$actor} restored database backup {$subject} in place", "scope": "hohenheim", "target": "happened"},
+  "restore_database_from_file": {"text": "{$actor} restored database {$subject} from a dump made elsewhere", "scope": "hohenheim", "target": "happened"},
   "delete_database_dump": {"text": "{$actor} deleted database backup {$subject}", "scope": "hohenheim", "target": "happened"},
   "dump_plural": [{"text": "Database backups", "scope": "database_dump"}, {"text": "database backups", "scope": "database_dump", "case": "sentence"}],
   "dump_singular": {"text": "Database backup", "scope": "database_dump"},
@@ -20196,6 +20456,13 @@
   "dump_restore_in_place_confirm_generic": {"text": "A fresh backup of the database is taken first; then its contents are replaced with this backup.", "scope": "database_dump"},
   "dump_restore_in_place_confirm": {"text": "A fresh backup of {$name} is taken first; then its contents are replaced with the backup from {$at}.", "scope": "database_dump"},
   "dump_restored_in_place": {"text": "Restored {$name}; the backup taken just before is the one from {$before}", "scope": "database_dump"},
+  "dump_restore_file": {"text": "Restore a dump file", "scope": "database_dump"},
+  "dump_restore_file_fetch_step": {"text": "Bring the dump in", "scope": "database_dump"},
+  "dump_restore_file_fetched": {"text": "The dump is in and readable", "scope": "database_dump"},
+  "dump_file_app_help": {"text": "The app (AP12) whose volumes hold the dump file; give this or site.", "scope": "database_dump"},
+  "dump_file_site_help": {"text": "The site (S27) whose own files hold the dump file; give this or app.", "scope": "database_dump"},
+  "dump_file_path": {"text": "Dump file", "scope": "database_dump"},
+  "dump_file_path_help": {"text": "The dump's path in those files, such as /data/ledger.sql, plain or gzip (.gz): at most the Max dump size setting.", "scope": "database_dump"},
   "dump_delete": {"text": "Delete", "scope": "database_dump"},
   "deploy_from_repository": {"text": "Deploy from a repository", "scope": "site_repository"},
   "deploy_from_repository_description": {"text": "Hohenheim builds the repository and serves it; this site keeps its addresses and protection; every push deploys.", "scope": "site_repository"},
@@ -20244,6 +20511,7 @@
   "unset": {"text": "Remove a variable", "scope": "instance_variable"},
   "generate_secret": {"text": "Generate a secret", "scope": "instance_variable"},
   "reaches_at_deploy": {"text": "The app gets the change at its next deploy.", "scope": "instance_variable"},
+  "template_reaches_new_apps": {"text": "Apps made from the template from now on start with the change; apps already made keep theirs.", "scope": "instance_variable"},
   "log_lines": [
     {"text": "Lines", "scope": "hohenheim_field"},
     {"text": "How many of the newest lines to read; left empty, the usual window.", "scope": "help"}
@@ -20401,7 +20669,10 @@
   "unset_instance_variable_description": {"text": "Removes an environment variable of the app. The app stops seeing it from its next deploy; nothing is restarted.", "scope": "hohenheim"},
   "set_instance_variables": { "text": "{$actor} set variables of {$subject}", "scope": "hohenheim", "target": "happened" },
   "set_instance_variables_description": {"text": "Sets, replaces, generates and removes several variables of the app in one write, all or nothing. The app sees them from its next deploy; nothing is restarted. Answers the keys changed, never a value.", "scope": "hohenheim"},
+  "set_template_variables": {"text": "{$actor} set variables of {$subject}", "scope": "hohenheim", "target": "happened"},
+  "set_template_variables_description": {"text": "Sets and removes several baseline variables of the template in one write, all or nothing: plain values every app made from it later starts with. Apps already made keep theirs. Answers the keys changed.", "scope": "hohenheim"},
   "set_many": {"text": "Set variables", "scope": "instance_variable"},
+  "set_template_many": {"text": "Set template variables", "scope": "instance_variable"},
   "variables_set_help": {"text": "Plain values to set; a key holding a secret is refused, so unset it first.", "scope": "hohenheim"},
   "variables_secret_help": {"text": "Variables to hold these values as secrets, replacing whatever the key held.", "scope": "hohenheim"},
   "variables_generate_help": {"text": "Keys Hohenheim fills with a random secret; a key that holds a value is refused.", "scope": "hohenheim"},
@@ -20410,8 +20681,13 @@
   "app_create_needs_admin": {"text": "Only an administrator creates an app without a template; create one from a template with app_create_from_template.", "scope": "violations"},
   "app_kind_other": {"text": "{$code} is a {$kind} app; change it with {$tool}, or give change_kind: true to turn it into this kind.", "scope": "violations"},
   "app_kind_other_untooled": {"text": "{$code} is a {$kind} app; give change_kind: true to turn it into this kind.", "scope": "violations"},
+  "template_kind_other": {"text": "{$code} is a template of {$kind} apps; set its settings with {$tool} template={$code}.", "scope": "violations"},
+  "template_kind_other_untooled": {"text": "{$code} is a template of {$kind} apps, whose settings no tool sets.", "scope": "violations"},
+  "template_variables_kind": {"text": "Apps of this template's kind take no variables.", "scope": "violations"},
+  "template_variables_none_given": {"text": "Give at least one of set, unset.", "scope": "violations"},
   "app_create_host": {"text": "The host's code (SR1); left out, any host that runs this kind and has room is picked.", "scope": "help"},
   "app_create_project": {"text": "The project (PR3) whose members manage the new app; left out, the app is yours. It counts against the limits of the project's membership role.", "scope": "help"},
+  "template_variables_answers": {"text": "Answers to the template's questions (template_variable_set), by key, each checked against its type. A required question is answered even when it has a default; a generated secret left out gets a random value.", "scope": "help"},
   "app_backup_target": {"text": "The backup target (BT1) the app's backups go to; an app without one cannot be backed up.", "scope": "help"},
   "app_image_app": {"text": "The Application (AP12), on the same host and of the same owner, whose serving image this container runs instead of image and tag; null clears it. A running container restarts on each new release of that app (deploy or roll_back); a stopped one takes it at its next start.", "scope": "help"},
   "app_change_kind": {"text": "Set true to turn the app of another kind named by code into this kind; without it such a code is refused. The new kind must be one the app's host runs, and a deployed app never switches between a virtual machine and another kind. Settings the new kind lacks are deleted for good.", "scope": "help"},
@@ -20419,14 +20695,20 @@
   "create_application_app_description": {"text": "Creates an Application from its settings through the panel's own create; nothing is deployed.", "scope": "hohenheim"},
   "change_application_app": {"text": "Change an Application", "scope": "hohenheim"},
   "change_application_app_description": {"text": "Changes the settings sent of an Application through the panel's own save; every other setting stays as it is.", "scope": "hohenheim"},
+  "template_application_app": {"text": "Set the template's Application settings", "scope": "hohenheim"},
+  "template_application_app_description": {"text": "Changes the settings sent of a template of an Application through the template catalog's own save; every other setting stays as it is. Apps made from it later get them.", "scope": "hohenheim"},
   "create_docker_container_app": {"text": "Create a Docker container", "scope": "hohenheim"},
   "create_docker_container_app_description": {"text": "Creates a Docker container app from its settings through the panel's own create; nothing is started.", "scope": "hohenheim"},
   "change_docker_container_app": {"text": "Change a Docker container", "scope": "hohenheim"},
   "change_docker_container_app_description": {"text": "Changes the settings sent of a Docker container app through the panel's own save; every other setting stays as it is.", "scope": "hohenheim"},
+  "template_docker_container_app": {"text": "Set the template's Docker container app settings", "scope": "hohenheim"},
+  "template_docker_container_app_description": {"text": "Changes the settings sent of a template of a Docker container app through the template catalog's own save; every other setting stays as it is. Apps made from it later get them.", "scope": "hohenheim"},
   "create_static_site_app": {"text": "Create a Static site", "scope": "hohenheim"},
   "create_static_site_app_description": {"text": "Creates a Static site app from its settings through the panel's own create; nothing is deployed.", "scope": "hohenheim"},
   "change_static_site_app": {"text": "Change a Static site", "scope": "hohenheim"},
   "change_static_site_app_description": {"text": "Changes the settings sent of a Static site app through the panel's own save; every other setting stays as it is.", "scope": "hohenheim"},
+  "template_static_site_app": {"text": "Set the template's Static site app settings", "scope": "hohenheim"},
+  "template_static_site_app_description": {"text": "Changes the settings sent of a template of a Static site app through the template catalog's own save; every other setting stays as it is. Apps made from it later get them.", "scope": "hohenheim"},
   "app_thing_application": {"text": "an Application app", "scope": "hohenheim"},
   "app_thing_docker_container": {"text": "a Docker container app", "scope": "hohenheim"},
   "app_thing_static_site": {"text": "a Static site app", "scope": "hohenheim"},
@@ -20452,31 +20734,40 @@
   "mcp_tool_app_exec": {"text": "Runs one command inside the running app, beside its main process; the command can read and change the app's data. With console the line goes to the app's main process instead, as if typed in its console (a game's); a line equal to the template's stop command counts as a deliberate stop, so the app is not restarted as crashed. A command that runs longer than two minutes is answered as failed, yet it may keep running inside the app. Answers the exit code and the last 16 KiB of output, or with console only that the line was sent.", "scope": "hohenheim"},
   "mcp_code_exec": {"text": "The app to run the command in.", "scope": "hohenheim"},
   "mcp_console": {"text": "Sends the line to the app's main process instead of running a new program.", "scope": "hohenheim"},
-  "mcp_tool_variable_set": {"text": "Sets runtime environment variables of an app (AP12), each named by its key. set gives plain values, secret values stored encrypted and never shown again, generate a random secret nobody sees, unset removes keys; a replaced or removed value cannot be got back, and one refusal writes nothing. The app sees changes at its next deploy. Give at least one of set, secret, generate, unset. Answers the keys changed, never a value.", "scope": "hohenheim"},
-  "mcp_code_variables": {"text": "The app whose variables to change.", "scope": "hohenheim"},
+  "mcp_tool_game_command": {"text": "Sends one action of a game app's package to its console, its line filled in from what the action asks: a player's name or a text. The actions are the package's own (kick, ban, change_map); read code=AP12 lists each with what it asks, and the figures it last read (players online, version, its lists). It is marked as destroying, since some actions are (a ban). Needs the app's console right. Answers that the line was sent.", "scope": "hohenheim"},
+  "mcp_code_game_command": {"text": "The game app to send the action to.", "scope": "hohenheim"},
+  "mcp_tool_variable_set": {"text": "Sets runtime environment variables of an app (AP12), or the baseline variables of a template (TP3) that apps made from it start with, each named by its key; a template takes set and unset only. set gives plain values, secret values stored encrypted and never shown again, generate a random secret nobody sees, unset removes keys; a replaced or removed value cannot be got back, and one refusal writes nothing. An app sees changes at its next deploy. Give at least one of set, secret, generate, unset. Answers the keys changed, never a value.", "scope": "hohenheim"},
+  "mcp_code_variables": {"text": "The app (AP12) whose runtime variables to change, or the template (TP3) whose baseline variables to change.", "scope": "hohenheim"},
+  "mcp_template_kind_settings": {"text": "A template of this kind (TP3) to set these settings on instead of an app; apps made from it later get them.", "scope": "hohenheim"},
   "mcp_code_set": {"text": "The app's code; leave out to create one.", "scope": "hohenheim"},
-  "mcp_tool_app_application_set": {"text": "Creates or changes an Application: a git repository built with a Dockerfile or Nixpacks, or a prebuilt image, released behind a health check; roll_back returns to the release before. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not deploy: call deploy. Changes, limits too, reach it at its next deploy. A deploy starts the new release beside the old, which serves until the drain ends; an exclusive volume stops the old first. Its variables are variable_set. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. Answers the new app's code, or what changed.", "scope": "hohenheim"},
-  "mcp_tool_app_docker_container_set": {"text": "Creates or changes a Docker container app: one image run as it is; no build, health check or releases, so roll_back refuses it. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: call deploy. image_app runs another app's image instead of its own. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. A deploy kills the running container before the new one starts; power stop and restart give it 10 s. Its variables are variable_set. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. Answers the new app's code, or what changed.", "scope": "hohenheim"},
-  "mcp_tool_app_static_site_set": {"text": "Creates or changes a Static site app: a repository built by build_command, served as files. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not deploy: call deploy; changes reach it at its next deploy. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. Answers the new app's code, or what changed.", "scope": "hohenheim"},
+  "mcp_tool_app_application_set": {"text": "Creates or changes an Application: a git repository built with a Dockerfile or Nixpacks, or a prebuilt image, released behind a health check; roll_back returns to the release before. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not deploy: call deploy. Changes, limits too, reach it at its next deploy. A deploy starts the new release beside the old, which serves until the drain ends; an exclusive volume stops the old first. Its variables are variable_set. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's). Answers the new app's code, or what changed.", "scope": "hohenheim"},
+  "mcp_tool_app_docker_container_set": {"text": "Creates or changes a Docker container app: one image run as it is; no build, health check or releases, so roll_back refuses it. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: call deploy. image_app runs another app's image instead of its own. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. A deploy kills the running container before the new one starts; power stop and restart give it 10 s. Its variables are variable_set. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's). Answers the new app's code, or what changed.", "scope": "hohenheim"},
+  "mcp_tool_app_static_site_set": {"text": "Creates or changes a Static site app: a repository built by build_command, served as files. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not deploy: call deploy; changes reach it at its next deploy. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's). Answers the new app's code, or what changed.", "scope": "hohenheim"},
   "create_system_container_app": {"text": "Create a System container", "scope": "hohenheim"},
   "create_system_container_app_description": {"text": "Creates a System container app from its settings through the panel's own create; nothing is started.", "scope": "hohenheim"},
   "change_system_container_app": {"text": "Change a System container", "scope": "hohenheim"},
   "change_system_container_app_description": {"text": "Changes the settings sent of a System container app through the panel's own save; every other setting stays as it is.", "scope": "hohenheim"},
+  "template_system_container_app": {"text": "Set the template's System container app settings", "scope": "hohenheim"},
+  "template_system_container_app_description": {"text": "Changes the settings sent of a template of a System container app through the template catalog's own save; every other setting stays as it is. Apps made from it later get them.", "scope": "hohenheim"},
   "create_vm_app": {"text": "Create a Virtual machine", "scope": "hohenheim"},
   "create_vm_app_description": {"text": "Creates a Virtual machine app from its settings through the panel's own create; nothing is booted.", "scope": "hohenheim"},
   "change_vm_app": {"text": "Change a Virtual machine", "scope": "hohenheim"},
   "change_vm_app_description": {"text": "Changes the settings sent of a Virtual machine app through the panel's own save; every other setting stays as it is.", "scope": "hohenheim"},
+  "template_vm_app": {"text": "Set the template's Virtual machine app settings", "scope": "hohenheim"},
+  "template_vm_app_description": {"text": "Changes the settings sent of a template of a Virtual machine app through the template catalog's own save; every other setting stays as it is. Apps made from it later get them.", "scope": "hohenheim"},
   "create_workspace_app": {"text": "Create a Workspace", "scope": "hohenheim"},
   "create_workspace_app_description": {"text": "Creates a Workspace app from its settings through the panel's own create; nothing is started.", "scope": "hohenheim"},
   "change_workspace_app": {"text": "Change a Workspace", "scope": "hohenheim"},
   "change_workspace_app_description": {"text": "Changes the settings sent of a Workspace app through the panel's own save; every other setting stays as it is.", "scope": "hohenheim"},
+  "template_workspace_app": {"text": "Set the template's Workspace app settings", "scope": "hohenheim"},
+  "template_workspace_app_description": {"text": "Changes the settings sent of a template of a Workspace app through the template catalog's own save; every other setting stays as it is. Apps made from it later get them.", "scope": "hohenheim"},
   "app_thing_system_container": {"text": "a System container app", "scope": "hohenheim"},
   "app_thing_vm": {"text": "a Virtual machine app", "scope": "hohenheim"},
   "app_thing_workspace": {"text": "a Workspace app", "scope": "hohenheim"},
   "app_runtime_image": {"text": "The runtime image (RI5) the app runs inside; a workspace cannot do without one. A host that lacks the image's variant for its runtime refuses the deploy.", "scope": "help"},
-  "mcp_tool_app_system_container_set": {"text": "Creates or changes a System container (LXC) on an Incus host: a whole Linux system that shares the host's kernel and keeps its disk; no releases. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: deploy creates and starts it. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. Disks and network cards: app_device_set; once stopped, template_set from_app captures it. A code of an app of another kind is refused; change_kind: true turns it into this kind.", "scope": "hohenheim"},
-  "mcp_tool_app_vm_set": {"text": "Creates or changes a Virtual machine on an Incus host: its own kernel, from a catalog or prepared image; set up by cloud_init on first boot. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: deploy creates and boots it. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. host_media_set fetches ISOs, app_install_media_set puts one in its drive; disks: app_device_set. A code of an app of another kind is refused; change_kind: true turns it into this kind.", "scope": "hohenheim"},
-  "mcp_tool_app_workspace_set": {"text": "Creates or changes a Workspace: a development box on a Docker or Incus host, run from a runtime image; only /home/site survives a deploy. With a repository, the code is checked out there, built and run with start_command. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: call deploy, then site_app_set. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. A code of an app of another kind is refused; change_kind: true turns it into this kind.", "scope": "hohenheim"},
+  "mcp_tool_app_system_container_set": {"text": "Creates or changes a System container (LXC) on an Incus host: a whole Linux system that shares the host's kernel and keeps its disk; no releases. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: deploy creates and starts it. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. Disks and network cards: app_device_set; once stopped, template_set from_app captures it. A code of an app of another kind is refused; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's).", "scope": "hohenheim"},
+  "mcp_tool_app_vm_set": {"text": "Creates or changes a Virtual machine on an Incus host: its own kernel, from a catalog or prepared image; set up by cloud_init on first boot. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: deploy creates and boots it. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. host_media_set fetches ISOs, app_install_media_set puts one in its drive; disks: app_device_set. A code of an app of another kind is refused; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's).", "scope": "hohenheim"},
+  "mcp_tool_app_workspace_set": {"text": "Creates or changes a Workspace: a development box on a Docker or Incus host, run from a runtime image; only /home/site survives a deploy. With a repository, the code is checked out there, built and run with start_command. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: call deploy, then site_app_set. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. A code of an app of another kind is refused; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's).", "scope": "hohenheim"},
   "mcp_tool_app_script_run": {"text": "Runs a script of the template an app was made from, while the call waits. Script install runs the template's install step, or resumes or retries it, until the install is done; reinstall runs it again once installed or failed, as the template's data policy says: preserve keeps the volumes, clear first removes the container and its volumes, which cannot be undone. Both need a stopped app and an administrator; read AP12 shows the install state. Script update runs the template's update script inside the running app, changing no setting. Answers done, or the update script's output.", "scope": "hohenheim"},
   "mcp_code_app_script_run": {"text": "The app (AP12) made from a template whose script to run.", "scope": "hohenheim"},
   "mcp_app_script": {"text": "Which script: install, reinstall (as the template's data policy says) or update (inside the running app).", "scope": "hohenheim"},
@@ -20514,8 +20805,10 @@
   "change_template_description": {"text": "Changes the settings sent of an app template through the catalog's own save.", "scope": "hohenheim"},
   "template_thing": {"text": "a template", "scope": "hohenheim"},
   "template_name": {"text": "The template's name, as people pick it.", "scope": "help"},
-  "mcp_tool_template_set": {"text": "Creates or changes an app template: its kind, an install script run once, an update script, readiness and a graceful stop. approved true lets people make apps from it, false withdraws that; give it alone. from_app instead captures a stopped System container or Virtual machine; its disk becomes an image on its host (minutes), so the template works only there. Administrators only; others see it once approved. Variables: variable_set owner=TP3. Answers the template's code (TP3) and what changed.", "scope": "hohenheim"},
+  "mcp_tool_template_set": {"text": "Creates or changes an app template: its kind, an install script run once, an update script, readiness and a graceful stop. approved true lets people make apps from it, false withdraws that; give it alone. from_app instead captures a stopped System container or Virtual machine; its disk becomes an image on its host (minutes), so the template works only there. Administrators only; others see it once approved. Its kind's settings (image, volumes, ports, command...): that kind's tool with template=TP3; baseline variables: variable_set owner=TP3; questions: template_variable_set. Answers the template's code (TP3) and what changed.", "scope": "hohenheim"},
   "mcp_code_template_set": {"text": "The template's code (TP3); leave out to create one.", "scope": "hohenheim"},
+  "mcp_tool_app_create_from_template": {"text": "Creates an app from a template (read TP3 shows its questions): kind, settings, baseline variables, config files, volumes and databases are copied and the questions answered. Needs an administrator, or the right to create apps from approved templates, which reaches approved templates only. An install step starts in the background at once (read AP12). The app is not started and has no address: call deploy, then site_app_set. At most 10 creates per 10 minutes per account. Answers the new app's code (AP12) and its host.", "scope": "hohenheim"},
+  "mcp_code_app_create_from_template": {"text": "The template's code (TP3) to create the app from.", "scope": "hohenheim"},
   "mcp_template_approved": {"text": "True approves the template for people to make apps from, false withdraws the approval; given alone, with code.", "scope": "hohenheim"},
   "mcp_template_from_app": {"text": "A stopped System container or Virtual machine (AP12) to capture as a new template, instead of code.", "scope": "hohenheim"},
   "import_template": [{"text": "Import a template", "scope": "hohenheim"}, {"text": "{$actor} imported template {$subject}", "scope": "hohenheim", "target": "happened"}],
@@ -20528,8 +20821,8 @@
   "mcp_tool_template_import": {"text": "Imports a template as a new one, from a document template_export made or from the community catalog shipped with Hohenheim. It never changes an existing template, and the new one is not approved: read it, then template_set approved=true. Administrators only. A document with a wrong checksum, another format or version, or an unknown kind, variable type or engine is refused and nothing is created. Give exactly one of document, catalog_app. Answers the new template's code (TP3).", "scope": "hohenheim"},
   "export_template": [{"text": "Export a template", "scope": "hohenheim"}, {"text": "{$actor} exported template {$subject}", "scope": "hohenheim", "target": "happened"}],
   "export_template_description": {"text": "Answers a template as the document its import reads, without its approval.", "scope": "hohenheim"},
-  "template_export_secret": {"text": "{$code} holds secret values, so its export is not shown here; download it from the template's page in the panel (Export).", "scope": "violations"},
-  "mcp_tool_template_export": {"text": "Exports a template as a JSON document that template_import, here or on another Hohenheim, turns back into the same template: settings, scripts, readiness, stop, variables, config files, databases and volumes, with a checksum; not its approval. Administrators only. A template holding a secret value (a secret setting, a secret question's default, a config file) is refused, since a secret never leaves in a tool answer: download it from the panel's Templates page, Export.", "scope": "hohenheim"},
+  "template_import_withheld": {"text": "This document leaves out secret values ({$places}), as an assistant is answered it; import the download from the template's page in the panel (Export) instead.", "scope": "violations"},
+  "mcp_tool_template_export": {"text": "Exports a template as a JSON document that template_import, here or on another Hohenheim, turns back into the same template: settings, scripts, readiness, stop, variables, config files, databases and volumes, with a checksum; not its approval. Administrators only. Secret values (a secret setting, a secret question's default, a config file's content) are left out and listed under withheld, since a secret never leaves in a tool answer; template_import refuses such a document: import the panel's download (Templates, Export) instead.", "scope": "hohenheim"},
   "mcp_code_template_export": {"text": "The template (TP3) to export.", "scope": "hohenheim"},
   "generate_instance_secret_description": {"text": "Has the server make a random secret for a key that holds no value yet; the value is never shown. The app sees it from its next deploy.", "scope": "hohenheim"},
   "delete_game_domain_description": {"text": "Deletes this game address mapping and the records it generated.", "scope": "hohenheim"},
@@ -20634,7 +20927,7 @@
   "mcp_tool_site_redirect_set": {"text": "Creates or changes a site that answers every request with a redirect to target_url. With hostname the first address is made in the same call, so visitors who type https:// are redirected once its certificate is ordered. Non-administrators change only name, enabled and description. A site of another kind given as code is refused unless change_kind is true. Answers the site's code, or on a change the settings written.", "scope": "hohenheim"},
   "mcp_tool_address_set": {"text": "Adds an address (a hostname such as shop.example.com) to a site, or changes one. A name another live site routes, or one in release quarantine, is refused. Make its DNS record yourself with dns_record_set. An administrator's new address orders its Let's Encrypt certificate at once unless https is later; the answer says whether HTTPS works or why not. Otherwise a held certificate covering the name serves it, unless certificate pins one. A TLS passthrough site's address takes no path, headers, HSTS, forced HTTPS or certificate. Headers merge by name; remove: true takes one away.", "scope": "hohenheim"},
   "mcp_code_address": {"text": "The address's code; leave out to create one.", "scope": "hohenheim"},
-  "mcp_tool_certificate_order": {"text": "Orders a Let's Encrypt production certificate, counted against its rate limits: for the names in hostnames, for one address (address=D4: its hostname and site name filled in), or again for an existing certificate (code=C8: its names and challenge filled in; send what changes). Needs Let's Encrypt switched on; at most 5 orders and renewals an hour. Challenge http needs each name pointing here already; wildcards need dns. A manual dns order waits for its TXT records, shown on the certificate's page in the panel: publish them, then call certificate_renew. Answers the certificate's code.", "scope": "hohenheim"},
+  "mcp_tool_certificate_order": {"text": "Orders a Let's Encrypt production certificate, counted against its rate limits: for the names in hostnames, for one address (address=D4: its hostname and site name filled in), or again for an existing certificate (code=C8: its names and challenge filled in; send what changes). Needs Let's Encrypt switched on; at most 5 orders and renewals an hour reach it, and a call refused before that counts none. Challenge http needs each name pointing here already; wildcards need dns. A manual dns order waits for its TXT records as long as Let's Encrypt keeps the order (days; a restart of Hohenheim ends it), shown on the certificate's page in the panel: publish them, then call certificate_renew. Answers the certificate's code.", "scope": "hohenheim"},
   "mcp_code_certificate_order": {"text": "The certificate (C8) to order again; leave out to order a new one.", "scope": "hohenheim"},
   "mcp_address_certificate_order": {"text": "The address (D4) to order a certificate for: an exact name, not excluded from Let's Encrypt, on a site that is no TLS passthrough.", "scope": "hohenheim"},
   "address_https_order": {"text": "Whether the new address's Let's Encrypt certificate is ordered as soon as it is added, or none yet.", "scope": "help"},
@@ -20665,7 +20958,7 @@
   "list_spam_samples_description": {"text": "Lists the samples the spam service kept, a page at a time, each by its code with its address, score and verdict; of names one client to list its samples alone.", "scope": "hohenheim"},
   "mcp_spam_list_of_required": {"text": "Give of: the code of the spam client whose keys to list.", "scope": "hohenheim"},
   "mcp_spam_list_of_unknown": {"text": "No spam client is named {$code}.", "scope": "hohenheim"},
-  "mcp_tool_certificate_renew": {"text": "Renews a Let's Encrypt certificate now for the same names, as the nightly renewal would, or finishes its waiting manual DNS order once the TXT records are published; which one follows from the certificate. A manual order that waited past a restart of Hohenheim has expired: order again with certificate_order. Needs Let's Encrypt switched on; counts against the 5 orders and renewals an hour. Uploaded certificates are not renewed here. Answers the certificate's code, or the failure, which is also stored on the certificate.", "scope": "hohenheim"},
+  "mcp_tool_certificate_renew": {"text": "Renews a Let's Encrypt certificate now for the same names, as the nightly renewal would, or finishes its waiting manual DNS order once the TXT records are published; which one follows from the certificate. A manual order that waited past a restart of Hohenheim has expired: order again with certificate_order. Needs Let's Encrypt switched on; counts against the 5 orders and renewals an hour unless it is refused first. Uploaded certificates are not renewed here. Answers the certificate's code, or the failure, which is also stored on the certificate.", "scope": "hohenheim"},
   "mcp_code_certificate_renew": {"text": "The certificate (C8) to renew or finish.", "scope": "hohenheim"},
   "mcp_tool_test": {"text": "Checks something now. An address (D4): whether its name reaches this Hohenheim from outside, forgetting the last answer; read the address for the result. A DNS zone (Z7): its health, as the zone's page checks it; a secondary zone has none to check. A backup target (BT1): whether it can be reached, and why not. A notification channel (NC2): sends it a test alert and says whether it was delivered, only handed off or not sent. A git connection (G3): lists its repositories and says how many, or why not. A stack (ST2): reads its live state back and answers its status. It changes nothing else.", "scope": "hohenheim"},
   "mcp_code_test": {"text": "The address, DNS zone, backup target, notification channel, git connection or stack to check.", "scope": "hohenheim"},
@@ -20749,9 +21042,9 @@
   "mcp_tool_database_move_to_shared": {"text": "Moves a dedicated database onto its host's shared engine of the same kind, as a logical database with its own login; or, with cleanup_only, removes the old dedicated engine a move could not remove. The database must be running, on a kind with logical databases (not Redis). The move runs in the background (read DB12 shows Provisioning until done): every app attached to it is stopped during dump and restore, and the dump and old data volume are kept as a rollback. Answers that the move started, or that the old engine was removed.", "scope": "hohenheim"},
   "mcp_code_database_move": {"text": "The database's code (DB12).", "scope": "hohenheim"},
   "mcp_cleanup_only": {"text": "True moves nothing and only removes the dedicated engine an earlier move left behind; refused when no move left one.", "scope": "hohenheim"},
-  "mcp_tool_database_dump_restore": {"text": "Restores a stored database dump: into a new dedicated database called name on the host of the database the dump came from (the source keeps running), or with in_place over that database, after a fresh dump of it. The dump must be complete; in place also needs its database to still exist. An in-place restore cannot be undone except by restoring that fresh dump. Administrators only. Answers a RUN code: follow it with run_read, which names the new database or the fresh dump.", "scope": "hohenheim"},
-  "mcp_code_database_dump": {"text": "The dump's code (DD41).", "scope": "hohenheim"},
-  "mcp_in_place_dump": {"text": "True replaces the source database's contents after a fresh dump of it; false restores into a new database called name.", "scope": "hohenheim"},
+  "mcp_tool_database_dump_restore": {"text": "Restores a database dump. A stored dump's code (DD41): into a new dedicated database called name on its source's host, or with in_place over its source database after a fresh dump of it. A database's code (DB12) with in_place, app or site, and path: loads a dump made elsewhere (plain or .gz, a pg_dump or mysqldump of one database, put there by SFTP) from those files over the database, after a fresh dump of it. In place cannot be undone except by restoring that fresh dump. Administrators only. Answers a RUN code: follow it with run_read.", "scope": "hohenheim"},
+  "mcp_code_database_dump": {"text": "The stored dump's code (DD41), or the code of the database (DB12) a dump file is restored into.", "scope": "hohenheim"},
+  "mcp_in_place_dump": {"text": "True replaces the database's contents after a fresh dump, needed with a database's code; false restores a stored dump into name.", "scope": "hohenheim"},
   "mcp_tool_snapshot_restore": {"text": "Puts a snapshot back: every volume of its app is replaced by the snapshot's contents, so files written since the snapshot are lost. The app is taken down meanwhile and a running one starts again after; a restore that fails part way leaves the app in error, not started. This cannot be undone; take a new snapshot first if what is there now matters. A snapshot that is not complete is refused. Answers that the snapshot was put back.", "scope": "hohenheim"},
   "mcp_code_snapshot_restore": {"text": "The snapshot to put back (SN14).", "scope": "hohenheim"},
   "mcp_tool_app_move": {"text": "Moves an app cold to another host: it stops, its container and volumes move, and it starts on the new host. Administrators only. Refused when the app is busy, already on that host, of a kind that cannot move, bound to a game address, publishing a host port, holding install media or devices the hosts cannot carry, taking its image from another app, using a database that runs on its old host (detach it first), or when the target host cannot take it. Answers the host it now runs on.", "scope": "hohenheim"},
@@ -20760,6 +21053,7 @@
   "migrate_database_attached": {"text": "{$name} uses the database {$database}, which stays on its host, so the app could not run beside it on the new one. Detach the database first.", "scope": "violations"},
   "restore_database_dump_description": {"text": "Restores a complete dump into a new dedicated database on the host of the database it came from; the source keeps running.", "scope": "hohenheim"},
   "restore_database_dump_in_place_description": {"text": "Stores a fresh dump of the dump's database, then replaces its contents with the dump.", "scope": "hohenheim"},
+  "restore_database_from_file_description": {"text": "Stores a fresh dump of the database, then replaces its contents with a dump made elsewhere, read from an app's or a site's files.", "scope": "hohenheim"},
   "migrate_instance_description": {"text": "Moves an app cold to another host: it stops, its container and volumes move, and it starts there.", "scope": "hohenheim"},
   "change_snapshot_note": {"text": "{$actor} changed the note of snapshot {$subject}", "scope": "hohenheim", "target": "happened"},
   "change_snapshot_note_description": {"text": "Changes the words kept with a snapshot; the snapshot itself stays as it was.", "scope": "hohenheim"},
@@ -20794,14 +21088,14 @@
   "site_file_move_description": {"text": "Renames or moves a file or folder inside the site's own files.", "scope": "hohenheim"},
   "mcp_tool_snapshot_set": {"text": "Takes a snapshot of an app's volumes on its own host now, with an optional note to recognise it by (give the app's code), or changes a snapshot's note (give its code). The app is stopped while the copy is made and started again afterwards. A snapshot stays on the app's host; a backup that leaves the host is back_up. Refused for an app with no volumes or of a kind that cannot snapshot. Put it back with snapshot_restore; remove it with delete. Answers the snapshot's code (SN14).", "scope": "hohenheim"},
   "mcp_code_snapshot_set": {"text": "An app's code (AP12) to snapshot it, stopped while the copy is made; a snapshot's code (SN14) to change its note.", "scope": "hohenheim"},
-  "mcp_tool_file_read": {"text": "Reads a file or lists a folder, as the Files tab does: an app's volumes (give its code, AP12) or the own files of a static-files site that serves them (its code, S27). An app's paths are absolute paths in its container under a volume's mount point (/data/config.yml) and the app must be running; a site's paths are the paths it serves them at (/releases/app.dmg). Left out, the first volume or the site's top is listed. A file over the installation's file limit (8 MiB unless changed) or a folder over its listing limit (2000 entries) is refused rather than cut. A binary file is answered by its size only. Nothing is changed.", "scope": "hohenheim"},
+  "mcp_tool_file_read": {"text": "Reads a file or lists a folder, as the Files tab does: an app's volumes (give its code, AP12) or the own files of a static-files site that serves them (its code, S27). An app's paths are absolute paths in its container under a volume's mount point (/data/config.yml), reached while the app runs or is stopped; a site's paths are the paths it serves them at (/releases/app.dmg). Left out, the first volume or the site's top is listed. A file over the installation's file limit (8 MiB unless changed) or a folder over its listing limit (2000 entries) is refused rather than cut. A binary file is answered by its size only. Nothing is changed.", "scope": "hohenheim"},
   "mcp_code_file_read": {"text": "The app (AP12) or site (S27) whose files to read.", "scope": "hohenheim"},
-  "mcp_tool_file_write": {"text": "Writes in an app's volumes or a site's own files, as the Files tab does: creates or replaces a file with the given text, or with folder makes a folder. A site serves what is written at that path at once, and its files together stay under the site files limit. A replaced file's old content cannot be got back. A managed configuration file of an app is refused, and the app must be running. Deleting is file_delete. Answers the path written.", "scope": "hohenheim"},
+  "mcp_tool_file_write": {"text": "Writes in an app's volumes or a site's own files, as the Files tab does: creates or replaces a file with the given text, or with folder makes a folder. A site serves what is written at that path at once, and its files together stay under the site files limit. A replaced file's old content cannot be got back. A managed configuration file of an app is refused; a stopped app is written too. Deleting is file_delete. Answers the path written.", "scope": "hohenheim"},
   "mcp_code_file_write": {"text": "The app (AP12) or site (S27) whose files to change.", "scope": "hohenheim"},
   "mcp_folder": {"text": "True makes a folder at the path instead of writing a file.", "scope": "hohenheim"},
   "mcp_tool_file_delete": {"text": "Deletes a file or whole folder tree in an app's volumes or a site's own files, as the Files tab's delete does. A volume's root or the site's top cannot be deleted, and an app's managed configuration file (or a folder holding one) is refused. This cannot be undone; for an app take a snapshot first with snapshot_set if the data may matter. Answers the path deleted.", "scope": "hohenheim"},
   "mcp_code_file_delete": {"text": "The app (AP12) or site (S27) whose file or folder to delete.", "scope": "hohenheim"},
-  "mcp_tool_file_move": {"text": "Renames or moves a file or folder inside an app's volumes or a site's own files; both paths are of the same app or site and the target must not exist. A volume's root, the site's top and an app's managed configuration file cannot be moved. A site serves the file at its new path at once. Answers both paths.", "scope": "hohenheim"},
+  "mcp_tool_file_move": {"text": "Renames or moves a file or folder inside an app's volumes or a site's own files; the target must not exist. A volume's root, the site's top and an app's managed configuration file cannot be moved. archive=extract unpacks the archive at path (.tar, .tar.gz, .tgz, .zip) into the folder to; archive=pack packs the folder at path into a new archive to. An archive is judged whole first: an entry landing outside the folder, a link pointing out or a hard link refuses it before anything is written. Answers both paths, or for an archive a RUN code for run_read.", "scope": "hohenheim"},
   "mcp_code_file_move": {"text": "The app (AP12) or site (S27) whose file or folder to move.", "scope": "hohenheim"},
   "create_git_connection": {"text": "Add a git connection", "scope": "hohenheim"},
   "create_git_connection_description": {"text": "Adds a git connection through the panel's own create.", "scope": "hohenheim"},
@@ -20938,8 +21232,14 @@
   "stack_service_thing": {"text": "a stack service", "scope": "hohenheim"},
   "mcp_tool_host_set": {"text": "Adds a host (a machine apps run on: Docker over SSH, or Incus over HTTPS or its local socket) or changes one; adding grants Hohenheim root-equivalent control of it. A new host takes no apps until trusted (host_trust) and admitted (host_admission_set). Two steps are done on the machine itself, so ask its person: put the client public key read shows in authorized_keys there (SSH), and read the host's key fingerprint there to compare in host_trust. The local host's name, runtime, SSH target and Incus URL cannot change. Answers the code (SR1).", "scope": "hohenheim"},
   "mcp_code_host_set": {"text": "The host's code; leave out to create one.", "scope": "hohenheim"},
-  "mcp_tool_project_set": {"text": "Creates a project (a group of apps, sites and databases that share members and environments) or changes its name and description. Someone who is no administrator sees the projects they are a member of but cannot create or change one. A new project gets its own membership role, which cannot be swapped later; people join it through that role or by sharing. Environments are environment_set. Delete is refused while the project still owns records or environments. Answers the code (PR3).", "scope": "hohenheim"},
+  "mcp_tool_project_set": {"text": "Creates a project (a group of apps, sites and databases that share members and environments) or changes its name and description. Someone who is no administrator sees the projects they are a member of but cannot create or change one. Its people and their roles are project_person_set, its own address project_address_set. Environments are environment_set. Delete is refused while the project still owns records or environments. Answers the code (PR3).", "scope": "hohenheim"},
   "mcp_code_project_set": {"text": "The project's code; leave out to create one.", "scope": "hohenheim"},
+  "mcp_code_project": {"text": "The project, by its code (PR3).", "scope": "hohenheim"},
+  "mcp_tool_project_address_set": {"text": "Gives a project an address of its own (feeny.example.com): there its people sign in and find only the project's apps and sites, as their roles give them. The first address makes the project's address site, the next ones are more names of it; DNS and HTTPS follow as for any site's address. Administrators only. Answers the address.", "scope": "hohenheim"},
+  "mcp_tool_project_look_set": {"text": "Sets the name and the mark (one or two letters, in a colour) a project's addresses show; a blank name keeps the project's own, a blank mark shows none. The project needs an address first. Administrators only. Answers the name.", "scope": "hohenheim"},
+  "mcp_tool_project_allowance_set": {"text": "Sets what a project may use: the templates its Creators may make a new app from, the servers those apps are placed on, and its quota (apps, memory, disk, sites). A project allowing nothing lets its Creators make nothing; administrators are not bound by it. An argument left out stays as it is; read of the project says what it may use. Administrators only. Answers the project's name.", "scope": "hohenheim"},
+  "project_address_add_description": {"scope": "project", "text": "Gives the project an address of its own, where its people sign in and find only its things."},
+  "project_look_description": {"scope": "project", "text": "Sets the name and the mark the project's addresses show."},
   "mcp_tool_environment_set": {"text": "Creates an environment of a project (production, staging and so on: a named set of variables that apps of that project deploy with) or changes its name, description or project. An app joins an environment through its own settings. An environment that apps or variables still use cannot move to another project, and delete is refused while they use it. Answers the environment's code (EN4).", "scope": "hohenheim"},
   "mcp_code_environment_set": {"text": "The environment's code; leave out to create one.", "scope": "hohenheim"},
   "mcp_tool_stack_set": {"text": "Creates a stack (container services deployed together on one host, like a compose project) or changes one. Creating starts nothing now: add services with stack_service_set, then deploy it; a stack with enabled=true none of whose services has a container yet is also deployed at every Hohenheim start. The name is part of every container, network and volume name, so a rename is refused while containers exist, and so is a new host: tear it down first. Answers the code (ST2).", "scope": "hohenheim"},
@@ -21102,6 +21402,7 @@
   "set_ban": [{"text": "Ban or lift an address", "scope": "hohenheim"}, {"text": "{$actor} set a ban", "scope": "hohenheim", "target": "happened"}],
   "set_ban_description": {"text": "Bans an address from web traffic for a while or for good, or lifts every ban of it in force, as the Bans page does.", "scope": "hohenheim"},
   "mcp_tool_ban_set": {"text": "Bans an IP address from all sites' web traffic, for a while or for good, or lifts a ban; enforced in the firewall and the proxy at once. Only Hohenheim itself makes SSH bans, after SSH attacks. An IPv6 address bans its whole /64. Loopback, private and link-local addresses, this installation's own and those on the never-ban list cannot be banned. remove lifts every ban of the address in force, web and SSH alike; lifted bans stay in the list. Banning it again resets its end to duration in one step that never leaves it unbanned; an SSH ban of it stays. Administrators only. Answers when the ban ends, or that it was lifted.", "scope": "hohenheim"},
+  "mcp_tool_project_person_set": {"text": "Gives the person an email address names a role in a project: Manager (everything, its people included), Creator (makes new apps there and manages them) or Helper (the rights you pick, on every app of the project). Someone not in the project yet is added; someone in it gets this role instead of their own. remove takes them out. The project's people are listed by read of the project. Its Managers and administrators only; nobody changes their own role. Answers the address and the role.", "scope": "hohenheim"},
   "ban_set_ip": {"text": "The literal IP address to ban, or whose bans to lift; no hostname.", "scope": "help"},
   "ban_set_reason": {"text": "Why it is banned, as the list shows it; up to 255 characters.", "scope": "help"},
   "ban_set_duration": {"text": "How long the ban lasts; permanent holds until lifted.", "scope": "help"},
@@ -21152,7 +21453,7 @@
   "create_game_address": {"text": "Add a game address", "scope": "hohenheim"},
   "create_game_address_description": {"text": "Routes an address to a game app through a proxy app, through the game address page's own form.", "scope": "hohenheim"},
   "change_game_address": {"text": "Change a game address", "scope": "hohenheim"},
-  "change_game_address_description": {"text": "Changes a game address's address, apps, port or switch through its own form.", "scope": "hohenheim"},
+  "change_game_address_description": {"text": "Changes a game address's address, apps, fallbacks or switch through its own form.", "scope": "hohenheim"},
   "create_certificate": {"text": "Upload a certificate", "scope": "hohenheim"},
   "create_certificate_description": {"text": "Stores your own certificate with its private key, through the certificate page's upload form.", "scope": "hohenheim"},
   "change_certificate": {"text": "Change a certificate", "scope": "hohenheim"},
@@ -21176,7 +21477,7 @@
   "mcp_tool_template_variable_set": {"text": "Declares, changes or removes one question a template (TP3) asks when an app is made from it, named by template and key. The key becomes the app's variable and the \\{\\{KEY\\}\\} token in its command, cloud_init and config files; the type decides what value is accepted, and a setting of another type is refused. new_key renames it; a new type empties the old type's settings for good. Administrators only. Apps already made keep their values. Answers what changed, or that it was removed.", "scope": "hohenheim"},
   "mcp_tool_template_database_set": {"text": "Declares, changes or removes a managed database every app made from a template (TP3) gets, named by template and env_prefix: each new app gets its own database and its connection details as variables named after the prefix (DB gives DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME and DB_URL; an app's first database also DATABASE_URL). new_env_prefix renames it. The template must run on Docker hosts. Administrators only. Apps already made keep their databases, also after a remove.", "scope": "hohenheim"},
   "mcp_code_template_part": {"text": "The template's code (TP3) the declaration belongs to.", "scope": "hohenheim"},
-  "mcp_tool_game_address_set": {"text": "Routes an address (D4, exact match) to a game app through a proxy app: the proxy forwards players connecting to that hostname to the backend's port. The backend and the proxy are different apps on the same host, and an address is routed once per proxy. Not an app's own game_hostname, which its kind tool sets. Administrators only. Removing is delete GD1, which also removes the DNS records the mapping made. Answers the mapping's code (GD1).", "scope": "hohenheim"},
+  "mcp_tool_game_address_set": {"text": "Routes an address (D4, exact match) to a game app through a proxy app on the same host, once per proxy: players connecting to that hostname go to the app's backend on the proxy, then to the fallbacks (backends of that proxy, by name) in order. The app joins the proxy as a backend when it is not one; its name, port and try place are proxy_backend_set's. Not an app's own game_hostname, which its kind tool sets. Administrators only. Removing is delete GD1, which also removes the DNS records the mapping made. Answers the mapping's code (GD1).", "scope": "hohenheim"},
   "mcp_code_game_address_set": {"text": "The game address's code (GD1); leave out to create one.", "scope": "hohenheim"},
   "game_address_thing": {"text": "a game address", "scope": "hohenheim"},
   "mcp_tool_build_hook_set": {"text": "Makes a build hook for an app (AP12) whose releases Hohenheim manages: a secret URL that deploys the app when anything POSTs to it. With code, the hook (BH4) gets a new URL and the old one stops at once; nothing else of a hook changes. The URL is never in the answer: it waits, shown once to the account behind this call, on the app's Build hooks tab in the panel, for 24 hours. Revoking is delete BH4. Answers the hook's code.", "scope": "hohenheim"},
@@ -21775,6 +22076,8 @@
   "follows_host_notice": {"text": "This storage follows the server {$host}: its address, login, sign-in key and pinned server key come from that server's record at every use. Change them there; to send backups elsewhere, add a new storage.", "scope": "backup_target"},
   "room_read_lead": {"text": "Read at {$at :datetime}.", "scope": "backup_target"},
   "manage_storage_description": {"text": "Edit, test and delete this storage.", "scope": "capability"},
+  "use": {"text": "Use", "scope": "capability"},
+  "use_description": {"text": "A project's people may make a new server from this template, or have one placed on this host.", "scope": "capability"},
   "site_storage_not_usable": {"text": "Storage '{$storage}' is not one you may keep this site's files in", "scope": "violations"},
   "backup_target_database_own": {"text": "Storage {$name} keeps the dumps of {$databases}; choose another storage for them first", "scope": "violations"},
   "backup_target_sites": {"text": "Storage {$name} keeps the files of {$sites}; move them to another storage first", "scope": "violations"},
@@ -21818,5 +22121,130 @@
   "held_app_last_state": {"text": "State when last seen", "scope": "held_app"},
   "held_app_state_at": {"text": ".match {$day :string}\ntoday {{{$state} at {$at :time}}}\n* {{{$state} at {$at :datetime}}}", "scope": "held_app"},
   "storage_gone": {"text": "That storage no longer exists. Choose another one.", "scope": "violations"},
-  "auth_provider_gone": {"text": "That auth provider no longer exists. Choose another one.", "scope": "violations"}
+  "auth_provider_gone": {"text": "That auth provider no longer exists. Choose another one.", "scope": "violations"},
+  "files_workload_lacks_tools": {"text": "The app's image has no shell or file tools, so its files cannot be listed or changed here. Use an image that includes them.", "scope": "violations"},
+  "files_archive_unknown": {"text": "That file is no archive Hohenheim unpacks: it unpacks .tar, .tar.gz (.tgz) and .zip. Repack a .tar.zst, .tar.xz or .tar.bz2 as one of those.", "scope": "violations"},
+  "files_archive_name_unknown": {"text": "Name the archive with .tar, .tar.gz (.tgz) or .zip at its end; that says how it is packed.", "scope": "violations"},
+  "files_archive_escapes": {"text": "The archive is refused, nothing of it written: {$entry} would land outside the folder, through a link, or over something that is no folder.", "scope": "violations"},
+  "files_archive_hard_link": {"text": "The archive is refused, nothing of it written: {$entry} is a hard link, which is not unpacked. Pack it again without hard links.", "scope": "violations"},
+  "files_archive_name_refused": {"text": "The archive is refused, nothing of it written: {$entry} has a name these files cannot hold (one starting with a dot, or holding a backslash).", "scope": "violations"},
+  "files_archive_managed": {"text": "The archive is refused, nothing of it written: {$entry} is managed configuration; edit it on the Provisioning tab.", "scope": "violations"},
+  "files_archive_too_many": {"text": "The archive is refused, nothing of it written: it holds more than {$count :integer} entries.", "scope": "violations"},
+  "files_archive_too_large": {"text": "The archive is refused, nothing of it written: its files hold more than {$bytes :bytes} together.", "scope": "violations"},
+  "files_archive_entry_too_large": {"text": "The archive is refused, nothing of it written: {$entry} holds more than {$bytes :bytes}.", "scope": "violations"},
+  "files_archive_broken": {"text": "The archive is refused, nothing of it written: it cannot be read to its end, so it is cut short or damaged.", "scope": "violations"},
+  "files_archive_broken_entry": {"text": "The archive is refused, nothing of it written: {$entry} holds other bytes than its header says.", "scope": "violations"},
+  "files_archive_partial": {"text": "Unpacking stopped partway: {$bytes :bytes} of the archive were written and stay where they landed. Hohenheim's log names the cause.", "scope": "violations"},
+  "files_extract": [{"text": "Archive unpacked", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} unpacked an archive in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{Unpacked 1 archive}}\n* {{Unpacked {$count :integer} archives}}", "scope": "hohenheim", "target": "activity_batch"}],
+  "files_archive": [{"text": "Archive made", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} made an archive in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{Made 1 archive}}\n* {{Made {$count :integer} archives}}", "scope": "hohenheim", "target": "activity_batch"}],
+  "extract_app_archive": {"text": "{$actor} unpacked an archive in {$subject}", "scope": "hohenheim", "target": "happened"},
+  "pack_app_folder": {"text": "{$actor} packed a folder of {$subject}", "scope": "hohenheim", "target": "happened"},
+  "extract_site_archive": {"text": "{$actor} unpacked an archive in {$subject}", "scope": "hohenheim", "target": "happened"},
+  "pack_site_folder": {"text": "{$actor} packed a folder of {$subject}", "scope": "hohenheim", "target": "happened"},
+  "app_archive_extract": {"text": "Extract archive", "scope": "hohenheim"},
+  "app_archive_extract_description": {"text": "Unpacks a .tar, .tar.gz or .zip of the app's volumes into one of its folders, owned as the app runs, while it runs or is stopped.", "scope": "hohenheim"},
+  "app_archive_extract_step": {"text": "Unpack the archive", "scope": "hohenheim"},
+  "app_folder_pack": {"text": "Make an archive", "scope": "hohenheim"},
+  "app_folder_pack_description": {"text": "Packs a folder of the app's volumes into a new .tar, .tar.gz or .zip beside its files, to take out over SFTP.", "scope": "hohenheim"},
+  "app_folder_pack_step": {"text": "Pack the folder", "scope": "hohenheim"},
+  "site_archive_extract": {"text": "Extract archive", "scope": "hohenheim"},
+  "site_archive_extract_description": {"text": "Unpacks a .tar, .tar.gz or .zip of the site's own files into one of its folders; the site serves what it holds at once.", "scope": "hohenheim"},
+  "site_archive_extract_step": {"text": "Unpack the archive", "scope": "hohenheim"},
+  "site_folder_pack": {"text": "Make an archive", "scope": "hohenheim"},
+  "site_folder_pack_description": {"text": "Packs a folder of the site's own files into a new .tar, .tar.gz or .zip beside them.", "scope": "hohenheim"},
+  "site_folder_pack_step": {"text": "Pack the folder", "scope": "hohenheim"},
+  "archive_unpacked": {"text": "Unpacked {$files :integer} files, {$folders :integer} new folders and {$links :integer} links ({$bytes :bytes}) into {$folder}; {$left :integer} entries left out (device nodes, or links these files cannot hold).", "scope": "hohenheim"},
+  "archive_packed": {"text": "Packed {$files :integer} files, {$folders :integer} folders and {$links :integer} links into {$archive} ({$bytes :bytes}); {$left :integer} entries left out (device nodes and hard links, or links a zip cannot hold).", "scope": "hohenheim"},
+  "mcp_archive": {"text": "extract unpacks the archive at path into the folder to; pack packs the folder at path into a new archive to, of the format its name ends in (.tar, .tar.gz, .tgz, .zip). Left out, the file or folder is moved.", "scope": "hohenheim"},
+  "extract_here": {"text": "Extract here", "scope": "instance_files"},
+  "make_archive": {"text": "Make an archive", "scope": "instance_files"},
+  "proxy_backend_name": [{"text": "Name on the proxy", "scope": "hohenheim_field"}, {"text": "What the proxy and its plugins call this backend: a letter or digit, then letters, digits, - and _ (64 at most). Left empty, it comes from the app's name.", "scope": "help"}],
+  "proxy_backend_tried": [{"text": "Tried on join", "scope": "hohenheim_field"}, {"text": "Whether players who connect without a forced host are tried on it, in the proxy's order.", "scope": "help"}],
+  "proxy_backend_position": [{"text": "Place", "scope": "hohenheim_field"}, {"text": "Its place in the proxy's order, 0 first; players are tried in this order.", "scope": "help"}],
+  "game_address_fallbacks": [{"text": "Fallbacks", "scope": "hohenheim_field"}, {"text": "Backends of the same proxy, by name; a player is sent to them in this order when the address's own backend cannot take them.", "scope": "help"}],
+  "proxy_backend_app": {"text": "The game app the proxy forwards players to; only when adding the backend.", "scope": "help"},
+  "proxy_backend_new_name": {"text": "A new name for this backend; the proxy's plugins see the new name, and the addresses' fallbacks follow it.", "scope": "help"},
+  "proxy_backend_remove": {"text": "Takes this backend off the proxy; refused while a game address routes to it.", "scope": "help"},
+  "proxy_backend_parent": {"text": "A proxy's backends form one list; a backend has no parent", "scope": "violations"},
+  "proxy_backend_apps_required": {"text": "A proxy backend needs its proxy app and its game app. Choose both a proxy app and a game app.", "scope": "violations"},
+  "proxy_backend_pair_fixed": {"text": "A backend's proxy and app never change: remove it and add the app again", "scope": "violations"},
+  "proxy_backend_pair_taken": {"text": "That app is already on this proxy, as {$name}. Use that backend, or remove it first.", "scope": "violations"},
+  "proxy_backend_name_invalid": {"text": "{$name} is no name a proxy takes: a letter or digit, then letters, digits, - and _, at most 64, and never try", "scope": "violations"},
+  "proxy_backend_name_taken": {"text": "This proxy already has a backend named {$name}", "scope": "violations"},
+  "proxy_backend_port_range": {"text": "Give a port from 1 to 65535.", "scope": "violations"},
+  "proxy_backend_routed": {"text": "A game address still routes to {$name}: remove that address or give it another app first", "scope": "violations"},
+  "game_address_fallback_unknown": {"text": "{$name} is no backend of this address's proxy. Choose one of its backends.", "scope": "violations"},
+  "game_address_fallback_own": {"text": "{$name} is this address's own backend; a fallback is another one", "scope": "violations"},
+  "game_address_fallback_twice": {"text": "{$name} is named twice. Name each backend once.", "scope": "violations"},
+  "set_proxy_backend": [{"text": "Set a proxy's backend", "scope": "hohenheim"}, {"text": "{$actor} set a backend of proxy {$subject}", "scope": "hohenheim", "target": "happened"}],
+  "set_proxy_backend_description": {"text": "Adds, changes, renames or removes a backend of a proxy, named by its name, as its Backends tab does.", "scope": "hohenheim"},
+  "mcp_tool_proxy_backend_set": {"text": "Sets one backend of a proxy app (AP3): a game app under the name the proxy and its plugins know it by (lobby), its port, whether players without a forced host are tried on it, and its place in the proxy's order, which is the try order. proxy_app and name name it; backend_app only when adding it. new_name renames it and the addresses' fallbacks follow; remove takes it off, refused while a game address routes to it. Administrators only. Answers the backend's code (GB2) and what changed.", "scope": "hohenheim"},
+  "mcp_code_proxy_backend_set": {"text": "The proxy app the backend is on, by its code (AP3).", "scope": "hohenheim"},
+  "play_tab": {"text": "Play", "scope": "instance_play"},
+  "play_connect_to": {"text": "Players connect to", "scope": "instance_play"},
+  "players_tab": [
+    {"text": "Players", "scope": "instance_play"},
+    {"text": "players", "scope": "instance_play", "case": "sentence"}
+  ],
+  "players_side": [
+    {"text": "Beside the players", "scope": "instance_play"},
+    {"text": "players beside them", "scope": "instance_play", "case": "sentence"}
+  ],
+  "player": {"text": "Player", "scope": "instance_play"},
+  "player_list": {"text": "List", "scope": "instance_play"},
+  "player_menu": {"text": "What to do", "scope": "instance_play"},
+  "player_search": {"text": "Search a player", "scope": "instance_play"},
+  "players_none_listed": {"text": "Nobody is on this list right now.", "scope": "instance_play"},
+  "players_count": {"text": ".match {$count :integer}\none {{1 player}}\n* {{{$count :integer} players}}", "scope": "instance_play"},
+  "game_all_players": {"text": "All players", "scope": "instance_play"},
+  "arrange_link": {"text": "Arrange this page", "scope": "instance_play"},
+  "arrange_reset": {"text": "Reset to the package's layout", "scope": "instance_play"},
+  "arrange_hidden": {"text": "Hidden on this server", "scope": "instance_play"},
+  "arrange_save": {"text": "Save the arrangement", "scope": "instance_play"},
+  "arrange_confirm": {"text": "Save how this page's cards are arranged?", "scope": "instance_play"},
+  "arrange_card_order": {"scope": "hohenheim_field", "text": "Card order"},
+  "arrange_cards_hidden": {"scope": "hohenheim_field", "text": "Hidden cards"},
+  "arrange_cards_reset": {"scope": "hohenheim_field", "text": "Back to the package's layout"},
+  "arrange_cards": {"text": "Arrange this page", "scope": "hohenheim"},
+  "arrange_cards_instance_description": {"text": "Orders and hides the cards the app's game package draws on its Play page, for this app only; a reset brings back the package's own layout.", "scope": "hohenheim"},
+  "arrange_cards_instance": {"text": "{$actor} arranged the Play page of {$subject}", "scope": "hohenheim", "target": "happened"},
+  "arrange_card_unknown": {"scope": "violations", "text": "This app's game package draws no such card."},
+  "game_list_add_player": {"text": "Player name", "scope": "instance_play"},
+  "figure_online": {"scope": "status_probe", "text": "{$count :integer} of {$maximum :integer} online"},
+  "figure_online_uncapped": {"scope": "status_probe", "text": "{$count :integer} online"},
+  "startup_tab": {"text": "Startup", "scope": "instance_startup"},
+  "startup_questions": {"text": "Startup", "scope": "instance_startup"},
+  "startup_questions_lead": {"text": "What its template asks.", "scope": "instance_startup"},
+  "startup_save": {"text": "Save", "scope": "instance_startup"},
+  "startup_saved": {"text": "Saved. A change takes effect at the next start.", "scope": "instance_startup"},
+  "startup_restart": {"text": "Restart it after saving", "scope": "instance_startup"},
+  "startup_restart_help": {"text": "A change takes effect at the next start; this restarts it now while it runs.", "scope": "instance_startup"},
+  "startup_secret_kept": {"text": "A secret, never shown", "scope": "instance_startup"},
+  "startup_starts": {"text": "How it starts", "scope": "instance_startup"},
+  "startup_starts_lead": {"text": "Set by the template {$template}. Read only here.", "scope": "instance_startup"},
+  "startup_starts_lead_own": {"text": "Set on its Configuration. Read only here.", "scope": "instance_startup"},
+  "startup_start_command": {"text": "Start command", "scope": "instance_startup"},
+  "startup_image_command": {"text": "The image's own", "scope": "instance_startup"},
+  "startup_image": {"text": "Image", "scope": "instance_startup"},
+  "startup_ready_when": {"text": "Ready when", "scope": "instance_startup"},
+  "startup_ready_line": {"text": "The log says {$line}", "scope": "instance_startup"},
+  "startup_ready_http": {"text": "{$path} answers", "scope": "instance_startup"},
+  "startup_ready_port": {"text": "Its port accepts a connection", "scope": "instance_startup"},
+  "startup_ready_unknown": {"text": "Not declared", "scope": "instance_startup"},
+  "startup_stopped_with": {"text": "Stopped with", "scope": "instance_startup"},
+  "startup_stop_console": {"text": "The console command {$command}", "scope": "instance_startup"},
+  "startup_stop_signal": {"text": "A stop signal", "scope": "instance_startup"},
+  "start_running": {"text": "It is running already", "scope": "instance"},
+  "power_not_running": {"text": "It is not running", "scope": "instance"},
+  "play_page": [{"text": "Play page", "scope": "hohenheim_field"}, {"text": "Opens the app on its Play page: its console, the address players type and its live gauges. A game template declares it.", "scope": "help"}],
+  "save_instance_startup": {"text": "{$actor} changed how {$subject} starts", "scope": "hohenheim", "target": "happened"},
+  "save_instance_startup_description": {"text": "Saves the answers to the questions of the app's template, which reach it at its next start, and restarts it when asked.", "scope": "hohenheim"},
+  "startup_save_lead": {"text": "The answers reach the app at its next start, or at once when it restarts.", "scope": "instance_startup"},
+  "startup_save_restart": {"text": "Save and restart", "scope": "instance_startup"},
+  "command_stopped": {"text": "Start the server to send a command", "scope": "instance_console"},
+  "play_disk": {"text": "Disk", "scope": "instance_play"},
+  "title_running_for": {"text": "{$state} for {$for :duration style=running}", "scope": "app_health"},
+  "title_starting_for": {"text": "{$state}, {$for :duration style=running}", "scope": "app_health"},
+  "title_stopped_since": {"text": "{$state} since {$at :datetime}", "scope": "app_health"},
+  "title_stopped_since_by": {"text": "{$state} since {$at :datetime}, by {$actor}", "scope": "app_health"}
 }

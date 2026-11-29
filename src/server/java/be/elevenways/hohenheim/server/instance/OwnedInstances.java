@@ -18,8 +18,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -265,14 +267,25 @@ public final class OwnedInstances {
      * migrate page, and a bad host record must never kill an instance's landing page or a list of its buttons.
      */
     public static @Nullable Microcopy placementRefusal(@NonNull Row instance) {
+        return placementRefusal(instance, new HashMap<>());
+    }
+
+    /**
+     * {@link #placementRefusal(Row)} keeping each host's answer in {@code asked}, by the instance's stored host, its
+     * isolation and its bucket (everything the gate reads), so a page of instances asks each host once.
+     */
+    private static @Nullable Microcopy placementRefusal(@NonNull Row instance,
+                                                        @NonNull Map<String, Optional<Microcopy>> asked) {
         try {
             InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
             // An unknown kind is its own story, and resolving it would throw here.
             if (handler == null || !isPlacementGated(handler, instance)) {
                 return null;
             }
-            return HostAdmission.instancePlacementRefusal(placementHost(instance), handler.isolation(),
-                instance.get(InstanceModel.QUOTA_BUCKET));
+            String bucket = instance.get(InstanceModel.QUOTA_BUCKET);
+            String key = instance.get(InstanceModel.HOST_ID) + "|" + handler.isolation() + "|" + bucket;
+            return asked.computeIfAbsent(key, ignored -> Optional.ofNullable(HostAdmission.instancePlacementRefusal(
+                placementHost(instance), handler.isolation(), bucket))).orElse(null);
         } catch (RuntimeException failed) {
             return null;
         }
@@ -297,11 +310,21 @@ public final class OwnedInstances {
      */
     public static @Nullable Microcopy placementReasonOf(@NonNull Row instance, boolean delegated,
                                                         @Nullable AccessContext viewer) {
+        return placementReasonOf(instance, delegated, viewer, new HashMap<>());
+    }
+
+    /**
+     * {@link #placementReasonOf(Row, boolean, AccessContext)} for one of a page of instances, the hosts' answers kept
+     * in {@code asked} across the page.
+     */
+    public static @Nullable Microcopy placementReasonOf(@NonNull Row instance, boolean delegated,
+                                                        @Nullable AccessContext viewer,
+                                                        @NonNull Map<String, Optional<Microcopy>> asked) {
         // A workload another server holds is placed there: that server judges its placement when the call arrives.
         if (instance instanceof HeldRow) {
             return null;
         }
-        Microcopy refusal = placementRefusal(instance);
+        Microcopy refusal = placementRefusal(instance, asked);
         return refusal == null ? null : placementReason(refusal, delegated, viewer);
     }
 

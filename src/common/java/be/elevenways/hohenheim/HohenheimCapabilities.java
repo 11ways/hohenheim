@@ -79,6 +79,13 @@ public final class HohenheimCapabilities {
     /** Run an arbitrary non-template image on an instance: exec-equivalent, so elevated and never delegable. */
     public static final String IMAGE_ANY = "image_any";
 
+    /**
+     * A project's people may make a new server from this template, or have one placed on this host: held by a project
+     * group alone, written by the project's "What it may use" (ProjectAllowances) and nothing else, granting nothing on
+     * the record itself.
+     */
+    public static final String USE = "use";
+
     private HohenheimCapabilities() {
     }
 }

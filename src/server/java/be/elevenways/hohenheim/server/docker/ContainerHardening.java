@@ -249,9 +249,10 @@ public final class ContainerHardening {
      * instead: see {@link #requireOwnNetworkEndpoint}.
      *
      * AIDEV-NOTE: what is deliberately NOT here, with the reason, because these are the
-     * ones the next feature will reach for. {@code Entrypoint} has no consumer -- every
-     * authority overrides {@code Cmd} -- and an allow-list earns nothing by listing a key
-     * nobody sets. {@code MacAddress} hands the workload a chosen identity on the bridge
+     * ones the next feature will reach for. {@code Entrypoint} moved to the permitted list
+     * when a workload's files sibling got its consumer: an image whose entrypoint IS the
+     * server (Pterodactyl's) cannot be kept asleep by a {@code Cmd}. {@code MacAddress}
+     * hands the workload a chosen identity on the bridge
      * it shares with its neighbours. {@code Hostname}/{@code Domainname} are how a
      * container names itself to the daemon's embedded resolver, which is what a service
      * alias is for. {@code NetworkDisabled} would silently produce a workload the network
@@ -277,6 +278,9 @@ public final class ContainerHardening {
             + " identity the bind rule derives volume permission from.",
         "Cmd", "the command override an authority declares; running a command inside an"
             + " already-capability-bounded container buys nothing this policy bounds.",
+        "Entrypoint", "the entrypoint override of a workload's files sibling (a sleep in the workload's own image, so"
+            + " file verbs run as its user while it is stopped); replacing the program run inside an"
+            + " already-capability-bounded container buys nothing Cmd does not.",
         "WorkingDir", "the application's declared working directory inside its existing"
             + " container filesystem; this adds no host mount or privilege, and every"
             + " mounted path remains subject to the ownership rules below.",

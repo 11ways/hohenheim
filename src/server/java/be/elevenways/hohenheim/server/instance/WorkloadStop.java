@@ -1,0 +1,50 @@
+package be.elevenways.hohenheim.server.instance;
+
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.text.Texts;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.Map;
+
+/**
+ * How a workload is asked to stop: its stop command on the console, then the daemon's stop (the image's stop signal,
+ * a kill once the grace ran out).
+ *
+ * AIDEV-NOTE: THE read of both facts, for every stop, restart, console and page: the app's own settings
+ * ({@link InstanceKindFields#STOP_COMMAND}, {@link InstanceKindFields#STOP_GRACE}) win, then its template's columns,
+ * then the default grace. An app made from no template used to get neither, so it was killed after ten seconds and
+ * its console "stop" restarted as a crash.
+ *
+ * @param command      the console line that stops it, null for none (the stop signal alone)
+ * @param graceSeconds how long it may take to exit, within {@link #MOST_GRACE_SECONDS}
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public record WorkloadStop(@Nullable String command, int graceSeconds) {
+
+    /** The longest grace a stop waits; a stop asked of the daemon must still answer within its request's time. */
+    public static final int MOST_GRACE_SECONDS = 300;
+
+    /** @return how this workload stops */
+    public static @NonNull WorkloadStop of(@NonNull Row instance) {
+        Map<String, Object> settings = InstanceModel.settingsOf(instance);
+        Object templateId = instance.get(InstanceModel.TEMPLATE_ID);
+        Row template = templateId instanceof Integer id ? Models.get(InstanceTemplateModel.class).findById(id) : null;
+        String command = settings.get(InstanceKindFields.STOP_COMMAND) instanceof String own
+            ? Texts.trimmedOrNull(own) : null;
+        if (command == null && template != null) {
+            command = Texts.trimmedOrNull(template.get(InstanceTemplateModel.STOP_COMMAND));
+        }
+        Integer grace = settings.get(InstanceKindFields.STOP_GRACE) instanceof Number own ? own.intValue() : null;
+        if (grace == null && template != null) {
+            grace = template.get(InstanceTemplateModel.STOP_GRACE_SECONDS);
+        }
+        int seconds = grace == null ? InstanceKindFields.STOP_GRACE_SECONDS : grace;
+        return new WorkloadStop(command, Math.max(1, Math.min(seconds, MOST_GRACE_SECONDS)));
+    }
+}

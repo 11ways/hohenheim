@@ -1,6 +1,13 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.LiveFigureState;
+import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.InstanceStats;
+import be.elevenways.hohenheim.server.instance.MemoryHistory;
+import be.elevenways.protoblast.common.value.Percent;
+import be.elevenways.zenit.cms.common.render.CmsTemplateIds;
+import be.elevenways.zenit.cms.common.schema.GroupedListSpec;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -14,6 +21,7 @@ import be.elevenways.hohenheim.server.cms.AppDirectory.HeldApp;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Listed;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Source;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Wording;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -43,6 +51,8 @@ import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.live.LiveFeed;
+import be.elevenways.zenit.common.routing.Door;
+import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
@@ -93,6 +103,45 @@ public final class AppParts {
     /** The two drawn columns no field carries: the address cell and the main address's HTTPS. */
     private static final String ADDRESS_COLUMN = "address";
     private static final String HTTPS_COLUMN = "https";
+    /** What a project's address draws an app under, then who is on, its memory and CPU (board FO135). */
+    private static final String BAND_COLUMN = "band";
+    private static final String ONLINE_COLUMN = "online";
+    private static final String MEMORY_COLUMN = "memory";
+    private static final String CPU_COLUMN = "cpu";
+
+    /**
+     * The groups a project's address draws its apps in (board FO135 Home): what runs, with who is on and its load, then
+     * what is stopped, then the sites; within one, the directory's own order.
+     */
+    enum Band {
+        RUNNING, STOPPED, SITES;
+
+        /** @return the band of an app: a workload or a stack by whether it runs, a website among the sites */
+        static @NonNull Band of(@NonNull Cells cells) {
+            Source source = cells.source();
+            // A linked server's app this build cannot read is no app of a project's address; it stays quiet.
+            if (source == null) {
+                return STOPPED;
+            }
+            return switch (source) {
+                case WORKLOAD, STACK -> cells.started() != null ? RUNNING : STOPPED;
+                case WEBSITE -> SITES;
+            };
+        }
+
+        @NonNull Microcopy words() {
+            return switch (this) {
+                case RUNNING -> HohenheimMicrocopy.APP_LIST.of("band_running");
+                case STOPPED -> HohenheimMicrocopy.APP_LIST.of("band_stopped");
+                case SITES -> HohenheimMicrocopy.APP_LIST.of("band_sites");
+            };
+        }
+    }
+
+    /** The face a project's address draws: its apps by band, each with what it holds now, glyph first. */
+    private static final GroupedListSpec DOOR_FACE = GroupedListSpec.of(BAND_COLUMN, ResourceHealth.COLUMN,
+            NAME.getName()).meta(KIND.getName(), ADDRESS_TEXT.getName())
+        .facts(ONLINE_COLUMN, MEMORY_COLUMN, CPU_COLUMN).glyphLeading().titleOpensRecord();
 
     private AppParts() {
     }
@@ -121,11 +170,15 @@ public final class AppParts {
      */
     static @NonNull PanelResource<Listed> manage(@NonNull List<String> related, @NonNull List<String> shown,
                                               @Nullable String putOnline) {
-        // A tenant granted nothing an app is made of sees no empty entry; the list stays scoped.
+        // A tenant granted nothing an app is made of sees no empty entry; the list stays scoped. Through a project's
+        // address it is the project's one home page (servers and sites), with "New server" for whoever may create
+        // there: a Creator of a project that has nothing yet still lands on it.
         return ManageTwin.listed(onward(entry(ManageTwin.id("app"), HohenheimSlugs.MANAGE, false), related, shown,
                     putOnline, InstanceTemplateParts::offersTenantCatalog),
                 access -> HohenheimAccess.managesAnySite(access)
-                    || HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW))
+                    || HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW)
+                    || Projects.mayCreateAtDoor(access))
+            .shownAtDoors()
             .build();
     }
 
@@ -147,7 +200,7 @@ public final class AppParts {
         }
         builder.relatedPages(pages.toArray(RelatedPage[]::new));
         if (putOnline != null) {
-            builder.actions(List.of(putOnlineAction(putOnline, offered)));
+            builder.actions(putOnlineActions(putOnline, offered));
         }
         return builder;
     }
@@ -190,7 +243,14 @@ public final class AppParts {
         ResourceList.Builder<Listed> list = ResourceList.store(table(held), pages, APPS_FEED)
             // The notice about a silent server stands over the rows it speaks of (board FO119).
             .chrome(ListChrome.MINIMAL.withNoticeOverRows(true))
-            .emptyDescription(HohenheimMicrocopy.APP_LIST.of("empty"));
+            .emptyDescription(HohenheimMicrocopy.APP_LIST.of("empty"))
+            // At a project's address the lead speaks of what its label names there (board FO135); elsewhere the
+            // resource's description stays the lead.
+            .lead(access -> {
+                Door door = Door.of(access.conduit());
+                return door != null && GroupDoors.KIND.equals(door.kind())
+                    ? HohenheimMicrocopy.APP_LIST.of("lead_at_door") : null;
+            });
         if (held != null) {
             list.search(NAME.getName(), ADDRESS_TEXT.getName(), HOST.getName());
             list.held(held);
@@ -201,6 +261,8 @@ public final class AppParts {
         }
         return PanelResource.builder(id, HohenheimSlugs.APPS, AppDirectory.APP)
             .label(HohenheimMicrocopy.APP_LIST.of("plural"))
+            // At a project's address its servers and sites are what it holds (board FO135).
+            .labelAtDoors(GroupDoors.KIND, HohenheimMicrocopy.APP_LIST.of("plural_at_door"))
             .recordLabel(HohenheimMicrocopy.APP_LIST.of("singular"))
             // The operator reads the data model it lists; a tenant reads their apps, never "sites, instances and
             // stacks".
@@ -284,7 +346,21 @@ public final class AppParts {
         // framework's fix cell ("Get a certificate"), offered as the app's record's band offers it.
         table.column(ColumnSpec.virtual(HTTPS_COLUMN, HohenheimMicrocopy.APP_LIST.of("https"))
             .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
-            .column(ResourceHealth.fixColumn())
+            .column(ResourceHealth.fixColumn());
+        if (held == null) {
+            // The door face's band and figures, offered hidden in the column picker beside the table's own.
+            table.column(ColumnSpec.virtual(BAND_COLUMN, HohenheimMicrocopy.APP_LIST.of("band"))
+                    .renderer(CmsTemplateIds.CELL_BAND).hidden().build())
+                .column(ColumnSpec.virtual(ONLINE_COLUMN, HohenheimMicrocopy.APP_LIST.of("online_column")).hidden()
+                    .build())
+                .column(ColumnSpec.virtual(MEMORY_COLUMN, HohenheimMicrocopy.APP_LIST.of("app_memory_column"))
+                    .hidden().build())
+                .column(ColumnSpec.virtual(CPU_COLUMN, HohenheimMicrocopy.APP_LIST.of("app_cpu_column"))
+                    .hidden().build())
+                // At a project's address its servers and sites stand in their bands (board FO135 Home).
+                .groupedAtDoors(GroupDoors.KIND, DOOR_FACE);
+        }
+        table
             .column(ColumnSpec.fromField(TYPE).hidden().build())
             .column(ColumnSpec.fromField(STATE).hidden().build())
             .filter(FilterSpec.leaf(TYPE, CoreTypes.EQUALS).label(HohenheimMicrocopy.APP_LIST.of("kind")).build());
@@ -312,25 +388,81 @@ public final class AppParts {
         values.put(HTTPS_COLUMN, cells.https());
         values.put(TYPE.getName(), cells.source() == null ? null : cells.source().token());
         values.put(STATE.getName(), cells.health().tone().token());
+        values.put(BAND_COLUMN, Band.of(cells).words());
+        if (cells.source() == Source.WORKLOAD && cells.started() != null) {
+            figuresInto(values, cells.id());
+        }
         return values;
     }
 
-    /** @return this server's apps the named panel lists for this viewer; none for a panel this node does not register */
-    private static @NonNull List<Listed> own(@NonNull String panelSlug, @NonNull AccessContext access) {
-        Panel panel = PanelRegistry.getBySlug(panelSlug);
-        return panel == null ? List.of() : List.copyOf(AppDirectory.read(panel, access));
+    /**
+     * What a running workload holds now, as this server last heard it: who is on while a viewer keeps its figure,
+     * its memory and CPU while a viewer keeps its stream, else the last memory sample the sweep recorded. Asks no
+     * server anything: an app nobody watches says nobody on and no CPU.
+     */
+    private static void figuresInto(@NonNull Map<String, Object> values, int instanceId) {
+        InstanceFigures.Figure figure = InstanceFigures.last(instanceId);
+        if (figure != null && figure.state() == LiveFigureState.ANSWERING && figure.label() != null) {
+            values.put(ONLINE_COLUMN, HohenheimMicrocopy.APP_LIST.of("online_figure")
+                .withArg("online", figure.online()).withArg("capacity", figure.capacity()));
+        }
+        List<InstanceStats.Sample> samples = InstanceStats.history(instanceId);
+        InstanceStats.Sample sample = samples.isEmpty() ? null : samples.getLast();
+        if (sample != null) {
+            values.put(MEMORY_COLUMN, sample.memoryLimit() > 0
+                ? HohenheimMicrocopy.APP_LIST.of("memory_of").withArg("used", sample.memoryBytes())
+                    .withArg("limit", sample.memoryLimit())
+                : HohenheimMicrocopy.APP_LIST.of("memory_used").withArg("used", sample.memoryBytes()));
+            if (sample.cpuReported()) {
+                values.put(CPU_COLUMN, HohenheimMicrocopy.APP_LIST.of("cpu_figure").withArg("cpu",
+                    Percent.of(Math.round(sample.cpuPercent() / Math.max(1, sample.cores())))));
+            }
+            return;
+        }
+        MemoryHistory.Track track = MemoryHistory.trackOf(instanceId);
+        if (track != null && !track.samples().isEmpty()) {
+            values.put(MEMORY_COLUMN, HohenheimMicrocopy.APP_LIST.of("memory_used")
+                .withArg("used", track.samples().getLast().usedBytes()));
+        }
     }
 
     /**
-     * The list's primary verb: the Put something online flow.
-     *
-     * @param offered who is offered it, null for everyone the panel admits
+     * @return this server's apps the named panel lists for this viewer; none for a panel this node does not register.
+     *         At a project's address they stand in their bands' order, the directory's own within each.
      */
-    private static @NonNull PanelAction<Listed> putOnlineAction(@NonNull String entrySlug,
+    private static @NonNull List<Listed> own(@NonNull String panelSlug, @NonNull AccessContext access) {
+        Panel panel = PanelRegistry.getBySlug(panelSlug);
+        if (panel == null) {
+            return List.of();
+        }
+        List<Listed> apps = new ArrayList<>(AppDirectory.read(panel, access));
+        if (GroupDoors.groupOf(Door.of(access.conduit())) != null) {
+            apps.sort(Comparator.comparing(app -> Band.of(app.cells())));
+        }
+        return List.copyOf(apps);
+    }
+
+    /**
+     * The list's primary verb: the Put something online flow, away from a project's address; at one, the same flow
+     * as "New server", for whoever may create into that project (narrowed there to what the project may use).
+     *
+     * @param offered who is offered it away from a project's address, null for everyone the panel admits
+     */
+    private static @NonNull List<PanelAction<Listed>> putOnlineActions(@NonNull String entrySlug,
+                                                                       @Nullable Predicate<AccessContext> offered) {
+        Predicate<AccessContext> away = access -> Door.of(access.conduit()) == null
+            && (offered == null || offered.test(access));
+        return List.of(putOnlineAction("app_put_online", HohenheimMicrocopy.APP_LIST.of("put_online"), entrySlug,
+                offered == null ? null : away),
+            putOnlineAction("app_new_server", HohenheimMicrocopy.APP_LIST.of("new_server"), entrySlug,
+                access -> Door.of(access.conduit()) != null && Projects.mayCreateAtDoor(access)));
+    }
+
+    private static @NonNull PanelAction<Listed> putOnlineAction(@NonNull String id, @NonNull Microcopy label,
+                                                                @NonNull String entrySlug,
                                                                 @Nullable Predicate<AccessContext> offered) {
-        PanelAction.LinkBuilder<Listed> link = PanelAction.<Listed>link(HohenheimIds.id("app_put_online"),
-                ActionPlacement.HEADER)
-            .label(HohenheimMicrocopy.APP_LIST.of("put_online"))
+        PanelAction.LinkBuilder<Listed> link = PanelAction.<Listed>link(HohenheimIds.id(id), ActionPlacement.HEADER)
+            .label(label)
             .icon(Icon.of("plus"))
             .style(ActionStyle.PRIMARY)
             .inlineInHeader(true)
@@ -379,9 +511,9 @@ public final class AppParts {
     }
 
     /**
-     * The Details card's word for a verdict: its tone's word, except where the tone is unknown, whose word ("Unknown")
-     * would contradict a band that knows exactly what holds ("Not deployed yet", "Deploying"); every unknown verdict's
-     * headline is that short state.
+     * The one word for a verdict a held app's remembered state names ("Working at 14:02"): its tone's word, except
+     * where the tone is unknown, whose word ("Unknown") would contradict what is known exactly ("Not deployed yet",
+     * "Deploying"); every unknown verdict's headline is that short state.
      */
     static @NonNull Microcopy stateWord(@NonNull RecordHealth verdict) {
         return switch (verdict.tone()) {

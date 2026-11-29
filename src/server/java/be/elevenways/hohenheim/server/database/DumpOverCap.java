@@ -43,11 +43,12 @@ public final class DumpOverCap extends IOException {
     }
 
     /**
-     * A dump cut off at the cap while it streamed, its whole size unknown.
+     * A dump cut off at the cap while it streamed (or inflated), its whole size unknown.
      *
      * @param capBytes the cap it grew past
+     * @param cause    the transfer's own cap failure, null when the writer counted the bytes itself
      */
-    static @NonNull DumpOverCap cutOff(@NonNull String handle, long capBytes, @NonNull Throwable cause) {
+    static @NonNull DumpOverCap cutOff(@NonNull String handle, long capBytes, @Nullable Throwable cause) {
         return new DumpOverCap("Dump of '" + handle + "' exceeds the configured cap (setting database.max_dump_mb);"
             + " the partial file was deleted", HohenheimMicrocopy.ALERT.of("dump_cut_off").withArg("cap", capBytes),
             cause);

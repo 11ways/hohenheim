@@ -1,0 +1,64 @@
+{#- An app's live console, the one drawing of it every page that shows it renders (the Console tab, a game server's
+    Play tab): the output terminal (instance-console WebSocket) and, for a PLAIN console, the command form (the console
+    operation's invoke POST; a non-TTY container echoes nothing, so input never rides raw terminal keystrokes). An
+    INTERACTIVE console (console_kind=tty, the Janeway shape) is a real pseudo-terminal: keystrokes and resize ride
+    the socket and there is no form. While it does not run, the last lines it printed stand quiet where its output
+    stood, under a command line that says why it takes nothing; with none kept, an empty state says it is not running.
+
+    fill: the console takes the height its page leaves it, the terminal growing and the command line held under it
+    (the Play tab, whose page is a fill); without it the card stands in the page's flow under its own heading. -#}
+{% declare console: LiveConsoleView %}
+{% declare fill: Boolean = false %}
+{% if console.running or console.lastLines != "" %}
+<pl-card class={% fill ? "hh-live-console hh-live-console-fill" : "hh-live-console" %} data-live-console
+         attr:data-console-stopped={% !console.running %}>
+    {% if !fill %}
+    <pl-card-header>
+        <pl-card-title>{{ t("title", scope: "instance_console") }}</pl-card-title>
+        {% if console.interactive %}
+            <pl-card-description>{{ t("description", scope: "instance_console", console: "tty") }}</pl-card-description>
+        {% else %}
+            <pl-card-description>{{ t("description", scope: "instance_console") }}</pl-card-description>
+        {% /if %}
+    </pl-card-header>
+    {% /if %}
+    <pl-card-content attr:data-console-interactive={% console.interactive %}>
+        {% if console.running %}
+        {#- readOnly follows the console's shape: a pseudo-terminal echoes, so keystrokes ride the socket
+            (pl-terminal forwards its own resize); a plain pipe never echoes, so its terminal stays read-only. -#}
+        <pl-terminal
+            rows={% 24{:} %}
+            cols={% 100{:} %}
+            readOnly={% !console.interactive %}
+            wsUrl={% console.wsUrl %}>
+        </pl-terminal>
+        {% else %}
+        <pre class="hh-console-last" data-console-last>{{ console.lastLines }}</pre>
+        {% /if %}
+        {% if !console.interactive %}
+            {% if console.running %}
+            <form use:Zenit.form={% console.target %} class="instance-console-command" data-console-command>
+                <input type="hidden" name={% console.returnParam %} value={% console.returnUrl %}>
+                <input type="hidden" name={% console.confirmParam %} value={% console.confirmProof %}>
+                <pl-input name="command" placeholder={% t("command_placeholder", scope: "instance_console") %}></pl-input>
+                <pl-button variant="outline" type={% "submit" %}>{{ t("send", scope: "instance_console") }}</pl-button>
+            </form>
+            {% else %}
+            <div class="instance-console-command" data-console-command data-console-command-stopped>
+                <pl-input name="command" disabled={% true %} placeholder={% t("command_stopped", scope: "instance_console") %}></pl-input>
+                <pl-button variant="outline" disabled={% true %}>{{ t("send", scope: "instance_console") }}</pl-button>
+            </div>
+            {% /if %}
+        {% /if %}
+        {#- A filling console spends its height on the log: the stop line stays on the Console tab. -#}
+        {% if console.running and console.stopCommand != "" and !fill %}
+            <p class="instance-console-hint">{{ t("stop_hint", scope: "instance_console", command: console.stopCommand) }}</p>
+        {% /if %}
+    </pl-card-content>
+</pl-card>
+{% else %}
+<pl-empty-state icon="terminal">
+    <pl-empty-state-title>{{ t("not_running", scope: "instance_console") }}</pl-empty-state-title>
+    <pl-empty-state-description>{{ t("not_running_description", scope: "instance_console") }}</pl-empty-state-description>
+</pl-empty-state>
+{% /if %}

@@ -27,8 +27,8 @@ import java.util.Map;
  * the instance's template at create-from-template and stay per-instance editable;
  * {@code {{KEY}}} placeholders resolve against the instance's variables at deploy-time
  * upload, so secrets exist inside the container only, never re-persisted plaintext.
- * This is THE instance config-file mechanism other features (Velocity forced-hosts
- * materialization) write through.
+ * This is THE instance config-file mechanism other features write through: the game-domains
+ * materializer writes a proxy's servers and forced hosts into the operator's proxy file.
  */
 public class InstanceFileModel extends Model {
 
@@ -75,9 +75,9 @@ public class InstanceFileModel extends Model {
         .build());
 
     /**
-     * Attribution for files a system authored (the game-domains Velocity config): DERIVED
-     * in the write pipeline by GeneratedInstanceFiles, refused when a caller supplies it --
-     * the same four-column discipline as DnsRecordModel's generated rows.
+     * Attribution for files a system authored: DERIVED in the write pipeline by GeneratedInstanceFiles, refused when
+     * a caller supplies it -- the same four-column discipline as DnsRecordModel's generated rows. Only rows an earlier
+     * version generated carry it, until their boot adoption.
      */
     public static final StringField GENERATED_BY = SCHEMA.addField(
         StringField.builder().name("generated_by").filterable(false)

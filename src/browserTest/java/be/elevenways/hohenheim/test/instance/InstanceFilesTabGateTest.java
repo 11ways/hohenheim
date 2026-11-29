@@ -18,6 +18,7 @@ import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -161,8 +162,9 @@ class InstanceFilesTabGateTest extends HohenheimTestBase {
             assertThat(on).as("step 2: the address shown is the configured public host")
                 .contains("files.example.test");
             assertThat(on).as("step 2: and the port").contains("2022");
-            assertThat(on).as("step 2: the login name is the viewer's email and this app's id")
-                .contains("files-reader@hohenheim.local." + dockerInstanceId);
+            assertThat(on).as("step 2: the login name is the viewer's email and this app's code, ready to copy")
+                .contains("files-reader@hohenheim.local." + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                    String.valueOf(dockerInstanceId)));
             assertThat(on).as("step 2: a read-only viewer's password scopes name files.read only")
                 .contains("cap:hohenheim:instance#files.read")
                 .doesNotContain("instance#files.write");

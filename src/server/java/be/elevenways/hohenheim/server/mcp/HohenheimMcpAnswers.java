@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.cms.AddressWrites;
@@ -147,8 +149,17 @@ final class HohenheimMcpAnswers {
 
     /** The keys a variable write changed, and when the app sees them. */
     static @NonNull McpResponse variableWritten(@NonNull McpToolContext context, @Nullable String keys) {
-        return McpResponse.create().untrustedLine("variables: ", "keys", keys)
-            .line(context.text().words(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy")));
+        return variables(context, keys, HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy"));
+    }
+
+    /** A template's baseline variables written: the keys, and that only apps made from it later start with them. */
+    static @NonNull McpResponse templateVariableWritten(@NonNull McpToolContext context, @Nullable String keys) {
+        return variables(context, keys, HohenheimMicrocopy.INSTANCE_VARIABLE.of("template_reaches_new_apps"));
+    }
+
+    private static @NonNull McpResponse variables(@NonNull McpToolContext context, @Nullable String keys,
+                                                  @NonNull Microcopy reach) {
+        return McpResponse.create().untrustedLine("variables: ", "keys", keys).line(context.text().words(reach));
     }
 
     /** The record a change wrote and the settings it wrote, as its writer says them ({@code S20 changed: name}). */
@@ -190,6 +201,20 @@ final class HohenheimMcpAnswers {
         String code = RecordCodes.code(SiteDomainModel.MODEL_ID, String.valueOf(key), context.access());
         return response.line(context.text().words(AddressWrites.httpsSaid(address,
             Objects.requireNonNullElse(code, String.valueOf(key)), context.access())));
+    }
+
+    /**
+     * A new app's code and the host it was placed on, by its code where the caller may read hosts: what a create from
+     * a template answers, the same again for a retry with its request id.
+     */
+    static @NonNull McpResponse appMade(@NonNull McpToolContext context, @Nullable Integer key) {
+        McpResponse response = made(context, InstanceModel.MODEL_ID, key);
+        Row app = key == null ? null : Models.get(InstanceModel.class).findById(key);
+        Integer host = app == null ? null : app.get(InstanceModel.HOST_ID);
+        if (host == null) return response;
+        String code = RecordCodes.codes(HostModel.MODEL_ID, List.of(String.valueOf(host)), context.access())
+            .get(String.valueOf(host));
+        return code == null ? response : response.line("host: " + code);
     }
 
     /** @return an answer naming a new record by its code and kind ({@code GC3 (git connection)}); empty for none */

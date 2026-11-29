@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.ui.ColorHue;
+import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -198,6 +199,25 @@ public class InstanceModel extends Model {
         .help(HohenheimMicrocopy.HELP.of("app_name"))
         .group(BASICS_GROUP)
         .build());
+
+    /**
+     * The app's own words, the line under its title; empty reads its template's description (AppOverview.instanceLead).
+     * User data, never localized.
+     */
+    public static final TextField DESCRIPTION = SCHEMA.addField(TextField.builder().name("description")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("description"))
+        .help(HohenheimMicrocopy.HELP.of("app_description"))
+        .group(BASICS_GROUP)
+        .build());
+
+    /**
+     * How a manager arranged the cards the app's package draws on its Play tab (zenit-widget's arrangement: order and
+     * hidden cards by title), null for the package's own layout. Written only by the arrange operation.
+     *
+     * AIDEV-NOTE: a column, never a settings key: an admin save rewrites the settings map wholesale and a kind change
+     * drops the keys it does not declare, and an arrangement must outlive both.
+     */
+    public static final TextField CARD_LAYOUT = SCHEMA.addField(WidgetArrangement.field("card_layout"));
 
     // ONE discriminator: the kind implies the runtime (docker_container now; system_container
     // and vm reserved). Values enumerate the registry live; stored value = "hohenheim:<kind>".

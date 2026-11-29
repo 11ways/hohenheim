@@ -563,6 +563,18 @@ public class ManagedDatabase {
         }
 
         /**
+         * Whether a load into a SHARED engine's database logs in as that database's own user: PostgreSQL's database
+         * is its user's, MySQL's user holds every privilege on it. A mongorestore stays root's, confined to the one
+         * database by {@code --nsInclude}; Redis is never shared.
+         */
+        public boolean loadsAsOwner() {
+            return switch (this) {
+                case POSTGRES, MYSQL -> true;
+                case MONGO, REDIS -> false;
+            };
+        }
+
+        /**
          * Whether a load replaces the engine's data files and restarts the server around them, which an ephemeral
          * (tmpfs) data directory does not survive.
          */
@@ -653,8 +665,11 @@ public class ManagedDatabase {
 
         // AIDEV-NOTE: Probe over TCP (-h 127.0.0.1), not the unix socket. Postgres/MySQL run a
         // socket-only temporary server during init, so only the real server binds TCP. Mongo's
-        // init server DOES bind TCP, so its probe must authenticate to confirm the real (auth-
-        // enabled) server with the root user is up -- an unauthenticated ping passes too early.
+        // init server DOES bind TCP (127.0.0.1:27017, --auth removed) and the root user exists on it
+        // before it shuts down, so an authenticated ping passes on it too: the probe also demands the
+        // server enforce authorization (MONGO_READY_SCRIPT), which only the real server does. A probe
+        // that answered the init server let a create return into its shutdown (BinaryBackupTest's
+        // ECONNREFUSED on its first insert, 2026-11-29; read off mongo:7's docker-entrypoint.sh).
         public List<String> readyCommand(String user, String password, String database) {
             return switch (this) {
                 case POSTGRES -> List.of("pg_isready", "-h", "127.0.0.1", "-p", String.valueOf(port),
@@ -1324,9 +1339,15 @@ public class ManagedDatabase {
             + " + (SELECT count(*) FROM pg_foreign_server)"
             + " + (SELECT count(*) FROM pg_publication)\"; fi";
 
-        /** {@code sh -c} body: $1 = port, $2 = user; picks whichever shell the image has and prints the ping's ok. */
+        /**
+         * {@code sh -c} body: $1 = port, $2 = user; picks whichever shell the image has and prints the ping's ok, only
+         * from a server that enforces authorization (the image's init server runs without it).
+         */
         static final String MONGO_READY_SCRIPT = mongoRootScript(
-            mongoAnswer("db.getSiblingDB('admin').runCommand({ ping: 1 }).ok"));
+            "var hohenheimSecurity = db.adminCommand({ getCmdLineOpts: 1 }).parsed.security;"
+                + " if (!hohenheimSecurity || hohenheimSecurity.authorization !== 'enabled') {"
+                + " throw new Error('hohenheim: the init server answered, not the server enforcing authorization'); } "
+                + mongoAnswer("db.getSiblingDB('admin').runCommand({ ping: 1 }).ok"));
 
         /**
          * The STDOUT text a successful readiness probe must contain, or null when this
@@ -1417,7 +1438,7 @@ public class ManagedDatabase {
     }
 
     /** The declared transfer bound on any single dump, enforced ON the stream by the client. */
-    private static long maxDumpBytes() {
+    static long maxDumpBytes() {
         return HohenheimSettings.positiveMbAsBytes(HohenheimSettings.Database.MAX_DUMP_MB);
     }
 

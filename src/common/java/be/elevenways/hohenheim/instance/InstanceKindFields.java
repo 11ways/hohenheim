@@ -3,20 +3,22 @@ package be.elevenways.hohenheim.instance;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.submit.SubmittedValueCoercion;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.MapEntries;
 import be.elevenways.zenit.common.orm.field.NumberField;
 import be.elevenways.zenit.common.orm.field.SchemaField;
 import be.elevenways.zenit.common.orm.field.StringField;
-import be.elevenways.zenit.common.orm.field.MapEntries;
 import be.elevenways.zenit.common.orm.field.StringMapField;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -52,6 +54,23 @@ public final class InstanceKindFields {
 
     public static final String CPU_LIMIT = "cpu_limit";
 
+    /**
+     * Whether the app opens on its Play page: its console with the address players type and its live gauges.
+     *
+     * AIDEV-NOTE: a template declares it in its settings baseline, so every app made from it does; absent or anything
+     * but true is the ordinary app page (fail closed), read through {@link #opensOnPlay} alone.
+     */
+    public static final String PLAY_PAGE = "play_page";
+
+    /**
+     * The console line that stops the app gracefully, set on the app itself; absent, its template's. A line typed into
+     * its console that IS this command is a stop someone asked for, never a crash.
+     */
+    public static final String STOP_COMMAND = "stop_command";
+
+    /** The seconds a stop gives the app to exit before it is killed, set on the app itself; absent, its template's. */
+    public static final String STOP_GRACE = "stop_grace_seconds";
+
     /** An app's command before each forward deploy, declared on the app and carried onto each release. */
     public static final String PRE_DEPLOY_COMMAND = "pre_deploy_command";
 
@@ -59,12 +78,14 @@ public final class InstanceKindFields {
     public static final String PRE_DEPLOY_TIMEOUT = "pre_deploy_timeout";
 
     /**
-     * The seconds a workload is given to exit on SIGTERM before SIGKILL, by every stop and by the halt of a restart.
+     * The seconds a workload is given to exit on its stop signal before SIGKILL, by every stop and by the halt of a
+     * restart, where neither the app nor its template says otherwise.
      *
-     * AIDEV-NOTE: the one home of the number: the stop lane reads it and the "Image from app" help names it as an
-     * argument, so the help can never promise another grace than the stop gives.
+     * AIDEV-NOTE: the one home of the default: the stop lane reads it through WorkloadStop and the "Image from app"
+     * help names it as an argument, so the help can never promise another grace than the stop gives. Thirty seconds,
+     * since a game server killed after ten lost its unsaved world (exit 137, a real server's finding 2026-11-28).
      */
-    public static final int STOP_GRACE_SECONDS = 10;
+    public static final int STOP_GRACE_SECONDS = 30;
 
     private InstanceKindFields() {
     }
@@ -139,9 +160,27 @@ public final class InstanceKindFields {
             .help(HohenheimMicrocopy.HELP.of("srv_service")).build();
     }
 
-    /** How the controller asks the service for its live figure ({@link StatusProbe} is the vocabulary's home). */
-    public static @NonNull EnumField statusProbe() {
-        return StatusProbe.field();
+    public static @NonNull BooleanField playPage() {
+        return BooleanField.builder(PLAY_PAGE)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(PLAY_PAGE))
+            .help(HohenheimMicrocopy.HELP.of(PLAY_PAGE)).build();
+    }
+
+    public static @NonNull StringField stopCommand() {
+        return StringField.builder().name(STOP_COMMAND)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("stop_command"))
+            .help(HohenheimMicrocopy.HELP.of("stop_command")).build();
+    }
+
+    public static @NonNull IntegerField stopGrace() {
+        return IntegerField.builder().name(STOP_GRACE).suffix("s")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("stop_grace_seconds"))
+            .help(HohenheimMicrocopy.HELP.of("stop_grace_seconds")).build();
+    }
+
+    /** @return whether these settings declare the Play page ({@link #PLAY_PAGE}) */
+    public static boolean opensOnPlay(@Nullable Map<String, ?> settings) {
+        return settings != null && Boolean.TRUE.equals(settings.get(PLAY_PAGE));
     }
 
     /** @param vm whether the kind is a VM, the only one offered the VM-only origins */

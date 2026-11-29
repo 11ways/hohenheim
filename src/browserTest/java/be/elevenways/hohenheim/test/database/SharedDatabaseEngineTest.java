@@ -959,6 +959,25 @@ class SharedDatabaseEngineTest {
             .as("step 6: and it is still a logical identifier").isTrue();
         assertThat(TenantDatabases.userNameFor("u7-blog"))
             .as("step 6: a short name is used unchanged").isEqualTo("u7_blog");
+
+        // 7. A dump made elsewhere is SQL a tenant may have written: into a shared database it loads as the record's
+        //    own login, never as the engine's root that reaches every other tenant's database there; mongorestore
+        //    stays root's under --nsInclude, and a dedicated record's root is its own user.
+        Row record = Models.get(DatabaseModel.class).createEmptyRow();
+        record.set(DatabaseModel.DB_USER, "shop_user");
+        record.set(DatabaseModel.DB_PASSWORD, "shop-secret");
+        for (ManagedDatabase.Engine owned : List.of(postgres, mysql)) {
+            assertThat(new EngineHost(DatabaseEngineModel.MODEL_ID, 1, "engine", owned, null, false, "root",
+                    "root-secret", "postgres", 1, ResourceLimits.none(), true).loadInto(record))
+                .as("step 7: THE ASSERTION -- " + owned + " loads as the record's own user")
+                .isEqualTo(new EngineHost.Load("shop_user", "shop-secret", null));
+        }
+        assertThat(new EngineHost(DatabaseEngineModel.MODEL_ID, 1, "engine", mongo, null, false, "root",
+                "root-secret", "admin", 1, ResourceLimits.none(), true).loadInto(record))
+            .as("step 7: mongo keeps root, its load confined to the one database")
+            .isEqualTo(new EngineHost.Load("root", "root-secret", "shop_user"));
+        assertThat(String.join(" ", postgres.restoreFromStdinCommand("shop_user", "shop_db", 10, null)))
+            .as("step 7: and the owner's own load sets no role").contains("-U \"$2\"").endsWith("shop_user shop_db ");
     }
 
     // -- helpers ------------------------------------------------------------------

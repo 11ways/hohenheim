@@ -11,14 +11,19 @@ import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.upstream.UpstreamKindInfo;
 import be.elevenways.hohenheim.upstream.UpstreamKinds;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
@@ -141,6 +146,10 @@ public final class PutOnlinePage extends PanelPage {
 
     @Override public @NonNull Identifier id() { return HohenheimIds.id("put_online"); }
     @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.PUT_ONLINE.of("put_online"); }
+    /** At a project's address the flow is that project's "New server" (board FO135 New-Server). */
+    @Override public @Nullable Microcopy doorLabel(@NonNull Identifier doorKind) {
+        return GroupDoors.KIND.equals(doorKind) ? HohenheimMicrocopy.APP_LIST.of("new_server") : null;
+    }
     @Override public @NonNull String slug() { return HohenheimSlugs.PUT_ONLINE; }
     @Override public @NonNull Icon icon() { return Icon.of("rocket"); }
     @Override public boolean showInNav() { return false; }
@@ -165,8 +174,13 @@ public final class PutOnlinePage extends PanelPage {
             HohenheimParams.FROM_TEMPLATE_TEMPLATE, HohenheimParams.PUT_ONLINE_WORKLOAD,
             HohenheimParams.PUT_ONLINE_REACH, HohenheimParams.PUT_ONLINE_CHOICE));
         Map<String, Object> vars = new HashMap<>();
-        vars.put("title", resolve(label(), request));
-        vars.put("lead", HohenheimMicrocopy.PUT_ONLINE.of("lead"));
+        // At a project's address it is that project's "New server" (board FO135 New-Server, its doorLabel): the same
+        // flow, named as the button that opens it, without the app flow's lead.
+        boolean atDoor = Projects.doorProjectId(request.access()) != null;
+        vars.put("title", resolve(labelFor(request.access()), request));
+        if (!atDoor) {
+            vars.put("lead", HohenheimMicrocopy.PUT_ONLINE.of("lead"));
+        }
         vars.put("cancelTarget", CmsRoutes.list(request.panelSlug(), HohenheimSlugs.APPS));
         String kind = request.conduit().getParameter(HohenheimParams.PUT_ONLINE_KIND);
         Integer template = request.conduit().getParameter(HohenheimParams.FROM_TEMPLATE_TEMPLATE);
@@ -188,6 +202,16 @@ public final class PutOnlinePage extends PanelPage {
                 Object description = chosen.get(InstanceTemplateModel.DESCRIPTION);
                 vars.put("whatDescription", description == null ? "" : String.valueOf(description));
                 vars.put("versions", otherVersions(request, chosen));
+                // At a project's address its "New server" says once what memory the project has left: beside the
+                // template's memory question where it asks one (InstanceTemplates.memoryQuestion), else as the lead.
+                Integer doorProject = Projects.doorProjectId(request.access());
+                Row project = doorProject == null
+                    || new InstanceTemplates().memoryQuestion(chosen.get(InstanceTemplateModel.ID)) != null ? null
+                    : Models.get(ProjectModel.class).findById(doorProject);
+                Microcopy memory = project == null ? null : ProjectAllowanceParts.memoryLead(project);
+                if (memory != null) {
+                    vars.put("lead", memory);
+                }
             }
         } else if (kind != null && addressAction(kind) != null && HohenheimAccess.isAdmin(request.access())) {
             PanelAction<Object> addressAction = Objects.requireNonNull(addressAction(kind));
@@ -235,6 +259,13 @@ public final class PutOnlinePage extends PanelPage {
                 return request.conduit().softRedirect(chosen);
             }
             vars.put("groups", groups);
+            // At a project's address with nothing it may make from, it says so instead of an empty choice.
+            Integer doorProject = groups.isEmpty() ? Projects.doorProjectId(request.access()) : null;
+            Row project = doorProject == null ? null : Models.get(ProjectModel.class).findById(doorProject);
+            if (project != null) {
+                vars.put("lead", HohenheimMicrocopy.PROJECT.of("new_server_nothing")
+                    .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))));
+            }
             List<String> steps = new ArrayList<>();
             PutOnline.sharedSteps().forEach(step -> steps.add(resolve(step, request)));
             vars.put("steps", steps);
@@ -257,6 +288,11 @@ public final class PutOnlinePage extends PanelPage {
                 resolve(family.cardLine(), request),
                 CmsRoutes.list(request.panelSlug(), HohenheimSlugs.PUT_ONLINE)
                     .with(HohenheimParams.FROM_TEMPLATE_TEMPLATE, template.get(InstanceTemplateModel.ID)));
+        }
+        // At a project's address a person the project's allowance binds chooses among its templates alone: the
+        // catalog and the kinds' own forms are no way in there.
+        if (ProjectAllowances.templatesAtDoor(request.access()) != null) {
+            return groupsOf(request, cards);
         }
         card(cards, targets, PutOnlineGroup.TEMPLATE, "catalog", "folder-open",
             resolve(HohenheimMicrocopy.PUT_ONLINE.of("catalog"), request),
@@ -299,6 +335,13 @@ public final class PutOnlinePage extends PanelPage {
                 }
             }
         }
+        return groupsOf(request, cards);
+    }
+
+    /** @return the chooser's groups in {@link PutOnlineGroup} order, each with its cards */
+    private static @NonNull List<Map<String, Object>> groupsOf(@NonNull PanelRequest request,
+                                                               @NonNull Map<PutOnlineGroup, List<Map<String, Object>>>
+                                                                   cards) {
         List<Map<String, Object>> groups = new ArrayList<>();
         for (Map.Entry<PutOnlineGroup, List<Map<String, Object>>> entry : cards.entrySet()) {
             Map<String, Object> group = new HashMap<>();

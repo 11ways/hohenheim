@@ -267,3 +267,25 @@ table migration:be.elevenways.hohenheim@2026_11_28_000001
   op add_column:managed_databases:backup_target_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:managed_databases:dumps_kept|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op data:let every operator's storage declared before the switch reach private addresses as it did@2
+table migration:be.elevenways.hohenheim@2026_11_29_000001
+  checksum 5a91ea8e5909e3870a1cf5ca8effec98312ae6d3da8c5a0d79f31403d52323ed
+  class be.elevenways.hohenheim.migration.M010_GamePagesAndProjects
+  name game_pages_and_projects
+  op add_column:certificates:acme_order_url|string|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:game_domains:fallbacks|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instance_quotas:max_app_memory_mb|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instance_template_variables:position|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instance_template_variables:role|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_column:instances:card_layout|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instances:description|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_index:game_proxy_backends:game_proxy_backends_backend(backend_instance_id)
+  op add_index:game_proxy_backends:game_proxy_backends_name(proxy_instance_id,name):unique
+  op add_index:game_proxy_backends:game_proxy_backends_pair(proxy_instance_id,backend_instance_id):unique
+  op add_index:game_proxy_backends:game_proxy_backends_tree_index(proxy_instance_id,parent_id,position):updated
+  op add_index:project_invitations:project_invitations_person(project_id,user_id):unique
+  op add_index:project_invitations:project_invitations_user(user_id)
+  op create_table:game_proxy_backends[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,proxy_instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:null:null,backend_instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:null:null,name|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,port|integer|null=true|uniq=false|pk=false|auto=false|def=lit:25565|len=null|prec=null,null,tried|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:true|len=null|prec=null,null,parent_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=game_proxy_backends.id:NO_ACTION:null,position|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+  op create_table:project_invitations[id|uuid|null=false|uniq=true|pk=true|auto=false|def=none|len=null|prec=null,null,project_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=projects.id:null:null,user_id|uuid|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,email|string|null=false|uniq=false|pk=false|auto=false|def=none|len=191|prec=null,null,role|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,rights|string|null=true|uniq=false|pk=false|auto=false|def=none|len=191|prec=null,null,invited_by|uuid|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+  op data:birth hohenheim:game_proxy_backend generation@1
+  op data:give every proxy the backends its file names, under the names it gives them@1
+  op drop_column:game_domains:backend_port

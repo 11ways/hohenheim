@@ -24,12 +24,15 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.data.RecordSource;
+import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.Nested;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.edit.SiblingSubject;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -50,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 
 /**
  * Handlers for the template endpoints beside the zenit-cms panel (the checksummed export download, the paste import)
@@ -183,15 +187,32 @@ public final class InstanceTemplateHandlers {
         InstanceTemplates templates = new InstanceTemplates();
         Map<String, FormEntry> replaced = new LinkedHashMap<>();
         replaced.put(InstanceTemplateOperations.VARIABLES, Nested.of(InstanceTemplateOperations.VARIABLES)
-            .subSpec(templates.variableFormSpec(templateId)).build());
+            .subSpec(templates.variableFormSpec(templateId)).answeredAsPairs().build());
         replaced.put(InstanceTemplateOperations.HOST_ID.getName(), Select.of(InstanceTemplateOperations.HOST_ID)
             .options(OptionSource.of(access != null && HohenheimAccess.isAdmin(access) ? hostOptions() : List.of()))
             .judgedBySiblings(List.of(InstanceTemplateOperations.PROJECT_ID.getName(),
-                    InstanceTemplateOperations.ENVIRONMENT_ID.getName()),
-                (context, siblings) -> InstanceQuota.creationBucketInto(
-                    siblings.get(InstanceTemplateOperations.PROJECT_ID.getName()),
-                    siblings.get(InstanceTemplateOperations.ENVIRONMENT_ID.getName()), context.accessContext()),
-                (context, bucket, serverId) -> InstanceTemplates.hostRefusal(template, serverId, bucket))
+                    InstanceTemplateOperations.ENVIRONMENT_ID.getName()), new SiblingSubject<HostSubject>() {
+                    @Override
+                    public @Nullable HostSubject subjectOf(@NonNull EditContext context,
+                                                           @NonNull Map<String, String> siblings) {
+                        return subjectOf(context, siblings, Map.of());
+                    }
+
+                    // A submit prices the memory its memory question was answered with, beside the host it picks.
+                    @Override
+                    public @Nullable HostSubject subjectOf(@NonNull EditContext context,
+                                                           @NonNull Map<String, String> siblings,
+                                                           @NonNull Map<String, ?> scopeValues) {
+                        String bucket = InstanceQuota.creationBucketInto(
+                            siblings.get(InstanceTemplateOperations.PROJECT_ID.getName()),
+                            siblings.get(InstanceTemplateOperations.ENVIRONMENT_ID.getName()),
+                            context.accessContext());
+                        return bucket == null ? null : new HostSubject(bucket, templates.answeredMemory(templateId,
+                            scopeValues.get(InstanceTemplateOperations.VARIABLES)));
+                    }
+                },
+                (context, subject, serverId) -> InstanceTemplates.hostRefusal(template, serverId, subject.bucket(),
+                    subject.memoryMb()))
             .build());
         replaced.put(InstanceTemplateOperations.PROJECT_ID.getName(), Select.of(InstanceTemplateOperations.PROJECT_ID)
             .options(OptionSource.of(access == null ? List.of() : projects(access))).build());
@@ -201,17 +222,31 @@ public final class InstanceTemplateHandlers {
     }
 
     /**
+     * What a host pick of a create is judged by: the owner it charges and the memory its memory question asks.
+     *
+     * @param memoryMb the answered memory, null for a template asking none or a question left blank
+     */
+    private record HostSubject(@NonNull String bucket, @Nullable Integer memoryMb) {
+    }
+
+    /**
      * @return {@code declared} with each entry named in {@code replaced} swapped for its replacement, its sections and
      *         steps kept (a replacement keeps its entry's name); its tabs, groups and conditions are not carried, so
      *         only a form declaring none is replaced
      */
     public static @NonNull FormSpec replacing(@NonNull FormSpec declared, @NonNull Map<String, FormEntry> replaced) {
+        return replacing(declared, replaced, UnaryOperator.identity());
+    }
+
+    /** {@link #replacing(FormSpec, Map)} with each step as {@code steps} words it. */
+    public static @NonNull FormSpec replacing(@NonNull FormSpec declared, @NonNull Map<String, FormEntry> replaced,
+                                              @NonNull UnaryOperator<FormStep> steps) {
         FormSpec.Builder form = FormSpec.builder();
         for (FormEntry entry : declared.entries()) {
             form.add(replaced.getOrDefault(entry.name(), entry));
         }
         declared.sections().forEach(form::section);
-        declared.declaredSteps().forEach(form::step);
+        declared.declaredSteps().forEach(step -> form.step(steps.apply(step)));
         return form.build();
     }
 

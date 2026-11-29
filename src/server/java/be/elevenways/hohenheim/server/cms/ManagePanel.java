@@ -26,8 +26,10 @@ import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.KeptFromAssistants;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.project.ProjectPeople;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.auth.AuthEndpoints;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
@@ -44,7 +46,9 @@ import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.zenit.cms.common.panel.Labels;
+import be.elevenways.zenit.cms.common.panel.PanelLink;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
@@ -104,7 +108,9 @@ public final class ManagePanel extends Panel {
             || HohenheimAccess.reachesAny(ctx, GitProviderModel.MODEL_ID, HohenheimCapabilities.MANAGE)
             || HohenheimAccess.reachesAny(ctx, AccessListModel.MODEL_ID, HohenheimCapabilities.MANAGE)
             || HohenheimAccess.reachesAny(ctx, BackupTargetModel.MODEL_ID, HohenheimCapabilities.MANAGE)
-            || !Projects.visibleTo(ctx).isEmpty();
+            || !Projects.visibleTo(ctx).isEmpty()
+            // A person invited into a project and holding nothing yet: his Invitations, where he joins.
+            || !ProjectPeople.invitationsHeldBy(ctx).isEmpty();
     }
 
     /**
@@ -152,6 +158,8 @@ public final class ManagePanel extends Panel {
         HohenheimPanel.addIf(peers, VolumeParts.manage(), Role.INSTANCES);
         HohenheimPanel.addIf(peers, BuildHookParts.manage(), Role.INSTANCES);
         HohenheimPanel.addIf(peers, InstanceVariableParts.manage(), Role.INSTANCES);
+        HohenheimPanel.addIf(peers, GameListParts.manageMain(), Role.INSTANCES);
+        HohenheimPanel.addIf(peers, GameListParts.manageSide(), Role.INSTANCES);
         HohenheimPanel.addIf(peers, InstanceSnapshotParts.manage(), Role.INSTANCES);
         HohenheimPanel.addIf(peers, InstanceBackupParts.manage(), Role.INSTANCES);
         HohenheimPanel.addIf(peers, InstanceTemplateParts.manage(), Role.INSTANCES);
@@ -163,12 +171,13 @@ public final class ManagePanel extends Panel {
         if (InstanceAttachmentParts.databasesServed()) {
             peers.add(InstanceAttachmentParts.databasesManage());
         }
-        // The project tier's tenant projection: which projects the principal is a
-        // MEMBER of, and who else is in them. Both read-only -- see
-        // ManageProjectResource for why a membership editor here could only refuse.
-        // Projects span every product tier, so they are not gated on any single role.
+        // The project tier's tenant projection: which projects the principal is in, and, for a project's Managers,
+        // its People with the roles they hold, which they add, change and remove (ProjectMembershipParts); at a
+        // project's address that People is its Managers' rail entry. Projects span every product tier, so they are
+        // not gated on any single role.
         peers.add(ProjectParts.manage());
         peers.add(ProjectMembershipParts.manage());
+        peers.add(ProjectInvitationParts.manage());
         // Preview deployments of granted sites: view, create for a chosen ref,
         // destroy. Scoped by the site's manage grant like domains are.
         HohenheimPanel.addIf(peers, PreviewParts.manage(), Role.PROXY);
@@ -192,6 +201,13 @@ public final class ManagePanel extends Panel {
             HohenheimPanel.present(peers, AppDirectory.sourceEntrySlugs()),
             HohenheimPanel.present(peers, HohenheimSlugs.PUT_ONLINE).isEmpty() ? null : HohenheimSlugs.PUT_ONLINE),
             Role.PROXY, Role.INSTANCES);
+        // Through a project's address the rail ends on the person's own account, which lives at the main address.
+        peers.add(PanelLink.builder(HohenheimIds.id("manage_my_account"), "my-account",
+                HohenheimMicrocopy.PROJECT.of("project_my_account"), AuthEndpoints.GET_ACCOUNT.bind())
+            .icon(Icon.of("user"))
+            .navOrder(90)
+            .shownOnlyAtDoors()
+            .build());
         HohenheimPanel.addCluster(peers, HohenheimPanel.cluster("tenant_domains", HohenheimSlugs.Cluster.DOMAIN_NAMES,
             "globe", 50), HohenheimSlugs.DOMAINS, HohenheimSlugs.DNS_RECORDS, HohenheimSlugs.CERTIFICATES,
                 HohenheimSlugs.ACCESS_LISTS);

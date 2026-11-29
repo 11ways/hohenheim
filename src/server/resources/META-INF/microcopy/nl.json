@@ -1281,11 +1281,6 @@
       "scope": "instance"
     },
     {
-      "scope": "instance",
-      "what": "machine",
-      "text": "Starten"
-    },
-    {
       "text": "Systeem",
       "scope": "deploy_trigger"
     }
@@ -1309,6 +1304,7 @@
     }
   ],
   "empty": [
+    {"text": "Nog geen backends. Voeg een game-app toe onder de naam die de plugins van de proxy gebruiken, of geef de proxy een game-adres.", "scope": "game_proxy_backend"},
     {"text": "Nog geen opslagplaatsen. Voeg er een toe om sitebestanden of back-ups elders te bewaren.", "scope": "backup_target"},
     {
       "text": "Geen databases gekoppeld",
@@ -2572,6 +2568,8 @@
     "scope": "certificate_request_error"
   },
   "plural": [
+    {"text": "Proxy-backends", "scope": "game_proxy_backend"},
+    {"text": "proxy-backends", "scope": "game_proxy_backend", "case": "sentence"},
     {
       "text": "Variabelen",
       "scope": "instance_variable"
@@ -3998,8 +3996,8 @@
     "text": "Domein, backend en proxy zijn allemaal verplicht",
     "scope": "violations"
   },
-  "game_file_conflict": {
-    "text": "Een handgeschreven configuratiebestand bezet al {$path} op de proxy",
+  "game_file_unreadable": {
+    "text": "Het configuratiebestand {$path} van de proxy is onleesbaar op regel {$line :integer}, kolom {$column :integer}, dus Hohenheim kan niet zien welke regels de servers en forced hosts ervan bevatten. Herstel daar de syntaxis.",
     "scope": "violations"
   },
   "game_materialize_failed": {
@@ -4044,7 +4042,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "De proxy-app waarvan de forced-hosts-configuratie uit deze koppeling gegenereerd wordt.",
+      "text": "De proxy-app waarmee spelers verbinden, die hen naar zijn backends doorstuurt.",
       "scope": "help"
     }
   ],
@@ -4648,6 +4646,10 @@
   ],
   "cert_signing_request_pem": {
     "text": "Ondertekeningsverzoek (PEM)",
+    "scope": "hohenheim_field"
+  },
+  "cert_acme_order_url": {
+    "text": "Wachtende bestelling (ACME)",
     "scope": "hohenheim_field"
   },
   "cert_auto_renew": [
@@ -5955,10 +5957,6 @@
       "scope": "instance_migrate"
     },
     {
-      "text": "Status",
-      "scope": "app_overview"
-    },
-    {
       "text": "Toestand",
       "scope": "app_list"
     },
@@ -6414,6 +6412,7 @@
     "scope": "help"
   },
   "app_name": { "text": "De naam van de app zoals mensen ze in het paneel en in lijsten zien.", "scope": "help" },
+  "app_description": { "text": "Een regel onder de naam van de app die zegt wat ze is. Leeg staat daar de beschrijving van het sjabloon.", "scope": "help" },
   "app_workdir": { "text": "De werkmap van het proces van de app in haar container.", "scope": "help" },
   "map_entry_key": { "text": "De naam waaronder de waarde staat; een item met een sleutel die al bestaat vervangt die waarde.", "scope": "help" },
   "map_entry_value": { "text": "De tekst die de sleutel krijgt.", "scope": "help" },
@@ -6570,7 +6569,7 @@
   ],
   "max_instances": [
     {
-      "text": "Max. apps",
+      "text": "Apps",
       "scope": "hohenheim_field"
     },
     {
@@ -6903,6 +6902,10 @@
   },
   "capacity_holder": {
     "text": "{$app} ({$booked :bytes})",
+    "scope": "violations"
+  },
+  "capacity_holder_stopped": {
+    "text": "{$app} (gestopt, {$booked :bytes})",
     "scope": "violations"
   },
   "capacity_holders_other": {
@@ -7417,6 +7420,10 @@
     "text": "Sjabloon {$name} is nog niet goedgekeurd voor gebruik",
     "scope": "violations"
   },
+  "template_not_allowed": {
+    "text": "{$project} laat zijn mensen hier geen server van maken. Vraag een Projectbeheerder van {$project} om het toe te staan.",
+    "scope": "violations"
+  },
   "template_in_use": {
     "text": ".match {$count :integer}\none {{Sjabloon {$name} wordt nog gebruikt door 1 app}}\n* {{Sjabloon {$name} wordt nog gebruikt door {$count :integer} apps}}",
     "scope": "violations"
@@ -7669,6 +7676,16 @@
       "scope": "help"
     }
   ],
+  "variable_position": [
+    {
+      "text": "Volgorde",
+      "scope": "hohenheim_field"
+    },
+    {
+      "text": "Waar deze vraag staat op het tabblad Opstarten en in de wizard: 0 wordt eerst gevraagd",
+      "scope": "help"
+    }
+  ],
   "variable_pattern": [
     {
       "text": "Patroon",
@@ -7700,6 +7717,10 @@
       "text": "De gesloten verzameling toegelaten waarden",
       "scope": "help"
     }
+  ],
+  "variable_option_labels": [
+    {"text": "Woorden per optie", "scope": "hohenheim_field"},
+    {"text": "De woorden waarmee elke optie getoond wordt, zoals Paper voor PAPER; een optie zonder woorden toont zichzelf.", "scope": "help"}
   ],
   "variable_generate": [
     {
@@ -7918,7 +7939,7 @@
     "scope": "instance_from_template"
   },
   "instance_name": [
-    {"text": "App-naam", "scope": "instance_from_template"},
+    {"text": "Naam", "scope": "instance_from_template"},
     {"text": "De naam van de nieuwe app.", "scope": "help"}
   ],
   "host": [
@@ -8049,7 +8070,7 @@
   ],
   "command_placeholder": [
     {
-      "text": "Consolecommando",
+      "text": "Typ een opdracht",
       "scope": "instance_console"
     }
   ],
@@ -8102,7 +8123,7 @@
   ],
   "not_running_description": [
     {
-      "text": "Rol de app uit om de console te zien.",
+      "text": "De console verschijnt hier zolang de app draait.",
       "scope": "instance_console"
     },
     {
@@ -8424,6 +8445,16 @@
       "scope": "upstream_kind_description"
     }
   ],
+  "panel": [
+    {
+      "text": "Dit paneel",
+      "scope": "upstream_kind"
+    },
+    {
+      "text": "Serveer het eigen paneel van deze Hohenheim; van een project toont het alleen wat dat project heeft",
+      "scope": "upstream_kind_description"
+    }
+  ],
   "dev_namespace": [
     {
       "text": "Dev-namespace",
@@ -8686,7 +8717,7 @@
     "scope": "violations"
   },
   "files_workload_not_browsable": {
-    "text": "De app moet draaien voordat u de bestanden kunt bekijken of wijzigen.",
+    "text": "De bestanden van de app zijn nu niet bereikbaar; probeer het zo opnieuw.",
     "scope": "violations"
   },
   "files_managed_config": {
@@ -9633,7 +9664,7 @@
   },
   "max_disk_gb": [
     {
-      "text": "Max schijf",
+      "text": "Schijf",
       "scope": "hohenheim_field"
     },
     {
@@ -10194,6 +10225,8 @@
     "scope": "server"
   },
   "singular": [
+    {"text": "Proxy-backend", "scope": "game_proxy_backend"},
+    {"text": "proxy-backend", "scope": "game_proxy_backend", "case": "sentence"},
     {
       "text": "Variabele",
       "scope": "instance_variable"
@@ -10681,14 +10714,6 @@
       "case": "sentence"
     }
   ],
-  "member": {
-    "text": "Lid",
-    "scope": "project"
-  },
-  "member_kind": {
-    "text": "Soort",
-    "scope": "project"
-  },
   "config": [
     {
       "text": "Configureren",
@@ -11079,6 +11104,10 @@
     {
       "text": "{$name} - Deployments",
       "scope": "instance_deployments"
+    },
+    {
+      "text": "{$name} - Wat het mag gebruiken",
+      "scope": "project"
     }
   ],
   "not_found_title": {
@@ -11155,7 +11184,7 @@
   },
   "max_memory_mb": [
     {
-      "text": "Max geheugen",
+      "text": "Geheugen",
       "scope": "hohenheim_field"
     },
     {
@@ -11167,9 +11196,23 @@
     "text": "Geheugenquotum bereikt: {$used :bytes} van {$limit :bytes} in gebruik",
     "scope": "violations"
   },
+  "max_app_memory_mb": [
+    {
+      "text": "Eén server mag maximaal",
+      "scope": "hohenheim_field"
+    },
+    {
+      "text": "Limiet op het geheugen dat één app van deze eigenaar mag gebruiken, gameservers inbegrepen; 0 weigert elke app, leeg is geen limiet",
+      "scope": "help"
+    }
+  ],
+  "app_memory_ceiling": {
+    "text": "Eén server mag hier tot {$limit :bytes} gebruiken; deze vraagt {$asked :bytes}. Verlaag het geheugen tot {$limit :bytes} of minder.",
+    "scope": "violations"
+  },
   "max_sites": [
     {
-      "text": "Max sites",
+      "text": "Sites",
       "scope": "hohenheim_field"
     },
     {
@@ -11870,6 +11913,7 @@
     "scope": "spamservice"
   },
   "nav_hint": [
+    {"text": "De game-apps waarnaar een proxy spelers doorstuurt, onder de namen die zijn plugins gebruiken.", "scope": "game_proxy_backend"},
     {"text": "Geheime URL's die een app uitrollen wanneer iets ze aanroept.", "scope": "build_hook"},
     {
       "text": "De toestand van de vloot in een oogopslag: wat aandacht vraagt, plus tellingen en recente wijzigingen.",
@@ -12052,7 +12096,7 @@
       "scope": "site_domain"
     },
     {
-      "text": "Je apps, met hun adressen en of ze werken.",
+      "text": "Uw apps, met hun adressen en of ze werken.",
       "scope": "manage_app"
     }
   ],
@@ -16503,6 +16547,23 @@
       "scope": "onboarding"
     }
   ],
+  "new_server": {"text": "Nieuwe server", "scope": "app_list"},
+  "plural_at_door": [
+    {"text": "Servers en sites", "scope": "app_list"},
+    {"text": "servers en sites", "scope": "app_list", "case": "sentence"}
+  ],
+  "lead_at_door": {"text": "De servers en sites van het project, en of ze werken.", "scope": "app_list"},
+  "band": {"text": "Wat het doet", "scope": "app_list"},
+  "band_running": {"text": "Draait", "scope": "app_list"},
+  "band_stopped": {"text": "Gestopt", "scope": "app_list"},
+  "band_sites": {"text": "Sites", "scope": "app_list"},
+  "online_column": {"text": "Online", "scope": "app_list"},
+  "app_memory_column": {"text": "Geheugen", "scope": "app_list"},
+  "app_cpu_column": {"text": "CPU", "scope": "app_list"},
+  "online_figure": {"text": "{$online :integer} van {$capacity :integer}", "scope": "app_list"},
+  "memory_of": {"text": "{$used :bytes} van {$limit :bytes}", "scope": "app_list"},
+  "memory_used": {"text": "{$used :bytes}", "scope": "app_list"},
+  "cpu_figure": {"text": "{$cpu :percent} CPU", "scope": "app_list"},
   "stack_kind": {
     "text": ".match {$count :integer}\none {{Stack met 1 service}}\n* {{Stack met {$count :integer} services}}",
     "scope": "app_list"
@@ -16584,6 +16645,7 @@
     "scope": "app_health"
   },
   "lead": [
+    {"text": "De servers van de proxy: elke game-app onder haar naam, in de volgorde waarin spelers geprobeerd worden.", "scope": "game_proxy_backend"},
     {
       "text": "Maakt de app, het adres en het certificaat in een keer aan.",
       "scope": "put_online"
@@ -17242,7 +17304,7 @@
     "scope": "violations"
   },
   "snapshot_instance": { "text": "{$actor} maakte een momentopname van {$subject}", "scope": "hohenheim", "target": "happened" },
-  "console_command_instance": { "text": "{$actor} stuurde een consoleopdracht naar {$subject}", "scope": "hohenheim", "target": "happened" },
+  "console_command_instance": { "text": "{$actor} stuurde de consoleopdracht {$command} naar {$subject}", "scope": "hohenheim", "target": "happened" },
   "exec_instance": { "text": "{$actor} voerde een opdracht uit in {$subject}", "scope": "hohenheim", "target": "happened" },
   "rollback_instance": { "text": "{$actor} zette {$subject} terug", "scope": "hohenheim", "target": "happened" },
   "drop_kept_release": [
@@ -19936,8 +19998,131 @@
   "stream_connect_hint": {"scope": "app_overview", "text": "Clients verbinden met deze poorten van de host van de proxy; elke poort stuurt wat binnenkomt ongelezen door naar het adres dat zijn rij noemt."},
   "variables_lead": {"scope": "environment", "text": "Elke app in deze omgeving krijgt deze waarden bij de volgende uitrol; een eigen waarde van de app voor dezelfde sleutel gaat voor."},
   "environments_lead": {"scope": "project", "text": "De omgevingen waarin dit project uitrolt, elk met de variabelen waarmee de apps erin starten."},
-  "members_lead": {"scope": "project", "text": "Iemand hoort bij dit project door de rol ervan te hebben: geef die persoon onder Toegang, Personen de rol met de naam van dit project."},
-  "add_member": {"scope": "project", "text": "Iemand toevoegen"},
+  "project_address": [{"scope": "project", "text": "Adres"}, {"scope": "project", "text": "adres", "case": "sentence"}],
+  "project_addresses": [{"scope": "project", "text": "Adressen"}, {"scope": "project", "text": "adressen", "case": "sentence"}],
+  "project_address_and_look": {"scope": "project", "text": "Adres en uiterlijk"},
+  "project_addresses_lead": {"scope": "project", "text": "Wie een van deze adressen opent, krijgt de eigen aanmeldpagina van dit project en daarna de dingen van dit project en niets anders. Ze dragen de naam van het project."},
+  "project_address_help": {"scope": "project", "text": "Een naam die naar deze server wijst, zoals feeny.example.com."},
+  "project_address_add": [{"text": "Een adres geven", "scope": "project"}, {"text": "{$actor} gaf een project een adres", "scope": "hohenheim", "target": "happened"}],
+  "project_address_added": {"scope": "project", "text": "{$address} is nu het adres van dit project."},
+  "project_look": [{"text": "Naam en teken", "scope": "project"}, {"text": "{$actor} wijzigde de naam en het teken van de adressen van een project", "scope": "hohenheim", "target": "happened"}],
+  "allowance": {"scope": "project", "text": "Wat het mag gebruiken"},
+  "allowance_description": {"scope": "project", "text": "De sjablonen waarvan de Makers van het project een nieuwe server mogen maken, de servers waarop die draaien, en het quotum van het project. Een project dat niets toelaat, laat zijn Makers niets maken; de beheerder van de server is er niet aan gebonden."},
+  "allowance_save": {"scope": "project", "text": "Bewaren"},
+  "allowance_saved": {"scope": "project", "text": "Wat het project mag gebruiken is bewaard."},
+  "allowance_in_use_size": {"scope": "project", "text": "{$used :bytes} in gebruik"},
+  "allowance_in_use_count": {"scope": "project", "text": "{$used :number} in gebruik"},
+  "allowance_templates_help": {"scope": "project", "text": "De sjablonen waarvan een Maker van het project een nieuwe server mag maken, met hun codes. Elk ander wordt geweigerd."},
+  "allowance_hosts_help": {"scope": "project", "text": "De servers waarop de nieuwe dingen van het project draaien, met hun codes. Geen: nieuwe dingen kunnen nergens draaien."},
+  "allowance_templates_choose": {"scope": "project", "text": "Waarvan een Maker van {$project} een nieuwe server mag maken."},
+  "allowance_hosts_choose": {"scope": "project", "text": "Waar de nieuwe dingen van {$project} draaien."},
+  "allowance_none": {"scope": "project", "text": "geen"},
+  "allowance_templates": {"scope": "project", "text": "Sjablonen"},
+  "allowance_hosts": {"scope": "project", "text": "Servers"},
+  "allowance_quota": {"scope": "project", "text": "Quotum"},
+  "allowance_quota_help": {"scope": "project", "text": "Wat alle dingen van het project samen mogen gebruiken."},
+  "variable_role": [{"text": "Wat het antwoord is", "scope": "hohenheim_field"}, {"text": "Wat het antwoord ook instelt. memory: het geheugen van de nieuwe app in MB, geprijsd op zijn host en beperkt door het plafond per app van de eigenaar.", "scope": "help"}],
+  "variable_role_screen": {"text": "Wat het antwoord betekent naast zijn eigen variabele: het geheugen van de server, in MB, is wat de server neemt; de grens per server wordt eraan getoetst, en het geheugen dat het project over heeft, wordt getoond.", "scope": "help"},
+  "variable_role_memory": {"text": "Het geheugen van de server (MB)", "scope": "hohenheim_field"},
+  "allowance_unapproved": {"scope": "project", "text": "{$name} (nog niet goedgekeurd)"},
+  "new_server_nothing": {"scope": "project", "text": "{$project} laat u nog geen server maken: de beheerder bepaalt wat het mag gebruiken."},
+  "new_server_where_lead": {"scope": "project", "text": "De naam waaronder de mensen van {$project} hem zien."},
+  "new_server_name_help": {"scope": "project", "text": "De naam van de nieuwe server."},
+  "new_server_memory_both": {"scope": "project", "text": "{$project} heeft nog {$left :bytes} van zijn {$limit :bytes} over. Eén server mag tot {$ceiling :bytes} gebruiken."},
+  "new_server_memory_left": {"scope": "project", "text": "{$project} heeft nog {$left :bytes} van zijn {$limit :bytes} over."},
+  "new_server_memory_ceiling": {"scope": "project", "text": "Eén server van {$project} mag tot {$ceiling :bytes} gebruiken."},
+  "project_allowance_set": {"scope": "hohenheim", "target": "happened", "text": "{$actor} stelde in wat een project mag gebruiken"},
+  "project_look_name": {"scope": "project", "text": "Naam"},
+  "project_look_name_help": {"scope": "project", "text": "Staat op de aanmeldpagina en in het kader van de adressen van dit project. Laat leeg om de naam van het project te houden."},
+  "project_mark": {"scope": "project", "text": "Teken"},
+  "project_mark_help": {"scope": "project", "text": "Een of twee letters naast de naam. Laat leeg voor geen."},
+  "project_mark_hue_help": {"scope": "project", "text": "De kleur waarin het teken getekend wordt."},
+  "project_mark_hue": {"scope": "project", "text": "Kleur"},
+  "project_mark_too_long": {"scope": "project", "text": "Een teken is een of twee letters."},
+  "project_look_needs_address": {"scope": "project", "text": "Geef het project eerst een adres: daar staan de naam en het teken."},
+  "project_look_saved": {"scope": "project", "text": "{$name} en het teken zijn bewaard."},
+  "project_my_account": {"scope": "project", "text": "Mijn account"},
+  "role_manager": {"scope": "project", "text": "Projectbeheerder"},
+  "role_manager_description": {"scope": "project", "text": "Alles in {$project}, de mensen ervan inbegrepen."},
+  "role_manager_may": {"scope": "project", "text": "Alles"},
+  "role_creator": {"scope": "project", "text": "Maker"},
+  "role_creator_description": {"scope": "project", "text": "Maakt nieuwe servers uit de sjablonen die {$project} mag gebruiken, en beheert elke server."},
+  "role_creator_may": {"scope": "project", "text": "Elke server"},
+  "role_the_project": {"scope": "project", "text": "het project"},
+  "role_helper": {"scope": "project", "text": "Helper"},
+  "role_helper_description": {"scope": "project", "text": "Werkt aan de bestaande servers, met de rechten die u kiest. Kan er geen maken of verwijderen."},
+  "right_console_power": {"scope": "project", "text": "Console en aan/uit"},
+  "right_console_power_description": {"scope": "project", "text": "De console zien, commando's en de acties van een game sturen, starten, stoppen en herstarten."},
+  "right_files_read": {"scope": "project", "text": "Bestanden (lezen)"},
+  "right_files_read_description": {"scope": "project", "text": "De bestanden van de server lezen, in de browser en via SFTP."},
+  "right_files_change": {"scope": "project", "text": "Bestanden"},
+  "right_files_change_description": {"scope": "project", "text": "De bestanden van de server lezen en wijzigen, in de browser en via SFTP."},
+  "right_backups": {"scope": "project", "text": "Back-ups"},
+  "right_backups_description": {"scope": "project", "text": "Back-ups en snapshots maken, downloaden en terugzetten."},
+  "right_config": {"scope": "project", "text": "Opstarten en instellingen"},
+  "right_config_description": {"scope": "project", "text": "Wijzigen wat de sjabloon vraagt en de instellingen van de server."},
+  "right_shell": {"scope": "project", "text": "Shell"},
+  "right_shell_description": {"scope": "project", "text": "Een opdrachtregel in de server."},
+  "right_files": {"scope": "project", "text": "Bestanden"},
+  "right_files_description": {"scope": "project", "text": "De bestanden van de server, in de browser en via SFTP."},
+  "right_console_power_option": {"scope": "project", "text": "Console en aan/uit"},
+  "right_files_read_option": {"scope": "project", "text": "Lezen"},
+  "right_files_change_option": {"scope": "project", "text": "Lezen en wijzigen"},
+  "right_backups_option": {"scope": "project", "text": "Back-ups"},
+  "right_config_option": {"scope": "project", "text": "Opstarten en configuratie"},
+  "right_shell_option": {"scope": "project", "text": "Shell"},
+  "right_none_option": {"scope": "project", "text": "Geen"},
+  "person": {"scope": "project", "text": "Persoon"},
+  "role": {"scope": "project", "text": "Rol"},
+  "may": {"scope": "project", "text": "Mag"},
+  "people": [{"scope": "project", "text": "Mensen"}, {"scope": "project", "text": "mensen", "case": "sentence"}],
+  "person_project_help": {"scope": "project", "text": "Het project waaraan de persoon wordt toegevoegd. Op het eigen adres van een project is het dat project."},
+  "person_email": {"scope": "project", "text": "E-mailadres"},
+  "person_email_help": {"scope": "project", "text": "Ze melden zich hier aan met hun eigen account; wie er nog geen heeft, krijgt een uitnodiging per mail. Verder opent er niets van Hohenheim voor hen."},
+  "person_add": {"scope": "project", "text": "Iemand toevoegen"},
+  "person_add_confirm": {"scope": "project", "text": "Toevoegen"},
+  "person_set": {"scope": "project", "text": "{$email} zit in het project als {$role}."},
+  "person_invited": {"scope": "project", "text": "{$email} is uitgenodigd in het project als {$role}: tot de uitnodiging aanvaard is, krijgt die er niets van."},
+  "may_invited": {"scope": "project", "text": "Uitgenodigd: niets tot de uitnodiging aanvaard is."},
+  "invitation": {"scope": "project", "text": "Uitnodiging"},
+  "invitations": [{"scope": "project", "text": "Uitnodigingen"}, {"scope": "project", "text": "uitnodigingen", "case": "sentence"}],
+  "invitations_hint": {"scope": "project", "text": "Projecten waarin u uitgenodigd bent: neem deel om de rol te krijgen die erbij staat, of sla af."},
+  "invitation_accept": {"scope": "project", "text": "Deelnemen"},
+  "invitation_decline": {"scope": "project", "text": "Afslaan"},
+  "invitation_accepted": {"scope": "project", "text": "U zit in {$project} als {$role}."},
+  "invitation_declined": {"scope": "project", "text": "U sloeg de uitnodiging in {$project} af."},
+  "invitation_none": {"scope": "project", "text": "U hebt geen uitnodiging in dit project."},
+  "invitation_lapsed": {"scope": "project", "text": "Deze uitnodiging geldt niet meer: wie ze stuurde, mag geen mensen meer aan het project toevoegen."},
+  "invitation_at_door": {"scope": "project", "text": "U bent uitgenodigd in {$project} als {$role}. Neem deel of sla af bij uw uitnodigingen, waar u als uzelf aangemeld bent."},
+  "invitation_notice_title": {"scope": "project", "text": "U bent uitgenodigd in {$project}"},
+  "invitation_notice_body": {"scope": "project", "text": "{$inviter} nodigt u uit in {$project} als {$role}. Neem deel of sla af bij uw uitnodigingen."},
+  "person_set_description": {"scope": "project", "text": "Geeft de persoon met dit e-mailadres een rol in het project en voegt die persoon toe als die er nog niet in zit, of haalt die persoon eruit."},
+  "person_not_in": {"scope": "project", "text": "Niemand met dit adres zit in het project."},
+  "person_remove_help": {"scope": "project", "text": "Om de persoon met dit adres in plaats daarvan uit het project te halen, laat u role en de rechten weg: elk recht dat die persoon er heeft, vervalt."},
+  "role_help": {"scope": "project", "text": "Projectbeheerder, Maker of Helper. Wie al in het project zit, krijgt deze rol in plaats van de zijne; ieder ander wordt uitgenodigd en krijgt niets tot de uitnodiging aanvaard is. Een Helper heeft minstens een recht nodig."},
+  "role_change_help": {"scope": "project", "text": "Projectbeheerder, Maker of Helper. Een Helper heeft minstens een recht nodig."},
+  "role_none": {"scope": "project", "text": "Geen rol"},
+  "may_whole": {"scope": "project", "text": "Wat elk lid kon voor er rollen waren: de servers van het project beheren, zonder bestanden, back-ups of shell. Geef een rol om dat te wijzigen."},
+  "may_nothing": {"scope": "project", "text": "Niets: geen rol heeft deze rechten. Geef een rol."},
+  "person_line": {"scope": "project", "text": "{$name}: {$role}"},
+  "person_line_may": {"scope": "project", "text": "{$name}: {$role} ({$may})"},
+  "person_change": {"scope": "project", "text": "Wijzigen"},
+  "person_change_confirm": {"scope": "project", "text": "Opslaan"},
+  "person_changed": {"scope": "project", "text": "{$name} heeft een nieuwe rol."},
+  "person_remove": {"scope": "project", "text": "Uit het project halen"},
+  "person_remove_from": {"scope": "project", "text": "Uit {$project} halen"},
+  "person_remove_confirm": {"scope": "project", "text": "Ze verliezen elk recht in dit project."},
+  "person_removed": {"scope": "project", "text": "{$name} is uit het project gehaald."},
+  "role_needs_rights": {"scope": "project", "text": "Een Helper heeft minstens één recht nodig."},
+  "last_manager": {"scope": "project", "text": "Een project houdt minstens één Projectbeheerder: maak eerst iemand anders Projectbeheerder."},
+  "role_person_only": {"scope": "project", "text": "Een rol hoort bij één persoon: geef ze aan elke persoon in de groep."},
+  "role_unknown": {"scope": "project", "text": "Kies een rol."},
+  "roles_may": {"scope": "project", "text": "Wat een rol mag"},
+  "project_person_set": {"scope": "hohenheim", "target": "happened", "text": "{$actor} gaf iemand een rol in een project"},
+  "project_person_role": {"scope": "hohenheim", "target": "happened", "text": "{$actor} wijzigde de rol van iemand in een project"},
+  "project_person_remove": {"scope": "hohenheim", "target": "happened", "text": "{$actor} haalde iemand uit een project"},
+  "project_invitation_accept": {"scope": "hohenheim", "target": "happened", "text": "{$actor} nam deel aan een project waarin die uitgenodigd was"},
+  "project_invitation_decline": {"scope": "hohenheim", "target": "happened", "text": "{$actor} sloeg een uitnodiging in een project af"},
   "quota_used_of": {"scope": "project", "text": "{$used :integer} van {$limit :integer}"},
   "quota_no_limit": {"scope": "project", "text": "{$used :integer}, geen limiet"},
   "value_withheld": {"scope": "instance_provisioning", "text": "Niet getoond"},
@@ -20117,13 +20302,85 @@
     "text": "Overschakelen naar de bewaarde release, achter de gezondheidscontrole",
     "scope": "deployments"
   },
-  "status_probe": [
-    {"scope": "hohenheim_field", "text": "Live status"},
-    {"scope": "help", "text": "Hoe Hohenheim deze dienst om een klein live cijfer vraagt, zoals de spelers online, getoond op het overzicht en in de lijst. Het vraagt de gepubliceerde spelpoort zolang iemand kijkt. Leeg: geen live cijfer."}
+  "game_package": [
+    {"scope": "hohenheim_field", "text": "Spelpakket"},
+    {"scope": "help", "text": "Een spelpakket: hoe Hohenheim de draaiende server bevraagt, de feiten die hij vertelt, de acties die hem gestuurd worden en de kaarten die het tabblad Spelen toont. Op een sjabloon gezet, tekent elke app die ervan gemaakt is er zijn pagina mee; op een app gezet, is het van die app alleen."}
   ],
-  "minecraft_java": {"scope": "status_probe", "text": "Minecraft-serverlijst (Java-editie)"},
-  "players_online": {"scope": "status_probe", "text": "{$online :integer} van {$capacity :integer} spelers online"},
-  "players_online_uncapped": {"scope": "status_probe", "text": ".match {$online :integer}\none {{1 speler online}}\n* {{{$online :integer} spelers online}}"},
+  "figure_headline": {"scope": "status_probe", "text": "{$count :integer} van {$maximum :integer} {$label}"},
+  "figure_headline_uncapped": {"scope": "status_probe", "text": "{$count :integer} {$label}"},
+  "figure_count": {"scope": "status_probe", "text": "{$count :integer} van {$maximum :integer}"},
+  "figure_count_uncapped": {"scope": "status_probe", "text": "{$count :integer}"},
+  "game_players_card": {"scope": "instance_play", "text": "Spelers"},
+  "game_facts_card": {"scope": "instance_play", "text": "Feiten"},
+  "game_players_none": {"scope": "instance_play", "text": "Niemand is online"},
+  "game_player_menu": {"scope": "instance_play", "text": "Wat te doen met {$player}"},
+  "game_package_syntax": {"scope": "violations", "text": "Het spelpakket leest niet als JSON op regel {$line :integer}, kolom {$column :integer}: {$reason}"},
+  "game_package_version": {"scope": "violations", "text": "Het spelpakket zegt versie {$version}; deze Hohenheim leest versie {$supported :integer}."},
+  "game_package_shape": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: {$entry} is niet wat een pakket daar bevat."},
+  "game_package_form": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: {$reason}"},
+  "game_package_unknown": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: {$entry} noemt {$name}, dat deze Hohenheim niet kent."},
+  "game_package_card_twice": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: er is al een kaart met de titel {$title}; elke kaart heeft een eigen titel."},
+  "game_package_missing": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: {$entry} heeft {$what} nodig."},
+  "game_package_pattern": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: het patroon van {$entry} leest niet: {$reason}"},
+  "game_package_hole": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: {$entry} en zijn invoer zijn het niet eens over {$hole}."},
+  "game_package_parent_missing": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: het bouwt voort op {$parent}, dat geen pakket noemt waarop u mag voortbouwen. Breng eerst het sjabloon met dat pakket binnen, of noem een ander."},
+  "game_package_parent_unreadable": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: het bouwt voort op {$parent}, waarvan het eigen pakket niet leest."},
+  "game_package_cycle": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: het bouwt voort op {$parent}, dat op zijn beurt voortbouwt op dit pakket."},
+  "game_package_depth": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: een pakket bouwt voort op hoogstens {$limit :integer} andere na elkaar."},
+  "game_package_too_large": {"scope": "violations", "text": "Het spelpakket is {$size :integer} tekens lang; een pakket bevat er hoogstens {$limit :integer}."},
+  "game_package_too_many": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: {$section} bevat {$count :integer} items; een pakket bevat er daar hoogstens {$limit :integer}."},
+  "game_package_children": {"scope": "violations", "text": "Deze wijziging maakt de pakketten die hierop voortbouwen onleesbaar: {$children}. Pas die eerst aan, of behoud wat ze gebruiken."},
+  "game_package_parent_removed": {"scope": "violations", "text": "Andere pakketten bouwen voort op het pakket van dit sjabloon: {$children}. Pas die eerst aan."},
+  "game_action_unknown": {"scope": "violations", "text": "Het spelpakket van deze app heeft geen actie {$action}. Kies een van de acties die het opsomt."},
+  "game_action_input": {"scope": "violations", "text": "{$input} kan zo niet verstuurd worden: een regel, zonder stuurtekens (de naam van een speler is een woord)."},
+  "game_action_instance_description": {"text": "Stuurt een van de acties uit het spelpakket van de app, de regel ingevuld met wat gevraagd is, via de console van de app.", "scope": "hohenheim"},
+  "game_action": [
+    {"scope": "schedule_action", "text": "Spelactie"},
+    {"scope": "hohenheim_field", "text": "Actie"},
+    {"scope": "help", "text": "De sleutel van de actie zoals het spelpakket van de app haar noemt; de pagina van de app somt ze op."}
+  ],
+  "game_action_player": [
+    {"scope": "hohenheim_field", "text": "Speler"},
+    {"scope": "help", "text": "De naam van de speler, een woord, voor een actie die er een vraagt."}
+  ],
+  "game_action_text": [
+    {"scope": "hohenheim_field", "text": "Tekst"},
+    {"scope": "help", "text": "De tekst op een regel, voor een actie die er een vraagt (de naam van een map, een bericht)."}
+  ],
+  "game_page_tab": {"scope": "instance_template", "text": "Spelpagina"},
+  "game_page_lead": {"scope": "instance_template", "text": "{$name}. {$apps :integer} apps tekenen hun pagina ermee."},
+  "game_page_none": {"scope": "instance_template", "text": "Dit sjabloon draagt geen spelpakket, dus zijn apps openen op hun gewone pagina."},
+  "game_page_asks": {"scope": "instance_template", "text": "Hoe het vraagt"},
+  "game_page_facts": {"scope": "instance_template", "text": "Feiten die het vertelt"},
+  "game_page_actions": {"scope": "instance_template", "text": "Acties die het doet"},
+  "game_page_actions_lead": {"scope": "instance_template", "text": "Elk is een regel die verstuurd wordt voor wie erom vraagt, met wat die invulde."},
+  "game_page_cards": {"scope": "instance_template", "text": "Kaarten die het toont"},
+  "game_page_cards_lead": {"scope": "instance_template", "text": "In de volgorde van het pakket."},
+  "game_page_col_fact": {"scope": "instance_template", "text": "Feit"},
+  "game_page_col_asked_by": {"scope": "instance_template", "text": "Gevraagd via"},
+  "game_page_col_action": {"scope": "instance_template", "text": "Actie"},
+  "game_page_col_sends": {"scope": "instance_template", "text": "Stuurt"},
+  "game_page_col_asks_for": {"scope": "instance_template", "text": "Vraagt om"},
+  "game_page_col_right": {"scope": "instance_template", "text": "Nodig recht"},
+  "game_page_col_card": {"scope": "instance_template", "text": "Kaart"},
+  "game_page_col_shows": {"scope": "instance_template", "text": "Toont"},
+  "game_ask_server_list_ping": {"scope": "instance_template", "text": "Serverlijst-ping"},
+  "game_ask_rcon": {"scope": "instance_template", "text": "RCON"},
+  "game_page_ask_on": {"scope": "instance_template", "text": "Poort {$port}, elke {$every :duration style=hours precision=second}"},
+  "game_page_ask_on_password": {"scope": "instance_template", "text": "Poort {$port}, elke {$every :duration style=hours precision=second}, met het wachtwoord uit {$variable}"},
+  "game_page_asked": {"scope": "instance_template", "text": "{$ask}"},
+  "game_page_asked_line": {"scope": "instance_template", "text": "{$ask}, met {$line}"},
+  "game_ask_console": {"scope": "instance_template", "text": "Console"},
+  "game_ask_http_json": {"scope": "instance_template", "text": "Webinterface (JSON)"},
+  "game_page_ask_console": {"scope": "instance_template", "text": "Een regel in de console getypt, elke {$every :duration style=hours precision=second}, het antwoord gelezen uit wat ze daarna zegt"},
+  "game_page_ask_http": {"scope": "instance_template", "text": "Poort {$port}, vraagt {$path} elke {$every :duration style=hours precision=second}"},
+  "game_page_ask_http_token": {"scope": "instance_template", "text": "Poort {$port}, vraagt {$path} elke {$every :duration style=hours precision=second}, met het token uit {$variable}"},
+  "game_page_commands": {"scope": "instance_template", "text": "Snelle opdrachten"},
+  "game_page_builds_on": {"scope": "instance_template", "text": "Bouwt voort op {$parent} ({$name}). Hieronder staat gemarkeerd wat dit pakket toevoegt of wijzigt."},
+  "game_page_added": {"scope": "instance_template", "text": "Toegevoegd"},
+  "game_page_changed": {"scope": "instance_template", "text": "Gewijzigd"},
+  "game_command_confirm": {"scope": "instance_play", "text": "{$command}?"},
+  "game_action_confirm": {"scope": "instance_play", "text": "{$action} {$player}?"},
   "not_answering": {"scope": "status_probe", "text": "Antwoordt niet"},
   "checking": {"scope": "status_probe", "text": "Bezig met nagaan"},
   "live_figure": {"scope": "instance", "text": "Live"},
@@ -20163,6 +20420,8 @@
   "database_dump_kind_mismatch_detail": {"text": "Deze dump komt van een {$dump}-database; hij kan niet hersteld worden in een {$database}-database.", "scope": "violations"},
   "database_dump_unusable": {"text": "Deze dump kan niet hersteld worden.", "scope": "violations"},
   "database_dump_unusable_detail": {"text": "Deze dump kan niet hersteld worden: {$reason}", "scope": "violations"},
+  "database_dump_file_source": {"text": "Zeg waar het dumpbestand staat: app of site, een van beide, en het pad daar.", "scope": "violations"},
+  "database_dump_gzip_broken": {"text": "het begint als een gzip-bestand maar pakt niet volledig uit; stuur het opnieuw", "scope": "violations"},
   "database_dump_source_gone": {"text": "De database waarvan deze dump komt, bestaat niet meer; herstel hem in een nieuwe database.", "scope": "violations"},
   "database_restore_failed": {"text": "Het herstel is mislukt.", "scope": "violations"},
   "database_restore_failed_unchanged_detail": {"text": "Het herstel van {$name} is mislukt en teruggedraaid: de database is zoals ze was. {$reason}", "scope": "violations"},
@@ -20178,6 +20437,7 @@
   "restore_upload_confirm": {"text": "Eerst wordt een verse back-up van {$name} op het back-updoel bewaard; daarna wordt de geuploade dump erin geladen, en vervangt die de tabellen die de dump bevat.", "scope": "database_tab"},
   "restore_database_dump": {"text": "{$actor} herstelde databaseback-up {$subject} in een nieuwe database", "scope": "hohenheim", "target": "happened"},
   "restore_database_dump_in_place": {"text": "{$actor} herstelde databaseback-up {$subject} ter plaatse", "scope": "hohenheim", "target": "happened"},
+  "restore_database_from_file": {"text": "{$actor} herstelde database {$subject} uit een elders gemaakte dump", "scope": "hohenheim", "target": "happened"},
   "delete_database_dump": {"text": "{$actor} verwijderde databaseback-up {$subject}", "scope": "hohenheim", "target": "happened"},
   "dump_plural": [{"text": "Databaseback-ups", "scope": "database_dump"}, {"text": "databaseback-ups", "scope": "database_dump", "case": "sentence"}],
   "dump_singular": {"text": "Databaseback-up", "scope": "database_dump"},
@@ -20196,6 +20456,13 @@
   "dump_restore_in_place_confirm_generic": {"text": "Eerst wordt een verse back-up van de database gemaakt; daarna wordt de inhoud vervangen door deze back-up.", "scope": "database_dump"},
   "dump_restore_in_place_confirm": {"text": "Eerst wordt een verse back-up van {$name} gemaakt; daarna wordt de inhoud vervangen door de back-up van {$at}.", "scope": "database_dump"},
   "dump_restored_in_place": {"text": "{$name} hersteld; de back-up van net ervoor is die van {$before}", "scope": "database_dump"},
+  "dump_restore_file": {"text": "Een dumpbestand herstellen", "scope": "database_dump"},
+  "dump_restore_file_fetch_step": {"text": "De dump binnenhalen", "scope": "database_dump"},
+  "dump_restore_file_fetched": {"text": "De dump is binnen en leesbaar", "scope": "database_dump"},
+  "dump_file_app_help": {"text": "De app (AP12) in wiens volumes het dumpbestand staat; geef dit of site.", "scope": "database_dump"},
+  "dump_file_site_help": {"text": "De site (S27) in wiens eigen bestanden het dumpbestand staat; geef dit of app.", "scope": "database_dump"},
+  "dump_file_path": {"text": "Dumpbestand", "scope": "database_dump"},
+  "dump_file_path_help": {"text": "Het pad van de dump in die bestanden, zoals /data/ledger.sql, gewoon of gzip (.gz): hoogstens de instelling Maximale dumpgrootte.", "scope": "database_dump"},
   "dump_delete": {"text": "Verwijderen", "scope": "database_dump"},
   "deploy_from_repository": {"text": "Deployen vanuit een repository", "scope": "site_repository"},
   "deploy_from_repository_description": {"text": "Hohenheim bouwt de repository en serveert ze; deze site behoudt haar adressen en bescherming; elke push wordt gedeployed.", "scope": "site_repository"},
@@ -20244,6 +20511,7 @@
   "unset": {"text": "Variabele verwijderen", "scope": "instance_variable"},
   "generate_secret": {"text": "Geheim genereren", "scope": "instance_variable"},
   "reaches_at_deploy": {"text": "De app krijgt de wijziging bij de volgende deploy.", "scope": "instance_variable"},
+  "template_reaches_new_apps": {"text": "Apps die vanaf nu van het sjabloon gemaakt worden beginnen met de wijziging; apps die al gemaakt zijn houden de hunne.", "scope": "instance_variable"},
   "log_lines": [
     {"text": "Regels", "scope": "hohenheim_field"},
     {"text": "Hoeveel van de nieuwste regels u leest; leeg gelaten, het gewone venster.", "scope": "help"}
@@ -20401,7 +20669,10 @@
   "unset_instance_variable_description": {"text": "Verwijdert een omgevingsvariabele van de app. De app ziet ze vanaf de volgende deploy niet meer; er wordt niets herstart.", "scope": "hohenheim"},
   "set_instance_variables": { "text": "{$actor} stelde variabelen van {$subject} in", "scope": "hohenheim", "target": "happened" },
   "set_instance_variables_description": {"text": "Stelt in een keer meerdere variabelen van de app in, vervangt, genereert en verwijdert ze, alles of niets. De app ziet ze vanaf de volgende deploy; er wordt niets herstart. Antwoordt de gewijzigde sleutels, nooit een waarde.", "scope": "hohenheim"},
+  "set_template_variables": {"text": "{$actor} stelde variabelen van {$subject} in", "scope": "hohenheim", "target": "happened"},
+  "set_template_variables_description": {"text": "Stelt in een keer meerdere basisvariabelen van het sjabloon in en verwijdert ze, alles of niets: gewone waarden waarmee elke app die er later van gemaakt wordt begint. Apps die al gemaakt zijn houden de hunne. Antwoordt de gewijzigde sleutels.", "scope": "hohenheim"},
   "set_many": {"text": "Variabelen instellen", "scope": "instance_variable"},
+  "set_template_many": {"text": "Sjabloonvariabelen instellen", "scope": "instance_variable"},
   "variables_set_help": {"text": "Gewone waarden om in te stellen; een sleutel met een geheim wordt geweigerd, verwijder die eerst.", "scope": "hohenheim"},
   "variables_secret_help": {"text": "Variabelen die deze waarden als geheim bewaren, ter vervanging van wat de sleutel had.", "scope": "hohenheim"},
   "variables_generate_help": {"text": "Sleutels die Hohenheim vult met een willekeurig geheim; een sleutel met een waarde wordt geweigerd.", "scope": "hohenheim"},
@@ -20410,8 +20681,13 @@
   "app_create_needs_admin": {"text": "Alleen een beheerder maakt een app aan zonder sjabloon; maak er een aan vanuit een sjabloon met app_create_from_template.", "scope": "violations"},
   "app_kind_other": {"text": "{$code} is een {$kind}-app; wijzig ze met {$tool}, of geef change_kind: true om ze naar deze soort om te zetten.", "scope": "violations"},
   "app_kind_other_untooled": {"text": "{$code} is een {$kind}-app; geef change_kind: true om ze naar deze soort om te zetten.", "scope": "violations"},
+  "template_kind_other": {"text": "{$code} is een sjabloon voor {$kind}-apps; stel zijn instellingen in met {$tool} template={$code}.", "scope": "violations"},
+  "template_kind_other_untooled": {"text": "{$code} is een sjabloon voor {$kind}-apps, waarvan geen tool de instellingen instelt.", "scope": "violations"},
+  "template_variables_kind": {"text": "Apps van de soort van dit sjabloon nemen geen variabelen.", "scope": "violations"},
+  "template_variables_none_given": {"text": "Geef minstens een van set, unset.", "scope": "violations"},
   "app_create_host": {"text": "De code van de host (SR1); weggelaten wordt een host gekozen die deze soort draait en plaats heeft.", "scope": "help"},
   "app_create_project": {"text": "Het project (PR3) waarvan de leden de nieuwe app beheren; weggelaten is de app van u. Ze telt mee voor de limieten van de lidmaatschapsrol van het project.", "scope": "help"},
+  "template_variables_answers": {"text": "Antwoorden op de vragen van het sjabloon (template_variable_set), per sleutel, elk gecontroleerd op zijn type. Een verplichte vraag wordt beantwoord, ook als ze een standaardwaarde heeft; een gegenereerd geheim dat weggelaten wordt, krijgt een willekeurige waarde.", "scope": "help"},
   "app_backup_target": {"text": "Het back-updoel (BT1) waar de back-ups van de app naartoe gaan; van een app zonder kan geen back-up gemaakt worden.", "scope": "help"},
   "app_image_app": {"text": "De Application (AP12), op dezelfde host en van dezelfde eigenaar, waarvan deze container het image draait dat ze nu serveert, in plaats van image en tag; null wist dit. Een draaiende container herstart bij elke nieuwe release van die app (deploy of roll_back); een gestopte neemt ze bij haar volgende start.", "scope": "help"},
   "app_change_kind": {"text": "Zet op true om de app van een andere soort met deze code naar deze soort om te zetten; zonder wordt zo'n code geweigerd. De nieuwe soort moet er een zijn die de host van de app draait, en een gedeployde app wisselt nooit tussen een virtuele machine en een andere soort. Instellingen die de nieuwe soort niet kent, worden voorgoed verwijderd.", "scope": "help"},
@@ -20419,14 +20695,20 @@
   "create_application_app_description": {"text": "Maakt een Application aan vanuit haar instellingen via het eigen aanmaken van het paneel; er wordt niets gedeployd.", "scope": "hohenheim"},
   "change_application_app": {"text": "Een Application wijzigen", "scope": "hohenheim"},
   "change_application_app_description": {"text": "Wijzigt de verzonden instellingen van een Application via het eigen opslaan van het paneel; elke andere instelling blijft zoals ze is.", "scope": "hohenheim"},
+  "template_application_app": {"text": "De instellingen van het sjabloon voor een Application instellen", "scope": "hohenheim"},
+  "template_application_app_description": {"text": "Wijzigt de verzonden instellingen van een sjabloon voor een Application via de eigen opslag van de sjablooncatalogus; elke andere instelling blijft zoals ze is. Apps die er later van gemaakt worden krijgen ze.", "scope": "hohenheim"},
   "create_docker_container_app": {"text": "Een Docker-container aanmaken", "scope": "hohenheim"},
   "create_docker_container_app_description": {"text": "Maakt een Docker-container-app aan vanuit haar instellingen via het eigen aanmaken van het paneel; er wordt niets gestart.", "scope": "hohenheim"},
   "change_docker_container_app": {"text": "Een Docker-container wijzigen", "scope": "hohenheim"},
   "change_docker_container_app_description": {"text": "Wijzigt de verzonden instellingen van een Docker-container-app via het eigen opslaan van het paneel; elke andere instelling blijft zoals ze is.", "scope": "hohenheim"},
+  "template_docker_container_app": {"text": "De instellingen van het sjabloon voor een Docker-container-app instellen", "scope": "hohenheim"},
+  "template_docker_container_app_description": {"text": "Wijzigt de verzonden instellingen van een sjabloon voor een Docker-container-app via de eigen opslag van de sjablooncatalogus; elke andere instelling blijft zoals ze is. Apps die er later van gemaakt worden krijgen ze.", "scope": "hohenheim"},
   "create_static_site_app": {"text": "Een statische site aanmaken", "scope": "hohenheim"},
   "create_static_site_app_description": {"text": "Maakt een statische-site-app aan vanuit haar instellingen via het eigen aanmaken van het paneel; er wordt niets gedeployd.", "scope": "hohenheim"},
   "change_static_site_app": {"text": "Een statische site wijzigen", "scope": "hohenheim"},
   "change_static_site_app_description": {"text": "Wijzigt de verzonden instellingen van een statische-site-app via het eigen opslaan van het paneel; elke andere instelling blijft zoals ze is.", "scope": "hohenheim"},
+  "template_static_site_app": {"text": "De instellingen van het sjabloon voor een statische-site-app instellen", "scope": "hohenheim"},
+  "template_static_site_app_description": {"text": "Wijzigt de verzonden instellingen van een sjabloon voor een statische-site-app via de eigen opslag van de sjablooncatalogus; elke andere instelling blijft zoals ze is. Apps die er later van gemaakt worden krijgen ze.", "scope": "hohenheim"},
   "app_thing_application": {"text": "een Application-app", "scope": "hohenheim"},
   "app_thing_docker_container": {"text": "een Docker-container-app", "scope": "hohenheim"},
   "app_thing_static_site": {"text": "een statische-site-app", "scope": "hohenheim"},
@@ -20452,32 +20734,41 @@
   "mcp_tool_app_exec": {"text": "Voert een commando uit in de draaiende app, naast haar hoofdproces; het commando kan de gegevens van de app lezen en wijzigen. Met console gaat de regel naar het hoofdproces van de app, alsof hij in haar console getypt werd (die van een game); een regel gelijk aan het stopcommando van het sjabloon telt als een bewuste stop, zodat de app niet als gecrasht herstart wordt. Een commando dat langer dan twee minuten loopt, wordt als mislukt beantwoord, maar kan in de app blijven lopen. Antwoordt de exitcode en de laatste 16 KiB uitvoer, of met console alleen dat de regel verzonden is.", "scope": "hohenheim"},
   "mcp_code_exec": {"text": "De app waarin het commando loopt.", "scope": "hohenheim"},
   "mcp_console": {"text": "Stuurt de regel naar het hoofdproces van de app in plaats van een nieuw programma uit te voeren.", "scope": "hohenheim"},
-  "mcp_tool_variable_set": {"text": "Stelt omgevingsvariabelen van een app (AP12) in, elk op haar sleutel. set geeft gewone waarden, secret waarden die versleuteld bewaard en nooit meer getoond worden, generate een willekeurig geheim dat niemand ziet, unset verwijdert sleutels; een vervangen of verwijderde waarde komt niet terug, en een weigering schrijft niets. De app ziet wijzigingen bij haar volgende deploy. Geef minstens een van set, secret, generate, unset. Antwoordt de gewijzigde sleutels, nooit een waarde.", "scope": "hohenheim"},
-  "mcp_code_variables": {"text": "De app waarvan de variabelen wijzigen.", "scope": "hohenheim"},
+  "mcp_tool_game_command": {"text": "Stuurt een actie uit het spelpakket van een game-app naar haar console, de regel ingevuld met wat de actie vraagt: de naam van een speler of een tekst. De acties zijn die van het pakket (kick, ban, change_map); read code=AP12 somt ze op met wat elk vraagt, en de cijfers die het laatst gelezen zijn (spelers online, versie, de lijsten). De tool staat als vernietigend gemarkeerd, omdat sommige acties dat zijn (een ban). Vraagt het consolerecht op de app. Antwoordt dat de regel verzonden is.", "scope": "hohenheim"},
+  "mcp_code_game_command": {"text": "De game-app waar de actie naartoe gaat.", "scope": "hohenheim"},
+  "mcp_tool_variable_set": {"text": "Stelt omgevingsvariabelen van een app (AP12) in, of de basisvariabelen van een sjabloon (TP3) waarmee apps die ervan gemaakt worden beginnen, elk op haar sleutel; een sjabloon neemt alleen set en unset. set geeft gewone waarden, secret waarden die versleuteld bewaard en nooit meer getoond worden, generate een willekeurig geheim dat niemand ziet, unset verwijdert sleutels; een vervangen of verwijderde waarde komt niet terug, en een weigering schrijft niets. Een app ziet wijzigingen bij haar volgende deploy. Geef minstens een van set, secret, generate, unset. Antwoordt de gewijzigde sleutels, nooit een waarde.", "scope": "hohenheim"},
+  "mcp_code_variables": {"text": "De app (AP12) waarvan de runtimevariabelen wijzigen, of het sjabloon (TP3) waarvan de basisvariabelen wijzigen.", "scope": "hohenheim"},
+  "mcp_template_kind_settings": {"text": "Een sjabloon van deze soort (TP3) om deze instellingen op te zetten in plaats van een app; apps die er later van gemaakt worden krijgen ze.", "scope": "hohenheim"},
   "mcp_code_set": {"text": "De code van de app; laat weg om er een aan te maken.", "scope": "hohenheim"},
-  "mcp_tool_app_application_set": {"text": "Maakt een Application aan of wijzigt ze: een git-repository gebouwd met een Dockerfile of Nixpacks, of een kant-en-klaar image, uitgebracht achter een gezondheidscontrole; roll_back keert terug naar de vorige release. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken deployt niet: roep deploy aan. Wijzigingen, ook limieten, bereiken ze bij haar volgende deploy. Een deploy start de nieuwe release naast de oude, die dient tot het aflopen eindigt; een exclusief volume stopt de oude eerst. Haar variabelen gaan via variable_set. Een code van een app van een andere soort wordt geweigerd, met de tool van die soort; change_kind: true zet ze om naar deze soort. Antwoordt de code van de nieuwe app, of wat er wijzigde.", "scope": "hohenheim"},
-  "mcp_tool_app_docker_container_set": {"text": "Maakt een Docker-container-app aan of wijzigt ze: een image dat draait zoals het is; geen build, gezondheidscontrole of releases, dus roll_back weigert ze. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken start ze niet: roep deploy aan. image_app draait het image van een andere app in plaats van een eigen. Wijzigingen bereiken ze bij haar volgende deploy; memory_limit_mb en cpu_limit deployen een draaiende meteen opnieuw. Een deploy stopt de draaiende container voor de nieuwe start; power stop en restart geven haar 10 s. Haar variabelen gaan via variable_set. Een code van een app van een andere soort wordt geweigerd, met de tool van die soort; change_kind: true zet ze om naar deze soort. Antwoordt de code van de nieuwe app, of wat er wijzigde.", "scope": "hohenheim"},
-  "mcp_tool_app_static_site_set": {"text": "Maakt een statische-site-app aan of wijzigt ze: een repository gebouwd door build_command, geserveerd als bestanden. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken deployt niet: roep deploy aan; wijzigingen bereiken ze bij haar volgende deploy. Een code van een app van een andere soort wordt geweigerd, met de tool van die soort; change_kind: true zet ze om naar deze soort. Antwoordt de code van de nieuwe app, of wat er wijzigde.", "scope": "hohenheim"},
+  "mcp_tool_app_application_set": {"text": "Maakt een Application aan of wijzigt ze: een git-repository gebouwd met een Dockerfile of Nixpacks, of een kant-en-klaar image, uitgebracht achter een gezondheidscontrole; roll_back keert terug naar de vorige release. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken deployt niet: roep deploy aan. Wijzigingen, ook limieten, bereiken ze bij haar volgende deploy. Een deploy start de nieuwe release naast de oude, die dient tot het aflopen eindigt; een exclusief volume stopt de oude eerst. Haar variabelen gaan via variable_set. Een code van een app van een andere soort wordt geweigerd, met de tool van die soort; change_kind: true zet ze om naar deze soort. template=TP3 zet deze instellingen op een sjabloon van deze soort in plaats van een app (voor een beheerder). Antwoordt de code van de nieuwe app, of wat er wijzigde.", "scope": "hohenheim"},
+  "mcp_tool_app_docker_container_set": {"text": "Maakt een Docker-container-app aan of wijzigt ze: een image dat draait zoals het is; geen build, gezondheidscontrole of releases, dus roll_back weigert ze. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken start ze niet: roep deploy aan. image_app draait het image van een andere app in plaats van een eigen. Wijzigingen bereiken ze bij haar volgende deploy; memory_limit_mb en cpu_limit deployen een draaiende meteen opnieuw. Een deploy stopt de draaiende container voor de nieuwe start; power stop en restart geven haar 10 s. Haar variabelen gaan via variable_set. Een code van een app van een andere soort wordt geweigerd, met de tool van die soort; change_kind: true zet ze om naar deze soort. template=TP3 zet deze instellingen op een sjabloon van deze soort in plaats van een app (voor een beheerder). Antwoordt de code van de nieuwe app, of wat er wijzigde.", "scope": "hohenheim"},
+  "mcp_tool_app_static_site_set": {"text": "Maakt een statische-site-app aan of wijzigt ze: een repository gebouwd door build_command, geserveerd als bestanden. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken deployt niet: roep deploy aan; wijzigingen bereiken ze bij haar volgende deploy. Een code van een app van een andere soort wordt geweigerd, met de tool van die soort; change_kind: true zet ze om naar deze soort. template=TP3 zet deze instellingen op een sjabloon van deze soort in plaats van een app (voor een beheerder). Antwoordt de code van de nieuwe app, of wat er wijzigde.", "scope": "hohenheim"},
   "create_system_container_app": {"text": "Een systeemcontainer aanmaken", "scope": "hohenheim"},
   "create_system_container_app_description": {"text": "Maakt een systeemcontainer-app aan vanuit haar instellingen via het eigen aanmaken van het paneel; er wordt niets gestart.", "scope": "hohenheim"},
   "change_system_container_app": {"text": "Een systeemcontainer wijzigen", "scope": "hohenheim"},
   "change_system_container_app_description": {"text": "Wijzigt de verzonden instellingen van een systeemcontainer-app via het eigen opslaan van het paneel; elke andere instelling blijft zoals ze is.", "scope": "hohenheim"},
+  "template_system_container_app": {"text": "De instellingen van het sjabloon voor een systeemcontainer-app instellen", "scope": "hohenheim"},
+  "template_system_container_app_description": {"text": "Wijzigt de verzonden instellingen van een sjabloon voor een systeemcontainer-app via de eigen opslag van de sjablooncatalogus; elke andere instelling blijft zoals ze is. Apps die er later van gemaakt worden krijgen ze.", "scope": "hohenheim"},
   "create_vm_app": {"text": "Een virtuele machine aanmaken", "scope": "hohenheim"},
   "create_vm_app_description": {"text": "Maakt een virtuele-machine-app aan vanuit haar instellingen via het eigen aanmaken van het paneel; er wordt niets opgestart.", "scope": "hohenheim"},
   "change_vm_app": {"text": "Een virtuele machine wijzigen", "scope": "hohenheim"},
   "change_vm_app_description": {"text": "Wijzigt de verzonden instellingen van een virtuele-machine-app via het eigen opslaan van het paneel; elke andere instelling blijft zoals ze is.", "scope": "hohenheim"},
+  "template_vm_app": {"text": "De instellingen van het sjabloon voor een virtuele-machine-app instellen", "scope": "hohenheim"},
+  "template_vm_app_description": {"text": "Wijzigt de verzonden instellingen van een sjabloon voor een virtuele-machine-app via de eigen opslag van de sjablooncatalogus; elke andere instelling blijft zoals ze is. Apps die er later van gemaakt worden krijgen ze.", "scope": "hohenheim"},
   "create_workspace_app": {"text": "Een werkruimte aanmaken", "scope": "hohenheim"},
   "create_workspace_app_description": {"text": "Maakt een werkruimte-app aan vanuit haar instellingen via het eigen aanmaken van het paneel; er wordt niets gestart.", "scope": "hohenheim"},
   "change_workspace_app": {"text": "Een werkruimte wijzigen", "scope": "hohenheim"},
   "change_workspace_app_description": {"text": "Wijzigt de verzonden instellingen van een werkruimte-app via het eigen opslaan van het paneel; elke andere instelling blijft zoals ze is.", "scope": "hohenheim"},
+  "template_workspace_app": {"text": "De instellingen van het sjabloon voor een werkruimte-app instellen", "scope": "hohenheim"},
+  "template_workspace_app_description": {"text": "Wijzigt de verzonden instellingen van een sjabloon voor een werkruimte-app via de eigen opslag van de sjablooncatalogus; elke andere instelling blijft zoals ze is. Apps die er later van gemaakt worden krijgen ze.", "scope": "hohenheim"},
   "app_thing_system_container": {"text": "een systeemcontainer-app", "scope": "hohenheim"},
   "app_thing_vm": {"text": "een virtuele-machine-app", "scope": "hohenheim"},
   "app_thing_workspace": {"text": "een werkruimte-app", "scope": "hohenheim"},
   "app_runtime_image": {"text": "De runtime-image (RI5) waarin de app draait; een werkruimte kan niet zonder. Een host die de variant van de image voor zijn runtime mist, weigert de deploy.", "scope": "help"},
-  "mcp_tool_app_system_container_set": {"text": "Maakt een systeemcontainer (LXC) op een Incus-host aan of wijzigt ze: een volledig Linux-systeem dat de kernel van de host deelt en zijn schijf houdt; geen releases. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken start ze niet: deploy maakt en start ze. Wijzigingen bereiken ze bij haar volgende deploy; memory_limit_mb en cpu_limit deployen een draaiende meteen opnieuw. Schijven en netwerkkaarten: app_device_set; eenmaal gestopt legt template_set from_app ze vast. Een code van een app van een andere soort wordt geweigerd; change_kind: true zet ze om naar deze soort.", "scope": "hohenheim"},
-  "mcp_tool_app_vm_set": {"text": "Maakt een virtuele machine op een Incus-host aan of wijzigt ze: een eigen kernel, uit een catalogus- of voorbereide image; ingericht door cloud_init bij de eerste start. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken start ze niet: deploy maakt en start ze. Wijzigingen bereiken ze bij haar volgende deploy; memory_limit_mb en cpu_limit deployen een draaiende meteen opnieuw. host_media_set haalt ISO's op, app_install_media_set steekt er een in haar station; schijven: app_device_set. Een code van een app van een andere soort wordt geweigerd; change_kind: true zet ze om naar deze soort.", "scope": "hohenheim"},
-  "mcp_tool_app_workspace_set": {"text": "Maakt een werkruimte aan of wijzigt ze: een ontwikkelomgeving op een Docker- of Incus-host, gedraaid vanuit een runtime-image; alleen /home/site overleeft een deploy. Met een repository wordt de code daar uitgecheckt, gebouwd en gedraaid met start_command. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken start ze niet: roep deploy aan, daarna site_app_set. Wijzigingen bereiken ze bij haar volgende deploy; memory_limit_mb en cpu_limit deployen een draaiende meteen opnieuw. Een code van een app van een andere soort wordt geweigerd; change_kind: true zet ze om naar deze soort.", "scope": "hohenheim"},
-  "mcp_tool_app_script_run": {"text": "Draait een script van het sjabloon waaruit een app gemaakt is, terwijl de oproep wacht. Script install draait de installatiestap van het sjabloon, of hervat of herneemt die, tot de installatie klaar is; reinstall draait ze opnieuw eenmaal geinstalleerd of mislukt, zoals het gegevensbeleid van het sjabloon zegt: preserve houdt de volumes, clear verwijdert eerst de container en zijn volumes, wat niet ongedaan kan worden. Beide vragen een gestopte app en een beheerder; read AP12 toont de installatiestatus. Script update draait het updatescript van het sjabloon in de draaiende app en wijzigt geen instelling. Antwoordt klaar, of de uitvoer van het updatescript.", "scope": "hohenheim"},
+  "mcp_tool_app_system_container_set": {"text": "Maakt een systeemcontainer (LXC) op een Incus-host aan of wijzigt ze: een volledig Linux-systeem dat de kernel van de host deelt en zijn schijf houdt; geen releases. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken start ze niet: deploy maakt en start ze. Wijzigingen bereiken ze bij haar volgende deploy; memory_limit_mb en cpu_limit deployen een draaiende meteen opnieuw. Schijven en netwerkkaarten: app_device_set; eenmaal gestopt legt template_set from_app ze vast. Een code van een app van een andere soort wordt geweigerd; change_kind: true zet ze om naar deze soort. template=TP3 zet deze instellingen op een sjabloon van deze soort in plaats van een app (voor een beheerder).", "scope": "hohenheim"},
+  "mcp_tool_app_vm_set": {"text": "Maakt een virtuele machine op een Incus-host aan of wijzigt ze: een eigen kernel, uit een catalogus- of voorbereide image; ingericht door cloud_init bij de eerste start. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken start ze niet: deploy maakt en start ze. Wijzigingen bereiken ze bij haar volgende deploy; memory_limit_mb en cpu_limit deployen een draaiende meteen opnieuw. host_media_set haalt ISO's op, app_install_media_set steekt er een in haar station; schijven: app_device_set. Een code van een app van een andere soort wordt geweigerd; change_kind: true zet ze om naar deze soort. template=TP3 zet deze instellingen op een sjabloon van deze soort in plaats van een app (voor een beheerder).", "scope": "hohenheim"},
+  "mcp_tool_app_workspace_set": {"text": "Maakt een werkruimte aan of wijzigt ze: een ontwikkelomgeving op een Docker- of Incus-host, gedraaid vanuit een runtime-image; alleen /home/site overleeft een deploy. Met een repository wordt de code daar uitgecheckt, gebouwd en gedraaid met start_command. Alleen een beheerder maakt er een aan; anderen gebruiken app_create_from_template en wijzigen alleen name en crash_policy. Aanmaken start ze niet: roep deploy aan, daarna site_app_set. Wijzigingen bereiken ze bij haar volgende deploy; memory_limit_mb en cpu_limit deployen een draaiende meteen opnieuw. Een code van een app van een andere soort wordt geweigerd; change_kind: true zet ze om naar deze soort. template=TP3 zet deze instellingen op een sjabloon van deze soort in plaats van een app (voor een beheerder).", "scope": "hohenheim"},
+  "mcp_tool_app_script_run": {"text": "Draait een script van het sjabloon waaruit een app gemaakt is, terwijl de oproep wacht. Script install draait de installatiestap van het sjabloon, of hervat of herneemt die, tot de installatie klaar is; reinstall draait ze opnieuw eenmaal geïnstalleerd of mislukt, zoals het gegevensbeleid van het sjabloon zegt: preserve houdt de volumes, clear verwijdert eerst de container en zijn volumes, wat niet ongedaan kan worden. Beide vragen een gestopte app en een beheerder; read AP12 toont de installatiestatus. Script update draait het updatescript van het sjabloon in de draaiende app en wijzigt geen instelling. Antwoordt klaar, of de uitvoer van het updatescript.", "scope": "hohenheim"},
   "mcp_code_app_script_run": {"text": "De app (AP12) gemaakt uit een sjabloon waarvan het script moet draaien.", "scope": "hohenheim"},
   "mcp_app_script": {"text": "Welk script: install, reinstall (zoals het gegevensbeleid van het sjabloon zegt) of update (in de draaiende app).", "scope": "hohenheim"},
   "create_device": {"text": "Een apparaat koppelen", "scope": "hohenheim"},
@@ -20514,8 +20805,10 @@
   "change_template_description": {"text": "Wijzigt de verzonden instellingen van een app-sjabloon via het eigen opslaan van de catalogus.", "scope": "hohenheim"},
   "template_thing": {"text": "een sjabloon", "scope": "hohenheim"},
   "template_name": {"text": "De naam van het sjabloon, zoals mensen het kiezen.", "scope": "help"},
-  "mcp_tool_template_set": {"text": "Maakt een app-sjabloon aan of wijzigt het: zijn soort, een installatiescript dat eenmaal draait, een updatescript, gereedheid en een nette stop. approved true laat mensen er apps uit maken, false trekt dat in; geef het alleen. from_app legt in plaats daarvan een gestopte systeemcontainer of virtuele machine vast; haar schijf wordt een image op haar host (minuten), dus het sjabloon werkt alleen daar. Alleen beheerders; anderen zien het eenmaal goedgekeurd. Variabelen: variable_set owner=TP3. Antwoordt de code van het sjabloon (TP3) en wat er veranderde.", "scope": "hohenheim"},
+  "mcp_tool_template_set": {"text": "Maakt een app-sjabloon aan of wijzigt het: zijn soort, een installatiescript dat eenmaal draait, een updatescript, gereedheid en een nette stop. approved true laat mensen er apps uit maken, false trekt dat in; geef het alleen. from_app legt in plaats daarvan een gestopte systeemcontainer of virtuele machine vast; haar schijf wordt een image op haar host (minuten), dus het sjabloon werkt alleen daar. Alleen beheerders; anderen zien het eenmaal goedgekeurd. De instellingen van zijn soort (image, volumes, poorten, commando...): de tool van die soort met template=TP3; basisvariabelen: variable_set owner=TP3; vragen: template_variable_set. Antwoordt de code van het sjabloon (TP3) en wat er veranderde.", "scope": "hohenheim"},
   "mcp_code_template_set": {"text": "De code van het sjabloon (TP3); laat weg om er een aan te maken.", "scope": "hohenheim"},
+  "mcp_tool_app_create_from_template": {"text": "Maakt een app aan van een sjabloon (read TP3 toont zijn vragen): soort, instellingen, basisvariabelen, configuratiebestanden, volumes en databases worden overgenomen en de vragen beantwoord. Vraagt een beheerder, of het recht om apps te maken van goedgekeurde sjablonen, dat alleen goedgekeurde sjablonen bereikt. Een installatiestap start meteen op de achtergrond (read AP12). De app is niet gestart en heeft geen adres: roep deploy aan, dan site_app_set. Hoogstens 10 aanmaken per 10 minuten per account. Antwoordt de code van de nieuwe app (AP12) en zijn host.", "scope": "hohenheim"},
+  "mcp_code_app_create_from_template": {"text": "De code van het sjabloon (TP3) waarvan de app gemaakt wordt.", "scope": "hohenheim"},
   "mcp_template_approved": {"text": "True keurt het sjabloon goed om er apps uit te maken, false trekt de goedkeuring in; alleen gegeven, met code.", "scope": "hohenheim"},
   "mcp_template_from_app": {"text": "Een gestopte systeemcontainer of virtuele machine (AP12) om als nieuw sjabloon vast te leggen, in plaats van code.", "scope": "hohenheim"},
   "import_template": [{"text": "Een sjabloon importeren", "scope": "hohenheim"}, {"text": "{$actor} importeerde sjabloon {$subject}", "scope": "hohenheim", "target": "happened"}],
@@ -20528,8 +20821,8 @@
   "mcp_tool_template_import": {"text": "Importeert een sjabloon als een nieuw, uit een document dat template_export maakte of uit de community-catalogus die met Hohenheim meekomt. Het wijzigt nooit een bestaand sjabloon, en het nieuwe is niet goedgekeurd: lees het, dan template_set approved=true. Alleen beheerders. Een document met een verkeerde controlesom, een ander formaat of een andere versie, of een onbekende soort, variabelensoort of engine wordt geweigerd en er wordt niets aangemaakt. Geef precies een van document, catalog_app. Antwoordt de code van het nieuwe sjabloon (TP3).", "scope": "hohenheim"},
   "export_template": [{"text": "Een sjabloon exporteren", "scope": "hohenheim"}, {"text": "{$actor} exporteerde sjabloon {$subject}", "scope": "hohenheim", "target": "happened"}],
   "export_template_description": {"text": "Antwoordt een sjabloon als het document dat zijn import leest, zonder zijn goedkeuring.", "scope": "hohenheim"},
-  "template_export_secret": {"text": "{$code} bevat geheime waarden, dus zijn export wordt hier niet getoond; download het via de pagina van het sjabloon in het paneel (Exporteren).", "scope": "violations"},
-  "mcp_tool_template_export": {"text": "Exporteert een sjabloon als een JSON-document dat template_import, hier of op een andere Hohenheim, terug in hetzelfde sjabloon omzet: instellingen, scripts, gereedheid, stop, variabelen, configuratiebestanden, databases en volumes, met een controlesom; niet zijn goedkeuring. Alleen beheerders. Een sjabloon met een geheime waarde (een geheime instelling, de standaard van een geheime vraag, een configuratiebestand) wordt geweigerd, want een geheim verlaat nooit een toolantwoord: download het via de pagina Sjablonen van het paneel, Exporteren.", "scope": "hohenheim"},
+  "template_import_withheld": {"text": "Dit document laat geheime waarden weg ({$places}), zoals een assistent het krijgt; importeer in plaats daarvan de download via de pagina van het sjabloon in het paneel (Exporteren).", "scope": "violations"},
+  "mcp_tool_template_export": {"text": "Exporteert een sjabloon als een JSON-document dat template_import, hier of op een andere Hohenheim, terug in hetzelfde sjabloon omzet: instellingen, scripts, gereedheid, stop, variabelen, configuratiebestanden, databases en volumes, met een controlesom; niet zijn goedkeuring. Alleen beheerders. Geheime waarden (een geheime instelling, de standaard van een geheime vraag, de inhoud van een configuratiebestand) worden weggelaten en onder `withheld` genoemd, want een geheim verlaat nooit een toolantwoord; template_import weigert zo'n document: importeer in plaats daarvan de download van het paneel (Sjablonen, Exporteren).", "scope": "hohenheim"},
   "mcp_code_template_export": {"text": "Het sjabloon (TP3) om te exporteren.", "scope": "hohenheim"},
   "generate_instance_secret_description": {"text": "Laat de server een willekeurig geheim maken voor een sleutel die nog geen waarde heeft; de waarde wordt nooit getoond. De app ziet het vanaf de volgende deploy.", "scope": "hohenheim"},
   "delete_game_domain_description": {"text": "Verwijdert deze koppeling van een gameadres en de records die ze aanmaakte.", "scope": "hohenheim"},
@@ -20634,7 +20927,7 @@
   "mcp_tool_site_redirect_set": {"text": "Maakt of wijzigt een site die elk verzoek beantwoordt met een doorverwijzing naar target_url. Met hostname wordt het eerste adres in dezelfde oproep gemaakt, zodat wie https:// typt ook wordt doorverwezen zodra het certificaat besteld is. Wie geen beheerder is, wijzigt alleen name, enabled en description. Een site van een andere soort als code wordt geweigerd, tenzij change_kind true is. Antwoordt met de code van de site, of bij een wijziging de geschreven instellingen.", "scope": "hohenheim"},
   "mcp_tool_address_set": {"text": "Voegt een adres (een hostnaam zoals shop.example.com) toe aan een site, of wijzigt er een. Een naam die een andere actieve site routeert, of die in quarantaine staat na vrijgave, wordt geweigerd. Maak het DNS-record zelf met dns_record_set. Het nieuwe adres van een beheerder bestelt meteen zijn Let's Encrypt-certificaat, tenzij https later is; het antwoord zegt of HTTPS werkt of waarom niet. Anders bedient een certificaat dat Hohenheim heeft en dat de naam dekt het, tenzij certificate er een vastzet. Het adres van een TLS-passthroughsite neemt geen pad, headers, HSTS, afgedwongen HTTPS of certificaat. Headers worden per naam samengevoegd; remove: true haalt er een weg.", "scope": "hohenheim"},
   "mcp_code_address": {"text": "De code van het adres; laat weg om er een te maken.", "scope": "hohenheim"},
-  "mcp_tool_certificate_order": {"text": "Bestelt een productiecertificaat bij Let's Encrypt, dat meetelt voor zijn limieten: voor de namen in hostnames, voor een adres (address=D4: de hostnaam en de naam van de site ingevuld), of opnieuw voor een bestaand certificaat (code=C8: de namen en de controle ingevuld; stuur wat verandert). Let's Encrypt moet aan staan; hoogstens 5 bestellingen en vernieuwingen per uur. Controle http vraagt dat elke naam al hierheen wijst; wildcards vragen dns. Een manuele dns-bestelling wacht op haar TXT-records, getoond op de pagina van het certificaat in het paneel: publiceer ze en roep dan certificate_renew op. Antwoordt met de code van het certificaat.", "scope": "hohenheim"},
+  "mcp_tool_certificate_order": {"text": "Bestelt een productiecertificaat bij Let's Encrypt, dat meetelt voor zijn limieten: voor de namen in hostnames, voor een adres (address=D4: de hostnaam en de naam van de site ingevuld), of opnieuw voor een bestaand certificaat (code=C8: de namen en de controle ingevuld; stuur wat verandert). Let's Encrypt moet aan staan; hoogstens 5 bestellingen en vernieuwingen per uur bereiken het, en een oproep die eerder geweigerd wordt telt niet mee. Controle http vraagt dat elke naam al hierheen wijst; wildcards vragen dns. Een manuele dns-bestelling wacht op haar TXT-records zolang Let's Encrypt de bestelling bewaart (dagen; een herstart van Hohenheim beëindigt ze), getoond op de pagina van het certificaat in het paneel: publiceer ze en roep dan certificate_renew op. Antwoordt met de code van het certificaat.", "scope": "hohenheim"},
   "mcp_code_certificate_order": {"text": "Het certificaat (C8) om opnieuw te bestellen; laat weg om een nieuw te bestellen.", "scope": "hohenheim"},
   "mcp_address_certificate_order": {"text": "Het adres (D4) om een certificaat voor te bestellen: een exacte naam, niet uitgesloten van Let's Encrypt, op een site die geen TLS-passthrough is.", "scope": "hohenheim"},
   "address_https_order": {"text": "Of het Let's Encrypt-certificaat van het nieuwe adres meteen bij het toevoegen wordt besteld, of nog niet.", "scope": "help"},
@@ -20665,7 +20958,7 @@
   "list_spam_samples_description": {"text": "Toont de voorbeelden die de spamdienst bewaarde, een pagina per keer, elk met zijn code, adres, score en oordeel; of noemt een client om alleen zijn voorbeelden te tonen.", "scope": "hohenheim"},
   "mcp_spam_list_of_required": {"text": "Geef of: de code van de spamclient wiens sleutels u wilt zien.", "scope": "hohenheim"},
   "mcp_spam_list_of_unknown": {"text": "Geen spamclient heet {$code}.", "scope": "hohenheim"},
-  "mcp_tool_certificate_renew": {"text": "Vernieuwt een Let's Encrypt-certificaat nu voor dezelfde namen, zoals de nachtelijke vernieuwing zou doen, of rondt de wachtende manuele DNS-bestelling af zodra de TXT-records gepubliceerd zijn; welke van de twee volgt uit het certificaat. Een manuele bestelling die een herstart van Hohenheim overwachtte, is vervallen: bestel opnieuw met certificate_order. Let's Encrypt moet aan staan; telt mee voor de 5 bestellingen en vernieuwingen per uur. Geuploade certificaten worden hier niet vernieuwd. Antwoordt met de code van het certificaat, of de fout, die ook op het certificaat bewaard wordt.", "scope": "hohenheim"},
+  "mcp_tool_certificate_renew": {"text": "Vernieuwt een Let's Encrypt-certificaat nu voor dezelfde namen, zoals de nachtelijke vernieuwing zou doen, of rondt de wachtende manuele DNS-bestelling af zodra de TXT-records gepubliceerd zijn; welke van de twee volgt uit het certificaat. Een manuele bestelling die een herstart van Hohenheim overwachtte, is vervallen: bestel opnieuw met certificate_order. Let's Encrypt moet aan staan; telt mee voor de 5 bestellingen en vernieuwingen per uur, tenzij ze eerst geweigerd wordt. Geuploade certificaten worden hier niet vernieuwd. Antwoordt met de code van het certificaat, of de fout, die ook op het certificaat bewaard wordt.", "scope": "hohenheim"},
   "mcp_code_certificate_renew": {"text": "Het certificaat (C8) om te vernieuwen of af te ronden.", "scope": "hohenheim"},
   "mcp_tool_test": {"text": "Controleert iets nu. Een adres (D4): of de naam van buitenaf deze Hohenheim bereikt, met het vorige antwoord vergeten; lees het adres voor de uitkomst. Een DNS-zone (Z7): haar gezondheid, zoals de pagina van de zone die controleert; een secundaire zone heeft er geen. Een back-updoel (BT1): of het bereikbaar is, en waarom niet. Een meldingskanaal (NC2): stuurt het een testmelding en zegt of die afgeleverd, alleen doorgegeven of niet verstuurd werd. Een git-verbinding (G3): somt haar repository's op en zegt hoeveel, of waarom niet. Een stack (ST2): leest zijn live toestand terug en antwoordt zijn status. Het wijzigt verder niets.", "scope": "hohenheim"},
   "mcp_code_test": {"text": "Het adres, de DNS-zone, het back-updoel, het meldingskanaal, de git-verbinding of de stack om te controleren.", "scope": "hohenheim"},
@@ -20749,9 +21042,9 @@
   "mcp_tool_database_move_to_shared": {"text": "Verplaatst een eigen database naar de gedeelde engine van dezelfde soort op haar host, als logische database met een eigen login; of verwijdert, met cleanup_only, de oude eigen engine die een verplaatsing niet kon verwijderen. De database moet draaien, van een soort met logische databases (niet Redis). De verplaatsing loopt op de achtergrond (read DB12 toont Provisioning tot ze klaar is): elke app die eraan gekoppeld is, wordt gestopt tijdens dump en herstel, en de dump en het oude datavolume blijven bewaard om terug te kunnen. Antwoordt dat de verplaatsing begonnen is, of dat de oude engine verwijderd werd.", "scope": "hohenheim"},
   "mcp_code_database_move": {"text": "De code van de database (DB12).", "scope": "hohenheim"},
   "mcp_cleanup_only": {"text": "Waar verplaatst niets en verwijdert alleen de eigen engine die een eerdere verplaatsing achterliet; geweigerd als er geen achterbleef.", "scope": "hohenheim"},
-  "mcp_tool_database_dump_restore": {"text": "Herstelt een bewaarde databasedump: in een nieuwe eigen database met de naam name op de host van de database waar de dump vandaan komt (de bron blijft draaien), of met in_place over die database, na een verse dump ervan. De dump moet volledig zijn; ter plaatse vraagt ook dat haar database nog bestaat. Een herstel ter plaatse kan niet ongedaan worden, behalve door die verse dump te herstellen. Alleen beheerders. Antwoordt een RUN-code: volg die met run_read, dat de nieuwe database of de verse dump noemt.", "scope": "hohenheim"},
-  "mcp_code_database_dump": {"text": "De code van de dump (DD41).", "scope": "hohenheim"},
-  "mcp_in_place_dump": {"text": "Waar vervangt de inhoud van de brondatabase na een verse dump ervan; onwaar herstelt in een nieuwe database met de naam name.", "scope": "hohenheim"},
+  "mcp_tool_database_dump_restore": {"text": "Herstelt een databasedump. De code van een bewaarde dump (DD41): in een nieuwe eigen database met de naam name op de host van haar bron, of met in_place over haar brondatabase na een verse dump ervan. De code van een database (DB12) met in_place, app of site, en path: laadt een elders gemaakte dump (gewoon of .gz, een pg_dump of mysqldump van een database, daar gezet via SFTP) uit die bestanden over de database, na een verse dump ervan. Ter plaatse kan niet ongedaan worden, behalve door die verse dump te herstellen. Alleen beheerders. Antwoordt een RUN-code: volg die met run_read.", "scope": "hohenheim"},
+  "mcp_code_database_dump": {"text": "De code van de bewaarde dump (DD41), of de code van de database (DB12) waarin een dumpbestand hersteld wordt.", "scope": "hohenheim"},
+  "mcp_in_place_dump": {"text": "Waar vervangt de inhoud van de database na een verse dump, nodig bij de code van een database; onwaar herstelt een bewaarde dump in name.", "scope": "hohenheim"},
   "mcp_tool_snapshot_restore": {"text": "Zet een snapshot terug: elk volume van de app wordt vervangen door de inhoud van de snapshot, dus bestanden die sindsdien geschreven werden, gaan verloren. De app wordt intussen gestopt en een draaiende app start daarna opnieuw; een herstel dat halverwege mislukt, laat de app in fout achter, niet gestart. Dit kan niet ongedaan worden; maak eerst een nieuwe snapshot als wat er nu staat belangrijk is. Een onvolledige snapshot wordt geweigerd. Antwoordt dat de snapshot teruggezet werd.", "scope": "hohenheim"},
   "mcp_code_snapshot_restore": {"text": "De snapshot om terug te zetten (SN14).", "scope": "hohenheim"},
   "mcp_tool_app_move": {"text": "Verplaatst een app koud naar een andere host: ze stopt, haar container en volumes verhuizen, en ze start op de nieuwe host. Alleen beheerders. Geweigerd als de app bezig is, al op die host staat, van een soort is die niet kan verhuizen, aan een game-adres gebonden is, een hostpoort publiceert, installatiemedia of apparaten heeft die de hosts niet kunnen meenemen, haar image van een andere app haalt, een database gebruikt die op haar oude host draait (ontkoppel die eerst), of als de doelhost haar niet kan opnemen. Antwoordt op welke host ze nu draait.", "scope": "hohenheim"},
@@ -20760,6 +21053,7 @@
   "migrate_database_attached": {"text": "{$name} gebruikt de database {$database}, die op haar host blijft, dus de app zou op de nieuwe host niet naast haar kunnen draaien. Ontkoppel de database eerst.", "scope": "violations"},
   "restore_database_dump_description": {"text": "Herstelt een volledige dump in een nieuwe eigen database op de host van de database waar hij vandaan komt; de bron blijft draaien.", "scope": "hohenheim"},
   "restore_database_dump_in_place_description": {"text": "Bewaart een verse dump van de database van de dump en vervangt daarna haar inhoud door de dump.", "scope": "hohenheim"},
+  "restore_database_from_file_description": {"text": "Bewaart een verse dump van de database en vervangt daarna haar inhoud door een elders gemaakte dump, gelezen uit de bestanden van een app of site.", "scope": "hohenheim"},
   "migrate_instance_description": {"text": "Verplaatst een app koud naar een andere host: ze stopt, haar container en volumes verhuizen, en ze start daar.", "scope": "hohenheim"},
   "change_snapshot_note": {"text": "{$actor} wijzigde de notitie van snapshot {$subject}", "scope": "hohenheim", "target": "happened"},
   "change_snapshot_note_description": {"text": "Wijzigt de woorden die bij een snapshot bewaard worden; de snapshot zelf blijft zoals hij was.", "scope": "hohenheim"},
@@ -20794,14 +21088,14 @@
   "site_file_move_description": {"text": "Hernoemt of verplaatst een bestand of map binnen de eigen bestanden van de site.", "scope": "hohenheim"},
   "mcp_tool_snapshot_set": {"text": "Maakt nu een snapshot van de volumes van een app op haar eigen host, met een optionele notitie om hem te herkennen (geef de code van de app), of wijzigt de notitie van een snapshot (geef zijn code). De app wordt gestopt terwijl de kopie gemaakt wordt en daarna opnieuw gestart. Een snapshot blijft op de host van de app; een back-up die de host verlaat, is back_up. Geweigerd voor een app zonder volumes of van een soort die geen snapshot kan maken. Zet hem terug met snapshot_restore; verwijder hem met delete. Antwoordt met de code van de snapshot (SN14).", "scope": "hohenheim"},
   "mcp_code_snapshot_set": {"text": "De code van een app (AP12) om er een snapshot van te maken, gestopt terwijl de kopie gemaakt wordt; de code van een snapshot (SN14) om zijn notitie te wijzigen.", "scope": "hohenheim"},
-  "mcp_tool_file_read": {"text": "Leest een bestand of toont een map, zoals het tabblad Bestanden: de volumes van een app (geef haar code, AP12) of de eigen bestanden van een site met statische bestanden die ze serveert (haar code, S27). De paden van een app zijn absolute paden in haar container onder een koppelpunt van een volume (/data/config.yml) en de app moet draaien; de paden van een site zijn de paden waarop ze ze serveert (/releases/app.dmg). Weggelaten, wordt het eerste volume of de top van de site getoond. Een bestand boven de bestandslimiet van de installatie (8 MiB tenzij gewijzigd) of een map boven haar limiet (2000 items) wordt geweigerd in plaats van afgekapt. Een binair bestand wordt alleen met zijn grootte beantwoord. Er wordt niets gewijzigd.", "scope": "hohenheim"},
+  "mcp_tool_file_read": {"text": "Leest een bestand of toont een map, zoals het tabblad Bestanden: de volumes van een app (geef haar code, AP12) of de eigen bestanden van een site met statische bestanden die ze serveert (haar code, S27). De paden van een app zijn absolute paden in haar container onder een koppelpunt van een volume (/data/config.yml), bereikt terwijl de app draait of gestopt is; de paden van een site zijn de paden waarop ze ze serveert (/releases/app.dmg). Weggelaten, wordt het eerste volume of de top van de site getoond. Een bestand boven de bestandslimiet van de installatie (8 MiB tenzij gewijzigd) of een map boven haar limiet (2000 items) wordt geweigerd in plaats van afgekapt. Een binair bestand wordt alleen met zijn grootte beantwoord. Er wordt niets gewijzigd.", "scope": "hohenheim"},
   "mcp_code_file_read": {"text": "De app (AP12) of site (S27) waarvan u de bestanden leest.", "scope": "hohenheim"},
-  "mcp_tool_file_write": {"text": "Schrijft in de volumes van een app of de eigen bestanden van een site, zoals het tabblad Bestanden: maakt of vervangt een bestand met de gegeven tekst, of maakt met folder een map. Een site serveert wat geschreven is meteen op dat pad, en haar bestanden blijven samen onder de limiet voor sitebestanden. De oude inhoud van een vervangen bestand is niet terug te halen. Een beheerd configuratiebestand van een app wordt geweigerd, en de app moet draaien. Verwijderen is file_delete. Antwoordt met het geschreven pad.", "scope": "hohenheim"},
+  "mcp_tool_file_write": {"text": "Schrijft in de volumes van een app of de eigen bestanden van een site, zoals het tabblad Bestanden: maakt of vervangt een bestand met de gegeven tekst, of maakt met folder een map. Een site serveert wat geschreven is meteen op dat pad, en haar bestanden blijven samen onder de limiet voor sitebestanden. De oude inhoud van een vervangen bestand is niet terug te halen. Een beheerd configuratiebestand van een app wordt geweigerd; een gestopte app wordt ook beschreven. Verwijderen is file_delete. Antwoordt met het geschreven pad.", "scope": "hohenheim"},
   "mcp_code_file_write": {"text": "De app (AP12) of site (S27) waarvan u de bestanden wijzigt.", "scope": "hohenheim"},
   "mcp_folder": {"text": "Waar maakt een map op het pad in plaats van een bestand te schrijven.", "scope": "hohenheim"},
   "mcp_tool_file_delete": {"text": "Verwijdert een bestand of hele mappenboom in de volumes van een app of de eigen bestanden van een site, zoals verwijderen op het tabblad Bestanden. De wortel van een volume of de top van de site kan niet verwijderd worden, en een beheerd configuratiebestand van een app (of een map die er een bevat) wordt geweigerd. Dit kan niet ongedaan worden; maak voor een app eerst een snapshot met snapshot_set als de gegevens ertoe doen. Antwoordt met het verwijderde pad.", "scope": "hohenheim"},
   "mcp_code_file_delete": {"text": "De app (AP12) of site (S27) waarvan u een bestand of map verwijdert.", "scope": "hohenheim"},
-  "mcp_tool_file_move": {"text": "Hernoemt of verplaatst een bestand of map binnen de volumes van een app of de eigen bestanden van een site; beide paden zijn van dezelfde app of site en het doel mag nog niet bestaan. De wortel van een volume, de top van de site en een beheerd configuratiebestand van een app kunnen niet verplaatst worden. Een site serveert het bestand meteen op zijn nieuwe pad. Antwoordt met beide paden.", "scope": "hohenheim"},
+  "mcp_tool_file_move": {"text": "Hernoemt of verplaatst een bestand of map binnen de volumes van een app of de eigen bestanden van een site; het doel mag nog niet bestaan. De wortel van een volume, de top van de site en een beheerd configuratiebestand van een app kunnen niet verplaatst worden. archive=extract pakt het archief op path (.tar, .tar.gz, .tgz, .zip) uit in de map to; archive=pack pakt de map op path in tot een nieuw archief to. Een archief wordt eerst helemaal beoordeeld: een item buiten de map, een koppeling naar buiten of een harde koppeling weigert het voor er iets geschreven is. Antwoordt met beide paden, of voor een archief met een RUN-code voor run_read.", "scope": "hohenheim"},
   "mcp_code_file_move": {"text": "De app (AP12) of site (S27) waarvan u een bestand of map verplaatst.", "scope": "hohenheim"},
   "create_git_connection": {"text": "Een git-verbinding toevoegen", "scope": "hohenheim"},
   "create_git_connection_description": {"text": "Voegt een git-verbinding toe via het eigen aanmaken van het paneel.", "scope": "hohenheim"},
@@ -20938,8 +21232,14 @@
   "stack_service_thing": {"text": "een stackdienst", "scope": "hohenheim"},
   "mcp_tool_host_set": {"text": "Voegt een host toe (een machine waarop apps draaien: Docker via SSH, of Incus via HTTPS of zijn lokale socket) of wijzigt er een; toevoegen geeft Hohenheim volledige controle erover. Een nieuwe host neemt geen apps tot hij vertrouwd (host_trust) en toegelaten (host_admission_set) is. Twee stappen gebeuren op de machine zelf, dus vraag het aan haar persoon: de publieke clientsleutel die read toont in authorized_keys zetten (SSH), en daar de fingerprint van de host lezen om te vergelijken in host_trust. Naam, runtime, SSH-doel en Incus-URL van de lokale host veranderen niet. Antwoordt de code (SR1).", "scope": "hohenheim"},
   "mcp_code_host_set": {"text": "De code van de host; laat weg om er een toe te voegen.", "scope": "hohenheim"},
-  "mcp_tool_project_set": {"text": "Maakt een project aan (een groep apps, sites en databases die leden en omgevingen delen) of wijzigt zijn naam en beschrijving. Wie geen beheerder is, ziet de projecten waarvan hij lid is maar kan er geen aanmaken of wijzigen. Een nieuw project krijgt een eigen lidmaatschapsrol, die later niet te verwisselen is; mensen worden lid via die rol of door delen. Omgevingen zijn environment_set. Verwijderen wordt geweigerd zolang het project nog records of omgevingen bezit. Antwoordt de code (PR3).", "scope": "hohenheim"},
+  "mcp_tool_project_set": {"text": "Maakt een project aan (een groep apps, sites en databases die leden en omgevingen delen) of wijzigt zijn naam en beschrijving. Wie geen beheerder is, ziet de projecten waarvan hij lid is maar kan er geen aanmaken of wijzigen. Zijn mensen en hun rollen zijn project_person_set, zijn eigen adres project_address_set. Omgevingen zijn environment_set. Verwijderen wordt geweigerd zolang het project nog records of omgevingen bezit. Antwoordt de code (PR3).", "scope": "hohenheim"},
   "mcp_code_project_set": {"text": "De code van het project; laat weg om er een aan te maken.", "scope": "hohenheim"},
+  "mcp_code_project": {"text": "Het project, met zijn code (PR3).", "scope": "hohenheim"},
+  "mcp_tool_project_address_set": {"text": "Geeft een project een eigen adres (feeny.example.com): daar melden zijn mensen zich aan en vinden ze alleen de apps en sites van het project, zoals hun rollen ze geven. Het eerste adres maakt de adressite van het project, de volgende zijn extra namen ervan; DNS en HTTPS volgen zoals voor elk adres van een site. Alleen voor beheerders. Antwoordt het adres.", "scope": "hohenheim"},
+  "mcp_tool_project_look_set": {"text": "Zet de naam en het teken (een of twee letters, in een kleur) die de adressen van een project tonen; een lege naam houdt die van het project, een leeg teken toont er geen. Het project heeft eerst een adres nodig. Alleen voor beheerders. Antwoordt de naam.", "scope": "hohenheim"},
+  "mcp_tool_project_allowance_set": {"text": "Zet wat een project mag gebruiken: de sjablonen waarvan zijn Makers een nieuwe app mogen maken, de servers waarop die apps geplaatst worden, en zijn quotum (apps, geheugen, schijf, sites). Een project dat niets toelaat, laat zijn Makers niets maken; beheerders zijn er niet aan gebonden. Een weggelaten argument blijft zoals het is; read van het project zegt wat het mag gebruiken. Alleen voor beheerders. Antwoordt de naam van het project.", "scope": "hohenheim"},
+  "project_address_add_description": {"scope": "project", "text": "Geeft het project een eigen adres, waar zijn mensen zich aanmelden en alleen zijn dingen vinden."},
+  "project_look_description": {"scope": "project", "text": "Zet de naam en het teken die de adressen van het project tonen."},
   "mcp_tool_environment_set": {"text": "Maakt een omgeving van een project aan (productie, staging enzovoort: een benoemde set variabelen waarmee apps van dat project deployen) of wijzigt haar naam, beschrijving of project. Een app komt in een omgeving via haar eigen instellingen. Een omgeving die apps of variabelen nog gebruiken, kan niet naar een ander project, en verwijderen wordt geweigerd zolang ze gebruikt wordt. Antwoordt de code van de omgeving (EN4).", "scope": "hohenheim"},
   "mcp_code_environment_set": {"text": "De code van de omgeving; laat weg om er een aan te maken.", "scope": "hohenheim"},
   "mcp_tool_stack_set": {"text": "Maakt een stack aan (containerdiensten die samen op een host gedeployed worden, zoals een compose-project) of wijzigt er een. Aanmaken start nu niets: voeg diensten toe met stack_service_set en deploy hem dan; een stack met enabled=true waarvan geen dienst al een container heeft, wordt ook bij elke start van Hohenheim gedeployed. De naam zit in elke container-, netwerk- en volumenaam, dus een nieuwe naam wordt geweigerd zolang er containers zijn, en een nieuwe host ook: breek hem eerst af. Antwoordt de code (ST2).", "scope": "hohenheim"},
@@ -21102,6 +21402,7 @@
   "set_ban": [{"text": "Een adres blokkeren of vrijgeven", "scope": "hohenheim"}, {"text": "{$actor} zette een blokkering", "scope": "hohenheim", "target": "happened"}],
   "set_ban_description": {"text": "Blokkeert een adres een tijd of voorgoed voor webverkeer, of heft elke geldende blokkering ervan op, zoals de pagina Blokkeringen dat doet.", "scope": "hohenheim"},
   "mcp_tool_ban_set": {"text": "Blokkeert een IP-adres voor het webverkeer van alle sites, een tijd of voorgoed, of heft een blokkering op; meteen afgedwongen in de firewall en de proxy. Alleen Hohenheim zelf maakt SSH-blokkeringen, na SSH-aanvallen. Een IPv6-adres blokkeert zijn hele /64. Loopback-, privé- en link-local-adressen, de eigen adressen van deze installatie en die op de nooit-blokkeren-lijst kunnen niet geblokkeerd worden. remove heft elke geldende blokkering van het adres op, web en SSH; opgeheven blokkeringen blijven in de lijst. Opnieuw blokkeren zet het einde op duration in een en dezelfde stap, zonder dat het adres tussendoor vrij is; een SSH-blokkering ervan blijft. Alleen voor beheerders. Antwoordt wanneer de blokkering eindigt, of dat ze opgeheven is.", "scope": "hohenheim"},
+  "mcp_tool_project_person_set": {"text": "Geeft de persoon met een e-mailadres een rol in een project: Projectbeheerder (alles, ook de mensen), Maker (maakt er nieuwe apps en beheert ze) of Helper (de rechten die u kiest, op elke app van het project). Wie nog niet in het project zit, wordt toegevoegd; wie er al in zit, krijgt deze rol in plaats van de zijne. remove haalt die persoon eruit. De mensen van het project staan in read van het project. Alleen voor Projectbeheerders en beheerders; niemand wijzigt zijn eigen rol. Antwoordt het adres en de rol.", "scope": "hohenheim"},
   "ban_set_ip": {"text": "Het letterlijke IP-adres om te blokkeren, of waarvan de blokkeringen opgeheven worden; geen hostnaam.", "scope": "help"},
   "ban_set_reason": {"text": "Waarom het geblokkeerd is, zoals de lijst het toont; tot 255 tekens.", "scope": "help"},
   "ban_set_duration": {"text": "Hoe lang de blokkering duurt; permanent geldt tot ze opgeheven wordt.", "scope": "help"},
@@ -21152,7 +21453,7 @@
   "create_game_address": {"text": "Een game-adres toevoegen", "scope": "hohenheim"},
   "create_game_address_description": {"text": "Leidt een adres via een proxy-app naar een game-app, via het eigen formulier van de pagina met game-adressen.", "scope": "hohenheim"},
   "change_game_address": {"text": "Een game-adres wijzigen", "scope": "hohenheim"},
-  "change_game_address_description": {"text": "Wijzigt het adres, de apps, de poort of de schakelaar van een game-adres via zijn eigen formulier.", "scope": "hohenheim"},
+  "change_game_address_description": {"text": "Wijzigt het adres, de apps, de terugval of de schakelaar van een game-adres via zijn eigen formulier.", "scope": "hohenheim"},
   "create_certificate": {"text": "Een certificaat uploaden", "scope": "hohenheim"},
   "create_certificate_description": {"text": "Bewaart uw eigen certificaat met zijn privésleutel, via het uploadformulier van de certificatenpagina.", "scope": "hohenheim"},
   "change_certificate": {"text": "Een certificaat wijzigen", "scope": "hohenheim"},
@@ -21176,7 +21477,7 @@
   "mcp_tool_template_variable_set": {"text": "Declareert, wijzigt of verwijdert één vraag die een sjabloon (TP3) stelt wanneer er een app van gemaakt wordt, genoemd naar sjabloon en sleutel. De sleutel wordt de variabele van de app en het token \\{\\{KEY\\}\\} in haar command, cloud_init en configuratiebestanden; het type bepaalt welke waarde aanvaard wordt, en een instelling van een ander type wordt geweigerd. new_key hernoemt haar; een nieuw type wist de instellingen van het oude type voorgoed. Alleen beheerders. Al gemaakte apps houden hun waarden. Antwoordt wat er veranderde, of dat ze verwijderd is.", "scope": "hohenheim"},
   "mcp_tool_template_database_set": {"text": "Declareert, wijzigt of verwijdert een beheerde database die elke app krijgt die van een sjabloon (TP3) gemaakt wordt, genoemd naar sjabloon en env_prefix: elke nieuwe app krijgt een eigen database en haar verbindingsgegevens als variabelen genoemd naar het voorvoegsel (DB geeft DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME en DB_URL; de eerste database van een app ook DATABASE_URL). new_env_prefix hernoemt haar. Het sjabloon moet op Docker-hosts draaien. Alleen beheerders. Al gemaakte apps houden hun databases, ook na een verwijdering.", "scope": "hohenheim"},
   "mcp_code_template_part": {"text": "De code van het sjabloon (TP3) waartoe de declaratie hoort.", "scope": "hohenheim"},
-  "mcp_tool_game_address_set": {"text": "Leidt een adres (D4, exacte overeenkomst) via een proxy-app naar een game-app: de proxy stuurt spelers die met die hostnaam verbinden door naar de poort van de backend. De backend en de proxy zijn verschillende apps op dezelfde host, en een adres wordt één keer per proxy doorgeleid. Niet de eigen game_hostname van een app, die haar soorttool instelt. Alleen beheerders. Verwijderen is delete GD1, wat ook de DNS-records weghaalt die de koppeling maakte. Antwoordt de code van de koppeling (GD1).", "scope": "hohenheim"},
+  "mcp_tool_game_address_set": {"text": "Leidt een adres (D4, exacte overeenkomst) via een proxy-app op dezelfde host naar een game-app, één keer per proxy: spelers die met die hostnaam verbinden gaan naar de backend van de app op de proxy, dan naar de terugval (backends van die proxy, op naam) in volgorde. De app komt als backend op de proxy als ze er nog geen is; haar naam, poort en probeerplaats zijn van proxy_backend_set. Niet de eigen game_hostname van een app, die haar soorttool instelt. Alleen beheerders. Verwijderen is delete GD1, wat ook de DNS-records weghaalt die de koppeling maakte. Antwoordt de code van de koppeling (GD1).", "scope": "hohenheim"},
   "mcp_code_game_address_set": {"text": "De code van het game-adres (GD1); laat weg om er een te maken.", "scope": "hohenheim"},
   "game_address_thing": {"text": "een game-adres", "scope": "hohenheim"},
   "mcp_tool_build_hook_set": {"text": "Maakt een build hook voor een app (AP12) waarvan Hohenheim de releases beheert: een geheime URL die de app uitrolt wanneer iets ernaar POST. Met code krijgt de hook (BH4) een nieuwe URL en stopt de oude meteen; verder verandert er niets aan een hook. De URL staat nooit in het antwoord: hij wacht, één keer getoond aan het account achter deze aanroep, op het tabblad Build hooks van de app in het paneel, 24 uur lang. Intrekken is delete BH4. Antwoordt de code van de hook.", "scope": "hohenheim"},
@@ -21775,6 +22076,8 @@
   "follows_host_notice": {"text": "Deze opslag volgt de server {$host}: het adres, de login, de aanmeldsleutel en de vastgezette serversleutel komen bij elk gebruik uit de gegevens van die server. Wijzig ze daar; wilt u back-ups ergens anders heen sturen, voeg dan een nieuwe opslag toe.", "scope": "backup_target"},
   "room_read_lead": {"text": "Gelezen op {$at :datetime}.", "scope": "backup_target"},
   "manage_storage_description": {"text": "Deze opslagplaats bewerken, testen en verwijderen.", "scope": "capability"},
+  "use": {"text": "Gebruiken", "scope": "capability"},
+  "use_description": {"text": "De mensen van een project mogen van dit sjabloon een nieuwe server maken, of er een op deze host laten plaatsen.", "scope": "capability"},
   "site_storage_not_usable": {"text": "Opslagplaats '{$storage}' is er geen waarin u de bestanden van deze site mag bewaren", "scope": "violations"},
   "backup_target_database_own": {"text": "Opslag {$name} bewaart de dumps van {$databases}; kies er eerst een andere opslag voor", "scope": "violations"},
   "backup_target_sites": {"text": "Opslag {$name} bewaart de bestanden van {$sites}; verplaats ze eerst naar een andere opslag", "scope": "violations"},
@@ -21818,5 +22121,130 @@
   "held_app_last_state": {"text": "Toestand toen laatst gezien", "scope": "held_app"},
   "held_app_state_at": {"text": ".match {$day :string}\ntoday {{{$state} om {$at :time}}}\n* {{{$state} op {$at :datetime}}}", "scope": "held_app"},
   "storage_gone": {"text": "Die opslagplaats bestaat niet meer. Kies een andere.", "scope": "violations"},
-  "auth_provider_gone": {"text": "Die auth-provider bestaat niet meer. Kies een andere.", "scope": "violations"}
+  "auth_provider_gone": {"text": "Die auth-provider bestaat niet meer. Kies een andere.", "scope": "violations"},
+  "files_workload_lacks_tools": {"text": "Het image van de app heeft geen shell- of bestandshulpmiddelen, dus de bestanden kunnen hier niet getoond of gewijzigd worden. Gebruik een image dat ze bevat.", "scope": "violations"},
+  "files_archive_unknown": {"text": "Dat bestand is geen archief dat Hohenheim uitpakt: het pakt .tar, .tar.gz (.tgz) en .zip uit. Pak een .tar.zst, .tar.xz of .tar.bz2 opnieuw in als een daarvan.", "scope": "violations"},
+  "files_archive_name_unknown": {"text": "Laat de naam van het archief eindigen op .tar, .tar.gz (.tgz) of .zip; dat zegt hoe het ingepakt wordt.", "scope": "violations"},
+  "files_archive_escapes": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} zou buiten de map terechtkomen, via een koppeling, of over iets dat geen map is.", "scope": "violations"},
+  "files_archive_hard_link": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} is een harde koppeling, die niet uitgepakt wordt. Pak het opnieuw in zonder harde koppelingen.", "scope": "violations"},
+  "files_archive_name_refused": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} heeft een naam die deze bestanden niet kunnen bevatten (een die met een punt begint of een backslash bevat).", "scope": "violations"},
+  "files_archive_managed": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} is beheerde configuratie; wijzig die op het tabblad Provisioning.", "scope": "violations"},
+  "files_archive_too_many": {"text": "Het archief wordt geweigerd en er is niets van geschreven: het bevat meer dan {$count :integer} items.", "scope": "violations"},
+  "files_archive_too_large": {"text": "Het archief wordt geweigerd en er is niets van geschreven: de bestanden ervan bevatten samen meer dan {$bytes :bytes}.", "scope": "violations"},
+  "files_archive_entry_too_large": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} bevat meer dan {$bytes :bytes}.", "scope": "violations"},
+  "files_archive_broken": {"text": "Het archief wordt geweigerd en er is niets van geschreven: het kan niet tot het einde gelezen worden, dus het is afgebroken of beschadigd.", "scope": "violations"},
+  "files_archive_broken_entry": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} bevat andere bytes dan de kop zegt.", "scope": "violations"},
+  "files_archive_partial": {"text": "Het uitpakken is halverwege gestopt: {$bytes :bytes} van het archief is geschreven en blijft waar het terechtkwam. Het logboek van Hohenheim noemt de oorzaak.", "scope": "violations"},
+  "files_extract": [{"text": "Archief uitgepakt", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} pakte een archief uit in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{1 archief uitgepakt}}\n* {{{$count :integer} archieven uitgepakt}}", "scope": "hohenheim", "target": "activity_batch"}],
+  "files_archive": [{"text": "Archief gemaakt", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} maakte een archief in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{1 archief gemaakt}}\n* {{{$count :integer} archieven gemaakt}}", "scope": "hohenheim", "target": "activity_batch"}],
+  "extract_app_archive": {"text": "{$actor} pakte een archief uit in {$subject}", "scope": "hohenheim", "target": "happened"},
+  "pack_app_folder": {"text": "{$actor} pakte een map van {$subject} in", "scope": "hohenheim", "target": "happened"},
+  "extract_site_archive": {"text": "{$actor} pakte een archief uit in {$subject}", "scope": "hohenheim", "target": "happened"},
+  "pack_site_folder": {"text": "{$actor} pakte een map van {$subject} in", "scope": "hohenheim", "target": "happened"},
+  "app_archive_extract": {"text": "Archief uitpakken", "scope": "hohenheim"},
+  "app_archive_extract_description": {"text": "Pakt een .tar, .tar.gz of .zip in de volumes van de app uit in een van haar mappen, met als eigenaar de gebruiker waaronder de app draait, terwijl ze draait of gestopt is.", "scope": "hohenheim"},
+  "app_archive_extract_step": {"text": "Het archief uitpakken", "scope": "hohenheim"},
+  "app_folder_pack": {"text": "Archief maken", "scope": "hohenheim"},
+  "app_folder_pack_description": {"text": "Pakt een map in de volumes van de app in tot een nieuwe .tar, .tar.gz of .zip naast haar bestanden, om via SFTP mee te nemen.", "scope": "hohenheim"},
+  "app_folder_pack_step": {"text": "De map inpakken", "scope": "hohenheim"},
+  "site_archive_extract": {"text": "Archief uitpakken", "scope": "hohenheim"},
+  "site_archive_extract_description": {"text": "Pakt een .tar, .tar.gz of .zip in de eigen bestanden van de site uit in een van haar mappen; de site serveert de inhoud meteen.", "scope": "hohenheim"},
+  "site_archive_extract_step": {"text": "Het archief uitpakken", "scope": "hohenheim"},
+  "site_folder_pack": {"text": "Archief maken", "scope": "hohenheim"},
+  "site_folder_pack_description": {"text": "Pakt een map in de eigen bestanden van de site in tot een nieuwe .tar, .tar.gz of .zip ernaast.", "scope": "hohenheim"},
+  "site_folder_pack_step": {"text": "De map inpakken", "scope": "hohenheim"},
+  "archive_unpacked": {"text": "{$files :integer} bestanden, {$folders :integer} nieuwe mappen en {$links :integer} koppelingen ({$bytes :bytes}) uitgepakt in {$folder}; {$left :integer} items weggelaten (apparaatbestanden, of koppelingen die deze bestanden niet kunnen bevatten).", "scope": "hohenheim"},
+  "archive_packed": {"text": "{$files :integer} bestanden, {$folders :integer} mappen en {$links :integer} koppelingen ingepakt in {$archive} ({$bytes :bytes}); {$left :integer} items weggelaten (apparaatbestanden en harde koppelingen, of koppelingen die een zip niet kan bevatten).", "scope": "hohenheim"},
+  "mcp_archive": {"text": "extract pakt het archief op path uit in de map to; pack pakt de map op path in tot een nieuw archief to, van het formaat waarop de naam eindigt (.tar, .tar.gz, .tgz, .zip). Weggelaten, wordt het bestand of de map verplaatst.", "scope": "hohenheim"},
+  "extract_here": {"text": "Hier uitpakken", "scope": "instance_files"},
+  "make_archive": {"text": "Archief maken", "scope": "instance_files"},
+  "proxy_backend_name": [{"text": "Naam op de proxy", "scope": "hohenheim_field"}, {"text": "Hoe de proxy en zijn plugins deze backend noemen: een letter of cijfer, dan letters, cijfers, - en _ (hoogstens 64). Leeg genomen uit de naam van de app.", "scope": "help"}],
+  "proxy_backend_tried": [{"text": "Geprobeerd bij verbinden", "scope": "hohenheim_field"}, {"text": "Of spelers die zonder forced host verbinden erop geprobeerd worden, in de volgorde van de proxy.", "scope": "help"}],
+  "proxy_backend_position": [{"text": "Plaats", "scope": "hohenheim_field"}, {"text": "Haar plaats in de volgorde van de proxy, 0 eerst; spelers worden in deze volgorde geprobeerd.", "scope": "help"}],
+  "game_address_fallbacks": [{"text": "Terugval", "scope": "hohenheim_field"}, {"text": "Backends van dezelfde proxy, op naam; een speler gaat in deze volgorde naar hen als de eigen backend van het adres hem niet kan opnemen.", "scope": "help"}],
+  "proxy_backend_app": {"text": "De game-app waarnaar de proxy spelers doorstuurt; alleen bij het toevoegen van de backend.", "scope": "help"},
+  "proxy_backend_new_name": {"text": "Een nieuwe naam voor deze backend; de plugins van de proxy zien de nieuwe naam, en de terugval van de adressen volgt.", "scope": "help"},
+  "proxy_backend_remove": {"text": "Haalt deze backend van de proxy; geweigerd zolang een game-adres ernaar leidt.", "scope": "help"},
+  "proxy_backend_parent": {"text": "De backends van een proxy vormen één lijst; een backend heeft geen ouder", "scope": "violations"},
+  "proxy_backend_apps_required": {"text": "Een proxy-backend heeft zijn proxy-app en zijn game-app nodig. Kies zowel een proxy-app als een game-app.", "scope": "violations"},
+  "proxy_backend_pair_fixed": {"text": "De proxy en de app van een backend veranderen nooit: verwijder hem en voeg de app opnieuw toe", "scope": "violations"},
+  "proxy_backend_pair_taken": {"text": "Die app staat al op deze proxy, als {$name}. Gebruik die backend, of verwijder hem eerst.", "scope": "violations"},
+  "proxy_backend_name_invalid": {"text": "{$name} is geen naam die een proxy aanneemt: een letter of cijfer, dan letters, cijfers, - en _, hoogstens 64, en nooit try", "scope": "violations"},
+  "proxy_backend_name_taken": {"text": "Deze proxy heeft al een backend met de naam {$name}", "scope": "violations"},
+  "proxy_backend_port_range": {"text": "Geef een poort van 1 tot 65535.", "scope": "violations"},
+  "proxy_backend_routed": {"text": "Een game-adres leidt nog naar {$name}: verwijder dat adres of geef het eerst een andere app", "scope": "violations"},
+  "game_address_fallback_unknown": {"text": "{$name} is geen backend van de proxy van dit adres. Kies een van de backends van die proxy.", "scope": "violations"},
+  "game_address_fallback_own": {"text": "{$name} is de eigen backend van dit adres; terugval is een andere", "scope": "violations"},
+  "game_address_fallback_twice": {"text": "{$name} staat er twee keer in. Noem elke backend één keer.", "scope": "violations"},
+  "set_proxy_backend": [{"text": "Een backend van een proxy instellen", "scope": "hohenheim"}, {"text": "{$actor} stelde een backend van proxy {$subject} in", "scope": "hohenheim", "target": "happened"}],
+  "set_proxy_backend_description": {"text": "Voegt een backend van een proxy toe, wijzigt, hernoemt of verwijdert hem, genoemd naar zijn naam, zoals het tabblad Backends dat doet.", "scope": "hohenheim"},
+  "mcp_tool_proxy_backend_set": {"text": "Stelt één backend van een proxy-app (AP3) in: een game-app onder de naam waaronder de proxy en zijn plugins haar kennen (lobby), haar poort, of spelers zonder forced host erop geprobeerd worden, en haar plaats in de volgorde van de proxy, die de probeervolgorde is. proxy_app en name noemen haar; backend_app alleen bij het toevoegen. new_name hernoemt haar en de terugval van de adressen volgt; remove haalt haar weg, geweigerd zolang een game-adres ernaar leidt. Alleen beheerders. Antwoordt de code van de backend (GB2) en wat er veranderde.", "scope": "hohenheim"},
+  "mcp_code_proxy_backend_set": {"text": "De proxy-app waarop de backend staat, op haar code (AP3).", "scope": "hohenheim"},
+  "play_tab": {"text": "Spelen", "scope": "instance_play"},
+  "play_connect_to": {"text": "Spelers verbinden met", "scope": "instance_play"},
+  "players_tab": [
+    {"text": "Spelers", "scope": "instance_play"},
+    {"text": "spelers", "scope": "instance_play", "case": "sentence"}
+  ],
+  "players_side": [
+    {"text": "Naast de spelers", "scope": "instance_play"},
+    {"text": "spelers ernaast", "scope": "instance_play", "case": "sentence"}
+  ],
+  "player": {"text": "Speler", "scope": "instance_play"},
+  "player_list": {"text": "Lijst", "scope": "instance_play"},
+  "player_menu": {"text": "Wat te doen", "scope": "instance_play"},
+  "player_search": {"text": "Zoek een speler", "scope": "instance_play"},
+  "players_none_listed": {"text": "Er staat nu niemand op deze lijst.", "scope": "instance_play"},
+  "players_count": {"text": ".match {$count :integer}\none {{1 speler}}\n* {{{$count :integer} spelers}}", "scope": "instance_play"},
+  "game_all_players": {"text": "Alle spelers", "scope": "instance_play"},
+  "arrange_link": {"text": "Deze pagina schikken", "scope": "instance_play"},
+  "arrange_reset": {"text": "Terug naar de schikking van het pakket", "scope": "instance_play"},
+  "arrange_hidden": {"text": "Verborgen op deze server", "scope": "instance_play"},
+  "arrange_save": {"text": "Schikking bewaren", "scope": "instance_play"},
+  "arrange_confirm": {"text": "Bewaren hoe de kaarten van deze pagina gerangschikt zijn?", "scope": "instance_play"},
+  "arrange_card_order": {"scope": "hohenheim_field", "text": "Volgorde van de kaarten"},
+  "arrange_cards_hidden": {"scope": "hohenheim_field", "text": "Verborgen kaarten"},
+  "arrange_cards_reset": {"scope": "hohenheim_field", "text": "Terug naar de schikking van het pakket"},
+  "arrange_cards": {"text": "Deze pagina schikken", "scope": "hohenheim"},
+  "arrange_cards_instance_description": {"text": "Ordent en verbergt de kaarten die het spelpakket van de app op zijn Spelen-pagina toont, voor deze app alleen; een reset brengt de eigen schikking van het pakket terug.", "scope": "hohenheim"},
+  "arrange_cards_instance": {"text": "{$actor} schikte de Spelen-pagina van {$subject}", "scope": "hohenheim", "target": "happened"},
+  "arrange_card_unknown": {"scope": "violations", "text": "Het spelpakket van deze app toont zo geen kaart."},
+  "game_list_add_player": {"text": "Naam van de speler", "scope": "instance_play"},
+  "figure_online": {"scope": "status_probe", "text": "{$count :integer} van {$maximum :integer} online"},
+  "figure_online_uncapped": {"scope": "status_probe", "text": "{$count :integer} online"},
+  "startup_tab": {"text": "Opstarten", "scope": "instance_startup"},
+  "startup_questions": {"text": "Opstarten", "scope": "instance_startup"},
+  "startup_questions_lead": {"text": "Wat zijn sjabloon vraagt.", "scope": "instance_startup"},
+  "startup_save": {"text": "Opslaan", "scope": "instance_startup"},
+  "startup_saved": {"text": "Opgeslagen. Een wijziging geldt vanaf de volgende start.", "scope": "instance_startup"},
+  "startup_restart": {"text": "Herstart na het opslaan", "scope": "instance_startup"},
+  "startup_restart_help": {"text": "Een wijziging geldt vanaf de volgende start; dit herstart het nu terwijl het draait.", "scope": "instance_startup"},
+  "startup_secret_kept": {"text": "Een geheim, nooit getoond", "scope": "instance_startup"},
+  "startup_starts": {"text": "Hoe het start", "scope": "instance_startup"},
+  "startup_starts_lead": {"text": "Ingesteld door het sjabloon {$template}. Hier alleen te lezen.", "scope": "instance_startup"},
+  "startup_starts_lead_own": {"text": "Ingesteld op de Configuratie. Hier alleen te lezen.", "scope": "instance_startup"},
+  "startup_start_command": {"text": "Startopdracht", "scope": "instance_startup"},
+  "startup_image_command": {"text": "Die van de image", "scope": "instance_startup"},
+  "startup_image": {"text": "Image", "scope": "instance_startup"},
+  "startup_ready_when": {"text": "Klaar wanneer", "scope": "instance_startup"},
+  "startup_ready_line": {"text": "Het logboek zegt {$line}", "scope": "instance_startup"},
+  "startup_ready_http": {"text": "{$path} antwoordt", "scope": "instance_startup"},
+  "startup_ready_port": {"text": "Zijn poort aanvaardt een verbinding", "scope": "instance_startup"},
+  "startup_ready_unknown": {"text": "Niet opgegeven", "scope": "instance_startup"},
+  "startup_stopped_with": {"text": "Gestopt met", "scope": "instance_startup"},
+  "startup_stop_console": {"text": "De consoleopdracht {$command}", "scope": "instance_startup"},
+  "startup_stop_signal": {"text": "Een stopsignaal", "scope": "instance_startup"},
+  "start_running": {"text": "Het draait al", "scope": "instance"},
+  "power_not_running": {"text": "Het draait niet", "scope": "instance"},
+  "play_page": [{"text": "Speelpagina", "scope": "hohenheim_field"}, {"text": "Opent de app op zijn speelpagina: zijn console, het adres dat spelers typen en zijn live meters. Een spelsjabloon zet dit aan.", "scope": "help"}],
+  "save_instance_startup": {"text": "{$actor} wijzigde hoe {$subject} start", "scope": "hohenheim", "target": "happened"},
+  "save_instance_startup_description": {"text": "Bewaart de antwoorden op de vragen van het sjabloon van de app, die het bij zijn volgende start krijgt, en herstart het wanneer gevraagd.", "scope": "hohenheim"},
+  "startup_save_lead": {"text": "De antwoorden bereiken de app bij zijn volgende start, of meteen wanneer hij herstart.", "scope": "instance_startup"},
+  "startup_save_restart": {"text": "Opslaan en herstarten", "scope": "instance_startup"},
+  "command_stopped": {"text": "Start de server om een opdracht te sturen", "scope": "instance_console"},
+  "play_disk": {"text": "Schijf", "scope": "instance_play"},
+  "title_running_for": {"text": "{$state} al {$for :duration style=running}", "scope": "app_health"},
+  "title_starting_for": {"text": "{$state}, {$for :duration style=running}", "scope": "app_health"},
+  "title_stopped_since": {"text": "{$state} sinds {$at :datetime}", "scope": "app_health"},
+  "title_stopped_since_by": {"text": "{$state} sinds {$at :datetime}, door {$actor}", "scope": "app_health"}
 }

@@ -12,16 +12,25 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * A Minecraft Java edition server as far as its server-list ping goes, on a loopback port: it reads the handshake and
- * the status request and answers with a status JSON naming the players it is told are online.
+ * A Minecraft Java edition server as far as its server-list ping and its RCON go, each on its own loopback port: the
+ * ping reads the handshake and the status request and answers with a status JSON naming the players it is told are
+ * online; RCON signs in with its password and answers {@code list} with those players' names and any other command
+ * with what it was told to, recording every command it was sent.
  *
  * AIDEV-NOTE: like a real server it keeps the connection open after answering (waiting for the ping a client may
- * send), so a reader that waits for the peer to close instead of the answer's declared length is caught by its bound.
- * The protocol is written out here on its own, never through the production codec, so the two cannot agree on a bug.
+ * send, or more commands), so a reader that waits for the peer to close instead of the answer's declared length is
+ * caught by its bound. Both protocols are written out here on their own, never through the production codecs, so the
+ * two cannot agree on a bug.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -30,9 +39,15 @@ public final class FakeMinecraftServer implements AutoCloseable {
 
     private final ServerSocket socket;
     private final AtomicInteger answered = new AtomicInteger();
+    private final AtomicInteger signIns = new AtomicInteger();
+    private final List<String> commands = new CopyOnWriteArrayList<>();
+    private final Map<String, String> answers = new ConcurrentHashMap<>();
     private volatile int online;
     private volatile int capacity;
     private volatile byte @Nullable [] raw;
+    private volatile @Nullable ServerSocket rcon;
+    private volatile @Nullable String password;
+    private volatile List<String> names = List.of();
 
     private FakeMinecraftServer(@NonNull ServerSocket socket, int online, int capacity) {
         this.socket = socket;
@@ -46,6 +61,42 @@ public final class FakeMinecraftServer implements AutoCloseable {
             new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")), online, capacity);
         JobRunner.startVirtualThread(server::accept);
         return server;
+    }
+
+    /** Also answers RCON, signed in with {@code password}, on a free loopback port of its own. */
+    public @NonNull FakeMinecraftServer withRcon(@NonNull String password) throws IOException {
+        ServerSocket listening = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+        this.password = password;
+        this.rcon = listening;
+        JobRunner.startVirtualThread(() -> this.acceptRcon(listening));
+        return this;
+    }
+
+    /** @return the RCON port, after {@link #withRcon} */
+    public int rconPort() {
+        ServerSocket listening = this.rcon;
+        return listening == null ? -1 : listening.getLocalPort();
+    }
+
+    /** The players online by name, from the next answer on: the count follows them. */
+    public void playing(@NonNull String... names) {
+        this.names = List.of(names);
+        this.online = names.length;
+    }
+
+    /** Answers {@code command} over RCON with {@code text} from now on. */
+    public void answer(@NonNull String command, @NonNull String text) {
+        this.answers.put(command, text);
+    }
+
+    /** @return every command RCON was sent, in order */
+    public @NonNull List<String> commands() {
+        return List.copyOf(this.commands);
+    }
+
+    /** @return how many RCON sign-ins it accepted */
+    public int signIns() {
+        return this.signIns.get();
     }
 
     public int port() {
@@ -67,10 +118,70 @@ public final class FakeMinecraftServer implements AutoCloseable {
         return this.answered.get();
     }
 
-    /** Stops answering: the port refuses from now on. */
+    /** Stops answering: both ports refuse from now on. */
     @Override
     public void close() throws IOException {
         this.socket.close();
+        ServerSocket listening = this.rcon;
+        if (listening != null) {
+            listening.close();
+        }
+    }
+
+    private void acceptRcon(@NonNull ServerSocket listening) {
+        while (!listening.isClosed()) {
+            Socket client;
+            try {
+                client = listening.accept();
+            } catch (IOException closed) {
+                return;
+            }
+            JobRunner.startVirtualThread(() -> this.serveRcon(client));
+        }
+    }
+
+    /** RCON: little-endian length, id, type, text and two zero bytes; a wrong password answers id -1 and hangs up. */
+    private void serveRcon(@NonNull Socket client) {
+        try (client) {
+            client.setSoTimeout(10_000);
+            DataInputStream in = new DataInputStream(client.getInputStream());
+            OutputStream out = client.getOutputStream();
+            boolean signedIn = false;
+            while (true) {
+                int length = Integer.reverseBytes(in.readInt());
+                int id = Integer.reverseBytes(in.readInt());
+                int type = Integer.reverseBytes(in.readInt());
+                byte[] text = new byte[length - 10];
+                in.readFully(text);
+                in.readFully(new byte[2]);
+                String body = new String(text, StandardCharsets.UTF_8);
+                if (type == 3) {
+                    signedIn = body.equals(this.password);
+                    out.write(rconPacket(signedIn ? id : -1, 2, ""));
+                    out.flush();
+                    if (!signedIn) {
+                        return;
+                    }
+                    this.signIns.incrementAndGet();
+                } else if (type == 2 && signedIn) {
+                    this.commands.add(body);
+                    String answer = "list".equals(body) ? "There are " + this.names.size() + " of a max of "
+                        + this.capacity + " players online: " + String.join(", ", this.names)
+                        : this.answers.getOrDefault(body, "");
+                    out.write(rconPacket(id, 0, answer));
+                    out.flush();
+                }
+            }
+        } catch (IOException gone) {
+            // the client hung up
+        }
+    }
+
+    private static byte @NonNull [] rconPacket(int id, int type, @NonNull String text) {
+        byte[] body = text.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer packet = ByteBuffer.allocate(body.length + 14).order(ByteOrder.LITTLE_ENDIAN);
+        packet.putInt(body.length + 10).putInt(id).putInt(type).put(body).put((byte) 0).put((byte) 0);
+        return packet.array();
     }
 
     private void accept() {

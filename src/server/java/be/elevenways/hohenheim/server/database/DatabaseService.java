@@ -1584,22 +1584,21 @@ public class DatabaseService extends DatasourceScoped {
     /**
      * {@link #restoreFromFile(String, Path)}, meeting a running dump, restore or operation as {@code contention} says.
      *
-     * AIDEV-NOTE: a SHARED record restores with the engine's root credentials but under
-     * the record's own role, so what the dump creates is the tenant's and not root's (a
-     * root-owned table is one the tenant's own login cannot read). A dedicated engine's
-     * root IS the record's user, so it restores as itself.
+     * AIDEV-NOTE: the load logs in as {@link EngineHost#loadInto} says: a dedicated engine's root IS the record's
+     * user; a SHARED record's load runs as the record's own login where the engine allows it, so what the dump creates
+     * is the tenant's and nothing it says reaches another tenant's database.
      */
     public void restoreFromFile(String name, Path source, InstanceOperationLock.@NonNull Contention contention)
             throws IOException {
-        // No `restore` capability exists: an uploaded dump is arbitrary SQL run as the
-        // engine superuser and no delegated surface offers it, so this stays an operator
-        // act. A tenant-originated call is refused outright rather than silently allowed.
+        // No `restore` capability exists: an uploaded dump is arbitrary SQL a tenant may have written and no
+        // delegated surface offers it, so this stays an operator act. A tenant-originated call is refused outright
+        // rather than silently allowed.
         Row row = requireWith(name, null);
         DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
                 contention, (current, host) -> {
+            EngineHost.Load load = host.loadInto(current);
             managedFor(host.serverId()).restoreFromFile(handleOf(current, host), host.engine(),
-                host.rootUser(), host.rootPassword(), current.get(DatabaseModel.DB_NAME), source,
-                host.shared() ? current.get(DatabaseModel.DB_USER) : null);
+                load.user(), load.password(), current.get(DatabaseModel.DB_NAME), source, load.ownerRole());
             return null;
         }));
     }

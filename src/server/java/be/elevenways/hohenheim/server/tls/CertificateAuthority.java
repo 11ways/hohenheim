@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.tls;
 
+import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -15,6 +16,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.security.StoredPrincipalResolver;
+import be.elevenways.zenit.server.operation.CallerBudgets;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -197,6 +199,25 @@ public final class CertificateAuthority {
             Principal principal = subject != null && subject.kind().account() && resolver != null
                 ? resolver.resolveStoredPrincipal(subject.id()) : null;
             return new Requester(null, principal, false);
+        }
+
+        /** What spends the order budget, as a refusal's security report names it. */
+        private static final String ORDER_WORK = "hohenheim:certificate_order";
+
+        /**
+         * Spends one of a live requester's orders of the hour ({@link HohenheimEndpoints#LE_REQUEST_LIMIT}), right
+         * before the CA is asked; a renewal re-check and unattended work spend none, as nobody's request reaches the
+         * CA there.
+         *
+         * AIDEV-NOTE: THE spend of the order budget: every lane that orders from a live request calls it once, after
+         * every check of Hohenheim's own (the names' authority, the requester-key name-set rule and its replay), so a
+         * refused or replayed call costs nothing; the budget guards the CA's quota, not the form.
+         * Refuses RATE_LIMITED once they are spent.
+         */
+        public void spendOrder() {
+            if (this.context != null) {
+                CallerBudgets.spend(HohenheimEndpoints.LE_REQUEST_LIMIT, this.context, ORDER_WORK);
+            }
         }
 
         boolean isAdmin() {

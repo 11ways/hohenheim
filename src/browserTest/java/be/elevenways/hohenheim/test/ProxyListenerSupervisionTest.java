@@ -12,7 +12,10 @@ import be.elevenways.hohenheim.server.cms.ProxyAttention;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.task.SuperviseProxyListeners;
+import be.elevenways.hohenheim.server.util.LoopbackPeers;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.server.process.RunningProcess;
+import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.zenit.common.task.DefaultTaskContext;
 import be.elevenways.zenit.delivery.server.transport.DsnOrigin;
 import be.elevenways.zenit.delivery.server.transport.TransportTypes;
@@ -30,9 +33,12 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -316,6 +322,47 @@ class ProxyListenerSupervisionTest {
             taken.stop();
             privileged.stop();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, 0);
+        }
+    }
+
+    /**
+     * A restart whose predecessor still holds the port while it shuts down: the listener holds on and listens once
+     * the port is let go, instead of failing with "Address already in use".
+     */
+    @Test
+    @Timeout(60)
+    void aRestartWaitsForThePortItsPredecessorStillHolds() throws Exception {
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTPS_PORT, 0);
+        int port;
+        try (ServerSocket free = new ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        ProxyServer restarted = new ProxyServer();
+        // 1. Another process of this account (the predecessor) listens on the port and lets go of it a second later.
+        try (RunningProcess predecessor = Subprocess.of("python3", "-c", "import socket, sys, time\n"
+                + "s = socket.socket()\ns.bind(('0.0.0.0', " + port + "))\ns.listen()\n"
+                + "print('held', flush=True)\ntime.sleep(1)\n").streamStdout().start()) {
+            String said = new BufferedReader(new InputStreamReader(predecessor.stdout(), StandardCharsets.UTF_8))
+                .readLine();
+            assertThat(said).as("step 1: the predecessor holds the port").isEqualTo("held");
+            assertThat(LoopbackPeers.heldByOwnAccountElsewhere(port))
+                .as("step 1: as another process of this account").isTrue();
+
+            // 2. Started meanwhile, the proxy's HTTP listener holds on and listens on that port once it is let go.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, port);
+            restarted.start();
+            assertThat(restarted.getHttpState()).as("step 2: the listener runs").isEqualTo(ProxyServer.State.RUNNING);
+            assertThat(restarted.getHttpAddress().getPort()).as("step 2: on the predecessor's port").isEqualTo(port);
+        } finally {
+            restarted.stop();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, 0);
+        }
+
+        // 3. A port this very process holds is no predecessor's: the listener fails at once (step 1 of
+        //    aRefusedListenerPortSaysWhatToChange words it).
+        try (ServerSocket own = new ServerSocket(0)) {
+            assertThat(LoopbackPeers.heldByOwnAccountElsewhere(own.getLocalPort()))
+                .as("step 3: a port of this process is held by no other").isFalse();
         }
     }
 

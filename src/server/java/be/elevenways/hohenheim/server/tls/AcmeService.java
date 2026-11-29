@@ -80,7 +80,14 @@ public class AcmeService {
      */
     static final Duration POLL_BUDGET = Duration.ofMinutes(5);
     private static final Backoff POLL = Backoff.fixed(POLL_CADENCE).honouringUpTo(POLL_BUDGET);
-    private static final long MANUAL_DNS_ORDER_MINUTES = 30;
+    /**
+     * How long a manual DNS-01 order waits for its records when the CA names no expiry for it.
+     *
+     * AIDEV-NOTE: only a fallback. The order waits as long as the CA keeps it and its authorizations
+     * ({@link #manualDeadline}): a fixed half hour lost real orders while their operator published TXT records on
+     * another server's zone (found migrating develry.be, 2026-11-28). Let's Encrypt keeps a pending order for days.
+     */
+    private static final Duration MANUAL_DNS_ORDER_FALLBACK = Duration.ofMinutes(30);
 
     /** How long {@link #stop} waits for an interrupted renewal check to end before it gives up on it. */
     private static final long STOP_TIMEOUT_MS = 10_000L;
@@ -138,14 +145,20 @@ public class AcmeService {
     private final ConcurrentHashMap<String, PendingManualDnsOrder> manualDnsOrders = new ConcurrentHashMap<>();
 
     /**
+     * The certificates whose stored manual order this process asked its CA for again ({@link #resumeManualDnsOrder}),
+     * so a page drawing a waiting row reaches the CA at most once per process; guarded by itself.
+     */
+    private final Set<Integer> resumeAsked = new HashSet<>();
+
+    /**
      * Held while THE requester-key name-set rule ({@link #requesterCertificate}) is checked together with the write it
      * allows: a fresh order's pending row, a rotation's new names. Never held across a CA order.
      */
     private final Object nameSets = new Object();
 
-    // ACME account sessions keyed by directory and normalized override email ("" = the global account),
-    // each email with its own persisted key pair. Guarded by the synchronized ensureAccount.
-    private final Map<String, Account> accounts = new HashMap<>();
+    // ACME logins keyed by directory and normalized override email ("" = the global account),
+    // each email with its own persisted key pair. Guarded by the synchronized ensureLogin.
+    private final Map<String, Login> accounts = new HashMap<>();
 
     private record ChallengeEntry(String authorization, Set<String> validHostnames) {}
 
@@ -395,7 +408,8 @@ public class AcmeService {
         throw new IllegalStateException("Unknown key holder: " + certRow.get(CertificateModel.KEY_HOLDER));
     }
 
-    private record PendingManualDnsOrder(int certificateId, DnsOrderContext order, Instant createdAt,
+    /** @param expiresAt when the order stops waiting: the CA's own expiry of it ({@link #manualDeadline}) */
+    private record PendingManualDnsOrder(int certificateId, DnsOrderContext order, Instant expiresAt,
                                          String orderKey, OrderFlight flight) {}
 
     /** Safe UI projection of an in-memory manual DNS order. */
@@ -471,8 +485,15 @@ public class AcmeService {
         if (!scheduler.stop(JobRunnerGroup.StopMode.CANCEL, STOP_TIMEOUT_MS)) {
             Blast.log("ACME: a renewal check still ran", STOP_TIMEOUT_MS, "ms after the stop");
         }
-        manualDnsOrders.forEach((token, pending) -> abandonManualDnsOrder(token, pending,
-            "Manual DNS challenge interrupted by server shutdown"));
+        // A waiting manual order is NOT lost here: its row keeps the order's address (ACME_ORDER_URL) and the next
+        // process asks the CA for it again (resumeManualDnsOrder). Only this process's hold on it ends.
+        manualDnsOrders.forEach((token, pending) -> {
+            if (manualDnsOrders.remove(token, pending)) {
+                pending.flight().result().completeExceptionally(
+                    new IllegalStateException("Manual DNS challenge left waiting at server shutdown"));
+                inFlightOrders.remove(pending.orderKey(), pending.flight());
+            }
+        });
     }
 
     /**
@@ -570,6 +591,8 @@ public class AcmeService {
                     "from this signing request; nothing is ordered");
                 return RequestOutcome.replayed(replayed);
             }
+            // After every check of its own and the replay: a refused or replayed order spends nothing.
+            requester.spendOrder();
             // AIDEV-NOTE: the row is built BEFORE the claim. A claim nobody leads holds every later identical order on
             // its future forever, so nothing but the save (which releases it on failure) runs between taking a claim
             // and handing it a row; a joiner simply drops the row it built.
@@ -722,6 +745,7 @@ public class AcmeService {
         synchronized (this.nameSets) {
             signing.requireNamesFree(requester.subject(), hostnames, certificateId);
         }
+        requester.spendOrder();
 
         // AIDEV-NOTE: the row id is part of the key. Without it a re-issue and a fresh
         // request for the same names coalesce onto one order, and the joiner adopts the
@@ -869,6 +893,7 @@ public class AcmeService {
         Map<String, Integer> declaring = CertificateAuthority.authorize(requester, hostnames);
 
         requireValidHostnames(hostnames, true);
+        requester.spendOrder();
 
         Signing signing = OwnKey.fresh();
         String orderKey = certificateOrderKey(hostnames, email, null, signing, requester.subject());
@@ -895,13 +920,11 @@ public class AcmeService {
             certModel.save(certRow);
 
             DnsOrderContext order = prepareDnsOrder(hostnames, email, declaring, signing);
-            String token = SecureTokens.randomToken();
+            // The order's address outlives this process: a restart asks the CA for the same order again.
+            certRow.set(CertificateModel.ACME_ORDER_URL, order.order().getLocation().toString());
+            certModel.save(certRow);
             int certificateId = certRow.get(CertificateModel.ID);
-            PendingManualDnsOrder pending = new PendingManualDnsOrder(
-                certificateId, order, Now.instant(), orderKey, flight);
-            manualDnsOrders.put(token, pending);
-            scheduler.schedule(asSystem(() -> expireManualDnsOrder(token, pending)),
-                TimeUnit.MINUTES.toMillis(MANUAL_DNS_ORDER_MINUTES));
+            String token = waitFor(certificateId, order, orderKey, flight);
             return manualRequest(token, manualDnsOrders.get(token));
         } catch (Exception | Error e) {
             flight.result().completeExceptionally(e);
@@ -917,8 +940,7 @@ public class AcmeService {
         if (pending == null) {
             return null;
         }
-        if (pending.createdAt().isBefore(Now.instant()
-            .minus(MANUAL_DNS_ORDER_MINUTES, ChronoUnit.MINUTES))) {
+        if (!Now.instant().isBefore(pending.expiresAt())) {
             expireManualDnsOrder(token, pending);
             return null;
         }
@@ -927,15 +949,109 @@ public class AcmeService {
 
     /**
      * The manual DNS-01 order still waiting on a certificate row: the TXT records its operator must publish, or null
-     * when none waits (never started, finished, expired or lost to a restart).
+     * when none waits (never started, finished, expired, or gone at its CA since a restart).
+     *
+     * AIDEV-NOTE: an order an earlier process started is asked of its CA once by the address its row keeps
+     * ({@link #resumeManualDnsOrder}); the records stay the same because the order and its authorizations do.
      */
     public @Nullable ManualDnsRequest manualDnsRequestFor(int certificateId) {
+        String token = manualTokenOf(certificateId);
+        if (token == null) {
+            token = resumeManualDnsOrder(certificateId);
+        }
+        return token == null ? null : manualDnsRequest(token);
+    }
+
+    /** @return the token of the order waiting in this process on the row, null for none */
+    private @Nullable String manualTokenOf(int certificateId) {
         for (Map.Entry<String, PendingManualDnsOrder> pending : manualDnsOrders.entrySet()) {
             if (pending.getValue().certificateId() == certificateId) {
-                return manualDnsRequest(pending.getKey());
+                return pending.getKey();
             }
         }
         return null;
+    }
+
+    /**
+     * Holds a prepared manual order in this process: under a fresh token, its expiry armed where the CA's is.
+     *
+     * @return the token
+     */
+    private @NonNull String waitFor(int certificateId, @NonNull DnsOrderContext order, @NonNull String orderKey,
+                                    @NonNull OrderFlight flight) {
+        String token = SecureTokens.randomToken();
+        PendingManualDnsOrder pending = new PendingManualDnsOrder(
+            certificateId, order, manualDeadline(order, Now.instant()), orderKey, flight);
+        manualDnsOrders.put(token, pending);
+        scheduler.scheduleAt(asSystem(() -> expireManualDnsOrder(token, pending)), pending.expiresAt());
+        return token;
+    }
+
+    /**
+     * Asks the CA again for the manual order a row keeps the address of, once per process: an order still waiting
+     * there is held here as {@link #prepareManualDnsCertificate} held it, and one the CA no longer keeps ends the row
+     * as an expired order does.
+     *
+     * AIDEV-NOTE: why the address and not a new order for the same names: RFC 8555 lets a CA list authorizations a
+     * client already completed in a new order, but promises nothing about reusing PENDING ones, and the CA the tests
+     * use mints new ones for every order (FakeAcmeServer), so a new order would ask for TXT values the operator never
+     * published. The certificate's key is made fresh at finalize: no TXT value depends on it. A CA that cannot be
+     * reached leaves the row waiting until the next process asks.
+     *
+     * @return the token it waits under, null when none waits
+     */
+    private @Nullable String resumeManualDnsOrder(int certificateId) {
+        synchronized (resumeAsked) {
+            String held = manualTokenOf(certificateId);
+            if (held != null) {
+                return held;
+            }
+            if (!resumeAsked.add(certificateId)) {
+                return null;
+            }
+            var certModel = Models.get(CertificateModel.class);
+            Row certRow = certModel.findById(certificateId);
+            String address = certRow == null || certRow.get(CertificateModel.DOMAIN_NAMES_TEXT) == null ? null
+                : certRow.get(CertificateModel.ACME_ORDER_URL);
+            if (address == null || !CertificateModel.STATUS_PENDING.equals(certRow.get(CertificateModel.STATUS))
+                    || !CertificateModel.DNS_PUBLISHER_MANUAL.equals(certRow.get(CertificateModel.DNS_PUBLISHER))) {
+                return null;
+            }
+            String email = certRow.get(CertificateModel.LETSENCRYPT_EMAIL);
+            List<String> hostnames = Arrays.stream(String.valueOf((Object) certRow.get(
+                    CertificateModel.DOMAIN_NAMES_TEXT)).split(",")).map(String::trim).filter(name -> !name.isEmpty())
+                .toList();
+            Order order;
+            try {
+                order = ensureLogin(normalizeAccountEmail(email)).bindOrder(URI.create(address).toURL());
+                order.fetch();
+            } catch (Exception unreachable) {
+                Blast.log("ACME: the waiting manual order of certificate", certificateId, "could not be asked for:",
+                    failureReason(unreachable));
+                return null;
+            }
+            if (order.getStatus() != Status.PENDING && order.getStatus() != Status.READY) {
+                recordRenewalFailure(certRow, "Manual DNS challenge expired; start a new request");
+                certRow.set(CertificateModel.ACME_ORDER_URL, null);
+                certModel.save(certRow);
+                return null;
+            }
+            Signing signing = OwnKey.fresh();
+            String orderKey = certificateOrderKey(hostnames, email, null, signing,
+                CertificateModel.requesterOf(certRow));
+            OrderFlight flight = new OrderFlight(false, new CompletableFuture<>());
+            if (inFlightOrders.putIfAbsent(orderKey, flight) != null) {
+                return null;
+            }
+            try {
+                return waitFor(certificateId, dnsOrderOf(order, hostnames, Map.of(), signing), orderKey, flight);
+            } catch (RuntimeException unreadable) {
+                inFlightOrders.remove(orderKey, flight);
+                Blast.log("ACME: the waiting manual order of certificate", certificateId, "reads no challenge:",
+                    failureReason(unreadable));
+                return null;
+            }
+        }
     }
 
     /** Trigger and finish a manual order after the operator confirms all TXT values exist. */
@@ -957,6 +1073,7 @@ public class AcmeService {
             completeDnsAuthorizations(pending.order().authorizations(), polls);
             OrderResult result = finalizeOrder(pending.order(), polls);
             applyIssuedMaterial(certRow, result);
+            certRow.set(CertificateModel.ACME_ORDER_URL, null);
             certModel.save(certRow);
             certificateStore.loadFromDatabase();
             pending.flight().result().complete(result);
@@ -964,6 +1081,7 @@ public class AcmeService {
         } catch (Exception e) {
             pending.flight().result().completeExceptionally(e);
             recordRenewalFailure(certRow, failureReason(e));
+            certRow.set(CertificateModel.ACME_ORDER_URL, null);
             certModel.save(certRow);
             return -1;
         } finally {
@@ -978,10 +1096,30 @@ public class AcmeService {
         return new ManualDnsRequest(token, pending.certificateId(), records);
     }
 
+    /**
+     * The instant a manual DNS-01 order stops waiting: the earliest expiry the CA names for the order and for each
+     * authorization it still holds open, the fallback only where it names none.
+     */
+    private static @NonNull Instant manualDeadline(@NonNull DnsOrderContext order, @NonNull Instant now) {
+        List<Optional<Instant>> named = new ArrayList<>();
+        named.add(order.order().getExpires());
+        for (DnsAuthorization authorization : order.authorizations()) {
+            named.add(authorization.authorization().getExpires());
+        }
+        Instant deadline = null;
+        for (Optional<Instant> expires : named) {
+            if (expires.isPresent() && (deadline == null || expires.get().isBefore(deadline))) {
+                deadline = expires.get();
+            }
+        }
+        return deadline != null ? deadline : now.plus(MANUAL_DNS_ORDER_FALLBACK);
+    }
+
     private static void markManualOrderLost(PendingManualDnsOrder pending, String message) {
         Row cert = Models.get(CertificateModel.class).findById(pending.certificateId());
         if (cert != null) {
             recordRenewalFailure(cert, message);
+            cert.set(CertificateModel.ACME_ORDER_URL, null);
             Models.get(CertificateModel.class).save(cert);
         }
     }
@@ -1394,7 +1532,16 @@ public class AcmeService {
     private DnsOrderContext prepareDnsOrder(List<String> hostnames, @Nullable String email,
                                             Map<String, Integer> declaring, Signing signing) throws Exception {
         Account account = ensureAccount(normalizeAccountEmail(email));
-        Order order = createOrder(account, hostnames);
+        return dnsOrderOf(createOrder(account, hostnames), hostnames, declaring, signing);
+    }
+
+    /**
+     * A DNS-01 order as this service holds it: every authorization the CA still wants, with its TXT record.
+     *
+     * @throws RuntimeException naming a name whose authorization offers no DNS-01 challenge
+     */
+    private static DnsOrderContext dnsOrderOf(Order order, List<String> hostnames, Map<String, Integer> declaring,
+                                              Signing signing) {
         List<DnsAuthorization> authorizations = new ArrayList<>();
         for (Authorization auth : order.getAuthorizations()) {
             if (auth.getStatus() == Status.VALID) {
@@ -1587,12 +1734,17 @@ public class AcmeService {
      * directory URL kept ordering from the CA the process first spoke to. The account KEY stays per email: the same
      * key registers one account on each directory.
      */
-    private synchronized Account ensureAccount(String normalizedEmail) throws Exception {
+    private Account ensureAccount(String normalizedEmail) throws Exception {
+        return ensureLogin(normalizedEmail).getAccount();
+    }
+
+    /** The login of {@link #ensureAccount}, which also binds an order an earlier process placed by its address. */
+    private synchronized Login ensureLogin(String normalizedEmail) throws Exception {
         boolean staging = HohenheimSettings.isOn(HohenheimSettings.Ssl.LETSENCRYPT_STAGING);
 
         String serverUri = directoryUri(staging);
         String accountKey = serverUri + " " + normalizedEmail;
-        Account existing = accounts.get(accountKey);
+        Login existing = accounts.get(accountKey);
         if (existing != null) return existing;
 
         String email = normalizedEmail.isEmpty()
@@ -1610,12 +1762,12 @@ public class AcmeService {
             builder.addEmail(email);
         }
 
-        Account account = builder.create(session);
-        accounts.put(accountKey, account);
+        Login login = builder.createLogin(session);
+        accounts.put(accountKey, login);
         Blast.log("ACME: account ready",
             normalizedEmail.isEmpty() ? "(global," : "(" + normalizedEmail + ",",
             staging ? "staging)" : "production)");
-        return account;
+        return login;
     }
 
     /**

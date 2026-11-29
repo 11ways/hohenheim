@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.test.migration;
 
 import be.elevenways.hohenheim.RawValues;
-import be.elevenways.hohenheim.instance.StatusProbe;
 import be.elevenways.hohenheim.migration.M002_AfterBaseline;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.zenit.common.orm.migration.MigrationKey;
@@ -26,7 +25,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class StatusProbeBackfillMigrationTest {
 
-    private static final String PROBE = StatusProbe.MINECRAFT_JAVA.token();
+    private static final String PROBE = "minecraft_java";
+
+    /** The settings key M002 stored the probe under, a frozen literal like the migration's own. */
+    private static final String PROBE_SETTING = "status_probe";
 
     /** A published game port, as an instance made from a starter that players connect to carries it. */
     private static final String GAME_PORT = "\"published_ports\":{\"game\":\"30001:25565/tcp\"}";
@@ -72,13 +74,13 @@ class StatusProbeBackfillMigrationTest {
             assertThat(probeOf(datasource, 10)).as("step 3: the standalone starter's server").isEqualTo(PROBE);
             assertThat(probeOf(datasource, 11)).as("step 3: the proxy starter's server").isEqualTo(PROBE);
             assertThat(settingsOf(datasource, 12)).as("step 3: a cleared probe stays cleared")
-                .containsEntry(StatusProbe.SETTING, "");
+                .containsEntry(PROBE_SETTING, "");
             assertThat(settingsOf(datasource, 13)).as("step 3: an operator's template is not a starter")
-                .doesNotContainKey(StatusProbe.SETTING);
+                .doesNotContainKey(PROBE_SETTING);
             assertThat(settingsOf(datasource, 14)).as("step 3: another starter's instance")
-                .doesNotContainKey(StatusProbe.SETTING);
+                .doesNotContainKey(PROBE_SETTING);
             assertThat(settingsOf(datasource, 16)).as("step 3: the backend players never reach directly")
-                .doesNotContainKey(StatusProbe.SETTING);
+                .doesNotContainKey(PROBE_SETTING);
             assertThat(settingsOf(datasource, 10)).as("step 3: the rest of the settings is kept")
                 .containsEntry("image", "itzg/minecraft-server").containsKey("published_ports");
             assertThat(ledger(datasource)).as("step 3: the ledger names exactly the servers it wrote")
@@ -91,13 +93,13 @@ class StatusProbeBackfillMigrationTest {
                 .map(MigrationKey::of).toList();
             new MigrationRunner(datasource).rollback(rolledBack).requireSuccess();
             assertThat(settingsOf(datasource, 10)).as("step 4: taken back from the standalone server")
-                .doesNotContainKey(StatusProbe.SETTING).containsEntry("image", "itzg/minecraft-server");
+                .doesNotContainKey(PROBE_SETTING).containsEntry("image", "itzg/minecraft-server");
             assertThat(settingsOf(datasource, 11)).as("step 4: taken back from the proxy server")
-                .doesNotContainKey(StatusProbe.SETTING);
+                .doesNotContainKey(PROBE_SETTING);
             assertThat(probeOf(datasource, 15)).as("step 4: a probe the backfill did not give stays")
                 .isEqualTo(PROBE);
             assertThat(settingsOf(datasource, 12)).as("step 4: the cleared probe is untouched")
-                .containsEntry(StatusProbe.SETTING, "");
+                .containsEntry(PROBE_SETTING, "");
             assertThat(((Number) datasource.rawQuery("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table'"
                 + " AND name = 'status_probe_backfills'").get(0).get("c")).longValue())
                 .as("step 4: the ledger is dropped").isZero();
@@ -117,7 +119,7 @@ class StatusProbeBackfillMigrationTest {
     }
 
     private static Object probeOf(SqliteDatasource datasource, int id) {
-        return settingsOf(datasource, id).get(StatusProbe.SETTING);
+        return settingsOf(datasource, id).get(PROBE_SETTING);
     }
 
     private static Map<String, Object> settingsOf(SqliteDatasource datasource, int id) {

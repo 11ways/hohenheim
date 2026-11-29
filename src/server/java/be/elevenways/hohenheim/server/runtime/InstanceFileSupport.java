@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -7,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongConsumer;
 
 /**
  * The file-manager half of the driver seam (the {@link FileStagingSupport} /
@@ -47,6 +49,17 @@ public interface InstanceFileSupport {
                 size = 0;
             }
         }
+    }
+
+    /**
+     * The handle every verb below reaches the workload's files through: the workload's own while its verbs work
+     * there, else one the driver opens beside it on the same volumes, so a stopped or never-started workload's files
+     * are reached as the workload would reach them.
+     *
+     * @throws IOException when the driver cannot open one
+     */
+    default @NonNull String browsableHandle(@NonNull InstanceSpec spec) throws IOException {
+        return spec.handle();
     }
 
     /**
@@ -137,4 +150,42 @@ public interface InstanceFileSupport {
      */
     void delete(@NonNull String handle, @NonNull String path, boolean recursive,
                 @NonNull Map<String, String> ownerLabels) throws IOException;
+
+    /**
+     * Whether this tree keeps symbolic links; one that keeps none has an archive's links left out when it unpacks.
+     */
+    default boolean keepsLinks() {
+        return true;
+    }
+
+    /** Whether this tree holds a file or folder of this name (one part of a path); an archive naming one is refused. */
+    default boolean takesName(@NonNull String name) {
+        return true;
+    }
+
+    /**
+     * Writes every entry of {@code tree} below {@code directory}, each landing owned as {@code directory}'s owner, as a
+     * written file does. The workload must carry {@code ownerLabels}, exactly as for {@link #writeFile}.
+     *
+     * AIDEV-NOTE: the service judged every entry already (its path inside the directory, its link, its kind, its
+     * mode, the bytes it holds, the existing directories it passes); an implementation writes them as given and never
+     * re-derives containment. A directory entry is given only for a directory the tree creates, so an existing one
+     * keeps its owner and mode.
+     *
+     * @param progress told the bytes written so far, after each entry
+     * @throws IOException when a write fails; what was written before it stays
+     */
+    void unpack(@NonNull String handle, @NonNull String directory, ArchiveTree.@NonNull Reader tree,
+                @NonNull Map<String, String> ownerLabels, @NonNull LongConsumer progress)
+        throws IOException;
+
+    /**
+     * The tree below {@code directory}, its entries named from the directory's own name down ({@code world/level.dat}),
+     * never through a link.
+     *
+     * @param spool    a host file this implementation may fill with the tree first, which the caller deletes
+     * @param maxBytes the most the tree may hold; more THROWS
+     */
+    ArchiveTree.@NonNull Reader readTree(@NonNull String handle, @NonNull String directory, @NonNull Path spool,
+                                         long maxBytes) throws IOException;
 }

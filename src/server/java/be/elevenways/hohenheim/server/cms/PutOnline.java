@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.tls.HostnameReach;
 import be.elevenways.hohenheim.server.upstream.kinds.StreamUpstreamKind;
 import be.elevenways.hohenheim.upstream.UpstreamKindInfo;
@@ -40,6 +41,7 @@ import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.Nested;
+import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.edit.RelationPick;
@@ -159,6 +161,16 @@ public final class PutOnline {
     /* The journey's step names, one home: the chooser, the wizard's own steps and the run that ends it. */
     static final Microcopy STEP_WHAT = HohenheimMicrocopy.PUT_ONLINE.of("step_what");
     static final Microcopy STEP_WHERE = HohenheimMicrocopy.PUT_ONLINE.of("step_where");
+    /** The Where step's id: what a project's address words its own way (PutOnlineHandlers.atDoor). */
+    static final String WHERE = "where";
+
+    /**
+     * A template's name entry: on screen at a project's address it says the project's word for what it makes, a tool
+     * keeps the field's own words.
+     */
+    private static final Plain TEMPLATE_NAME = Plain.of(InstanceTemplateOperations.NAME).withContextHelp(context ->
+        Projects.doorProjectId(context.accessContext()) != null ? HohenheimMicrocopy.PROJECT.of("new_server_name_help")
+            : null);
     static final Microcopy STEP_OPTIONS = HohenheimMicrocopy.PUT_ONLINE.of("step_options");
     static final Microcopy STEP_HTTPS = HohenheimMicrocopy.PUT_ONLINE.of("step_https");
     static final Microcopy STEP_LIVE = HohenheimMicrocopy.PUT_ONLINE.of("step_live");
@@ -294,12 +306,13 @@ public final class PutOnline {
         .describe(HohenheimMicrocopy.PUT_ONLINE.of("runs_on_card_host_lead"));
 
     private static final FormSpec TEMPLATE_INPUT = FormSpec.builder()
-        .add(InstanceTemplateOperations.NAME)
+        .add(TEMPLATE_NAME)
         .add(HOSTNAME)
         .add(InstanceTemplateOperations.HOST_ID)
         .add(InstanceTemplateOperations.PROJECT_ID)
         .add(InstanceTemplateOperations.ENVIRONMENT_ID)
-        .add(Nested.of(InstanceTemplateOperations.VARIABLES).subSpec(FormSpec.builder().build()).build())
+        .add(Nested.of(InstanceTemplateOperations.VARIABLES).subSpec(FormSpec.builder().build()).answeredAsPairs()
+            .build())
         .add(httpsChoice())
         .add(CertificateModel.CERTIFICATE_PEM)
         .add(CertificateModel.PRIVATE_KEY_PEM)
@@ -307,7 +320,7 @@ public final class PutOnline {
         .showWhen(CertificateModel.CERTIFICATE_PEM.getName(), HTTPS.getName(), uploadTokens())
         .showWhen(CertificateModel.PRIVATE_KEY_PEM.getName(), HTTPS.getName(), uploadTokens())
         .section(RUNS_ON)
-        .step(FormStep.of("where", STEP_WHERE, InstanceTemplateOperations.NAME.getName(), HOSTNAME.getName(),
+        .step(FormStep.of(WHERE, STEP_WHERE, InstanceTemplateOperations.NAME.getName(), HOSTNAME.getName(),
             InstanceTemplateOperations.HOST_ID.getName(), InstanceTemplateOperations.PROJECT_ID.getName(),
             InstanceTemplateOperations.ENVIRONMENT_ID.getName())
                 .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_where_lead")))
@@ -322,15 +335,16 @@ public final class PutOnline {
      * instead of an address and HTTPS. The ports entry is the template's own (PutOnlineHandlers.serviceScope).
      */
     private static final FormSpec SERVICE_INPUT = FormSpec.builder()
-        .add(InstanceTemplateOperations.NAME)
+        .add(TEMPLATE_NAME)
         .add(InstanceTemplateOperations.HOST_ID)
         .add(InstanceTemplateOperations.PROJECT_ID)
         .add(InstanceTemplateOperations.ENVIRONMENT_ID)
-        .add(Nested.of(InstanceTemplateOperations.VARIABLES).subSpec(FormSpec.builder().build()).build())
+        .add(Nested.of(InstanceTemplateOperations.VARIABLES).subSpec(FormSpec.builder().build()).answeredAsPairs()
+            .build())
         .add(Nested.of(PORTS).subSpec(FormSpec.builder().build()).build())
         .add(GAME_ADDRESS)
         .section(RUNS_ON)
-        .step(FormStep.of("where", STEP_WHERE, InstanceTemplateOperations.NAME.getName(),
+        .step(FormStep.of(WHERE, STEP_WHERE, InstanceTemplateOperations.NAME.getName(),
             InstanceTemplateOperations.HOST_ID.getName(), InstanceTemplateOperations.PROJECT_ID.getName(),
             InstanceTemplateOperations.ENVIRONMENT_ID.getName())
                 .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_service_where_lead")))
@@ -361,7 +375,7 @@ public final class PutOnline {
         .showWhen(CertificateModel.PRIVATE_KEY_PEM.getName(), HTTPS.getName(), uploadTokens())
         // Served by Hohenheim's own proxy: no host is asked and no "Runs on" card is drawn, so its lead never says
         // where it runs (the upstream kind's requiresInstance fact is what routes a kind to this flow).
-        .step(FormStep.of("where", STEP_WHERE, SiteModel.NAME.getName(), ADDRESS_HOSTNAME.getName(),
+        .step(FormStep.of(WHERE, STEP_WHERE, SiteModel.NAME.getName(), ADDRESS_HOSTNAME.getName(),
             SiteModel.UPSTREAM_KIND.getName(), SiteModel.SETTINGS.getName())
                 .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_address_where_lead")))
         .step(httpsStep(PutOnline::addressSummary))
@@ -377,7 +391,7 @@ public final class PutOnline {
         .add(StreamUpstreamKind.FORWARD_HOST)
         .add(StreamUpstreamKind.PORTS)
         .add(STREAM_ACCESS_LIST)
-        .step(FormStep.of("where", STEP_WHERE, SiteModel.NAME.getName(), StreamUpstreamKind.FORWARD_HOST.getName())
+        .step(FormStep.of(WHERE, STEP_WHERE, SiteModel.NAME.getName(), StreamUpstreamKind.FORWARD_HOST.getName())
                 .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_stream_where_lead")))
         .step(FormStep.of(PORTS, STEP_PORTS, StreamUpstreamKind.PORTS.getName(), SiteModel.ACCESS_LIST_ID.getName())
                 .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_stream_ports_lead")))
@@ -396,7 +410,7 @@ public final class PutOnline {
         .showWhen(CertificateModel.CERTIFICATE_PEM.getName(), HTTPS.getName(), uploadTokens())
         .showWhen(CertificateModel.PRIVATE_KEY_PEM.getName(), HTTPS.getName(), uploadTokens())
         .section(RUNS_ON_HOST)
-        .step(FormStep.of("where", STEP_WHERE, InstanceTemplateOperations.NAME.getName(), HOSTNAME.getName(),
+        .step(FormStep.of(WHERE, STEP_WHERE, InstanceTemplateOperations.NAME.getName(), HOSTNAME.getName(),
             InstanceTemplateOperations.HOST_ID.getName(), InstanceModel.KIND.getName())
                 .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_where_lead")))
         .step(FormStep.of("settings", STEP_OPTIONS, InstanceModel.SETTINGS.getName())
@@ -423,7 +437,7 @@ public final class PutOnline {
             .help(record -> HohenheimMicrocopy.INSTANCE_DEVICE.of("install_media_wizard_help"))
             .build())
         .section(RUNS_ON_HOST)
-        .step(FormStep.of("where", STEP_WHERE, InstanceTemplateOperations.NAME.getName(),
+        .step(FormStep.of(WHERE, STEP_WHERE, InstanceTemplateOperations.NAME.getName(),
             InstanceTemplateOperations.HOST_ID.getName(), InstanceModel.KIND.getName())
                 .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_machine_where_lead")))
         .step(FormStep.of("settings", STEP_OPTIONS, InstanceModel.SETTINGS.getName(),
@@ -449,7 +463,7 @@ public final class PutOnline {
         .add(SERVICE_PORTS)
         .add(GAME_ADDRESS)
         .section(RUNS_ON_HOST)
-        .step(FormStep.of("where", STEP_WHERE, InstanceTemplateOperations.NAME.getName(),
+        .step(FormStep.of(WHERE, STEP_WHERE, InstanceTemplateOperations.NAME.getName(),
             InstanceTemplateOperations.HOST_ID.getName(), InstanceModel.KIND.getName())
                 .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_service_where_lead")))
         .step(FormStep.of("settings", STEP_OPTIONS, InstanceModel.SETTINGS.getName())
@@ -879,6 +893,14 @@ public final class PutOnline {
         return PublishedPort.of(templateSettings(template));
     }
 
+    /**
+     * @return the declared ports a person places on the Ports step and its summary: a loopback-only port is the app's
+     *         own (its host alone reaches it), published as declared and never offered to players
+     */
+    static @NonNull List<PublishedPort> offeredPorts(@NonNull Row template) {
+        return declaredPorts(template).stream().filter(port -> !port.loopback()).toList();
+    }
+
     /** @return a port's purpose in words, or its own name for one the purpose vocabulary does not know */
     static @NonNull Microcopy portLabel(@NonNull PublishedPort port) {
         PortPurpose purpose = port.purpose();
@@ -941,7 +963,7 @@ public final class PutOnline {
         lines.add(runsOnLine(answers));
         Row template = answers.subject(Row.class);
         if (template != null) {
-            for (PublishedPort port : declaredPorts(template)) {
+            for (PublishedPort port : offeredPorts(template)) {
                 lines.add(new SummaryLine(portLabel(port), HohenheimMicrocopy.PUT_ONLINE.of("summary_port")
                     .withArg("port", port.containerPort() + "/" + port.protocol())));
             }

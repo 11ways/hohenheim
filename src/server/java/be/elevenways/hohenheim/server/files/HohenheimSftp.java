@@ -109,12 +109,12 @@ public final class HohenheimSftp {
     }
 
     /**
-     * The open SFTP sessions on one mount (an app's id, a site's code) the viewer may see: their own, and every one
-     * for an operator.
+     * The open SFTP sessions on one tree (an app's files, a site's) the viewer may see: their own, and every one for an
+     * operator, whichever spelling of the tree their login used (an app's code or its id).
      *
      * @return oldest first; empty while SFTP is off or stopped
      */
-    public static @NonNull List<SftpSessionInfo> openOn(@NonNull AccessContext access, @NonNull String mount) {
+    public static @NonNull List<SftpSessionInfo> openOn(@NonNull AccessContext access, @NonNull FileRoot root) {
         SftpServer server = server();
         if (server == null) {
             return List.of();
@@ -123,7 +123,8 @@ public final class HohenheimSftp {
         boolean operator = HohenheimAccess.isAdmin(access);
         List<SftpSessionInfo> shown = new ArrayList<>();
         for (SftpSessionInfo session : server.sessions().open(access)) {
-            if (mount.equals(session.mountName()) && (operator || session.account().equals(viewer))) {
+            if (root.equals(InstanceSftpRealm.rootOf(session.mountName()))
+                    && (operator || session.account().equals(viewer))) {
                 shown.add(session);
             }
         }
@@ -131,13 +132,13 @@ public final class HohenheimSftp {
     }
 
     /**
-     * Ends one session the viewer may see on this mount ({@link #openOn}); its connection closes at once.
+     * Ends one session the viewer may see on this tree ({@link #openOn}); its connection closes at once.
      *
      * @throws Violations when no such session is open there for this viewer
      */
-    public static void end(@NonNull AccessContext access, @NonNull String mount, @NonNull String sessionId) {
+    public static void end(@NonNull AccessContext access, @NonNull FileRoot root, @NonNull String sessionId) {
         SftpServer server = server();
-        boolean seen = openOn(access, mount).stream().anyMatch(session -> session.id().equals(sessionId));
+        boolean seen = openOn(access, root).stream().anyMatch(session -> session.id().equals(sessionId));
         if (!seen || server == null || !server.sessions().end(sessionId)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sftp_session_gone"));
         }

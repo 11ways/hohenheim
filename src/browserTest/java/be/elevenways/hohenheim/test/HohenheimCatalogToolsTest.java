@@ -1,11 +1,13 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -229,6 +231,105 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("describe", Map.of("code", template)).text()).as("step 6: describe names them")
                 .contains("template_set code=" + template).contains("template_export code=" + template);
 
+            // 6b. A game server's template is made by tools alone: its recipe by template_set, its kind's settings by
+            //     the kind's own tool with template=, baseline variables by variable_set, questions by
+            //     template_variable_set; a read lists the questions, the export says everything but the secret, and
+            //     an app made from it carries the image, volumes, ports, memory and variables.
+            String game = made(admin, "template_set", Map.of("name", PREFIX + "fabric-" + tag,
+                "kind", "docker_container", "readiness_kind", "console_line", "readiness_line", ")! For help, type",
+                "stop_command", "stop"), "TP", "step 6b");
+            int gameId = idOf(InstanceTemplateModel.MODEL_ID, game);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceTemplateModel.class), gameId));
+            McpHttpSession.Answer recipe = admin.call("app_docker_container_set", Map.of("template", game,
+                "image", "ghcr.io/example/graalvm", "tag", "22-JDK", "command", "java -jar server.jar",
+                "volumes", List.of(Map.of("name", "data", "container_path", "/home/container")),
+                "published_ports", List.of(Map.of("name", "game", "container_port", 25565, "protocol", "tcp")),
+                "memory_limit_mb", 2048, "request", UUID.randomUUID().toString()));
+            assertThat(recipe.error()).as("step 6b: " + recipe.text()).isFalse();
+            assertThat(recipe.text()).as("step 6b: what changed").contains(game + " changed:").contains("image")
+                .contains("volumes").contains("published_ports");
+            Map<String, Object> held = RawValues.map(Models.get(InstanceTemplateModel.class).findById(gameId)
+                .get(InstanceTemplateModel.SETTINGS));
+            assertThat(held).as("step 6b: the template holds its kind's settings")
+                .containsEntry("image", "ghcr.io/example/graalvm").containsEntry("tag", "22-JDK")
+                .containsEntry("command", "java -jar server.jar");
+            assertThat(String.valueOf(held.get("memory_limit_mb"))).as("step 6b: its memory").isEqualTo("2048");
+            assertThat(RawValues.map(held.get("volumes"))).as("step 6b: its volume")
+                .containsEntry("data", "/home/container");
+            assertThat(RawValues.map(held.get("published_ports"))).as("step 6b: its game port")
+                .containsEntry("game", "25565/tcp");
+            assertThat(admin.call("app_vm_set", Map.of("template", game, "image", "images:debian/12")).text())
+                .as("step 6b: another kind's tool names this kind's")
+                .contains("app_docker_container_set template=" + game);
+            assertThat(admin.call("app_docker_container_set", Map.of("template", game, "name", "x")).error())
+                .as("step 6b: an app's own setting is no template's").isTrue();
+            assertThat(customer.call("app_docker_container_set", Map.of("template", game, "image", "theirs/image"))
+                .error()).as("step 6b: a customer's key is refused the catalog").isTrue();
+            McpHttpSession.Answer baseline = admin.call("variable_set", Map.of("owner", game, "set", List.of(
+                Map.of("key", "MC_VERSION", "value", "1.21.4"), Map.of("key", "CUTDOWN", "value", "512"))));
+            assertThat(baseline.error()).as("step 6b: " + baseline.text()).isFalse();
+            assertThat(admin.call("variable_set", Map.of("owner", game, "unset", List.of("CUTDOWN"))).error())
+                .as("step 6b: a baseline variable removed").isFalse();
+            assertThat(admin.call("variable_set", Map.of("owner", game, "secret", List.of(Map.of("key", "PIN",
+                "value", "never-on-a-template")))).error()).as("step 6b: a template keeps no secret value").isTrue();
+            assertThat(RawValues.map(RawValues.map(Models.get(InstanceTemplateModel.class).findById(gameId)
+                .get(InstanceTemplateModel.SETTINGS)).get("environment_variables")))
+                .as("step 6b: its baseline variables")
+                .containsEntry("MC_VERSION", "1.21.4").doesNotContainKey("CUTDOWN");
+            String rconSecret = "rcon-default-secret-" + tag;
+            assertThat(admin.call("template_variable_set", Map.of("template", game, "key", "MOTD", "type", "string",
+                "label", "Message of the day", "default_value", "Welcome")).error())
+                .as("step 6b: a question").isFalse();
+            McpHttpSession.Answer asked = admin.call("template_variable_set", Map.of("template", game,
+                "key", "RCON_PASSWORD", "type", "secret", "label", "Console password", "default_value", rconSecret));
+            assertThat(asked.error()).as("step 6b: a secret question: " + asked.text()).isFalse();
+            String gameRead = admin.call("read", Map.of("codes", List.of(game))).text();
+            assertThat(gameRead).as("step 6b: a read lists the questions, never a secret default")
+                .contains("MOTD (string): Message of the day; default: Welcome")
+                .contains("RCON_PASSWORD (secret): Console password; default: set").doesNotContain(rconSecret);
+            McpHttpSession.Answer gameExport = admin.call("template_export", Map.of("code", game));
+            assertThat(gameExport.error()).as("step 6b: a template with a secret exports: " + gameExport.text())
+                .isFalse();
+            String gameDocument = documentOf(gameExport.text());
+            assertThat(gameDocument).as("step 6b: everything but the secret value")
+                .contains("ghcr.io/example/graalvm").contains("MC_VERSION").contains("MOTD").contains("RCON_PASSWORD")
+                .contains("variables.RCON_PASSWORD.default_value").doesNotContain(rconSecret)
+                .contains("settings.environment_variables.MC_VERSION").doesNotContain("1.21.4");
+            McpHttpSession.Answer withheld = admin.call("template_import", Map.of("document", gameDocument));
+            assertThat(withheld.error()).as("step 6b: a document leaving secrets out is not imported").isTrue();
+            assertThat(withheld.text()).as("step 6b: naming what it left out")
+                .contains("variables.RCON_PASSWORD.default_value");
+            // Its questions are answered as named pairs, through the template's own form; a secret answer never echoes.
+            String rconAnswer = "rcon-answer-" + tag;
+            McpHttpSession.Answer createdGame = admin.call("app_create_from_template", Map.of("template", game,
+                "name", PREFIX + "mc-" + tag, "variables", List.of(Map.of("key", "MOTD", "value", "Hello"),
+                    Map.of("key", "RCON_PASSWORD", "value", rconAnswer))));
+            assertThat(createdGame.error()).as("step 6b: " + createdGame.text()).isFalse();
+            assertThat(createdGame.text()).as("step 6b: the answer names no secret answer").doesNotContain(rconAnswer);
+            McpHttpSession.Answer misshapen = admin.call("app_create_from_template", Map.of("template", game,
+                "name", PREFIX + "mc2-" + tag, "variables", List.of(Map.of("name", "RCON_PASSWORD",
+                    "value", rconAnswer))));
+            assertThat(misshapen.error()).as("step 6b: a pair without its key is refused").isTrue();
+            assertThat(misshapen.text()).as("step 6b: never echoing the answer").doesNotContain(rconAnswer);
+            Row fromTemplate = Models.get(InstanceModel.class).find().where(InstanceModel.TEMPLATE_ID.eq(gameId))
+                .first();
+            assertThat(fromTemplate).as("step 6b: an app was made from it").isNotNull();
+            int madeId = fromTemplate.get(InstanceModel.ID);
+            Map<String, Object> carried = RawValues.map(fromTemplate.get(InstanceModel.SETTINGS));
+            assertThat(carried).as("step 6b: the app runs the template's image")
+                .containsEntry("image", "ghcr.io/example/graalvm").containsEntry("tag", "22-JDK");
+            assertThat(RawValues.map(carried.get("volumes"))).as("step 6b: with its volume")
+                .containsEntry("data", "/home/container");
+            assertThat(RawValues.map(carried.get("published_ports"))).as("step 6b: and its game port")
+                .containsKey("game");
+            assertThat(RawValues.map(carried.get("environment_variables"))).as("step 6b: and its variables")
+                .containsEntry("MC_VERSION", "1.21.4");
+            assertThat(new InstanceVariables().valuesFor(madeId)).as("step 6b: and the answers given by tool")
+                .containsEntry("MOTD", "Hello").containsEntry("RCON_PASSWORD", rconAnswer);
+
+            // The app goes as an assistant removes one, its claimed game port with it.
+            assertThat(admin.call("delete", Map.of("code", HohenheimMcpTest.code(InstanceModel.MODEL_ID, madeId,
+                operator), "with_data", true)).error()).as("step 6b: the app made from it is deleted").isFalse();
             // 7. A script of an app made from no template, and a preview of a container, are refused.
             assertThat(admin.call("app_script_run", Map.of("code", container, "script", "install")).error())
                 .as("step 7: no template, no install").isTrue();

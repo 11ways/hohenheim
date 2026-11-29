@@ -30,8 +30,9 @@ The key is shown once; revoke it on the same page.
   acts on and what it does (`site_pause`, `certificate_renew`). Its description
   is the operation's own written description, the text the panel shows beside
   the same action, and its arguments are named and described in its schema.
-  Not yet described: a template's own variables when an app is made from it,
-  and the DNS publishing choice of a certificate order.
+  A template's questions (the variables an app made from it asks) are listed
+  by `read` of the template. A choice that applies only beside another (a
+  certificate order's DNS publisher, for a DNS challenge) still lists its values.
 - Each call goes through the same gate, checks and history as the panel's
   button, so an assistant can never do more than its key's owner, and a tool
   the key's owner may not use is not listed.
@@ -50,13 +51,47 @@ ended. A run is read by whoever started it and by whoever may read its app,
 nobody else; to anyone else its code names nothing.
 
 Some panel actions have no tool yet, and say why on the operation itself: the
-ones that open a shell or a screen in the browser, the ones that take or reveal
-a secret (passwords, private keys, tokens), the ones whose input is a file's raw
-body (putting a file into an app's volume), the ones on records that carry no
-code (single DNS records and bans), and the background work whose run another
-customer could read (a site's rollback, the restores of backups and database
-dumps, putting a service online).
+ones that open a shell or a screen in the browser, the ones that reveal a secret
+(passwords, private keys, tokens), the ones whose input is a file's raw body
+(putting a file into an app's volume: SFTP does that, below), the ones on records
+that carry no code (single DNS records and bans), and the background work whose
+run another customer could read (a site's rollback, putting a service online). The
+restores have tools: `backup_restore` (an app's backup), `snapshot_restore` and
+`database_dump_restore` (a stored dump, or a dump made elsewhere, below).
 
-No tool takes a secret value. An app's plain variables are set and removed with
-tools, and `app_generate_secret` has the server make a secret for a key that holds
-none; its value is never shown, and it never replaces an existing value.
+Files in bulk, binary ones and whole trees included, go over Hohenheim's own SFTP server
+(Settings, Connect with SFTP): the login is `<email>.<code>` (`ada@example.com.AP26`, or
+`.S14` for a site's own files), signed in with the account's SSH key (`ssh_key_set`) or an
+API key as the password. It reaches what the Files tab reaches, a stopped or never-started
+app included. A whole tree comes in as ONE archive: upload a .tar, .tar.gz or .zip over SFTP and unpack it where it
+lies with `file_move archive=extract` (the Files tab's Extract here), which judges the whole archive before a byte is
+written and lands every file owned as the app runs; `archive=pack` packs a folder into a new archive to take out.
+One file is at most `sftp.max_file_mb` (4096 by default, a host setting).
+
+A database dump made elsewhere comes in the same way: put the file (a `pg_dump` or `mysqldump` of ONE database,
+plain or gzip) into an app's volume or a site's files over SFTP, then `database_dump_restore code=DB12 in_place=true
+app=AP26 path=/data/ledger.sql.gz` (or `site=S14`). It answers a run code: the run stores a fresh dump of the
+database first (so it needs a backup target), brings the file into the dump staging area (inflating a gzip there),
+and loads it with the engine's own client, never through the server's memory. The dump is refused before anything
+is written when it is larger than `database.max_dump_mb` or its staging disk has no room for it and the reserve kept
+free, and when it creates or switches to a database of its own (`pg_dump --create`, `pg_dumpall`, `mysqldump
+--databases`). Hohenheim hosts PostgreSQL, MySQL, Redis and MongoDB; a dump loads into a database of its own
+engine. The Restore tab's upload runs the same operation.
+
+## Bringing a server in
+
+The order of calls an assistant makes for one game server with a database (codes are examples):
+
+1. `template_set` / `read TP9`: the template the server is made from; `app_create_from_template template=TP9
+   variables=[{key, value}]` makes the app (AP26), never started.
+2. Over SFTP as `<email>.AP26`: upload the world as one archive, then `file_move code=AP26 archive=extract
+   path=/data/world.tar.gz to=/data` and follow its run with `run_read`.
+3. `database_set name=ledger engine=mysql` makes the database (DB12); `read DB12` until it is Running.
+4. Over SFTP: upload `ledger.sql.gz` into the app's volume; `database_dump_restore code=DB12 in_place=true
+   app=AP26 path=/data/ledger.sql.gz`, then `run_read` until it ends; `file_delete` the dump file.
+5. `app_database_set app=AP26 database=DB12` attaches it; `app_deploy code=AP26` starts the server on its files.
+6. A proxy: `proxy_backend_set` names the server on its proxy, with its try order and fallbacks.
+
+A secret goes in but never comes out: a template's secret answer and a database's password are taken and never
+echoed. An app's plain variables are set and removed with tools, and `app_generate_secret` has the server make a
+secret for a key that holds none; its value is never shown, and it never replaces an existing value.

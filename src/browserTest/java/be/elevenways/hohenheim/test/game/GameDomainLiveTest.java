@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
+import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
@@ -39,8 +40,6 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
-import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
-import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -91,7 +90,6 @@ class GameDomainLiveTest {
 
     private static SqlDatasource datasource;
     private static PrivateNetns netns;
-    private static Path workRoot;
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -100,19 +98,14 @@ class GameDomainLiveTest {
         // is thread-local -- so a second, unregistered database would hand any
         // thread-hopping work a different controller's token than the records came from.
         datasource = APP.database();
-        // The keyring is installed BEFORE the boot: this class's database is now THE
-        // default, so anything the boot encrypts into it must be encrypted with the
-        // keyring the class will later read it back with.
-        workRoot = Files.createTempDirectory("hohenheim-game-live-test");
-        FieldEncryption.installKeyring(EncryptionKeyring.loadOrCreate(
-            workRoot.resolve("test-keyring.keys")));
+        // The class reads what the boot encrypted (the seeded templates' files) with the keyring the boot used: the
+        // served app has booted before this method runs, so a keyring installed here would read none of it.
         netns = PrivateNetns.installEnforcing();
     }
 
     @AfterAll
     static void tearDown() {
         PrivateNetns.uninstall(netns);
-        FieldEncryption.installKeyring(null);
     }
 
     @Test
@@ -185,17 +178,19 @@ class GameDomainLiveTest {
                     throw notReady;
                 }
 
-                // 3. Create the mapping (authority held over BOTH records): the
-                //    forced-hosts config lands INSIDE the running proxy container.
+                // 3. The backend joins the proxy under its name on its port, and the mapping is created
+                //    (authority held over BOTH records): the forced-hosts config lands INSIDE the running
+                //    proxy container.
+                backendOn(proxyId, backendId, "live-backend", 80);
                 Row mapping = GameDomains.applyAuthorized(tenant,
-                    mappingRow(domainOne, backendId, proxyId, 80));
+                    mappingRow(domainOne, backendId, proxyId));
                 int mappingId = mapping.get(GameDomainModel.ID);
                 String rendered = exec(docker, proxyHandle, "cat", "/data/velocity.toml");
                 assertThat(rendered)
                     .as("step 3: the RENDERED config inside the container maps the host"
                         + " onto the backend's link-network address")
-                    .contains("\"" + HOST_ONE + "\" = [\"backend-" + backendId + "\"]")
-                    .contains("backend-" + backendId + " = \"" + backendHandle + ":80\"");
+                    .contains("\"" + HOST_ONE + "\" = [\"live-backend\"]")
+                    .contains("live-backend = \"" + backendHandle + ":80\"");
                 assertThat(exec(docker, proxyHandle, "cat", "/data/forwarding.secret"))
                     .as("step 3: the forwarding secret arrives RENDERED in the proxy config")
                     .isEqualTo(proxySecret);
@@ -285,9 +280,9 @@ class GameDomainLiveTest {
                         Models.get(InstanceModel.class).findById(proxyId)
                             .get(InstanceModel.STATUS)));
 
-                // 9. NOTHING DANGLES: destroying the backend takes the mapping, the
-                //    generated SRV row, the generated config row and the link network
-                //    with it.
+                // 9. NOTHING DANGLES: destroying the backend takes the mapping, its proxy backend, the
+                //    generated SRV row and the link network with it; the proxy's file stays
+                //    the operator's, no server left in it.
                 service.destroy(backendId);
                 assertThat(Models.get(GameDomainModel.class).find().count())
                     .as("step 9: the mapping died with its backend")
@@ -295,9 +290,9 @@ class GameDomainLiveTest {
                 assertThat(srvRow())
                     .as("step 9: the generated SRV row died with the mapping")
                     .isNull();
-                assertThat(generatedFileRow(proxyId))
-                    .as("step 9: the generated config row died with the last mapping")
-                    .isNull();
+                assertThat((String) proxyFileRow(proxyId).get(InstanceFileModel.CONTENT))
+                    .as("step 9: the proxy file names no server after the last mapping")
+                    .contains("[servers]\ntry = []\n").doesNotContain("live-backend");
                 assertThat(docker.findNetworkByName(linkHandle + "-net"))
                     .as("step 9: the link network died with the mapping")
                     .isNull();
@@ -435,14 +430,23 @@ class GameDomainLiveTest {
         return row.get(InstanceModel.ID);
     }
 
-    private static Row mappingRow(int domain, int backend, int proxy, int port) {
+    private static Row mappingRow(int domain, int backend, int proxy) {
         Row row = Models.get(GameDomainModel.class).createEmptyRow();
         row.set(GameDomainModel.SITE_DOMAIN_ID, domain);
         row.set(GameDomainModel.BACKEND_INSTANCE_ID, backend);
         row.set(GameDomainModel.PROXY_INSTANCE_ID, proxy);
-        row.set(GameDomainModel.BACKEND_PORT, port);
         row.set(GameDomainModel.ENABLED, true);
         return row;
+    }
+
+    /** The backend on the proxy under its name, answering on {@code port}, as proxy_backend_set adds it. */
+    private static void backendOn(int proxy, int backend, String name, int port) {
+        Row row = Models.get(GameProxyBackendModel.class).createEmptyRow();
+        row.set(GameProxyBackendModel.PROXY_INSTANCE_ID, proxy);
+        row.set(GameProxyBackendModel.BACKEND_INSTANCE_ID, backend);
+        row.set(GameProxyBackendModel.NAME, name);
+        row.set(GameProxyBackendModel.PORT, port);
+        Models.get(GameProxyBackendModel.class).save(row);
     }
 
     // -- readers --------------------------------------------------------------
@@ -454,7 +458,7 @@ class GameDomainLiveTest {
             .first();
     }
 
-    private static Row generatedFileRow(int proxyId) {
+    private static Row proxyFileRow(int proxyId) {
         return Models.get(InstanceFileModel.class).find()
             .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
             .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH))

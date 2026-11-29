@@ -21,15 +21,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * What an SFTP login's mount name means here: an app's id, reached exactly as the automation API reaches it, or a
- * site's code (S27) for a static-files site serving its own files.
+ * What an SFTP login's mount name means here: an app's code (AP26) or id, reached exactly as the automation API
+ * reaches it, or a site's code (S27) for a static-files site serving its own files.
  *
- * AIDEV-NOTE: the login {@code <email>.<instance id>} names an app by id because names are user words and not
- * unique; a site is named by its code, which starts with a letter, so the two can never collide and every app login
- * keeps working. {@link #mount} answers null for an id that is not canonical digits, absent, trashed, generated or not
- * readable alike ({@link InstanceFiles#reachableInstance}), and for a code naming no live own-files site the caller
- * manages ({@link #reachableSite}), so probing reveals nothing. zenit-sftp asks it at login and again at every
- * request, and the mount it answers lives for that one request: nothing is cached past it.
+ * AIDEV-NOTE: the login {@code <email>.<code>} names a record by its code because names are user words and not
+ * unique; an app's bare id still signs in (the login before app codes), and a code starts with a letter, so the
+ * spellings never collide. {@link #mount} answers null for an id that is not canonical digits, absent, trashed,
+ * generated or not readable alike ({@link InstanceFiles#reachableInstance}), and for a code naming no live own-files
+ * site the caller manages ({@link #reachableSite}), so probing reveals nothing. zenit-sftp asks it at login and again
+ * at every request, and the mount it answers lives for that one request: nothing is cached past it.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -68,42 +68,58 @@ public final class InstanceSftpRealm implements SftpRealm {
     @Override
     public @Nullable SftpMount mount(@NonNull Principal principal, @NonNull String mountName) {
         AccessContext access = AccessContext.detached(principal);
-        FileRoot root;
-        Integer instanceId = instanceIdOf(mountName);
-        if (instanceId != null) {
-            if (InstanceFiles.reachableInstance(access, instanceId) == null) {
-                return null;
-            }
-            root = FileRoot.app(instanceId);
-        } else {
-            Integer siteId = reachableSite(access, mountName);
-            if (siteId == null) {
-                return null;
-            }
-            root = FileRoot.site(siteId);
+        FileRoot root = rootOf(mountName);
+        boolean reachable = switch (root) {
+            case null -> false;
+            case FileRoot.App app -> InstanceFiles.reachableInstance(access, app.instanceId()) != null;
+            case FileRoot.Site site -> reachableSite(access, site.siteId());
+        };
+        if (!reachable) {
+            return null;
         }
         InstanceFiles files = new InstanceFiles();
         return new InstanceSftpMount(root, files, new FileVerbs(files), this.maxFileBytes);
     }
 
     /**
-     * The site a mount name's code names, when it is a live static-files site serving its own files and the caller
-     * manages it.
+     * The tree a mount name spells, judging nobody: an app by its code or canonical id, a site by its code.
      *
-     * @return its id, or null for every refusal alike
+     * @return null for a name that spells none
      */
-    static @Nullable Integer reachableSite(@NonNull AccessContext access, @NonNull String mountName) {
+    public static @Nullable FileRoot rootOf(@NonNull String mountName) {
+        Integer instanceId = instanceIdOf(mountName);
+        if (instanceId == null) {
+            String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, mountName);
+            instanceId = key == null ? null : RawValues.parsedInt(key);
+        }
+        if (instanceId != null) {
+            return FileRoot.app(instanceId);
+        }
         String key = RecordCodes.keyOfCode(SiteModel.MODEL_ID, mountName);
         Integer siteId = key == null ? null : RawValues.parsedInt(key);
-        if (siteId == null || !HohenheimAccess.canManageSite(access, siteId)) {
-            return null;
+        return siteId == null ? null : FileRoot.site(siteId);
+    }
+
+    /** @return the mount name a login names the tree by: its code */
+    public static @NonNull String mountNameOf(@NonNull FileRoot root) {
+        String code = RecordCodes.codeUnjudged(root.model().getModelId(), String.valueOf(root.recordId()));
+        return code != null ? code : String.valueOf(root.recordId());
+    }
+
+    /**
+     * Whether the site is a live static-files site serving its own files and the caller manages it; every refusal
+     * answers alike.
+     */
+    static boolean reachableSite(@NonNull AccessContext access, int siteId) {
+        if (!HohenheimAccess.canManageSite(access, siteId)) {
+            return false;
         }
         try {
             SiteFiles.requireSite(siteId);
         } catch (Violations off) {
-            return null;
+            return false;
         }
-        return siteId;
+        return true;
     }
 
     @Override

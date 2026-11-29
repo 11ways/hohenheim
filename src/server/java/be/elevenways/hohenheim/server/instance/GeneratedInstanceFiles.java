@@ -4,10 +4,12 @@ import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 
 /**
- * The attribution guard for instance config files a system authored (the game-domains
- * Velocity forced-hosts materialization): the same DERIVED-never-submitted discipline as
- * {@code GeneratedDnsRecords}, over the SAME shared {@link GeneratedRows} scope, so one
- * scope block covers a materialization that writes files and DNS rows together.
+ * The attribution guard for instance config files a system authored: the same DERIVED-never-submitted discipline as
+ * {@code GeneratedDnsRecords}, over the SAME shared {@link GeneratedRows} scope.
+ *
+ * AIDEV-NOTE: no writer stamps instance files today. The game-domains materializer did (a wholly generated
+ * velocity.toml) until the proxy file became the operator's; the guard keeps such a leftover row read-only until
+ * GameDomains.adoptGeneratedProxyFiles hands it over at boot.
  *
  * @author Jelle De Loecker
  */

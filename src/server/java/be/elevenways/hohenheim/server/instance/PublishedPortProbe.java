@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.Secret;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -19,6 +20,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Set;
@@ -65,6 +70,26 @@ public interface PublishedPortProbe {
      */
     byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete, int maxBytes,
                               @NonNull Duration wait);
+
+    /**
+     * One HTTP GET of {@code path} on the port with its body, bounded by {@code wait} and {@code maxBytes}: a server's
+     * own web interface asked as every health check asks an app, on the workload host's loopback.
+     *
+     * @param bearer the token sent as {@code Authorization: Bearer}, null for none; it never reaches a process's argv
+     * @return the status and body, null when nothing answered, the body ran past {@code maxBytes} or the lane could not
+     *         ask at all
+     */
+    @Nullable HttpAnswer get(int port, @NonNull String path, @Nullable Secret bearer, int maxBytes,
+                             @NonNull Duration wait);
+
+    /**
+     * One HTTP answer.
+     *
+     * @param status the status code
+     * @param body   the body as it arrived
+     */
+    record HttpAnswer(int status, byte @NonNull [] body) {
+    }
 
     /**
      * The lane for the host a workload runs on; null and the local host probe directly.
@@ -122,6 +147,12 @@ public interface PublishedPortProbe {
         public byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete,
                                          int maxBytes, @NonNull Duration wait) {
             return new byte[0];
+        }
+
+        @Override
+        public @Nullable HttpAnswer get(int port, @NonNull String path, @Nullable Secret bearer, int maxBytes,
+                                        @NonNull Duration wait) {
+            return null;
         }
     }
 
@@ -186,6 +217,29 @@ public interface PublishedPortProbe {
         private static int timeoutOf(Now.@NonNull Deadline deadline) {
             return (int) Math.max(1, Math.min(Integer.MAX_VALUE, deadline.remainingMillis()));
         }
+
+        @Override
+        public @Nullable HttpAnswer get(int port, @NonNull String path, @Nullable Secret bearer, int maxBytes,
+                                        @NonNull Duration wait) {
+            HttpRequest.Builder request = HttpRequest.newBuilder(targetOf(port, path)).timeout(wait).GET();
+            try {
+                if (bearer != null) {
+                    request.header("Authorization", "Bearer " + bearer.reveal());
+                }
+                HttpResponse<InputStream> response = this.client.send(request.build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream in = response.body()) {
+                    byte[] body = in.readNBytes(maxBytes + 1);
+                    return body.length > maxBytes ? null : new HttpAnswer(response.statusCode(), body);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (IOException | RuntimeException unanswered) {
+                // Refused, timed out, or a token no header may carry: no answer.
+                return null;
+            }
+        }
     }
 
     /**
@@ -249,15 +303,28 @@ public interface PublishedPortProbe {
             // timeout bounds the read of a port that keeps the connection open after answering.
             // AIDEV-NOTE: dd, never head: head buffers its output and the timeout's kill discards what it held, so a
             // port that answers and stays open read as no answer at all. dd writes each read through at once.
-            String script = "exec 3<>/dev/tcp/127.0.0.1/" + port + " || exit 1; printf %s "
-                + HostShell.quote(Base64.getEncoder().encodeToString(request)) + " | base64 -d >&3; timeout "
+            // AIDEV-NOTE: the request rides stdin, never the script: it may carry a secret (an RCON sign-in), and a
+            // script's text is the argv of the host's shell, readable by every user in its process list.
+            String script = "exec 3<>/dev/tcp/127.0.0.1/" + port + " || exit 1; base64 -d >&3 2>/dev/null; timeout "
                 + seconds + " dd bs=" + CHUNK + " count=" + ((maxBytes + CHUNK - 1) / CHUNK)
                 + " status=none <&3 2>/dev/null | base64 -w0";
+            Path fed = null;
             HostShell.Result result;
             try {
-                result = this.shell.run("bash -c " + HostShell.quote(script), seconds + 10);
-            } catch (RuntimeException unanswerable) {
+                fed = Files.createTempFile("hh-probe-", ".b64",
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+                Files.writeString(fed, Base64.getEncoder().encodeToString(request));
+                result = this.shell.runFeeding("bash -c " + HostShell.quote(script), fed, seconds + 10);
+            } catch (IOException | RuntimeException unanswerable) {
                 return new byte[0];
+            } finally {
+                if (fed != null) {
+                    try {
+                        Files.deleteIfExists(fed);
+                    } catch (IOException kept) {
+                        // The temp directory's own sweep takes it; it is readable by this user alone.
+                    }
+                }
             }
             if (!result.ok()) {
                 return new byte[0];
@@ -267,6 +334,44 @@ public interface PublishedPortProbe {
             } catch (IllegalArgumentException garbled) {
                 return new byte[0];
             }
+        }
+
+        @Override
+        public @Nullable HttpAnswer get(int port, @NonNull String path, @Nullable Secret bearer, int maxBytes,
+                                        @NonNull Duration wait) {
+            long seconds = Math.max(1, (wait.toMillis() + 999) / 1000);
+            // The header rides stdin (curl's -H @-), never the script: a token in argv is readable by every user.
+            // The status follows the body on a line of its own; a body past the cap ends curl with its own exit.
+            String script = "curl --silent --max-filesize " + maxBytes + " --connect-timeout 2 --max-time " + seconds
+                + " -H @- --write-out '\\n%{http_code}' -- " + HostShell.quote(targetOf(port, path).toString());
+            if (bearer != null && (bearer.reveal().indexOf('\n') >= 0 || bearer.reveal().indexOf('\r') >= 0)) {
+                return null;
+            }
+            Path fed = null;
+            HostShell.Result result;
+            try {
+                fed = Files.createTempFile("hh-get-", ".h",
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+                Files.writeString(fed, bearer == null ? "" : "Authorization: Bearer " + bearer.reveal() + "\n");
+                result = this.shell.runFeeding("bash -c " + HostShell.quote(script), fed, seconds + 10);
+            } catch (IOException | RuntimeException unanswerable) {
+                return null;
+            } finally {
+                if (fed != null) {
+                    try {
+                        Files.deleteIfExists(fed);
+                    } catch (IOException kept) {
+                        // The temp directory's own sweep takes it; it is readable by this user alone.
+                    }
+                }
+            }
+            String text = result.text();
+            int cut = text.lastIndexOf('\n');
+            String code = text.substring(cut + 1).trim();
+            if (!result.ok() || cut < 0 || !code.matches("[0-9]{3}")) {
+                return null;
+            }
+            return new HttpAnswer(Integer.parseInt(code), text.substring(0, cut).getBytes(StandardCharsets.UTF_8));
         }
     }
 }

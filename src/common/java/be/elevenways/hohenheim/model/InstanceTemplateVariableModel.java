@@ -20,6 +20,8 @@ import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.validation.validator.Regex;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -107,6 +109,30 @@ public class InstanceTemplateVariableModel extends Model {
             .help(HohenheimMicrocopy.HELP.of("variable_default"))
             .build());
 
+    /**
+     * Where the question stands among its template's: the Startup tab and the wizard ask them in this order. A
+     * question without one (written by a caller that names no place) follows the placed ones, by its key.
+     */
+    public static final IntegerField POSITION = SCHEMA.addField(IntegerField.builder().name("position")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_position"))
+        .help(HohenheimMicrocopy.HELP.of("variable_position"))
+        .build());
+
+    /** {@link #ROLE}'s one member: the answer is the new server's memory, in MB. */
+    public static final String ROLE_MEMORY = "memory";
+
+    /**
+     * What the question's answer means beyond its own variable, null for nothing more. {@link #ROLE_MEMORY}: the
+     * answer is the server's memory, which prices it on its host and owner, the owner's one-server ceiling judges at
+     * the question, and the project's memory line stands beside. A stored role this build does not declare means
+     * nothing (fails closed to the template's own memory).
+     */
+    public static final EnumField ROLE = SCHEMA.addField(EnumField.builder("role")
+        .value(ROLE_MEMORY, HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_role_memory"))
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_role"))
+        .help(HohenheimMicrocopy.HELP.of("variable_role"))
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
@@ -114,9 +140,19 @@ public class InstanceTemplateVariableModel extends Model {
         SCHEMA.setDisplayFields(KEY);
     }
 
-    /** All variables of one template, stable key order. */
+    /**
+     * All variables of one template in the order they are asked: by their position, an unplaced one after the placed
+     * ones, then by key.
+     *
+     * AIDEV-NOTE: ordered here, not in SQL: the engines sort a null position differently, and a template asks a
+     * handful of questions.
+     */
     public List<Row> findByTemplateId(int templateId) {
-        return find().where(TEMPLATE_ID.eq(templateId)).orderBy(KEY, SortOrder.ASC).all();
+        List<Row> questions = new ArrayList<>(find().where(TEMPLATE_ID.eq(templateId))
+            .orderBy(KEY, SortOrder.ASC).all());
+        questions.sort(Comparator.comparing((Row question) -> question.get(POSITION),
+            Comparator.nullsLast(Comparator.<Integer>naturalOrder())));
+        return questions;
     }
 
     private static final Noun NOUN = new Noun(Map.of(

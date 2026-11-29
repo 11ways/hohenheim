@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
@@ -9,7 +8,10 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -264,22 +266,12 @@ public final class InstanceKinds {
     }
 
     /**
-     * The "Put something online" group whose words the record's start verb speaks: none where it deploys code (it
-     * reads Deploy), else its kind's own group. The verb's words and its availability both read this.
-     */
-    public static @Nullable PutOnlineGroup startGroupOf(@NonNull Row instance) {
-        InstanceKindHandler kind = handlerOf(instance);
-        return kind == null || deploysCode(instance) ? null : kind.putOnlineGroup();
-    }
-
-    /**
-     * Whether the record's start verb is offered: always where it deploys (deploying again ships it again), and where
-     * its group only starts what is down ({@link PutOnlineGroup#startsOnlyWhenDown}, a machine) only while its status
-     * says a start would bring something up ({@link InstanceStatus#startable}); an unknown status offers none.
+     * Whether the record's start verb is offered: always where it deploys code (deploying again ships it again), and
+     * on every other record (a container run from an image, a machine) only while its status says a start would bring
+     * something up ({@link InstanceStatus#startable}); an unknown status offers none.
      */
     public static boolean offersStart(@NonNull Row instance) {
-        PutOnlineGroup group = startGroupOf(instance);
-        if (group == null || !group.startsOnlyWhenDown()) {
+        if (deploysCode(instance)) {
             return true;
         }
         InstanceStatus status = InstanceStatus.forToken(instance.get(InstanceModel.STATUS));
@@ -367,17 +359,25 @@ public final class InstanceKinds {
      * The kinds a stored record may be changed to: the ones its host's runtime runs, and, once a workload exists, only
      * those its driver can converge that workload into (the same isolation: a container never becomes a virtual
      * machine or back, which the Incus driver refuses by name at deploy). Its own kind is always among them.
+     *
+     * AIDEV-NOTE: changing what a record runs is creating it anew, so it is offered only to the work in flight that
+     * may create unbound (the operator's, the system's, a holder of the global create permission). A person whose
+     * creating a project's allowance binds keeps the kind its template made, and work with no caller changes none.
      */
     public static @NonNull Set<String> kindChangesOf(@NonNull Row stored) {
         String current = stored.get(InstanceModel.KIND);
-        InstanceKindHandler own = getHandler(current);
-        String runtime = hostRuntimeOf(stored);
-        boolean deployed = InstanceStatus.forToken(stored.get(InstanceModel.STATUS)) instanceof InstanceStatus status
-            && status.deployed();
         Set<String> kinds = new HashSet<>();
         if (current != null) {
             kinds.add(current);
         }
+        AccessContext writer = TenantWrites.acting();
+        if (!TenantWrites.actsAsOperator() && (writer == null || ProjectAllowances.binds(writer))) {
+            return kinds;
+        }
+        InstanceKindHandler own = getHandler(current);
+        String runtime = hostRuntimeOf(stored);
+        boolean deployed = InstanceStatus.forToken(stored.get(InstanceModel.STATUS)) instanceof InstanceStatus status
+            && status.deployed();
         for (FieldOption<String> option : authorableOptions()) {
             InstanceKindHandler handler = getHandler(option.value());
             if (handler != null && handler.supportedRuntimes().contains(runtime)

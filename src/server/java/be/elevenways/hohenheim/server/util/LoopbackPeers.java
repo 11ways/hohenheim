@@ -11,9 +11,12 @@ import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.BinaryOperator;
+import java.util.stream.Stream;
 
 /**
  * Who owns the other end of a loopback TCP connection, read from the kernel's socket tables.
@@ -171,6 +174,59 @@ public final class LoopbackPeers {
             owner = found;
         }
         return owner;
+    }
+
+    /**
+     * Whether another process of this process's own account listens on the TCP port, any address: a predecessor (the
+     * process a restart replaces) that has not let go of it yet. A port this very process holds, or another account's,
+     * is none.
+     *
+     * @return false as well when the socket tables or this process's descriptors cannot be read
+     */
+    public static boolean heldByOwnAccountElsewhere(int port) {
+        Integer self = selfUid();
+        if (self == null || !self.equals(listenerOwnerOf(port, false))) {
+            return false;
+        }
+        Set<String> listening = new HashSet<>();
+        for (Path table : TABLES) {
+            try (BufferedReader reader = Files.newBufferedReader(table, StandardCharsets.US_ASCII)) {
+                listening.addAll(listenerInodesIn(reader.lines()::iterator, port));
+            } catch (IOException | RuntimeException unreadable) {
+                return false;
+            }
+        }
+        Set<String> own = new HashSet<>();
+        try (Stream<Path> descriptors = Files.list(Path.of("/proc/self/fd"))) {
+            for (Path descriptor : (Iterable<Path>) descriptors::iterator) {
+                String target;
+                try {
+                    target = Files.readSymbolicLink(descriptor).toString();
+                } catch (IOException | RuntimeException closed) {
+                    continue;
+                }
+                if (target.startsWith("socket:[") && target.endsWith("]")) {
+                    own.add(target.substring("socket:[".length(), target.length() - 1));
+                }
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            return false;
+        }
+        return !listening.isEmpty() && !own.containsAll(listening);
+    }
+
+    /** @return the socket inodes of one TCP table's rows listening on this local port, any address */
+    static @NonNull Set<String> listenerInodesIn(@NonNull Iterable<String> lines, int port) {
+        String wantedLocal = ":" + hexPort(port);
+        Set<String> inodes = new HashSet<>();
+        for (String line : lines) {
+            String[] columns = line.trim().split("\\s+");
+            if (columns.length >= 10 && columns[0].endsWith(":")
+                    && columns[1].toUpperCase(Locale.ROOT).endsWith(wantedLocal) && LISTEN.equals(columns[3])) {
+                inodes.add(columns[9]);
+            }
+        }
+        return inodes;
     }
 
     /**

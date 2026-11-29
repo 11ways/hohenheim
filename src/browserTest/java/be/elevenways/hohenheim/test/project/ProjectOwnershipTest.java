@@ -90,8 +90,8 @@ class ProjectOwnershipTest extends HohenheimTestBase {
         sessionA = member.token();
         csrfA = member.csrf();
 
-        projectOneId = project(PREFIX + "one");
-        projectTwoId = project(PREFIX + "two");
+        projectOneId = ApiSupport.project(PREFIX + "one");
+        projectTwoId = ApiSupport.project(PREFIX + "two");
         projectOne = Models.get(ProjectModel.class).findById(projectOneId);
         projectTwo = Models.get(ProjectModel.class).findById(projectTwoId);
         Projects.addMember(projectOne, memberAId);
@@ -155,13 +155,6 @@ class ProjectOwnershipTest extends HohenheimTestBase {
     }
 
     // -- fixtures -------------------------------------------------------------
-
-    private static int project(String name) {
-        Row row = Models.get(ProjectModel.class).createEmptyRow();
-        row.set(ProjectModel.NAME, name);
-        Models.get(ProjectModel.class).save(row);
-        return row.get(ProjectModel.ID);
-    }
 
     private static int instance(String name) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
@@ -773,7 +766,7 @@ class ProjectOwnershipTest extends HohenheimTestBase {
             .contains("project_not_empty");
 
         // 2. Empty a THROWAWAY project and delete it: its auth group disappears.
-        int throwawayId = project(PREFIX + "throwaway");
+        int throwawayId = ApiSupport.project(PREFIX + "throwaway");
         Row throwaway = Models.get(ProjectModel.class).findById(throwawayId);
         UUID groupId = throwaway.get(ProjectModel.GROUP_ID);
         assertThat(groupId).as("step 2: the write hook created the backing group").isNotNull();
@@ -817,7 +810,7 @@ class ProjectOwnershipTest extends HohenheimTestBase {
      */
     @Test
     void projectOwnedRolesAreNamedAndUndeletableOnTheRolesSurface() throws Exception {
-        int ownedProjectId = project(PREFIX + "surface");
+        int ownedProjectId = ApiSupport.project(PREFIX + "surface");
         Row surfaceProject = Models.get(ProjectModel.class).findById(ownedProjectId);
         UUID ownedGroupId = surfaceProject.get(ProjectModel.GROUP_ID);
         assertThat(ownedGroupId).as("step 0: the project has its backing group").isNotNull();

@@ -992,6 +992,7 @@ public final class TenantWrites {
      */
     private static final Set<String> INSTANCE_TENANT_WRITABLE = Set.of(
         InstanceModel.NAME.getName(),
+        InstanceModel.DESCRIPTION.getName(),
         InstanceModel.CRASH_POLICY.getName());
 
     /**

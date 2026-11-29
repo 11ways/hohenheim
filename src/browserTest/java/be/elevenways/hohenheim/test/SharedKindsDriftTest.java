@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.model.ProjectInvitationModel;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.BanModel;
@@ -87,7 +88,9 @@ class SharedKindsDriftTest {
         entry(SpamserviceInstallationModel.class, "the install itself: its own Spamservice installation"),
         entry(SystemUserModel.class, "the install itself: the users of its own hosts"),
         entry(LinkedServerModel.class, "the install itself: the servers it is linked to"),
-        entry(LinkedServerCodeModel.class, "the install itself: the join codes it issued"));
+        entry(LinkedServerCodeModel.class, "the install itself: the join codes it issued"),
+        entry(ProjectInvitationModel.class, "the install itself: a person's open answer to this server's project,"
+            + " whose grants are this server's own"));
 
     /** The shared models whose own title override was read and reads no secret field. */
     private static final Map<Class<? extends Model>, String> REVIEWED_TITLES = Map.of(
@@ -154,7 +157,7 @@ class SharedKindsDriftTest {
             }
         }
         assertThat(problems).as("the split of shared and not shared kinds").isEmpty();
-        assertThat(shared).as("the shared kinds").hasSize(40);
+        assertThat(shared).as("the shared kinds").hasSize(41);
     }
 
     /** @return every concrete model class of the model package, from its sources */

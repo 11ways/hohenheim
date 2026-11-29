@@ -1797,6 +1797,25 @@ public class HohenheimSettings {
                 + "listing that reads like a complete one")
             .build();
 
+        /** AIDEV-NOTE: an archive bomb's bound; 3 million files is a real game world, so the default holds more. */
+        public static final SettingDefinition<Integer> MAX_ARCHIVE_ENTRIES = GROUP
+            .buildSetting("max_archive_entries", Integer.class)
+            .hostOnly()
+            .defaultValue(5_000_000)
+            .description("Upper bound on the entries one archive unpacked through the file manager may hold. An "
+                + "archive with more is refused before anything of it is written")
+            .build();
+
+        public static final SettingDefinition<Integer> MAX_UNPACKED_GB = GROUP
+            .buildSetting("max_unpacked_gb", Integer.class)
+            .hostOnly()
+            .defaultValue(512)
+            .byteSize(ByteUnit.GIGABYTE)
+            .description("Upper bound on what one archive unpacked through the file manager may hold, all its files "
+                + "together, counted as it is read. An archive holding more is refused before anything of it is "
+                + "written; one file of it is bounded by sftp.max_file_mb")
+            .build();
+
         /**
          * AIDEV-NOTE: host-only, like every path of the host's own disk; the mount follows it at its next use
          * ({@code Storages.mountLocalFollowing}), moving no file, so a change starts an empty folder there.

@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.files.ArchiveFormat;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
@@ -28,7 +29,6 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.AccountRows;
 import be.elevenways.zenit.auth.server.SshKeys;
 import be.elevenways.zenit.common.security.PrincipalRef;
-import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.sftp.server.SftpHostKeys;
 import be.elevenways.zenit.sftp.server.SftpServer;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -147,15 +147,6 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         };
     }
 
-    /** @return the login's mount: an app's id, a site's code */
-    private @NonNull String mountOf(@NonNull FileRoot root) {
-        return switch (this.placement) {
-            case APP -> String.valueOf(root.recordId());
-            case SITE -> Objects.requireNonNullElse(
-                RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(root.recordId())), "");
-        };
-    }
-
     @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row record) {
         Conduit conduit = request.conduit();
@@ -224,6 +215,12 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
                 row.put("browseTarget", this.browseTarget(panel, root, entry.path()));
                 row.put("editTarget", this.editTarget(panel, root, listing.path(), entry.path()));
                 row.put("downloadTarget", this.downloadTarget(root, entry.path()));
+                // Extract here unpacks into the folder listed; Make an archive packs a folder beside itself.
+                row.put("archive", "FILE".equals(entry.kind()) && !entry.managed()
+                    && ArchiveFormat.named(entry.name()) != null);
+                String beside = PosixPaths.parentOf(entry.path());
+                row.put("archivePath", (beside.endsWith("/") ? beside : beside + "/") + entry.name()
+                    + ArchiveFormat.TAR_GZIP.extensions().getFirst());
                 entries.add(row);
             }
             vars.put("entries", entries);
@@ -284,11 +281,11 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         String fingerprint = SftpHostKeys.fingerprint();
         vars.put("sftpFingerprint", fingerprint == null ? "" : fingerprint);
 
-        String mount = this.mountOf(root);
+        String mount = InstanceSftpRealm.mountNameOf(root);
         PrincipalRef account = accessContext.principal().reference();
         Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
         String email = user == null ? null : user.get(UserModel.EMAIL);
-        vars.put("sftpUsername", email == null || mount.isEmpty() ? "" : InstanceSftpRealm.username(email, mount));
+        vars.put("sftpUsername", email == null ? "" : InstanceSftpRealm.username(email, mount));
         List<String> keys = new ArrayList<>();
         if (user != null) {
             for (Row key : SshKeys.of(user.get(UserModel.ID))) {
@@ -306,7 +303,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         vars.put("sftpPasswordLabel", "SFTP " + vars.get("instanceName"));
         vars.put("sftpKeysTarget", AuthEndpoints.GET_ACCOUNT_SSH_KEYS);
         List<Map<String, Object>> sessions = new ArrayList<>();
-        for (SftpSessionInfo session : HohenheimSftp.openOn(accessContext, mount)) {
+        for (SftpSessionInfo session : HohenheimSftp.openOn(accessContext, root)) {
             Map<String, Object> shown = new HashMap<>();
             shown.put("id", session.id());
             shown.put("who", session.attribution());

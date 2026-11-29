@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.project.Projects;
@@ -11,6 +13,7 @@ import be.elevenways.hohenheim.server.quota.OwnerDimension;
 import be.elevenways.hohenheim.server.quota.OwnerQuota;
 import be.elevenways.hohenheim.server.quota.QuotaReconciler;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -164,6 +167,11 @@ public final class InstanceQuota {
                 }
                 case REBOOK -> COUNT.held(stored).bucket();
             };
+            // The one-app ceiling is asked where every create and every change of an app's memory claims it; a change
+            // that does not grow the app is never refused by a ceiling lowered after it was made.
+            if (transition != Transition.REBOOK || amount > this.held(stored).amount()) {
+                requireWithinAppCeiling(countBucket, amount);
+            }
             return new Charge(memoryBucketOfChargedBucket(countBucket), amount, false);
         }
 
@@ -181,6 +189,24 @@ public final class InstanceQuota {
     };
 
     private InstanceQuota() {
+    }
+
+    /**
+     * Refuses an app whose memory goes beyond the one-app ceiling of the owner it is charged to
+     * ({@link InstanceQuotaModel#MAX_APP_MEMORY_MB}, a project's "one server may take up to"); an owner without one
+     * sets no ceiling.
+     *
+     * @param countBucket the instance-count bucket the app is charged to
+     * @throws Violations {@code app_memory_ceiling}, with the ceiling and the memory asked
+     */
+    static void requireWithinAppCeiling(@NonNull String countBucket, long memoryMb) {
+        Row limits = OwnerBudget.INSTANCES.overrideIn(countBucket);
+        Integer ceiling = limits == null ? null : limits.get(InstanceQuotaModel.MAX_APP_MEMORY_MB);
+        if (ceiling != null && memoryMb > ceiling) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("app_memory_ceiling")
+                .withArg("limit", ByteUnit.MEGABYTE.bytes(ceiling))
+                .withArg("asked", ByteUnit.MEGABYTE.bytes(memoryMb)));
+        }
     }
 
     /**
@@ -256,7 +282,7 @@ public final class InstanceQuota {
             return null;
         }
         try {
-            return Projects.createInto(projectId, environmentId, ctx, "project_id", "environment_id",
+            return Projects.createInto(projectId, environmentId, ctx, null, "project_id", "environment_id",
                 InstanceQuota::creationBucket);
         } catch (Violations refused) {
             return null;

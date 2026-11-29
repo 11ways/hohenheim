@@ -123,7 +123,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
     /** The Hohenheim operations and sources kept from assistants, sorted; a later landing removes lines, never adds. */
     private static final String[] KEPT = {
         "hohenheim:access_rule_add", "hohenheim:access_rule_add_inside", "hohenheim:access_rule_toggle",
-        "hohenheim:acknowledge_posture",
+        "hohenheim:acknowledge_posture", "hohenheim:arrange_cards_instance",
         "hohenheim:build_hook_create", "hohenheim:build_hook_regenerate", "hohenheim:change_database_password",
         "hohenheim:confirm_host_key", "hohenheim:confirm_incus_cert", "hohenheim:create_game_domain",
         "hohenheim:create_site", "hohenheim:declare_volume", "hohenheim:delete_dns_record",
@@ -132,11 +132,13 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "hohenheim:linked_server_add", "hohenheim:linked_server_check", "hohenheim:linked_server_offer_join",
         "hohenheim:linked_server_remove", "hohenheim:manage_update_site",
         "hohenheim:open_framebuffer", "hohenheim:open_shell",
+        "hohenheim:project_invitation_accept", "hohenheim:project_invitation_decline",
+        "hohenheim:project_person_remove", "hohenheim:project_person_role",
         "hohenheim:protect_path", "hohenheim:put_address_online", "hohenheim:put_machine_online",
         "hohenheim:put_online", "hohenheim:put_service_online", "hohenheim:put_stream_online",
         "hohenheim:put_volume_file", "hohenheim:put_workload_online", "hohenheim:put_workload_service_online",
         "hohenheim:redeclare_volume", "hohenheim:repin_host_key", "hohenheim:repin_incus_cert",
-        "hohenheim:route_notification_events",
+        "hohenheim:route_notification_events", "hohenheim:save_instance_startup",
         "hohenheim:scan_host_key", "hohenheim:scan_incus_cert", "hohenheim:site_deploy_from_repository",
         "hohenheim:spamservice_key_create", "hohenheim:spamservice_key_enable", "hohenheim:spamservice_key_revoke",
         "hohenheim:stop_forcing_https", "hohenheim:try_backup_target", "hohenheim:try_managed_backup_target",
@@ -154,6 +156,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "source hohenheim:dns_record@admin_picker", "source hohenheim:dns_zone@admin",
         "source hohenheim:dns_zone_peer@admin", "source hohenheim:environment@admin",
         "source hohenheim:environment_variable@admin", "source hohenheim:game_domain@admin",
+        "source hohenheim:game_proxy_backend@admin",
         "source hohenheim:git_provider@admin", "source hohenheim:git_provider@admin_picker",
         "source hohenheim:instance@admin", "source hohenheim:instance@admin_picker",
         "source hohenheim:instance_backup@admin", "source hohenheim:instance_database@admin",
@@ -253,11 +256,16 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         //    storage's settings are the one object whose members the kind named in the same call decides; that kind's
         //    own trial judges them before anything is saved.
         AccessContext operator = TenantConduits.operator();
-        List<String> maps = List.of("app_create_from_template.variables", "certificate_order.dns_publisher",
-            "backup_target_set.settings");
+        List<String> maps = List.of("backup_target_set.settings");
         List<String> loose = McpCoverage.looseParameters(server, operator);
         System.out.println("MCP arguments of no declared members: " + loose);
         assertThat(loose).as("step 3: arguments of no declared shape").isSubsetOf(maps);
+        // A setting a choice activates (a DNS challenge's publisher) still says its values where the tool lists it.
+        Map<?, ?> order = (Map<?, ?>) McpCoverage.offered(server, operator).stream().filter(tool -> tool.name()
+            .equals("certificate_order")).findFirst().orElseThrow().inputSchema(operator).get("properties");
+        assertThat(((Map<?, ?>) order.get("dns_publisher")).get("enum")).as("step 3: the DNS publishers to choose")
+            .isEqualTo(List.of(CertificateModel.DNS_PUBLISHER_MANUAL, CertificateModel.DNS_PUBLISHER_INTERNAL,
+                CertificateModel.DNS_PUBLISHER_COMMAND));
         // A hand-declared tool takes no object it does not declare as an entry (an importer's provenance envelope).
         List<String> handNames = Objects.requireNonNull(HohenheimMcpModule.declared()).tools().stream()
             .map(McpHostTool::name).toList();
@@ -796,6 +804,18 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(shortSecret.error()).as("step 8: a short secret is refused").isTrue();
             assertThat(shortSecret.text()).as("step 8: by its argument and key").contains("secret: SHORT_PIN")
                 .doesNotContain("secret_value");
+            // 8a. A map where a list is declared is refused naming the list's item shape from its schema; a secret
+            //     given so is never echoed.
+            McpHttpSession.Answer mapped = session.call("variable_set", Map.of("owner", appCode,
+                "set", Map.of("GREETING", "hello")));
+            assertThat(mapped.error()).as("step 8a: a map for set is refused").isTrue();
+            assertThat(mapped.text()).as("step 8a: naming the shape wanted")
+                .contains("must be of type array of {key: string, value: string}");
+            McpHttpSession.Answer mappedSecret = session.call("variable_set", Map.of("owner", appCode,
+                "secret", Map.of("PIN_CODE", "never-echoed-" + SECRET)));
+            assertThat(mappedSecret.text()).as("step 8a: a secret's shape, never its value")
+                .contains("must be of type array of {key: string, value: string}")
+                .doesNotContain("never-echoed-");
             McpHttpSession.Answer unset = session.call("variable_set", Map.of("owner", appCode,
                 "unset", List.of("GREETING")));
             assertThat(unset.error()).as("step 8: " + unset.text()).isFalse();
@@ -967,7 +987,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer kind = admin.call("describe", Map.of("kind", "app"));
             assertThat(kind.error()).as("step 1: " + kind.text()).isFalse();
             assertThat(kind.text()).as("step 1: the create tools and the calls on one")
-                .contains("app_docker_container_set").contains("name").contains("power code=AP12 action=stop");
+                .contains("app_docker_container_set").contains("name").contains("power code=AP12 action=stop")
+                .as("step 1: and the create from a template").contains("app_create_from_template template=TP12");
 
             // 2. A Docker container app from an image, with a command and no port; nothing is deployed.
             String name = PREFIX + "worker-" + letters();
@@ -990,6 +1011,33 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(described.text()).as("step 2: describe names the change tool of its own kind only")
                 .contains("app_docker_container_set code=" + code).doesNotContain("app_static_site_set")
                 .doesNotContain("app_application_set");
+
+            // 2b. An app from a template, its host named by code as every creating tool names it: the answer names the
+            //     new app and its host, and the same request again answers the first result, creating nothing. The
+            //     numeric id the tool once took is no argument.
+            int templateId = record(InstanceTemplateModel.class, row -> {
+                row.set(InstanceTemplateModel.NAME, PREFIX + "worker-template-" + letters());
+                row.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
+                row.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")));
+            });
+            String templateCode = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
+                String.valueOf(templateId)));
+            String hostCode = Objects.requireNonNull(RecordCodes.codeUnjudged(HostModel.MODEL_ID,
+                String.valueOf(HostModel.localHostId())));
+            Map<String, Object> fromTemplate = Map.of("template", templateCode, "name", PREFIX + "templated-"
+                + letters(), "host", hostCode, "request", UUID.randomUUID().toString());
+            McpHttpSession.Answer templated = admin.call("app_create_from_template", fromTemplate);
+            assertThat(templated.error()).as("step 2b: " + templated.text()).isFalse();
+            Matcher templatedMade = appCodes.matcher(templated.text());
+            assertThat(templatedMade.find()).as("step 2b: the answer names the new app: " + templated.text()).isTrue();
+            String templatedCode = templatedMade.group();
+            assertThat(templated.text()).as("step 2b: and its host").contains("host: " + hostCode);
+            assertThat(admin.call("app_create_from_template", fromTemplate).text())
+                .as("step 2b: the same request answers the first result").contains(templatedCode);
+            assertThat(Models.get(InstanceModel.class).find().where(InstanceModel.TEMPLATE_ID.eq(templateId)).count())
+                .as("step 2b: one app made").isEqualTo(1L);
+            assertThat(admin.call("app_create_from_template", Map.of("template", templateCode, "name", "x",
+                "hostId", HostModel.localHostId())).text()).as("step 2b: hostId is no argument").contains("hostId");
 
             // 3. Six variables in one call, three of them secret; the answer names keys, never a value.
             List<String> secrets = List.of("s3cret-one-" + letters(), "s3cret-two-" + letters(),
@@ -1103,7 +1151,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             settle("step 7");
 
             // 8. delete with its data.
-            for (String deleted : List.of(code, shopCode)) {
+            for (String deleted : List.of(code, shopCode, templatedCode)) {
                 McpHttpSession.Answer gone = admin.call("delete", Map.of("code", deleted, "with_data", true));
                 assertThat(gone.error()).as("step 8: " + gone.text()).isFalse();
             }
@@ -2305,14 +2353,14 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             .isTrue();
     }
 
-    static String code(Identifier model, int id, AccessContext reader) {
+    public static String code(Identifier model, int id, AccessContext reader) {
         String code = RecordCodes.codes(model, List.of(String.valueOf(id)), reader).get(String.valueOf(id));
         assertThat(code).as(model + " " + id + " has a code").isNotNull();
         return code;
     }
 
     /** @return letters alone, so a name says no number an answer could be suspected of */
-    static String letters() {
+    public static String letters() {
         return UUID.randomUUID().toString().replaceAll("[^a-f]", "");
     }
 

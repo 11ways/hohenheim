@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.test.support.TestAccessContexts;
@@ -22,6 +23,7 @@ import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -73,10 +75,10 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
                 }
             }
 
-            // 2. The machine is started, the app deployed; a workspace is started, and deployed once it names a
-            //    repository, because then deploying it builds and ships that code.
+            // 2. The machine and the app run from an image are started; a workspace is started, and deployed once it
+            //    names a repository, because then deploying it builds and ships that code.
             assertThat(say(startAction().labelFor(vm))).as("step 2: a machine's start verb").isEqualTo("Start");
-            assertThat(say(startAction().labelFor(app))).as("step 2: an app's start verb").isEqualTo("Deploy");
+            assertThat(say(startAction().labelFor(app))).as("step 2: an image app's start verb").isEqualTo("Start");
             Row box = workspace(cleanup, PREFIX + "box", Map.of());
             assertThat(say(startAction().labelFor(box))).as("step 2: a bare workspace is started").isEqualTo("Start");
             Row coded = workspace(cleanup, PREFIX + "coded",
@@ -87,23 +89,32 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 2: and it has the Deployments tab that Deploy fills")
                 .contains("/admin/instances/" + coded.get(InstanceModel.ID) + "/page/deployments");
 
-            // 2b. A running machine is not offered Start: it already runs, so Restart and Stop are its power verbs.
-            //     Stopped, it is offered Start again. A running app keeps Deploy, which ships its code again.
-            assertThat(hidden(InstanceOperations.DEPLOY.id(), vm)).as("step 2b: a running VM offers no Start")
-                .isTrue();
+            // 2b. A running machine keeps Start in sight, dead: it already runs, so Restart and Stop are its power
+            //     verbs. Stopped, Start is offered again and Stop stays in sight, dead. A running app run from an image
+            //     is started the same way; a workspace with code keeps Deploy, which ships its code again.
+            assertThat(List.of(hidden(InstanceOperations.DEPLOY.id(), vm), say(disabled(InstanceOperations.DEPLOY.id(),
+                    vm)))).as("step 2b: a running VM's Start is in sight, saying it runs")
+                .containsExactly(false, "It is running already");
             assertThat(hidden(InstanceOperations.RESTART.id(), vm)).as("step 2b: it offers Restart")
                 .isFalse();
-            assertThat(hidden(InstanceOperations.STOP.id(), vm)).as("step 2b: and Stop").isFalse();
+            assertThat(List.of(hidden(InstanceOperations.STOP.id(), vm), String.valueOf(disabled(
+                    InstanceOperations.STOP.id(), vm)))).as("step 2b: and Stop").containsExactly(false, "null");
             Row stoppedVm = Models.get(InstanceModel.class).findById(vm.get(InstanceModel.ID));
             stoppedVm.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
-            assertThat(hidden(InstanceOperations.DEPLOY.id(), stoppedVm))
-                .as("step 2b: a stopped VM offers Start").isFalse();
-            assertThat(hidden(InstanceOperations.STOP.id(), stoppedVm))
-                .as("step 2b: and no Stop").isTrue();
-            assertThat(hidden(InstanceOperations.DEPLOY.id(), app))
-                .as("step 2b: a running app still offers Deploy").isFalse();
-            assertThat(hidden(InstanceOperations.DEPLOY.id(), box))
-                .as("step 2b: a running bare workspace is started, so it offers no Start either").isTrue();
+            assertThat(String.valueOf(disabled(InstanceOperations.DEPLOY.id(), stoppedVm)))
+                .as("step 2b: a stopped VM's Start says no longer that it runs").doesNotContain("start_running");
+            assertThat(List.of(hidden(InstanceOperations.STOP.id(), stoppedVm),
+                    say(disabled(InstanceOperations.STOP.id(), stoppedVm))))
+                .as("step 2b: and keeps Stop in sight, dead").containsExactly(false, "It is not running");
+            assertThat(say(disabled(InstanceOperations.DEPLOY.id(), app)))
+                .as("step 2b: a running image app's Start is dead too").isEqualTo("It is running already");
+            assertThat(List.of(hidden(InstanceOperations.DEPLOY.id(), coded),
+                    String.valueOf(disabled(InstanceOperations.DEPLOY.id(), coded)).contains("start_running")))
+                .as("step 2b: a workspace with code always offers Deploy, never dead for running")
+                .containsExactly(false, false);
+            assertThat(say(disabled(InstanceOperations.DEPLOY.id(), box)))
+                .as("step 2b: a running bare workspace is started, so its Start is dead too")
+                .isEqualTo("It is running already");
 
             // 3. The machine's overview has a Network card, never the web-address card's promise.
             String vmOverview = adminGet(vmPage + "/page/overview").body();
@@ -242,6 +253,10 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
     /** @return whether the placed operation's state hides it on this one row */
     private static boolean hidden(Identifier id, Row row) {
         return action(id).hiddenOn(List.of(row), TestAccessContexts.anonymous()).test(row);
+    }
+
+    private static @Nullable Microcopy disabled(Identifier id, Row row) {
+        return action(id).disabledFor(row, TestAccessContexts.anonymous());
     }
 
     private static Row incusHost(List<Runnable> cleanup) {

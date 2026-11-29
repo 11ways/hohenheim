@@ -1,15 +1,16 @@
 package be.elevenways.hohenheim.instance;
 
-import be.elevenways.hohenheim.HohenheimEndpoints;
-import be.elevenways.hohenheim.HohenheimSources;
-import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.activity.OperationSentences;
-import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
+import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimVerbs;
+import be.elevenways.hohenheim.KeptFromAssistants;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
@@ -17,8 +18,6 @@ import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
-import be.elevenways.zenit.common.orm.lease.LeaseKeys;
-import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationGate;
@@ -26,9 +25,15 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
+import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.widget.common.arrange.WidgetArrangeView;
+import java.util.List;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -223,6 +228,108 @@ public final class InstanceOperations {
 
     /** The console command's input. */
     public record ConsoleCommandInput(@Nullable String command) {
+    }
+
+    /** The game action to send, by its name in the app's game package. */
+    public static final StringField GAME_ACTION_NAME = StringField.builder("action")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("game_action"))
+        .help(HohenheimMicrocopy.HELP.of("game_action"))
+        .required()
+        .build();
+
+    /** The player a game action names, for an action that asks one. */
+    public static final StringField GAME_ACTION_PLAYER = StringField.builder("player")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("game_action_player"))
+        .help(HohenheimMicrocopy.HELP.of("game_action_player"))
+        .build();
+
+    /** The free text a game action carries, for an action that asks one. */
+    public static final StringField GAME_ACTION_TEXT = StringField.builder("text")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("game_action_text"))
+        .help(HohenheimMicrocopy.HELP.of("game_action_text"))
+        .build();
+
+    /**
+     * One action of the app's game package: its line filled from the inputs and sent through the console command's
+     * own writer, so its activity line and redaction are the console's.
+     */
+    public static final Operation<Row, GameActionInput, String> GAME_ACTION =
+        Operation.declare(HohenheimIds.id("game_action_instance"))
+            // Its activity line is the console command's own: what it did is send that line to the console.
+            .happened(OperationSentences.of("console_command_instance"))
+            .label(HohenheimMicrocopy.SCHEDULE_ACTION.of("game_action").withFallback("Game action"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("game_action_instance_description"))
+            .icon(Icon.of("gamepad"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.GAME_ACTION)
+            .gate(gate(HohenheimCapabilities.CONSOLE))
+            .input(OperationInput.of(FormSpec.builder().add(GAME_ACTION_NAME).add(GAME_ACTION_PLAYER)
+                    .add(GAME_ACTION_TEXT).build(), GameActionInput.class,
+                values -> new GameActionInput(values.get(GAME_ACTION_NAME), values.get(GAME_ACTION_PLAYER),
+                    values.get(GAME_ACTION_TEXT))))
+            .result(String.class)
+            .command(COMMAND_FACET)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
+    /**
+     * A game action's input: its name and the values its package asks, by the input kind each fills.
+     *
+     * @param action the action's name in the package
+     * @param player the player, null when the action asks none
+     * @param text   the text, null when the action asks none
+     */
+    public record GameActionInput(@Nullable String action, @Nullable String player, @Nullable String text) {
+    }
+
+    /** The Play tab's cards in the order a manager left them, by title (posted once per card). */
+    public static final ListField<String> ARRANGE_ORDER = ListField.builder(StringField.builder().name("card").build())
+        .name(WidgetArrangeView.ORDER)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("arrange_card_order"))
+        .build();
+
+    /** The Play tab's cards a manager hid, by title. */
+    public static final ListField<String> ARRANGE_HIDDEN = ListField.builder(StringField.builder().name("card").build())
+        .name(WidgetArrangeView.HIDDEN)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("arrange_cards_hidden"))
+        .build();
+
+    /** Back to the package's own layout. */
+    public static final BooleanField ARRANGE_RESET = BooleanField.builder(WidgetArrangeView.RESET)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("arrange_cards_reset"))
+        .build();
+
+    /**
+     * The order of the cards the app's package draws on its Play tab, and which are hidden, for this one app: the one
+     * writer of {@link InstanceModel#CARD_LAYOUT}, offered to whoever manages the app.
+     */
+    public static final Operation<Row, ArrangeInput, Void> ARRANGE_CARDS =
+        Operation.declare(HohenheimIds.id("arrange_cards_instance"))
+            .happened(OperationSentences.of("arrange_cards_instance"))
+            .label(HohenheimMicrocopy.HOHENHEIM.of("arrange_cards").withFallback("Arrange this page"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("arrange_cards_instance_description"))
+            .icon(Icon.of("grip-vertical"))
+            .one(INSTANCE)
+            .verb(OperationVerb.EDIT)
+            .notForAssistants(KeptFromAssistants.SCREEN_ARRANGEMENT)
+            .gate(gate(HohenheimCapabilities.MANAGE))
+            .input(OperationInput.of(FormSpec.builder().add(ARRANGE_ORDER).add(ARRANGE_HIDDEN).add(ARRANGE_RESET)
+                    .build(), ArrangeInput.class,
+                values -> new ArrangeInput(values.get(ARRANGE_ORDER), values.get(ARRANGE_HIDDEN),
+                    Boolean.TRUE.equals(values.get(ARRANGE_RESET)))))
+            .command(COMMAND_FACET)
+            // A linked server's app is arranged where it lives, as its console line is sent there.
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
+    /**
+     * How the cards were arranged.
+     *
+     * @param order  every card in the order left, by title; null for none posted
+     * @param hidden the cards hidden, by title; null for none
+     * @param reset  whether the package's own layout is asked back, the rest ignored
+     */
+    public record ArrangeInput(@Nullable List<String> order, @Nullable List<String> hidden, boolean reset) {
     }
 
     /** The program the exec tab runs. */

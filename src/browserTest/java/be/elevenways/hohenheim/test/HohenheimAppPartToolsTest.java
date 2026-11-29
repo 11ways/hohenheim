@@ -54,7 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author Jelle De Loecker
  * @since  0.1.0
  */
-class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
+public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
 
     private static final String PREFIX = "mcp-parts-";
 
@@ -278,14 +278,14 @@ class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
     }
 
     /** @return the first code of the kind an answer names */
-    static String codeIn(String text, String prefix) {
+    public static String codeIn(String text, String prefix) {
         Matcher code = Pattern.compile("\\b" + prefix + "\\d+\\b").matcher(text);
         assertThat(code.find()).as("a " + prefix + " code in: " + text).isTrue();
         return code.group();
     }
 
     /** @return the key of the record a code names */
-    static int keyOf(Identifier model, String code) {
+    public static int keyOf(Identifier model, String code) {
         return Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(model, code), code));
     }
 

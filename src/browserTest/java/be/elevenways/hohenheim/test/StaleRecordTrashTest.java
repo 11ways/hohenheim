@@ -160,10 +160,7 @@ class StaleRecordTrashTest {
     // -- fixtures ---------------------------------------------------------------
 
     private static Row project(String name) {
-        Row row = Models.get(ProjectModel.class).createEmptyRow();
-        row.set(ProjectModel.NAME, name);
-        Models.get(ProjectModel.class).save(row);
-        return Models.get(ProjectModel.class).findById(row.get(ProjectModel.ID));
+        return Models.get(ProjectModel.class).findById(ApiSupport.project(name));
     }
 
     private static int environment(Row project, String name) {

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.zenit.common.channel.ChannelHandler;
 import be.elevenways.zenit.common.channel.ChannelLink;
+import be.elevenways.zenit.common.channel.KeyedChannel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -52,6 +53,9 @@ public final class InstanceFigureHandler implements ChannelHandler<Object, Objec
     private static final AtomicInteger OPENED = new AtomicInteger();
 
     private final @NonNull ChannelLink<Object, Object> link;
+    private final boolean lists;
+    /** The keyed channel the link is on: its guard hands this handler only keys it marked as its own. */
+    private final @NonNull KeyedChannel<Integer> keys;
     private final Object lock = new Object();
 
     /** Guarded by {@link #lock}: the ids admitted and found, and the subscriptions of those that declare a probe. */
@@ -59,13 +63,19 @@ public final class InstanceFigureHandler implements ChannelHandler<Object, Objec
     private final Map<Integer, InstanceFigures.Subscription> subscriptions = new LinkedHashMap<>();
     private boolean closed;
 
-    public InstanceFigureHandler(@NonNull ChannelLink<Object, Object> link) {
+    /** @param lists whether the link shows the Players tab's lists ({@link HohenheimChannels#INSTANCE_FIGURE_LISTS}) */
+    public InstanceFigureHandler(@NonNull ChannelLink<Object, Object> link, boolean lists) {
         this.link = link;
+        this.lists = lists;
+        this.keys = lists ? HohenheimChannels.INSTANCE_FIGURE_LISTS_KEYS : HohenheimChannels.INSTANCE_FIGURE_KEYS;
     }
 
-    /** Install the guarded factory; called at the MODULES boot stage. */
+    /** Install the guarded factories, the figure link's and the Players lists' link's; called at the MODULES stage. */
     public static void init() {
-        HohenheimChannels.INSTANCE_FIGURE_KEYS.serve(InstanceViewLinks::viewable, InstanceFigureHandler::new);
+        HohenheimChannels.INSTANCE_FIGURE_KEYS.serve(InstanceViewLinks::viewable,
+            link -> new InstanceFigureHandler(link, false));
+        HohenheimChannels.INSTANCE_FIGURE_LISTS_KEYS.serve(InstanceViewLinks::viewable,
+            link -> new InstanceFigureHandler(link, true));
     }
 
     /** @return how many figure links this node admitted since it booted; one page holds one, however many rows */
@@ -77,7 +87,7 @@ public final class InstanceFigureHandler implements ChannelHandler<Object, Objec
     public void onOpen(@Nullable Object openData) {
         // Inside onOpen the link is OPENING and what it submits is queued until the client hears the open, which is
         // where the hub hands over the figures it holds (InstanceStatsHandler's note).
-        this.follow(HohenheimChannels.INSTANCE_FIGURE_KEYS.keysOf(openData));
+        this.follow(this.keys.keysOf(openData));
         List<InstanceFigures.Subscription> all;
         synchronized (this.lock) {
             all = this.admitted.isEmpty() ? this.closeAllLocked() : null;
@@ -93,7 +103,7 @@ public final class InstanceFigureHandler implements ChannelHandler<Object, Objec
     /** The page now shows these instances (or the guard re-read what it may view): follow exactly them. */
     @Override
     public void onMessage(@NonNull Object message) {
-        this.follow(HohenheimChannels.INSTANCE_FIGURE_KEYS.keysOf(message));
+        this.follow(this.keys.keysOf(message));
     }
 
     /** The guard handed over what the link may still view just before: the link stays while it follows any. */
@@ -154,7 +164,8 @@ public final class InstanceFigureHandler implements ChannelHandler<Object, Objec
         if (fresh.isEmpty()) {
             return;
         }
-        Map<Integer, InstanceFigures.Subscription> made = InstanceFigures.subscribe(fresh, this::send, this::ended);
+        Map<Integer, InstanceFigures.Subscription> made = InstanceFigures.subscribe(fresh, this::send, this::ended,
+            this.lists);
         List<InstanceFigures.Subscription> surplus = new ArrayList<>();
         synchronized (this.lock) {
             made.forEach((id, subscription) -> {

@@ -1,18 +1,33 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.cms.PutOnline;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
+import be.elevenways.hohenheim.instance.InstanceVariableOperations;
+import be.elevenways.hohenheim.instance.LiveFigureState;
+import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
+import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.VmKind;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.game.GameActions;
 import be.elevenways.hohenheim.server.game.GameAddresses;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.DnsFixtures;
@@ -23,12 +38,18 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.cms.common.page.CmsEndpoints;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -39,20 +60,34 @@ import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.SummaryLine;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.http.ReturnTarget;
 import be.elevenways.zenit.server.orm.seed.Seeds;
+import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestReporter;
 
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * "Put something online" for a game server: a template that publishes ports of its own is put online through a Ports
@@ -66,7 +101,7 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * @author Jelle De Loecker
  * @since  0.9.0
  */
-class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
+public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
 
     private static final String PREFIX = "game-put-online-";
 
@@ -191,13 +226,12 @@ class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(runPage).as("step 3: the run page is headed by what it puts online, the name given in Where")
             .contains("Putting " + PREFIX + "survival online");
         assertThat(run.journey().stream().map(step -> step.key()).toList())
-            .as("step 3: the run ends the journey the wizard walked: what, where, ports; never the Options step the"
-                + " wizard passed over for a template without variables")
-            .containsExactly("step_what", "step_where", "step_ports", "step_live");
+            .as("step 3: the run ends the journey the wizard walked: what, where, the template's questions, ports")
+            .containsExactly("step_what", "step_where", "step_options", "step_ports", "step_live");
         // The server writes these attributes in no fixed order (three orders seen across runs), so each is read alone.
         assertThat(openTag(runPage, "data-cms-operation-run-journey"))
-            .as("step 3: its page draws those three steps done before its own")
-            .contains(" leading-steps=\"3\"").contains(" total-steps=\"1\"").contains(" trailing-steps=\"0\"");
+            .as("step 3: its page draws those four steps done before its own")
+            .contains(" leading-steps=\"4\"").contains(" total-steps=\"1\"").contains(" trailing-steps=\"0\"");
         assertThat(List.of(run.skipped(1), run.skipped(2), run.skipped(3)))
             .as("step 3: the template has no install step; its ports and its game address were done")
             .containsExactly(true, false, false);
@@ -215,12 +249,15 @@ class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(String.valueOf(Objects.requireNonNull(run.stepDetail(2)).args().get("count")))
             .as("step 3: the ports line counts its ports, so one port reads in the singular").isEqualTo("1");
 
-        // 4. Its settings name the host port the ledger claimed for the game port, a held public claim on its host.
+        // 4. Its settings name the host port the ledger claimed for the game port, a held public claim on its host,
+        //    and the RCON port its package asks on, published on the host's loopback alone.
         Row app = Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq(PREFIX + "survival")).first();
         assertThat(app).as("step 4: the game server exists").isNotNull();
         int appId = app.get(InstanceModel.ID);
         List<PublishedPort> published = PublishedPort.of(InstanceModel.settingsOf(app));
-        assertThat(published).as("step 4: one published port, the game port").hasSize(1);
+        assertThat(published.stream().map(port -> port.name() + (port.loopback() ? " on loopback" : "")).toList())
+            .as("step 4: the game port, and the RCON port its host alone reaches")
+            .containsExactly("game", "rcon on loopback");
         Integer hostPort = published.getFirst().hostPort();
         assertThat(hostPort).as("step 4: with a concrete host port").isNotNull();
         assertThat(published.getFirst().spec()).as("step 4: in Docker's spelling, on the template's container port")
@@ -258,6 +295,8 @@ class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         int row = overview.indexOf("data-endpoint-port=\"" + hostPort + "\"");
         assertThat(overview.substring(row, overview.indexOf("</pl-table-row>", row)))
             .as("step 6: and says it is the game port").contains("data-endpoint-purpose").contains(">Game<");
+        assertThat(overview.split("data-endpoint-port=", -1).length - 1)
+            .as("step 6: the RCON port, its host's alone, is no place players connect").isEqualTo(1);
 
         // 6b. From its own page the operator reaches where it is named and what limits it: the Connect to card leads to
         //     its Configuration, and the Details card names the owner's quota the game server counts against.
@@ -305,6 +344,904 @@ class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(List.of(String.valueOf(zoneRecord("_minecraft._tcp.play", DnsRecordModel.TYPE_SRV)),
                 String.valueOf(zoneRecord("play", DnsRecordModel.TYPE_A))))
             .as("step 10: its records are gone").containsOnly("null");
+    }
+
+    /**
+     * A game server's own page: its wizard asks the template's questions, it opens on Play (the address players type,
+     * its gauges and its console with the command line in view at every width), its power verbs read Start, Restart and
+     * Stop with the one that cannot be asked dead, its state is one word, and its Startup tab answers the questions
+     * again, a plain answer shown and a secret never. A container from no template keeps its ordinary page.
+     */
+    @Test
+    void aGameServerOpensOnPlayAndAnswersItsStartupQuestions(TestReporter reporter) throws Exception {
+        AccessContext operator = TenantConduits.operator();
+        int templateId = minecraft.get(InstanceTemplateModel.ID);
+
+        // 1. The wizard's Options step asks the template's questions, each with its one line of help.
+        String wizard = adminGet("/admin/" + HohenheimSlugs.PUT_ONLINE + "?template=" + templateId).body();
+        assertThat(wizard).as("step 1: the questions are asked")
+            .contains("name=\"variables.VERSION\"").contains("name=\"variables.TYPE\"")
+            .contains("name=\"variables.MEMORY\"").contains("name=\"variables.EULA\"");
+        assertThat(wizard).as("step 1: with their help")
+            .contains("The game version players connect with.");
+        assertThat(List.of("VERSION", "TYPE", "MEMORY", "EULA"))
+            .as("step 1: in the template's order: version, server type, memory, the EULA")
+            .isSortedAccordingTo(Comparator.comparingInt(key -> wizard.indexOf("name=\"variables." + key + "\"")));
+
+        // 2. Put online leaving them as they open: the app holds the answers, the defaults, as its variables, and no
+        //    environment row repeats them.
+        String gameAddress = "heliodor." + ORIGIN;
+        PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+                OperationRequest.of(PutOnline.PUT_SERVICE_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(operator).subjects(List.of(minecraft))
+                    .form(serviceForm(PREFIX + "heliodor", "", gameAddress)))),
+            operator, "step 2");
+        Row app = Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq(PREFIX + "heliodor")).first();
+        assertThat(app).as("step 2: the game server exists").isNotNull();
+        int appId = app.get(InstanceModel.ID);
+        assertThat(new InstanceVariables().valuesFor(appId)).as("step 2: its answers are its variables")
+            .containsEntry("VERSION", "LATEST").containsEntry("TYPE", "PAPER").containsEntry("MEMORY", "1G")
+            .containsEntry("EULA", "true");
+        assertThat(InstanceModel.settingsOf(app)).as("step 2: no environment row repeats them")
+            .doesNotContainKey(InstanceKindFields.ENVIRONMENT_VARIABLES)
+            .containsEntry(InstanceKindFields.PLAY_PAGE, true);
+
+        // 3. Its front door is Play, which leads the strip; its Startup follows it, before the overview. The strip
+        //    names the address players type and draws only the gauges with something to say: no "Not measured".
+        running(appId, InstanceModel.STATUS_RUNNING);
+        assertThat(adminGet(CmsRoutes.open("admin", HohenheimSlugs.INSTANCES, appId).toUrl()).headers()
+                .firstValue("location").orElse(""))
+            .as("step 3: the app opens on its Play tab").contains("/admin/instances/" + appId + "/page/play");
+        String play = adminGet("/admin/instances/" + appId + "/page/play").body();
+        assertThat(List.of(play.indexOf("/admin/instances/" + appId + "/page/play\""),
+                play.indexOf("/admin/instances/" + appId + "/page/startup\""),
+                play.indexOf("/admin/instances/" + appId + "/page/overview\"")))
+            .as("step 3: Play leads the strip, Startup after it, then the overview")
+            .doesNotContain(-1).isSorted();
+        assertThat(play).as("step 3: the strip names the address players type")
+            .contains("data-play-strip").contains("Players connect to").contains(gameAddress)
+            .contains("data-play-gauges");
+        assertThat(play).as("step 3: a gauge without a reading says nothing of why")
+            .doesNotContain("Not measured").doesNotContain("No disk limit applies");
+        assertThat(play).as("step 3: the live console with its command line").contains("data-console-command");
+        assertThat(play).as("step 3: its package's cards stand beside it, empty while the server does not answer")
+            .contains("data-play-package").contains("data-game-card").doesNotContain("data-game-players");
+
+        // 4. Running: Start, Restart and Stop are all in sight, Start dead saying why; no web-app Deploy.
+        assertThat(powerButton(play, "deploy_instance")).as("step 4: Start reads Start").contains("Start")
+            .doesNotContain("Deploy");
+        assertThat(actionTag(play, "deploy_instance")).as("step 4: and is dead")
+            .contains(" disabled");
+        assertThat(play).as("step 4: saying it runs already").contains("It is running already");
+        assertThat(List.of(actionTag(play, "restart_instance"),
+                actionTag(play, "stop_instance")))
+            .as("step 4: Restart and Stop are in sight and offered").allSatisfy(tag ->
+                assertThat(tag).isNotEmpty().doesNotContain(" disabled"));
+
+        // 5. One state word: the verdict beside the title on every tab, there with how long it runs, and no second
+        //    word on the overview's Details; under the title the template's description, not its kind and host.
+        String overview = adminGet("/admin/instances/" + appId + "/page/overview").body();
+        assertThat(List.of(play, overview)).as("step 5: the state stands beside the title, with how long it runs")
+            .allSatisfy(page -> assertThat(page).contains("data-cms-record-state").contains("Running for 2h 46m"));
+        assertThat(overview).as("step 5: the Details card says no second state word").doesNotContain(">Working<");
+        Matcher lead = Pattern.compile("data-cms-record-lead[^>]*>([^<]*)<").matcher(play);
+        assertThat(lead.find() ? lead.group(1) : "").as("step 5: the lead describes it, never its kind and host")
+            .isNotBlank().doesNotContain("Docker container");
+        PanelResourceCalls.patch("admin", HohenheimSlugs.INSTANCES, appId,
+            Map.of(InstanceModel.DESCRIPTION.getName(), "Blackblock Season 8 on Minecraft 1.21.10"), operator);
+        Matcher own = Pattern.compile("data-cms-record-lead[^>]*>([^<]*)<")
+            .matcher(adminGet("/admin/instances/" + appId + "/page/play").body());
+        assertThat(own.find() ? own.group(1).strip() : "").as("step 5: its own description, written where its name is")
+            .isEqualTo("Blackblock Season 8 on Minecraft 1.21.10");
+        PanelResourceCalls.patch("admin", HohenheimSlugs.INSTANCES, appId,
+            Map.of(InstanceModel.DESCRIPTION.getName(), ""), operator);
+        Matcher back = Pattern.compile("data-cms-record-lead[^>]*>([^<]*)<")
+            .matcher(adminGet("/admin/instances/" + appId + "/page/play").body());
+        assertThat(back.find() ? back.group(1).strip() : "").as("step 5: emptied, the template's again")
+            .isEqualTo(lead.group(1).strip());
+
+        // 6. The command line is in view without scrolling at 1280x800, and in view at a phone's 390.
+        page.setViewportSize(1280, 800);
+        navigateToApp("/admin/instances/" + appId + "/page/play");
+        waitForHydration();
+        assertThat(commandLineBottom()).as("step 6: the command line is in the window at 1280x800")
+            .isGreaterThan(0).isLessThanOrEqualTo(800);
+        assertThat((Boolean) page.evaluate("() => document.scrollingElement.scrollHeight <= innerHeight + 1"))
+            .as("step 6: and the page does not scroll to reach it").isTrue();
+        shoot(reporter, "play-running-1440", 1440, 900);
+        page.setViewportSize(390, 844);
+        navigateToApp("/admin/instances/" + appId + "/page/play");
+        waitForHydration();
+        double phoneBottom = commandLineBottom();
+        shoot(reporter, "play-running-390", 390, 844);
+        assertThat(phoneBottom).as("step 6: the command line is in the window at 390 wide")
+            .isGreaterThan(0).isLessThanOrEqualTo(844);
+
+        // 6b. Starting: its state with its seconds, the console's log as it comes.
+        running(appId, InstanceModel.STATUS_STARTING);
+        String starting = adminGet("/admin/instances/" + appId + "/page/play").body();
+        assertThat(starting).as("step 6b: starting, with its seconds").containsPattern("Starting, 3[89]s");
+        assertThat(starting).as("step 6b: its live console").contains("<pl-terminal");
+        page.setViewportSize(1440, 900);
+        navigateToApp("/admin/instances/" + appId + "/page/play");
+        waitForHydration();
+        shoot(reporter, "play-starting-1440", 1440, 900);
+
+        // 7. Stopped: Start offered, Restart and Stop in sight and dead saying nothing runs; the state says since
+        //    when; the console shows the last lines it printed, quiet, its command line saying why it takes none; and
+        //    memory and CPU, with nothing to say while it is down, are left out.
+        running(appId, InstanceModel.STATUS_STOPPED);
+        Row episode = Models.get(InstanceLogModel.class).createEmptyRow();
+        episode.set(InstanceLogModel.INSTANCE_ID, appId);
+        episode.set(InstanceLogModel.HANDLE, "heliodor");
+        episode.set(InstanceLogModel.LOG_TEXT, "[19:11:31 INFO]: Stopping server\n[19:11:32 INFO]: Saving worlds\n"
+            + "[19:12:04 INFO]: Closing Server\n");
+        episode.set(InstanceLogModel.LINE_COUNT, 3);
+        Models.get(InstanceLogModel.class).save(episode);
+        History.event(Models.get(InstanceModel.class), appId, Change.fact(HohenheimActivityAction.STOPPED,
+            Map.of(HohenheimActivityAction.HANDLE_KEY, "heliodor")));
+        String stopped = adminGet("/admin/instances/" + appId + "/page/play").body();
+        assertThat(actionTag(stopped, "deploy_instance"))
+            .as("step 7: Start is offered").isNotEmpty().doesNotContain(" disabled");
+        assertThat(List.of(actionTag(stopped, "restart_instance"),
+                actionTag(stopped, "stop_instance")))
+            .as("step 7: Restart and Stop stay in sight, dead").allSatisfy(tag ->
+                assertThat(tag).contains(" disabled"));
+        assertThat(stopped).as("step 7: saying nothing runs").contains("It is not running");
+        assertThat(stopped).as("step 7: the state says since when").contains("Stopped since ");
+        assertThat(stopped).as("step 7: the console's last lines, quiet").contains("data-console-last")
+            .contains("Closing Server").doesNotContain("<pl-terminal");
+        assertThat(stopped).as("step 7: its command line says why it takes none")
+            .contains("data-console-command-stopped").contains("Start the server to send a command");
+        assertThat(stopped).as("step 7: memory and CPU are left out while it is down")
+            .doesNotContain("Not measured").doesNotContain("hh-instance-gauges");
+        page.setViewportSize(1440, 900);
+        navigateToApp("/admin/instances/" + appId + "/page/play");
+        waitForHydration();
+        shoot(reporter, "play-stopped-1440", 1440, 900);
+
+        // 8. Startup: the plain answers shown, the secret never (the starter's generated RCON password, a secret
+        //    question); a save writes the same variables the create wrote.
+        new InstanceVariables().setValue(appId, null, "RCON_PASSWORD", VariableKind.SECRET.token(),
+            "rcon-secret-heliodor-0042");
+        String startup = adminGet("/admin/instances/" + appId + "/page/startup").body();
+        assertThat(startup).as("step 8: the questions with their help")
+            .contains("name=\"variables.TYPE\"").contains("Paper and Purpur run plugins");
+        assertThat(List.of("VERSION", "TYPE", "MEMORY", "EULA", "RCON_PASSWORD"))
+            .as("step 8: in the template's order, the RCON password last")
+            .isSortedAccordingTo(Comparator.comparingInt(key -> startup.indexOf("name=\"variables." + key + "\"")));
+        assertThat(startup).as("step 8: as the form's own, under no Variables heading")
+            .doesNotContain(">Variables<");
+        assertThat(startup).as("step 8: the version a choice the template lists, choices by their words")
+            .contains("The newest release").contains("2 GB");
+        assertThat(startup).as("step 8: Save and Save and restart, two buttons")
+            .contains("data-cms-page-action-submit").contains("data-cms-page-action-press=\"restart\"")
+            .contains("Save and restart");
+        assertThat(startup).as("step 8: a secret never is").doesNotContain("rcon-secret-heliodor-0042");
+        navigateToApp("/admin/instances/" + appId + "/page/startup");
+        waitForHydration();
+        shoot(reporter, "startup-1440", 1440, 1300);
+        assertThat(page.locator("[name='variables.RCON_PASSWORD'] input").first().inputValue())
+            .as("step 8: the secret's field opens empty").isEmpty();
+        OperationPipeline.invoke(OperationRequest.of(InstanceVariableOperations.SAVE_STARTUP,
+                CmsPlacementSurface.ADMIN_ACTION).caller(operator).subjects(List.of(app))
+            .form(Map.of("variables", Map.of("VERSION", "1.21.10", "TYPE", "FABRIC", "MEMORY", "2G",
+                "EULA", "true", "RCON_PASSWORD", ""))));
+        assertThat(new InstanceVariables().valuesFor(appId)).as("step 8: the answers saved, the blank secret kept")
+            .containsEntry("VERSION", "1.21.10").containsEntry("TYPE", "FABRIC").containsEntry("MEMORY", "2G")
+            .containsEntry("RCON_PASSWORD", "rcon-secret-heliodor-0042");
+
+        // 9. A container from no template keeps its ordinary page: no Play, no Startup, its overview the door.
+        assertThat(adminGet(CmsRoutes.open("admin", HohenheimSlugs.INSTANCES, holderId).toUrl()).headers()
+                .firstValue("location").orElse(""))
+            .as("step 9: it opens on its overview").contains("/admin/instances/" + holderId + "/page/overview");
+        assertThat(adminGet("/admin/instances/" + holderId + "/page/overview").body())
+            .as("step 9: with neither Play nor Startup in its strip")
+            .doesNotContain("/page/play\"").doesNotContain("/page/startup\"");
+    }
+
+    /**
+     * A second game, nothing like Minecraft: asked by RCON alone, a count and a map, one action without input and the
+     * Change map quick command taking one.
+     */
+    private static final String ARENA_PACKAGE = """
+        {
+          "v": 1,
+          "name": "Arena",
+          "headline": "fighters",
+          "asks": {
+            "admin": {"protocol": "hohenheim:rcon", "port": "rcon", "password": "ADMIN_PASSWORD"}
+          },
+          "facts": {
+            "fighters": {"type": "hohenheim:count", "label": "fighters in", "ask": "admin", "send": "status",
+                         "pattern": "fighters (\\\\d+)/(\\\\d+)"},
+            "map": {"type": "hohenheim:text", "label": "Map", "ask": "admin", "send": "map"}
+          },
+          "actions": {
+            "save": {"label": "Save the match", "send": "save-match"},
+            "change_map": {"label": "Change map", "send": "changelevel {text}", "inputs": {"text": {"label": "Map"}}}
+          },
+          "cards": [
+            {"widget": "hohenheim:game_facts", "title": "Match", "facts": ["fighters", "map"]}
+          ],
+          "commands": ["change_map", "save"]
+        }
+        """;
+
+    /**
+     * A game server draws its page from its template's game package: one asking per app however many cards follow
+     * it, the players card listing who RCON says is online with each one's menu, the World card the ping's facts;
+     * Kick sends its line through the console's writer; a stopped server's cards say nothing; a second game's package
+     * draws its own facts; the template's Game page reads the package to an operator; a malformed package is refused
+     * when it is saved, naming its line.
+     */
+    @Test
+    void aGamePackageDrawsThePlayPageFromTheRunningServer(TestReporter reporter) throws Exception {
+        int templateId = minecraft.get(InstanceTemplateModel.ID);
+        List<InstanceFigures.Figure> figures = new CopyOnWriteArrayList<>();
+        try (FakeMinecraftServer server = FakeMinecraftServer.start(0, 20).withRcon("rcon-g2-secret")) {
+            server.playing("skerit", "Woutie_");
+            int appId = packagedApp(PREFIX + "mc-heliodor", templateId, null, server, "RCON_PASSWORD");
+            Row app = Models.get(InstanceModel.class).findById(appId);
+
+            // 1. Two viewers of the app (the players card and the overview, say) share ONE asking: one ping, one
+            //    RCON sign-in carrying the one line its facts send.
+            Map<Integer, InstanceFigures.Subscription> first = InstanceFigures.subscribe(List.of(app), figures::add);
+            Map<Integer, InstanceFigures.Subscription> second = InstanceFigures.subscribe(List.of(app), figure -> { });
+            try {
+                Poll.until("step 1: the server answered", Duration.ofSeconds(10), () -> figures.stream()
+                    .anyMatch(figure -> figure.state() == LiveFigureState.ANSWERING));
+                InstanceFigures.Figure answered = figures.stream()
+                    .filter(figure -> figure.state() == LiveFigureState.ANSWERING).findFirst().orElseThrow();
+                assertThat(InstanceFigures.viewers(appId)).as("step 1: two viewers").isEqualTo(2);
+                assertThat(List.of(server.answered(), server.signIns())).as("step 1: asked once by each protocol")
+                    .containsExactly(1, 1);
+                assertThat(server.commands()).as("step 1: RCON was sent the one line its facts send")
+                    .containsExactly("list");
+                assertThat(answered.facts()).as("step 1: the facts the package declares, read from the answers")
+                    .containsEntry("player_names", List.of("skerit", "Woutie_"))
+                    .containsEntry("version", "Paper 1.21.4").containsEntry("motd", "fake");
+                assertThat(List.of(answered.online(), answered.capacity())).as("step 1: its headline count")
+                    .containsExactly(2, 20);
+
+                // 2. Play draws the package's cards: the players with their menus, the World facts.
+                String play = adminGet("/admin/instances/" + appId + "/page/play").body();
+                assertThat(play).as("step 2: the players card lists who is online")
+                    .contains("data-game-player=\"skerit\"").contains("data-game-player=\"Woutie_\"");
+                assertThat(play).as("step 2: each with Kick, Make operator and Ban")
+                    .contains("data-game-action=\"kick\"").contains("data-game-action=\"op\"")
+                    .contains("data-game-action=\"ban\"");
+                assertThat(play).as("step 2: and the World card its version").contains("World")
+                    .contains("data-game-fact=\"version\"").contains("Paper 1.21.4");
+                assertThat(play).as("step 2: the players card counts who is online and links the Players tab")
+                    .contains("2 of 20 online").contains("data-game-all-players")
+                    .contains("/admin/instances/" + appId + "/page/players");
+                page.setViewportSize(1440, 900);
+                navigateToApp("/admin/instances/" + appId + "/page/play");
+                waitForHydration();
+                page.waitForSelector("[data-game-player=\"skerit\"]");
+                shoot(reporter, "play-package-1440", 1440, 900);
+                shoot(reporter, "play-package-1280", 1280, 800);
+                shoot(reporter, "play-package-390", 390, 1500);
+
+                // 2b. Nobody had the Players tab open, so its lists were never asked. A Players tab's viewer joins
+                //     the same ONE asking: the next RCON exchange carries the lists' lines with the players line,
+                //     and the tab draws each list's rows with their menus and the whitelist's own field.
+                server.answer("banlist players",
+                    "There are 1 ban(s):Griefer_X was banned by Server: Banned by an operator.");
+                server.answer("whitelist list", "There are 2 whitelisted player(s): skerit, LotteBuilds");
+                int signInsBefore = server.signIns();
+                // The two viewers above and the Play page the browser still shows.
+                int viewersBefore = InstanceFigures.viewers(appId);
+                List<InstanceFigures.Figure> listed = new CopyOnWriteArrayList<>();
+                long opened = Now.millis();
+                Map<Integer, InstanceFigures.Subscription> players = InstanceFigures.subscribe(List.of(app),
+                    listed::add, id -> { }, true);
+                try {
+                    Poll.until("step 2b: the lists were asked", Duration.ofSeconds(15), () -> listed.stream()
+                        .anyMatch(figure -> figure.facts().containsKey("banned")));
+                    InstanceFigures.Figure lists = listed.stream()
+                        .filter(figure -> figure.facts().containsKey("banned")).findFirst().orElseThrow();
+                    assertThat(InstanceFigures.viewers(appId)).as("step 2b: the tab joined the one asking")
+                        .isEqualTo(viewersBefore + 1);
+                    assertThat(lists.at() - opened).as("step 2b: asked at once, not an interval after the last round")
+                        .isLessThan(InstanceFigures.INTERVAL.toMillis() / 2);
+                    assertThat(server.signIns() - signInsBefore).as("step 2b: in ONE RCON exchange").isEqualTo(1);
+                    assertThat(server.commands().subList(server.commands().size() - 3, server.commands().size()))
+                        .as("step 2b: carrying the players line and the two lists' lines")
+                        .containsExactly("list", "banlist players", "whitelist list");
+                    assertThat(lists.facts()).as("step 2b: each list read from its answer")
+                        .containsEntry("banned", List.of("Griefer_X"))
+                        .containsEntry("whitelisted", List.of("skerit", "LotteBuilds"));
+                    String tab = adminGet("/admin/instances/" + appId + "/page/players").body();
+                    assertThat(tab).as("step 2b: the main card shows who is online, its first view")
+                        .contains("data-game-row=\"skerit\"").contains("data-game-row=\"Woutie_\"")
+                        .doesNotContain("data-game-row=\"Griefer_X\"")
+                        .contains("data-cms-child-views=\"game-players\"").contains("game-players.shown=banned");
+                    String banned = adminGet("/admin/instances/" + appId
+                        + "/page/players?game-players.shown=banned").body();
+                    assertThat(banned).as("step 2b: its Banned view shows who is banned, the whitelist unmoved")
+                        .contains("data-game-row=\"Griefer_X\"").doesNotContain("data-game-row=\"Woutie_\"")
+                        .contains("data-game-row=\"LotteBuilds\"");
+                    assertThat(tab).as("step 2b: the whitelist beside it, by its own words, counted under its title")
+                        .contains("Whitelist").contains("data-game-row=\"LotteBuilds\"")
+                        .contains("data-cms-child-list-beside").contains("2 players");
+                    assertThat(tab).as("step 2b: each row with its list's actions, the whitelist with its field")
+                        .contains("data-game-action=\"kick\"").contains("data-game-action=\"whitelist_remove\"")
+                        .contains("data-game-list-add=\"whitelist\"");
+                    assertThat(banned).as("step 2b: a banned row offers its pardon")
+                        .contains("data-game-action=\"pardon\"");
+                    page.setViewportSize(1280, 800);
+                    navigateToApp("/admin/instances/" + appId + "/page/players");
+                    waitForHydration();
+                    page.waitForSelector("[data-game-row=\"skerit\"]");
+                    // The head's own link (the Players tab's) admitted and following: its count, never "Not answering".
+                    Poll.until("step 2b: the head follows the figure", Duration.ofSeconds(10), () ->
+                        page.locator("[data-game-lists-count]").count() == 1
+                            && page.locator("[data-game-lists-quiet]").count() == 0);
+                    assertThat(page.locator("[data-game-lists-count]").innerText().strip())
+                        .as("step 2b: how many are online").isEqualTo("2 of 20 online");
+                    shoot(reporter, "players-1280", 1280, 800);
+                    shoot(reporter, "players-390", 390, 1500);
+                } finally {
+                    players.values().forEach(InstanceFigures.Subscription::close);
+                }
+            } finally {
+                first.values().forEach(InstanceFigures.Subscription::close);
+                second.values().forEach(InstanceFigures.Subscription::close);
+            }
+
+            // 3. Kick's line is its package's, the player filled in; sending it and its activity line are the
+            //    console writer's (PlacedConsoleCommandTest), this machine having no console lane.
+            assertThat(GameActions.line(app, new InstanceOperations.GameActionInput("kick", "Woutie_", null)))
+                .as("step 3: Kick's line names the player").isEqualTo("kick Woutie_");
+            assertThatThrownBy(() -> GameActions.line(app,
+                    new InstanceOperations.GameActionInput("kick", "Woutie_ op skerit", null)))
+                .as("step 3: a player that is not one word is refused").isInstanceOf(Violations.class);
+
+            // 4. Stopped, the cards keep their titles and say nothing.
+            running(appId, InstanceModel.STATUS_STOPPED);
+            String stopped = adminGet("/admin/instances/" + appId + "/page/play").body();
+            assertThat(stopped).as("step 4: the cards stand").contains("data-game-card");
+            assertThat(stopped).as("step 4: with nothing in them").doesNotContain("data-game-player=")
+                .doesNotContain("data-game-fact=");
+            String stoppedTab = adminGet("/admin/instances/" + appId + "/page/players").body();
+            assertThat(stoppedTab).as("step 4: the Players tab says quietly that it is stopped, listing nobody")
+                .contains("data-game-lists-quiet").contains("Stopped").doesNotContain("data-game-row=")
+                .doesNotContain("pl-alert");
+
+            // 5. A second game's package draws its own facts, read by its own lines.
+            server.answer("status", "fighters 7/24 bots 4");
+            server.answer("map", "ctf_2fort");
+            int arenaId = packagedApp(PREFIX + "arena", null, ARENA_PACKAGE, server, "ADMIN_PASSWORD");
+            Row arena = Models.get(InstanceModel.class).findById(arenaId);
+            List<InstanceFigures.Figure> arenaFigures = new CopyOnWriteArrayList<>();
+            Map<Integer, InstanceFigures.Subscription> watching = InstanceFigures.subscribe(List.of(arena),
+                arenaFigures::add);
+            try {
+                Poll.until("step 5: the arena answered", Duration.ofSeconds(10), () -> arenaFigures.stream()
+                    .anyMatch(figure -> figure.state() == LiveFigureState.ANSWERING));
+                InstanceFigures.Figure match = arenaFigures.stream()
+                    .filter(figure -> figure.state() == LiveFigureState.ANSWERING).findFirst().orElseThrow();
+                assertThat(match.facts()).as("step 5: its count and its map")
+                    .containsEntry("map", "ctf_2fort")
+                    .containsEntry("fighters", Map.of("count", 7, "maximum", 24));
+                assertThat(adminGet("/admin/instances/" + arenaId + "/page/play").body())
+                    .as("step 5: its Match card draws them").contains("Match").contains("data-game-fact=\"map\"")
+                    .contains("ctf_2fort").doesNotContain("data-game-players");
+                String arenaPlay = adminGet("/admin/instances/" + arenaId + "/page/play").body();
+                assertThat(arenaPlay).as("step 5: and its quick commands by the console, Change map asking its map")
+                    .contains("data-game-command=\"change_map\"").contains("data-game-command=\"save\"")
+                    .contains("Change map").contains("name=\"text\"");
+            } finally {
+                watching.values().forEach(InstanceFigures.Subscription::close);
+            }
+        }
+
+        // 6. The template's Game page reads its package to an operator, with the template's export.
+        String gamePage = adminGet(CmsRoutes.subpage("admin", HohenheimSlugs.INSTANCE_TEMPLATES, templateId,
+            HohenheimSlugs.Tab.GAME_PAGE).toUrl()).body();
+        assertThat(gamePage).as("step 6: how it asks, its facts, its actions and its cards")
+            .contains("Server list ping").contains("RCON").contains("players online").contains("RCON, sending list")
+            .contains("kick {player}").contains("data-game-page-cards");
+        assertThat(gamePage).as("step 6: its password named by the variable that holds it, never its value")
+            .contains("with the password of RCON_PASSWORD").doesNotContain("rcon-g2-secret");
+        page.setViewportSize(1440, 900);
+        navigateToApp(CmsRoutes.subpage("admin", HohenheimSlugs.INSTANCE_TEMPLATES, templateId,
+            HohenheimSlugs.Tab.GAME_PAGE).toUrl());
+        waitForHydration();
+        Path out = Paths.get("build", "game-page-screens", "template-game-page-1440.png");
+        page.screenshot(new Page.ScreenshotOptions().setPath(out).setFullPage(true));
+        reporter.publishEntry("template-game-page-1440", out.toAbsolutePath().toString());
+
+        // 7. A malformed package is refused when the template is saved through its form, naming the line at fault;
+        //    the stored package stays. (A raw row save is no operator's lane: the form validates the kind's schema.)
+        //    Only the package is posted: the kind's other settings are not what this step judges.
+        Row edited = Models.get(InstanceTemplateModel.class).findById(templateId);
+        Map<String, Object> settings = Map.of(GamePackages.SETTING, GameTemplateSeeder.MINECRAFT_PACKAGE.replace(
+            "hohenheim:rcon", "hohenheim:telnet"));
+        Throwable refused = catchThrowable(() -> PanelResourceCalls.patch("admin", HohenheimSlugs.INSTANCE_TEMPLATES,
+            templateId, Map.of(InstanceTemplateModel.KIND.getName(), edited.get(InstanceTemplateModel.KIND),
+                InstanceTemplateModel.SETTINGS.getName(), settings), TenantConduits.operator()));
+        assertThat(refused).as("step 7: the save is refused").isInstanceOf(Violations.class);
+        assertThat(((Violations) refused).all()).as("step 7: naming the protocol's line")
+            .anySatisfy(violation -> {
+                assertThat(violation.message().key()).isEqualTo("game_package_unknown");
+                assertThat(String.valueOf(violation.message().args())).contains("7").contains("telnet");
+            });
+        assertThat(GamePackages.ofTemplate(Models.get(InstanceTemplateModel.class).findById(templateId)))
+            .as("step 7: the stored package stays").isNotNull();
+    }
+
+    /**
+     * A package building on another ("the Minecraft package, plus these"): Jelle's own variant adds an HTTP ask, a fact
+     * read by it and one quick command to a base package and drops a card; it reads merged, its Game page says what it
+     * builds on and marks what it adds; a change of the base reaches it at once; a cycle, an unknown base and a chain
+     * too deep are refused naming the line of "extends"; its export carries it as written and says what it builds on,
+     * and an import whose base this server lacks is refused in plain words.
+     */
+    @Test
+    void aPackageBuildsOnAnotherAndFollowsItsChanges() throws Exception {
+        // 1. A base template carrying the Minecraft package, and a variant building on it by the base's code.
+        int baseId = packagedTemplate(PREFIX + "base", GameTemplateSeeder.MINECRAFT_PACKAGE);
+        String baseCode = RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(baseId));
+        String variantText = variantOf(baseCode);
+        int variantId = packagedTemplate(PREFIX + "variant", variantText);
+        GamePackage variant = GamePackages.ofTemplate(Models.get(InstanceTemplateModel.class).findById(variantId));
+        assertThat(variant).as("step 1: the variant reads").isNotNull();
+        assertThat(variant.asks().keySet()).as("step 1: the base's asks and its own HTTP ask")
+            .containsExactly("ping", "rcon", "api");
+        assertThat(variant.facts()).as("step 1: its own fact beside the base's").containsKey("tps")
+            .containsKey("player_names");
+        assertThat(variant.commands()).as("step 1: its one quick command").containsExactly("restart_soon");
+        assertThat(variant.cards()).as("step 1: the World card it removes is gone, the Players card stays")
+            .extracting(GamePackage.Card::title).containsExactly("Players");
+        assertThat(variant.lists()).as("step 1: the base's lists").containsKeys("online", "banned", "whitelist");
+        assertThat(variant.basis()).as("step 1: what it builds on and adds")
+            .isEqualTo(new GamePackage.Basis(baseCode, "Minecraft: Java Edition",
+                Set.of("asks.api", "facts.tps", "actions.restart_soon", "commands.restart_soon"), Set.of()));
+
+        // 2. Its Game page says what it builds on and marks what it adds; its document is the one written.
+        String gamePage = adminGet(CmsRoutes.subpage("admin", HohenheimSlugs.INSTANCE_TEMPLATES, variantId,
+            HohenheimSlugs.Tab.GAME_PAGE).toUrl()).body();
+        assertThat(gamePage).as("step 2: builds on the base, by its code and name")
+            .contains("data-game-page-builds-on").contains("Builds on " + baseCode + " (Minecraft: Java Edition)");
+        assertThat(gamePage).as("step 2: its own entries marked (the ask, the fact, the action, the commands)")
+            .contains("data-game-page-mark><pb-microcopy key=\"game_page_added\"");
+        assertThat(gamePage.split("data-game-page-mark", -1).length - 1).as("step 2: and nothing of the base's")
+            .isEqualTo(4);
+
+        // 3. The base's action renamed: the variant reads it at once, with no copy to refresh.
+        Row base = Models.get(InstanceTemplateModel.class).findById(baseId);
+        base.set(InstanceTemplateModel.SETTINGS, Map.of("image", "itzg/minecraft-server", GamePackages.SETTING,
+            GameTemplateSeeder.MINECRAFT_PACKAGE.replace("\"label\": \"Kick\"", "\"label\": \"Kick out\"")));
+        Models.get(InstanceTemplateModel.class).save(base);
+        assertThat(GamePackages.ofTemplate(Models.get(InstanceTemplateModel.class).findById(variantId))
+            .actions().get("kick").label()).as("step 3: THE ASSERTION -- the base's change reaches it").isEqualTo(
+            "Kick out");
+
+        // 4. The base building on the variant would close a cycle: its save is refused on the line of "extends", and
+        //    its stored package stays.
+        String variantCode = RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(variantId));
+        Row cycling = Models.get(InstanceTemplateModel.class).findById(baseId);
+        cycling.set(InstanceTemplateModel.SETTINGS, Map.of("image", "itzg/minecraft-server", GamePackages.SETTING,
+            "{\n  \"v\": 1,\n  \"name\": \"Loop\",\n  \"extends\": \"" + variantCode + "\"\n}"));
+        Throwable cycle = catchThrowable(() -> Models.get(InstanceTemplateModel.class).save(cycling));
+        assertThat(cycle).as("step 4: refused").isInstanceOf(Violations.class);
+        assertThat(((Violations) cycle).all()).as("step 4: as a cycle, on line 4").anySatisfy(violation -> {
+            assertThat(violation.message().key()).isEqualTo("game_package_cycle");
+            assertThat(String.valueOf(violation.message().args())).contains("4").contains(variantCode);
+        });
+        assertThat(GamePackages.ofTemplate(Models.get(InstanceTemplateModel.class).findById(baseId)).name())
+            .as("step 4: the base's package stays").isEqualTo("Minecraft: Java Edition");
+
+        // 4b. A write that runs no save hook (a criteria update, as an import or another node's commit reaches this
+        //     process) reaches the variant at once: the parents held are valid only at the templates' stored
+        //     generation, which every committed template write advances.
+        Models.get(InstanceTemplateModel.class).find().where(InstanceTemplateModel.ID.eq(baseId))
+            .assign(InstanceTemplateModel.KIND, "hohenheim:docker_container")
+            .assign(InstanceTemplateModel.SETTINGS, Map.of("image", "itzg/minecraft-server", GamePackages.SETTING,
+                GameTemplateSeeder.MINECRAFT_PACKAGE.replace("\"label\": \"Kick\"", "\"label\": \"Boot\"")))
+            .updateAll();
+        assertThat(GamePackages.ofTemplate(Models.get(InstanceTemplateModel.class).findById(variantId))
+            .actions().get("kick").label()).as("step 4b: THE ASSERTION -- no stale parent").isEqualTo("Boot");
+
+        // 4c. The base dropping the World card its variant removes would leave the variant unreadable: refused,
+        //     naming the variant, the base kept.
+        Row dropping = Models.get(InstanceTemplateModel.class).findById(baseId);
+        dropping.set(InstanceTemplateModel.SETTINGS, Map.of("image", "itzg/minecraft-server", GamePackages.SETTING,
+            GameTemplateSeeder.MINECRAFT_PACKAGE.replaceAll(
+                ",\\s*\\{\"widget\": \"hohenheim:game_facts\", \"title\": \"World\"[^}]*}", "")));
+        Throwable dropped = catchThrowable(() -> Models.get(InstanceTemplateModel.class).save(dropping));
+        assertThat(dropped).as("step 4c: refused").isInstanceOf(Violations.class);
+        assertThat(((Violations) dropped).all()).as("step 4c: naming the variant").anySatisfy(violation -> {
+            assertThat(violation.message().key()).isEqualTo("game_package_children");
+            assertThat(String.valueOf(violation.message().args())).contains(PREFIX + "variant");
+        });
+        assertThat(GamePackages.ofTemplate(Models.get(InstanceTemplateModel.class).findById(baseId)).cards())
+            .as("step 4c: the base keeps its World card").extracting(GamePackage.Card::title).contains("World");
+
+        // 4d. Removing the base would leave the variant without a parent: refused naming it, nothing removed.
+        Throwable removed = catchThrowable(() -> Models.get(InstanceTemplateModel.class).delete(baseId));
+        assertThat(removed).as("step 4d: refused").isInstanceOf(Violations.class);
+        assertThat(((Violations) removed).all()).as("step 4d: naming the variant").anySatisfy(violation -> {
+            assertThat(violation.message().key()).isEqualTo("game_package_parent_removed");
+            assertThat(String.valueOf(violation.message().args())).contains(PREFIX + "variant");
+        });
+        assertThat(Models.get(InstanceTemplateModel.class).findById(baseId)).as("step 4d: the base stays").isNotNull();
+
+        // 4e. A template made by a raw row save is judged by the same check: one building on an unknown base is
+        //     refused at its save, nothing made.
+        long templatesNow = Models.get(InstanceTemplateModel.class).find().count();
+        Throwable orphan = catchThrowable(() -> packagedTemplate(PREFIX + "orphan", variantOf("TP999999")));
+        assertThat(((Violations) orphan).all()).as("step 4e: the unknown base, on the package's entry")
+            .anySatisfy(violation -> {
+                assertThat(violation.message().key()).isEqualTo("game_package_parent_missing");
+                assertThat(violation.path()).isEqualTo("settings.game_package");
+            });
+        assertThat(Models.get(InstanceTemplateModel.class).find().count()).as("step 4e: nothing made")
+            .isEqualTo(templatesNow);
+
+        // 5. An unknown base is refused in plain words; so is a chain building on more than four in a row.
+        Throwable unknown = catchThrowable(() -> GamePackages.parse(variantOf("TP999999")));
+        assertThat(((Violations) unknown).all()).as("step 5: an unknown base").anySatisfy(violation ->
+            assertThat(violation.message().key()).isEqualTo("game_package_parent_missing"));
+        String below = variantCode;
+        for (int level = 1; level <= 3; level++) {
+            int id = packagedTemplate(PREFIX + "level-" + level,
+                "{\"v\": 1, \"name\": \"Level " + level + "\", \"extends\": \"" + below + "\"}");
+            below = RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(id));
+        }
+        String deepest = below;
+        Throwable deep = catchThrowable(() -> GamePackages.parse(
+            "{\"v\": 1, \"name\": \"Level 4\", \"extends\": \"" + deepest + "\"}"));
+        assertThat(((Violations) deep).all()).as("step 5: five in a row").anySatisfy(violation ->
+            assertThat(violation.message().key()).isEqualTo("game_package_depth"));
+
+        // 6. A starter's package is named by its name as well.
+        GamePackage byName = GamePackages.parse(variantOf("Minecraft: Java Edition"));
+        assertThat(byName.basis().parentName()).as("step 6: the starter by name").isEqualTo("Minecraft: Java Edition");
+        assertThat(byName.asks().keySet()).as("step 6: merged the same").containsExactly("ping", "rcon", "api");
+
+        // 6b. Its cards are named by their titles: a second card of one title is refused on its line.
+        Throwable twice = catchThrowable(() -> GamePackages.parse(GameTemplateSeeder.MINECRAFT_PACKAGE.replaceAll(
+            "(\\{\"widget\": \"hohenheim:game_facts\", \"title\": \"World\"[^}]*})", "$1, $1")));
+        assertThat(((Violations) twice).all()).as("step 6b: two cards of one title").anySatisfy(violation ->
+            assertThat(violation.message().key()).isEqualTo("game_package_card_twice"));
+
+        // 7. Its export carries it as written and says what it builds on; an import whose base this server lacks is
+        //    refused in plain words, nothing written.
+        TemplatePortability portability = new TemplatePortability();
+        Map<String, Object> exported = RawValues.map(Zenit.DRY.parse(portability.export(
+            Models.get(InstanceTemplateModel.class).findById(variantId))));
+        Map<String, Object> body = RawValues.map(exported.get("template"));
+        assertThat(RawValues.map(body.get("settings")).get(GamePackages.SETTING)).as("step 7: as written")
+            .isEqualTo(variantText);
+        assertThat(exported.get("builds_on")).as("step 7: what it builds on")
+            .isEqualTo(Map.of("package", baseCode, "name", "Minecraft: Java Edition"));
+        Map<String, Object> elsewhere = new LinkedHashMap<>(body);
+        elsewhere.put("settings", Map.of("image", "itzg/minecraft-server", GamePackages.SETTING,
+            variantOf("TP999999")));
+        Map<String, Object> moved = new LinkedHashMap<>(exported);
+        moved.put("template", elsewhere);
+        moved.put("checksum", Map.of("algorithm", "sha256", "value", TemplatePortability.checksumOf(elsewhere)));
+        long templatesBefore = Models.get(InstanceTemplateModel.class).find().count();
+        Throwable imported = catchThrowable(() -> portability.importDocument(Zenit.DRY.stringify(moved), null));
+        assertThat(((Violations) imported).all()).as("step 7: the import names the missing base").anySatisfy(
+            violation -> {
+                assertThat(violation.message().key()).isEqualTo("game_package_parent_missing");
+                assertThat(String.valueOf(violation.message().args())).contains("TP999999");
+            });
+        assertThat(Models.get(InstanceTemplateModel.class).find().count()).as("step 7: nothing imported")
+            .isEqualTo(templatesBefore);
+    }
+
+    /**
+     * A manager arranges the Play tab's cards for ONE server: the arranging mode draws the cards in zenit-widget's
+     * arranging element under its bar, the console and strip as they are; a card moves by keyboard and Done saves
+     * through the one placed operation; a hidden card leaves the page and stands under the hidden ones; a package that
+     * later adds a card draws it at its declared place and one that drops a card leaves it out; a package building on
+     * another arranges the merged cards; a reset brings back the package's layout; a card the package does not draw is
+     * refused.
+     */
+    @Test
+    void aManagerArrangesThePlayCardsForOneServer(TestReporter reporter) throws Exception {
+        int templateId = minecraft.get(InstanceTemplateModel.ID);
+        try (FakeMinecraftServer server = FakeMinecraftServer.start(0, 20).withRcon("rcon-g2-secret")) {
+            server.playing("skerit", "Woutie_");
+            int appId = packagedApp(PREFIX + "mc-arranged", templateId, null, server, "RCON_PASSWORD");
+            String play = "/admin/instances/" + appId + "/page/play";
+            String proof = "&" + CmsConfirmation.FIELD + "=" + CmsConfirmation.PLAIN_PROOF;
+            String invoke = CmsRoutes.invoke("admin", HohenheimSlugs.INSTANCES,
+                InstanceOperations.ARRANGE_CARDS.id()).with(CmsEndpoints.SUBJECT_PARAM, String.valueOf(appId)).toUrl();
+
+            // 1. At rest: the package's order, Players then World, and the quiet way into arranging them.
+            String atRest = adminGet(play).body();
+            assertThat(cardOrder(atRest)).as("step 1: the package's order").containsExactly("Players", "World");
+            assertThat(atRest).as("step 1: the way into arranging").contains("data-play-arrange")
+                .contains(play + "?arrange=1").doesNotContain("data-widget-arrange-bar");
+
+            // 2. Arranging: the bar under the tabs, the cards in the arranging element with a handle and a hide
+            //    button each, the strip and the console column untouched, the form holding the order.
+            String arranging = adminGet(play + "?arrange=1").body();
+            assertThat(arranging).as("step 2: the bar with its reset, Cancel back to Play and Done")
+                .contains("data-widget-arrange-bar").contains("data-widget-arrange-reset")
+                .contains("Reset to the package").contains("data-widget-arrange-cancel")
+                .contains("data-widget-arrange-done").contains("form=\"hh-play-arrange\"");
+            assertThat(arranging).as("step 2: each card arranged, by its handle and its hide button")
+                .contains("data-widget-arrange=\"Players\"").contains("data-widget-arrange=\"World\"")
+                .contains("data-widget-arrange-hide=\"World\"").contains("pl-sortable-handle");
+            assertThat(arranging).as("step 2: the strip stays").contains("data-play-strip")
+                .doesNotContain("class=\"hh-play-arrange\"");
+
+            // 2b. The post the arranging form makes saves through the placed operation and leads back to Play; a
+            //     reset stores nothing again.
+            HttpResponse<String> posted = adminPostForm(invoke, "order=World&order=Players&"
+                + ReturnTarget.PARAM + "=" + play + proof);
+            assertThat(posted.statusCode()).as("step 2b: saved and sent back to Play: " + posted.body())
+                .isBetween(300, 399);
+            assertThat(cardOrder(adminGet(play).body())).as("step 2b: World first").containsExactly("World",
+                "Players");
+            adminPostForm(invoke, "reset=true&" + ReturnTarget.PARAM + "=" + play + proof);
+            assertThat(cardOrder(adminGet(play).body())).as("step 2b: reset").containsExactly("Players", "World");
+
+            // 3. In the browser, World is moved above Players with the keyboard alone and Done saves it.
+            page.setViewportSize(1280, 800);
+            navigateToApp(play + "?arrange=1");
+            waitForHydration();
+            page.waitForSelector("[data-widget-arrange=\"World\"]");
+            shoot(reporter, "play-arranging-1280", 1280, 800);
+            page.locator("[data-widget-arrange=\"World\"] pl-sortable-handle > button").focus();
+            page.keyboard().press("Space");
+            page.keyboard().press("ArrowUp");
+            page.keyboard().press("Space");
+            Poll.until("step 3: the form holds the new order", Duration.ofSeconds(5), () -> "World".equals(
+                page.locator("[data-widget-arrange-form] input[name=\"order\"]").first().getAttribute("value")));
+            shoot(reporter, "play-arranging-moved-1280", 1280, 800);
+            page.locator("[data-widget-arrange-done]").click();
+            page.waitForURL(url -> !url.contains("arrange=1"));
+            assertThat(cardOrder(adminGet(play).body())).as("step 3: THE ASSERTION -- World first, saved")
+                .containsExactly("World", "Players");
+            navigateToApp(play);
+            waitForHydration();
+            shoot(reporter, "play-after-reorder-1280", 1280, 800);
+
+            // 4. Players hidden through the same post the page makes: it leaves Play and stands with the hidden ones.
+            HttpResponse<String> hidden = adminPostForm(invoke, "order=World&order=Players&hidden=Players&"
+                + ReturnTarget.PARAM + "=" + play + proof);
+            assertThat(hidden.statusCode()).as("step 4: saved and sent back to Play").isBetween(300, 399);
+            assertThat(cardOrder(adminGet(play).body())).as("step 4: Players left out").containsExactly("World");
+            assertThat(adminGet(play + "?arrange=1").body()).as("step 4: under the hidden ones")
+                .contains("data-widget-arrange-hidden-card=\"Players\"").contains("Hidden on this server");
+
+            // 5. The app's own package builds on the template's and adds a Status card after World: it stands at its
+            //    declared place, Players stays hidden; then it drops World, which leaves the page.
+            String code = RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(templateId));
+            ownPackage(appId, "{\"v\": 1, \"name\": \"Plus\", \"extends\": \"" + code + "\", \"cards\": [{\"widget\":"
+                + " \"hohenheim:game_facts\", \"title\": \"Status\", \"facts\": [\"version\"]}]}");
+            assertThat(cardOrder(adminGet(play).body())).as("step 5: the merged cards, the new one in its place")
+                .containsExactly("World", "Status");
+            ownPackage(appId, "{\"v\": 1, \"name\": \"Plus\", \"extends\": \"" + code + "\", \"cards\": [{\"widget\":"
+                + " \"hohenheim:game_facts\", \"title\": \"Status\", \"facts\": [\"version\"]}],"
+                + " \"remove\": {\"cards\": [\"World\"]}}");
+            assertThat(cardOrder(adminGet(play).body())).as("step 5: a dropped card leaves the page")
+                .containsExactly("Status");
+
+            // 6. A card the package does not draw is refused, nothing written; a reset brings back the package's own
+            //    layout and stores nothing.
+            Object before = Models.get(InstanceModel.class).findById(appId).get(InstanceModel.CARD_LAYOUT);
+            HttpResponse<String> unknown = adminPostForm(invoke,
+                "order=World&" + ReturnTarget.PARAM + "=" + play + proof);
+            assertThat(unknown.statusCode()).as("step 6: refused").isGreaterThanOrEqualTo(400);
+            assertThat((Object) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.CARD_LAYOUT))
+                .as("step 6: nothing written").isEqualTo(before);
+            adminPostForm(invoke, "reset=true&" + ReturnTarget.PARAM + "=" + play + proof);
+            assertThat((Object) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.CARD_LAYOUT))
+                .as("step 6: the package's layout stores nothing").isNull();
+            assertThat(cardOrder(adminGet(play).body())).as("step 6: Players back, in the package's order")
+                .containsExactly("Players", "Status");
+        }
+    }
+
+    /** @return the titles of the cards Play draws beside the console, in their order */
+    private static List<String> cardOrder(String page) {
+        int column = page.indexOf("data-play-package");
+        List<String> titles = new ArrayList<>();
+        if (column < 0) {
+            return titles;
+        }
+        Matcher card = Pattern.compile("data-game-card=\"([^\"]+)\"").matcher(page.substring(column));
+        while (card.find()) {
+            titles.add(card.group(1).strip());
+        }
+        return titles;
+    }
+
+    /**
+     * A package reaches nothing beyond its own app: an ask is sent the app's own variable, never one set on its
+     * environment; a package is bounded in length and entries; a line it sends is one line; and a player's name the
+     * server tells is drawn as text, a quote in it included.
+     */
+    @Test
+    void aPackageReachesNothingBeyondItsOwnApp() throws Exception {
+        int templateId = minecraft.get(InstanceTemplateModel.ID);
+        try (FakeMinecraftServer server = FakeMinecraftServer.start(0, 20).withRcon("rcon-env-secret")) {
+            server.playing("Quote\"onmouseover=\"x", "skerit");
+            int appId = packagedApp(PREFIX + "mc-own-only", templateId, null, server, "RCON_PASSWORD");
+            new InstanceVariables().removeValue(appId, null, "RCON_PASSWORD");
+            Row project = Models.get(ProjectModel.class).createEmptyRow();
+            project.set(ProjectModel.NAME, PREFIX + "own-only");
+            Models.get(ProjectModel.class).save(project);
+            Row environment = Models.get(EnvironmentModel.class).createEmptyRow();
+            environment.set(EnvironmentModel.PROJECT_ID, project.get(ProjectModel.ID));
+            environment.set(EnvironmentModel.NAME, PREFIX + "own-only");
+            Models.get(EnvironmentModel.class).save(environment);
+            int environmentId = environment.get(EnvironmentModel.ID);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                .assign(InstanceModel.ENVIRONMENT_ID, environmentId).updateAll();
+            new InstanceVariables().setValue(null, environmentId, "RCON_PASSWORD", VariableKind.SECRET.token(),
+                "rcon-env-secret");
+
+            // 1. The app holds no password of its own; its environment does, set by someone else: the round asks the
+            //    port and never sends that value.
+            Row app = Models.get(InstanceModel.class).findById(appId);
+            List<InstanceFigures.Figure> figures = new CopyOnWriteArrayList<>();
+            Map<Integer, InstanceFigures.Subscription> watching = InstanceFigures.subscribe(List.of(app), figures::add);
+            try {
+                Poll.until("step 1: the server answered", Duration.ofSeconds(10), () -> figures.stream()
+                    .anyMatch(figure -> figure.state() == LiveFigureState.ANSWERING));
+                assertThat(server.signIns()).as("step 1: THE ASSERTION -- the environment's secret is never sent")
+                    .isZero();
+            } finally {
+                watching.values().forEach(InstanceFigures.Subscription::close);
+            }
+
+            // 2. Its own password is sent: a name the server tells holding a quote is drawn as text on Play.
+            new InstanceVariables().setValue(appId, null, "RCON_PASSWORD", VariableKind.SECRET.token(),
+                "rcon-env-secret");
+            InstanceFigures.shutdown();
+            List<InstanceFigures.Figure> told = new CopyOnWriteArrayList<>();
+            Map<Integer, InstanceFigures.Subscription> again = InstanceFigures.subscribe(
+                List.of(Models.get(InstanceModel.class).findById(appId)), told::add);
+            try {
+                Poll.until("step 2: the players were told", Duration.ofSeconds(15), () -> told.stream()
+                    .anyMatch(figure -> figure.facts().containsKey("player_names")));
+                String play = adminGet("/admin/instances/" + appId + "/page/play").body();
+                assertThat(play).as("step 2: THE ASSERTION -- the quote stays inside the attribute")
+                    .contains("data-game-player=\"Quote&quot;onmouseover=&quot;x\"")
+                    .doesNotContainPattern("<[^>]*\\sonmouseover=");
+            } finally {
+                again.values().forEach(InstanceFigures.Subscription::close);
+            }
+        }
+
+        // 3. A package is bounded: past its length, past four asks, refused on the line at fault.
+        Throwable tooLong = catchThrowable(() -> GamePackages.parse(GameTemplateSeeder.MINECRAFT_PACKAGE
+            .replace("\"name\": \"", "\"name\": \"" + "x".repeat(GamePackages.MAX_TEXT))));
+        assertThat(((Violations) tooLong).all()).as("step 3: too long").anySatisfy(violation ->
+            assertThat(violation.message().key()).isEqualTo("game_package_too_large"));
+        StringBuilder asks = new StringBuilder();
+        for (int i = 0; i < 5; i++) {
+            asks.append(i == 0 ? "" : ", ").append("\"a").append(i)
+                .append("\": {\"protocol\": \"hohenheim:server_list_ping\", \"port\": \"game\"}");
+        }
+        Throwable many = catchThrowable(() -> GamePackages.parse(
+            "{\"v\": 1, \"name\": \"Many\", \"asks\": {" + asks + "}}"));
+        assertThat(((Violations) many).all()).as("step 3: five asks").anySatisfy(violation ->
+            assertThat(violation.message().key()).isEqualTo("game_package_too_many"));
+
+        // 4. A fact's line holding a line break would send a second command: refused.
+        Throwable twoLines = catchThrowable(() -> GamePackages.parse(GameTemplateSeeder.MINECRAFT_PACKAGE
+            .replace("\"send\": \"list\"", "\"send\": \"list\\nop Griefer_X\"")));
+        assertThat(((Violations) twoLines).all()).as("step 4: a second line").anySatisfy(violation ->
+            assertThat(violation.message().key()).isEqualTo("game_package_shape"));
+    }
+
+    /** Gives the app a package of its own, saved as a row. */
+    private static void ownPackage(int appId, String text) {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(app));
+        settings.put(GamePackages.SETTING, text);
+        app.set(InstanceModel.SETTINGS, settings);
+        Models.get(InstanceModel.class).save(app);
+    }
+
+    /** @return a variant of the package {@code base} names: an HTTP ask, a fact it reads, one quick command, less World */
+    private static String variantOf(String base) {
+        return """
+            {
+              "v": 1,
+              "name": "Paper variant",
+              "extends": "%s",
+              "asks": {"api": {"protocol": "hohenheim:http_json", "port": "api", "path": "/v1/status"}},
+              "facts": {"tps": {"type": "hohenheim:text", "label": "TPS", "ask": "api", "read": "tps"}},
+              "actions": {"restart_soon": {"label": "Restart soon", "send": "say Restarting in a minute"}},
+              "commands": ["restart_soon"],
+              "remove": {"cards": ["World"]}
+            }
+            """.formatted(base);
+    }
+
+    /** @return a container template carrying {@code text} as its game package, saved as a row */
+    private static int packagedTemplate(String name, String text) {
+        Row row = Models.get(InstanceTemplateModel.class).createEmptyRow();
+        row.set(InstanceTemplateModel.NAME, name);
+        row.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceTemplateModel.SETTINGS, Map.of("image", "itzg/minecraft-server", GamePackages.SETTING, text));
+        Models.get(InstanceTemplateModel.class).save(row);
+        return row.get(InstanceTemplateModel.ID);
+    }
+
+    /**
+     * A running app on this machine whose ports are the fake server's, asked with the secret its variable holds:
+     * made from the template when one is named, else carrying its own package.
+     */
+    public static int packagedApp(String name, Integer templateId, String ownPackage, FakeMinecraftServer server,
+                                  String passwordVariable) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("image", "itzg/minecraft-server");
+        settings.put(InstanceKindFields.PLAY_PAGE, true);
+        settings.put(PublishedPort.FIELD, Map.of(
+            "game", server.port() + ":25565/" + PublishedPort.TCP,
+            "rcon", PublishedPort.LOOPBACK + ":" + server.rconPort() + ":25575/" + PublishedPort.TCP));
+        if (ownPackage != null) {
+            settings.put(GamePackages.SETTING, ownPackage);
+        }
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.TEMPLATE_ID, templateId);
+        row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        new InstanceVariables().setValue(id, null, passwordVariable, VariableKind.SECRET.token(), "rcon-g2-secret");
+        running(id, InstanceModel.STATUS_RUNNING);
+        return id;
+    }
+
+    /**
+     * Sets the stored status the page reads, as a sweep that saw it would, and when it started: running for 2h46m,
+     * starting for 38 seconds.
+     */
+    public static void running(int instanceId, String status) {
+        var update = Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.STATUS, status);
+        if (InstanceModel.STATUS_RUNNING.equals(status)) {
+            update = update.assign(InstanceModel.STARTED_AT, Now.instant().minusSeconds(2 * 3600 + 46 * 60));
+        } else if (InstanceModel.STATUS_STARTING.equals(status)) {
+            update = update.assign(InstanceModel.STARTED_AT, Now.instant().minusSeconds(38));
+        }
+        update.updateAll();
+    }
+
+    /** @return the opening tag of the drawn button of an operation, empty when the page draws none */
+    private static String actionTag(String page, String operation) {
+        Matcher found = Pattern.compile(" data-action-id=\"[^\"]*" + operation + "\"").matcher(page);
+        return found.find() ? page.substring(page.lastIndexOf('<', found.start()), page.indexOf('>', found.start()) + 1)
+            : "";
+    }
+
+    /** @return the drawn button of an operation, its tag to its end; empty when the page draws none */
+    private static String powerButton(String page, String operation) {
+        String tag = actionTag(page, operation);
+        int at = tag.isEmpty() ? -1 : page.indexOf(tag);
+        return at < 0 ? "" : page.substring(at, page.indexOf("</pl-button>", at));
+    }
+
+    /** @return the bottom edge of the console's command line in the window, 0 when it is not drawn */
+    private double commandLineBottom() {
+        Object bottom = page.evaluate("() => { const line = document.querySelector('[data-console-command]');"
+            + " return line ? line.getBoundingClientRect().bottom : 0; }");
+        return ((Number) bottom).doubleValue();
+    }
+
+    /** Takes a screenshot of the window at this size into the build, named for the board frame it is compared to. */
+    private void shoot(TestReporter reporter, String name, int width, int height) {
+        page.setViewportSize(width, height);
+        Path out = Paths.get("build", "game-page-screens", name + ".png");
+        page.screenshot(new Page.ScreenshotOptions().setPath(out).setFullPage(false));
+        reporter.publishEntry(name, out.toAbsolutePath().toString());
     }
 
     /**
@@ -558,7 +1495,7 @@ class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(wizard).as("step 2: the lead speaks of ports, never of a certificate")
             .contains("publishes its ports");
         assertThat(wizard).as("step 2: the name entry is the one every flow shares")
-            .contains("App name");
+            .contains("name=\"" + InstanceTemplateOperations.NAME.getName() + "\"");
         assertThat(wizard).as("step 2: a port row's name is for Other only, never suggested on every row")
             .doesNotContain("placeholder=\"metrics\"");
         assertThat(wizard).as("step 2: THE ASSERTION -- the Ports step owns the ports; Options asks none of them")

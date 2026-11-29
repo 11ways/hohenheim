@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.instance.variable;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -13,6 +12,7 @@ import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Map;
 
@@ -61,10 +61,9 @@ public final class SecretVariableType implements VariableTypeHandler {
     public boolean isSecretValue() { return true; }
 
     @Override
-    public @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label,
+    public @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label, @Nullable String help,
                                            boolean required, @NonNull Map<String, Object> settings) {
-        StringField.Builder builder = StringField.builder().name(key)
-            .label(Microcopy.literal(label))
+        StringField.Builder builder = VariableTypeHandler.worded(StringField.builder().name(key), label, help)
             .secret();
         // A generated secret is never required AT SUBMIT: blank means "mint one".
         if (required && !generates(settings)) {

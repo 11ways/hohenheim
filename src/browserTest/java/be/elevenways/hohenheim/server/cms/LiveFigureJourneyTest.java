@@ -6,19 +6,21 @@ import be.elevenways.hohenheim.HohenheimFigureFunctions;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.instance.LiveFigureView;
-import be.elevenways.hohenheim.instance.StatusProbe;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PortPurpose;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.instance.InstanceFigureHandler;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
-import be.elevenways.hohenheim.test.instance.FakeMinecraftServer;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
+import be.elevenways.hohenheim.test.instance.FakeMinecraftServer;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -187,7 +189,7 @@ class LiveFigureJourneyTest extends HohenheimTestBase {
             reporter.publishEntry("instances.live_figure", "cell reads " + oneRow + " / " + fourRows
                 + ", link admission reads " + oneAdmission + " / " + fourAdmissions + " (1 row / 4 rows)");
             assertThat(fourRows).as("step 8: four cells cost what one costs (" + oneRow + ")").isEqualTo(oneRow);
-            assertThat(oneRow).as("step 8: which is nothing").isZero();
+            assertThat(oneRow).as("step 8: which is the one read of the templates' packages").isEqualTo(1);
             assertThat(fourAdmissions).as("step 8: admitting four rows on the link costs what one costs ("
                 + oneAdmission + ")").isEqualTo(oneAdmission);
         } finally {
@@ -212,8 +214,9 @@ class LiveFigureJourneyTest extends HohenheimTestBase {
     private static int cellReads(DatasourceProbe probe, List<Row> rows) {
         List<LiveFigureView> cells = new ArrayList<>();
         probe.reset();
+        Map<Integer, GamePackage> templates = GamePackages.templates(null);
         for (Row row : rows) {
-            cells.add(InstanceParts.liveFigureCellOf(row));
+            cells.add(InstanceParts.liveFigureCellOf(row, templates));
         }
         int reads = probe.roundTrips();
         assertThat(cells).as("every row that declares a probe draws a cell").doesNotContainNull();
@@ -238,7 +241,8 @@ class LiveFigureJourneyTest extends HohenheimTestBase {
 
     /** @return a figure handler behind the channel's key guard, as the gateway hands one to a link */
     private static ChannelHandler<Object, Object> guarded(FakeChannelLink<Object, Object> link) {
-        return HohenheimChannels.INSTANCE_FIGURE_KEYS.guard(link, InstanceFigureHandler::new);
+        return HohenheimChannels.INSTANCE_FIGURE_KEYS.guard(link,
+            guardedLink -> new InstanceFigureHandler(guardedLink, false));
     }
 
     /** Waits until the browser's links let go of the instances, so no session of theirs reads during a count. */
@@ -281,7 +285,7 @@ class LiveFigureJourneyTest extends HohenheimTestBase {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", "itzg/minecraft-server");
         settings.put(PublishedPort.FIELD, Map.of(PortPurpose.GAME.token(), port + ":25565/" + PublishedPort.TCP));
-        settings.put(StatusProbe.SETTING, StatusProbe.MINECRAFT_JAVA.token());
+        settings.put(GamePackages.SETTING, GameTemplateSeeder.MINECRAFT_PACKAGE);
         row.set(InstanceModel.SETTINGS, settings);
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
         row.set(InstanceModel.HOST_ID, HostModel.localHostId());

@@ -408,6 +408,19 @@ class InstanceCapacityTest {
                 .contains((String) landed.get(0).get(InstanceModel.NAME)).contains("in the trash")
                 .doesNotContain("{$");
 
+            // 1b. The holder stopped: it keeps its share (deliberate: a stopped app may start again unasked), and the
+            //     refusal says so of it, with how much it holds.
+            Row holder = Models.get(InstanceModel.class).findById(landed.get(0).get(InstanceModel.ID));
+            holder.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+            Models.get(InstanceModel.class).save(holder);
+            Throwable whileStopped = catchThrowable(() -> save(newWorkload(alpha, "while-stopped", 1024)));
+            assertThat(keyOf("step 1b: a stopped holder still fills the host", whileStopped))
+                .isEqualTo("host_capacity_reached");
+            assertThat(HohenheimViolations.textOf(((Violations) whileStopped).all().get(0).message()))
+                .as("step 1b: the refusal names the stopped app and its share")
+                .contains(holder.get(InstanceModel.NAME) + " (stopped, 1 GB)")
+                .doesNotContain("{$");
+
             // 2. POSITIVE ANCHOR: the refusal is about the LAST megabyte, not about the
             //    host. Freeing the winner lets the same size land immediately.
             int winner = landed.get(0).get(InstanceModel.ID);

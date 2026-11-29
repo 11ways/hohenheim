@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.zenit.auth.cms.SubjectTag;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.GroupDoorPrincipal;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -294,7 +295,8 @@ final class RecordOwners {
 
     /**
      * THE owner identity a NEW record created by this context will answer to: an
-     * explicitly pinned owner (a validated project create) when one is active, else the
+     * explicitly pinned owner (a validated project create) when one is active, through a group's door that group
+     * (what is made at a project's address is the project's, never the person's and never the operator's), else the
      * acting user's own subject, or the empty (operator) set for admins and system work.
      * One derivation, because the quota bucket charged at create, the placement decision
      * and the manage grant planted right after MUST name the same owner -- two spellings
@@ -304,6 +306,9 @@ final class RecordOwners {
         Set<String> pinned = CREATION_OWNER.get();
         if (pinned != null) {
             return pinned;
+        }
+        if (ctx != null && ctx.principal() instanceof GroupDoorPrincipal door) {
+            return Set.of(new SubjectTag(GrantSubjectType.GROUP, door.groupId()).token());
         }
         if (ctx == null || HohenheimAccess.isAdmin(ctx) || !ctx.isAccount()) {
             return Set.of();

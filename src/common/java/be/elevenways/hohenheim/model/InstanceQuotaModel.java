@@ -30,7 +30,8 @@ import java.util.Map;
  * settings-map keys), each consulted by its reserve hook ahead of the matching
  * {@code hohenheim.quota.*_per_owner} default. SIX dimensions:
  * {@link #MAX_INSTANCES}, {@link #MAX_MEMORY_MB}, {@link #MAX_DISK_GB},
- * {@link #MAX_NICS}, {@link #MAX_SITES} and {@link #MAX_DATABASES}.
+ * {@link #MAX_NICS}, {@link #MAX_SITES} and {@link #MAX_DATABASES}, and one ceiling per app,
+ * {@link #MAX_APP_MEMORY_MB}.
  *
  * AIDEV-NOTE: the table is still called {@code instance_quotas} and the model is still
  * called InstanceQuota, and both names are now narrower than the thing: this is THE
@@ -124,6 +125,18 @@ public class InstanceQuotaModel extends Model {
             .help(HohenheimMicrocopy.HELP.of("max_databases"))
             .build());
 
+    /**
+     * The memory ONE of the owner's apps may take, in MB (a project's "one server may take up to"): asked of each app
+     * as its memory is claimed (InstanceQuota.MEMORY), never summed; 0 refuses every app, null is no ceiling. It has
+     * no global default: an owner without a row is not capped per app.
+     */
+    public static final IntegerField MAX_APP_MEMORY_MB = SCHEMA.addField(
+        IntegerField.builder().name("max_app_memory_mb")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("max_app_memory_mb"))
+            .help(HohenheimMicrocopy.HELP.of("max_app_memory_mb"))
+            .byteSize(ByteUnit.MEGABYTE)
+            .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
@@ -137,7 +150,7 @@ public class InstanceQuotaModel extends Model {
                 return;
             }
             for (IntegerField cap : new IntegerField[] {MAX_INSTANCES, MAX_MEMORY_MB, MAX_DISK_GB,
-                    MAX_NICS, MAX_SITES, MAX_DATABASES}) {
+                    MAX_NICS, MAX_SITES, MAX_DATABASES, MAX_APP_MEMORY_MB}) {
                 if (!row.has(cap.getName())) {
                     continue;
                 }

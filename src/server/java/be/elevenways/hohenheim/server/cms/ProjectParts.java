@@ -9,12 +9,10 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteModel;
-import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
-import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
@@ -64,7 +62,7 @@ import java.util.UUID;
  * @since 0.1.0
  */
 public final class ProjectParts {
-    private static final SubjectType<Row> SUBJECT = SubjectType.record(ProjectModel.REF);
+    static final SubjectType<Row> SUBJECT = SubjectType.record(ProjectModel.REF);
 
     /** The list's computed count columns. */
     static final String MEMBERS_COLUMN = "members";
@@ -99,10 +97,13 @@ public final class ProjectParts {
             .writes(ResourceMutations.rows().create().update().delete(DELETE).build())
             .deleteConfirmation(DeleteConfirmation.of(
                 DeleteConfirmation.body(HohenheimMicrocopy.PROJECT.of("delete_confirm"))))
+            // The board's order: the address and its look, what it may use, its people.
             .tabs(ResourceTabs.<Row>of(List.of(EnvironmentParts.projectEnvironments(),
+                    ProjectAddressParts.addressTab(), new ProjectAllowancePage(),
                     ProjectMembershipParts.adminMembers()))
                 .withHistory().withContributions())
             .relatedPages(RelatedPage.toPeer(HohenheimSlugs.ENVIRONMENTS))
+            .actions(List.of(ProjectAddressParts.addAction(), ProjectAddressParts.lookAction()))
             .build();
     }
 
@@ -206,9 +207,6 @@ public final class ProjectParts {
 
     /** @return how many records of the model the group's live grants let it manage */
     private static long ownedCount(@Nullable List<Row> grants, Identifier model) {
-        if (grants == null) return 0;
-        return grants.stream()
-            .filter(grant -> HohenheimCapabilities.MANAGE.equals(grant.get(RecordGrantModel.CAPABILITY))
-                && model.toString().equals(grant.get(RecordGrantModel.MODEL))).count();
+        return Projects.managedIds(grants, model).size();
     }
 }

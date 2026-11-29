@@ -368,6 +368,8 @@ final class AppDirectory {
         Function<Row, RecordHealth> workloadHealth = AppHealth.instances(delegated).read(instances, access);
         // Since when what runs started: an application's serving release, which its own record never is.
         Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(instances);
+        // Where each workload no site serves is reached: every claim and its host read once for the page.
+        Map<Integer, List<InstanceEndpointView>> endpoints = InstanceOverview.endpointsOfAll(instances, delegated);
         for (Row instance : instances) {
             int id = instance.get(InstanceModel.ID);
             List<Row> served = servingSites.getOrDefault(id, List.of());
@@ -379,7 +381,7 @@ final class AppDirectory {
             // rather than saying "No address yet" (its overview's Network card holds its addresses).
             InstanceKindHandler kind = InstanceKinds.handlerOf(instance);
             SiteHostnamesCell address = !names.isEmpty() ? SiteParts.hostnamesCellOf(names)
-                : endpointAddress(id, delegated, kind != null && kind.supportsSiteUpstream());
+                : endpointAddress(endpoints.getOrDefault(id, List.of()), kind != null && kind.supportsSiteUpstream());
             apps.add(new Located(new AppFacts(Source.WORKLOAD, id,
                 String.valueOf((Object) instance.get(InstanceModel.NAME)), kindOf(instance), address,
                 delegated ? null : HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)),
@@ -596,13 +598,13 @@ final class AppDirectory {
     }
 
     /**
-     * Where a workload no site serves is reached: its first claimed port on its host's public address (the overview's
-     * own endpoint read), or no address at all: "No address yet" for a kind a site could serve, nothing for one no
-     * site can.
+     * Where a workload no site serves is reached: its first claimed port players may reach on its host's public
+     * address (the overview's own endpoint read, less the ports its host alone reaches), or no address at all: "No
+     * address yet" for a kind a site could serve, nothing for one no site can.
      */
-    private static @Nullable SiteHostnamesCell endpointAddress(int instanceId, boolean delegated,
+    private static @Nullable SiteHostnamesCell endpointAddress(@NonNull List<InstanceEndpointView> claimed,
                                                                boolean siteServable) {
-        List<InstanceEndpointView> endpoints = InstanceOverview.endpointsOf(instanceId, delegated);
+        List<InstanceEndpointView> endpoints = InstanceOverview.forPlayers(claimed);
         if (endpoints.isEmpty()) {
             return siteServable ? new SiteHostnamesCell(null, 0) : null;
         }

@@ -2,25 +2,33 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimFigureFunctions;
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimStatsFunctions;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.instance.LiveFigureView;
-import be.elevenways.hohenheim.instance.StatusProbe;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.game.GameAsk;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.game.GamePatterns;
 import be.elevenways.hohenheim.server.util.SerialOutbox;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.ModelChanges;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.live.LiveServer;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -28,18 +36,27 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
-import java.util.function.IntConsumer;
 import java.util.function.Function;
+import java.util.function.IntConsumer;
+import java.util.regex.Pattern;
 
 /**
- * THE live figure of a service ("8 of 20 players online"): its declared {@link StatusProbe} asked on its published
- * port while somebody looks at it, the answer fanned out to every viewer, the asking stopped with the last one.
+ * THE live reading of a service: what its game package's asks answer ({@link GamePackage}: "8 of 20 players online",
+ * the names online, its version), asked on its published ports while somebody looks at it, ONE round per app per
+ * interval however many cards, list cells and overviews show it, fanned out to every viewer, the asking stopped with
+ * the last one.
  *
  * The {@link InstanceStats} shape: one session per OBSERVED instance however many tabs and list rows show it, the
  * newest figure held for a joining viewer and nothing else -- no history, no column, no disk. An answered probe is
@@ -71,8 +88,26 @@ public final class InstanceFigures {
     /** How long an answered figure stands before the service is asked again. */
     public static final Duration INTERVAL = Duration.ofSeconds(10);
 
+    /**
+     * The topic a Players tab's lists hear, keyed by app: announced when a round's list facts differ from the round
+     * before, so an open tab reads its rows again and an unchanged one costs no read.
+     */
+    public static final Identifier LISTS_TOPIC = HohenheimIds.id("game_player_lists");
+
     /** How long one probe may take, connect and answer together. */
     static final Duration PROBE_WAIT = Duration.ofSeconds(3);
+
+    /**
+     * How long one round of an app's asks may take together: asks still waiting when it is spent are not asked that
+     * round (their facts are not told), so no package holds a shared probe permit longer, however many asks it has.
+     */
+    static final Duration ROUND_WAIT = Duration.ofSeconds(6);
+
+    /**
+     * How long a tool's read waits for a figure of an app nobody watches: one round, bounded by {@link #ROUND_WAIT}
+     * whatever its package declares, with room to spare.
+     */
+    static final Duration TOLD_WAIT = ROUND_WAIT.plusSeconds(2);
 
     /** The wait after each unanswered probe: the interval first, doubling to two minutes. */
     static final Backoff SILENT_BACKOFF = Backoff.exponential(INTERVAL, 2, Duration.ofMinutes(2));
@@ -86,6 +121,13 @@ public final class InstanceFigures {
     private static final Semaphore PROBES = new Semaphore(MAX_PROBES);
 
     private static final Map<Integer, Session> SESSIONS = new ConcurrentHashMap<>();
+
+    /**
+     * The newest figure each instance's sessions recorded, so a session started again within {@link #INTERVAL} of it
+     * holds it at once and its first round asks only what is due: a page reopened or a tool reading again never asks
+     * the service more often than one watching session would.
+     */
+    private static final Map<Integer, Figure> KEPT = new ConcurrentHashMap<>();
 
     /**
      * The askings' threads: a runtime member whose CANCEL stop interrupts an asking still running, which ends its
@@ -107,32 +149,45 @@ public final class InstanceFigures {
     }
 
     /**
-     * One probe's outcome, or the instance's own state when it is not meant to run.
+     * One round's outcome, or the instance's own state when it is not meant to run.
      *
-     * @param at       when the probe finished, epoch millis
-     * @param state    {@link LiveFigureState#ANSWERING}, {@link LiveFigureState#SILENT} or
+     * @param at       when the round finished, epoch millis
+     * @param state    {@link LiveFigureState#ANSWERING} (some ask answered), {@link LiveFigureState#SILENT} or
      *                 {@link LiveFigureState#NOT_RUNNING}
-     * @param online   the count the answer reports, 0 when unanswered; never negative
-     * @param capacity the ceiling the answer reports, 0 when it names none; never negative
+     * @param online   the headline count the answer reports, 0 when there is none; never negative
+     * @param capacity the headline's maximum, 0 when it names none; never negative
+     * @param label    the headline fact's label, null when the round read no headline
+     * @param facts    every fact the round read, by name, in its wire shape; empty while not answering
+     * @param askedAt  when each fact was last asked, by fact name, so a later round asks it again only once its ask's
+     *                 {@code every} passed
+     * @param told     the facts whose ask answered when they were last asked, a value read or not: an answer that held
+     *                 none (an empty list) is an answer, kept until the fact is due again
      * @param status   the instance's own state a NOT_RUNNING figure says, null otherwise or when unknown
      */
-    public record Figure(long at, int instanceId, @NonNull StatusProbe probe, @NonNull LiveFigureState state,
-                         int online, int capacity, @Nullable InstanceStatus status) {
+    public record Figure(long at, int instanceId, @NonNull LiveFigureState state, int online, int capacity,
+                         @Nullable String label, @NonNull Map<String, Object> facts,
+                         @NonNull Map<String, Long> askedAt, @NonNull Set<String> told,
+                         @Nullable InstanceStatus status) {
 
         public Figure {
             online = Math.max(0, online);
             capacity = Math.max(0, capacity);
+            facts = Map.copyOf(facts);
+            askedAt = Map.copyOf(askedAt);
+            told = Set.copyOf(told);
         }
-
         /** The wire shape the channel and the page's seed both carry. */
         public @NonNull Map<String, Object> toMap() {
             Map<String, Object> map = HohenheimChannels.INSTANCE_FIGURE_KEYS.frame(this.instanceId);
             map.put(HohenheimStatsFunctions.AT_KEY, this.at);
-            map.put(HohenheimFigureFunctions.PROBE_KEY, this.probe.token());
             map.put(HohenheimFigureFunctions.STATE_KEY, this.state.token());
             if (this.state == LiveFigureState.ANSWERING) {
-                map.put(HohenheimFigureFunctions.ONLINE_KEY, this.online);
-                map.put(HohenheimFigureFunctions.CAPACITY_KEY, this.capacity);
+                if (this.label != null) {
+                    map.put(HohenheimFigureFunctions.ONLINE_KEY, this.online);
+                    map.put(HohenheimFigureFunctions.CAPACITY_KEY, this.capacity);
+                    map.put(HohenheimFigureFunctions.LABEL_KEY, this.label);
+                }
+                map.put(HohenheimFigureFunctions.FACTS_KEY, new LinkedHashMap<>(this.facts));
             }
             if (this.state == LiveFigureState.NOT_RUNNING && this.status != null) {
                 map.put(HohenheimFigureFunctions.STATUS_KEY, this.status.token());
@@ -142,67 +197,118 @@ public final class InstanceFigures {
     }
 
     /**
-     * What a session asks: the probe, the published port it speaks to and the lane that reaches that port on the
-     * workload's host, and the instance's own state, which decides whether it is asked at all.
+     * What a session asks: the app's game package, the host ports its published ports were given by name, the lane
+     * that reaches them on the workload's host, and the instance's own state, which decides whether it is asked at
+     * all.
      *
-     * @param port   the host port, or null while none is published (never put online), which reads as unanswered
-     * @param status the instance's own state, null for a token this build does not know (never asked: fail closed)
+     * @param ports     each published TCP port's host port by its name; a port never put online is absent
+     * @param status    the instance's own state, null for a token this build does not know (never asked: fail closed)
+     * @param variables the secrets the package's asks name (a password, a token), by app variable name, null until the
+     *                  asking thread read them; carried as {@link Secret}s, so no print of a target shows one
      */
-    record Target(int instanceId, @NonNull StatusProbe probe, @Nullable Integer port,
-                  @NonNull PublishedPortProbe lane, @Nullable InstanceStatus status) {
+    public record Target(int instanceId, @NonNull GamePackage gamePackage, @NonNull Map<String, Integer> ports,
+                         @NonNull PublishedPortProbe lane, @Nullable InstanceStatus status,
+                         @Nullable Map<String, Secret> variables) {
 
         /** @return whether the instance is meant to be running, the only kind that is ever asked */
         boolean running() {
             return this.status != null && this.status.servable();
         }
 
+        /** @return this target holding the app variables its package's asks name, of the app's {@code read} ones */
+        @NonNull Target withVariables(@NonNull Map<String, String> read) {
+            Map<String, Secret> named = new HashMap<>();
+            for (GamePackage.Ask ask : this.gamePackage.asks().values()) {
+                for (String setting : ask.protocol().variableSettings()) {
+                    String variable = ask.settings().get(setting);
+                    if (variable != null && read.get(variable) != null) {
+                        named.put(variable, Secret.of(read.get(variable)));
+                    }
+                }
+            }
+            return new Target(this.instanceId, this.gamePackage, this.ports, this.lane, this.status, named);
+        }
+
+        /** @return whether the ask can be asked at all: it reaches the server without a port, or its port is published */
+        boolean reaches(GamePackage.@NonNull Ask ask) {
+            return !ask.protocol().onPort() || this.ports.containsKey(ask.port());
+        }
+
         /**
          * @param lanes the lane for a server id (null for the local host), asked once per instance
-         * @return what to ask for this instance, null when it declares no probe this build speaks
+         * @return what to ask for this instance, null when it draws from no game package
          */
-        static @Nullable Target of(@NonNull Row instance,
+        static @Nullable Target of(@NonNull Row instance, @Nullable GamePackage gamePackage,
                                    @NonNull Function<@Nullable Integer, PublishedPortProbe> lanes) {
-            Map<String, Object> settings = InstanceModel.settingsOf(instance);
-            StatusProbe probe = StatusProbe.declaredIn(settings);
-            if (probe == null) {
+            if (gamePackage == null) {
                 return null;
             }
-            Integer port = null;
+            Map<String, Object> settings = InstanceModel.settingsOf(instance);
+            Map<String, Integer> ports = new HashMap<>();
             try {
                 for (PublishedPort published : PublishedPort.of(settings)) {
-                    if (port == null && published.purpose() == probe.purpose()
-                            && published.protocol().equals(probe.protocol())) {
-                        port = published.hostPort();
+                    if (published.hostPort() != null && published.protocol().equals(PublishedPort.TCP)) {
+                        ports.putIfAbsent(published.name(), published.hostPort());
                     }
                 }
             } catch (Violations unspelled) {
                 // A refused port spelling publishes nothing; the deploy says why.
             }
-            return new Target(instance.get(InstanceModel.ID), probe, port,
+            return new Target(instance.get(InstanceModel.ID), gamePackage, ports,
                 lanes.apply(instance.get(InstanceModel.HOST_ID)),
-                InstanceStatus.forToken(instance.get(InstanceModel.STATUS)));
+                InstanceStatus.forToken(instance.get(InstanceModel.STATUS)), null);
         }
     }
 
     /**
-     * The live figure element's data for an instance, read from the row and the hub's memory alone: an instance not
-     * meant to run is seeded with its own state, never with a figure from before it stopped.
+     * The live figure element's data for an instance, read from the row, its package and the hub's memory alone: an
+     * instance not meant to run is seeded with its own state, never with a figure from before it stopped.
      *
-     * @return null for an instance that declares no status probe
+     * @return null for an instance whose package names no headline
      */
-    public static @Nullable LiveFigureView viewOf(@NonNull Row instance) {
-        StatusProbe probe = StatusProbe.declaredIn(InstanceModel.settingsOf(instance));
-        if (probe == null) {
+    public static @Nullable LiveFigureView viewOf(@NonNull Row instance, @Nullable GamePackage gamePackage) {
+        if (gamePackage == null || gamePackage.headline() == null) {
             return null;
         }
+        return new LiveFigureView(instance.get(InstanceModel.ID), seedOf(instance));
+    }
+
+    /**
+     * @return the figure a page draws an app from before its link delivers one: its own state while it is not meant to
+     *         run, else the hub's held figure, null when nobody watched it yet
+     */
+    public static @Nullable Map<String, Object> seedOf(@NonNull Row instance) {
         int instanceId = instance.get(InstanceModel.ID);
         InstanceStatus status = InstanceStatus.forToken(instance.get(InstanceModel.STATUS));
         if (status == null || !status.servable()) {
-            return new LiveFigureView(instanceId, notRunning(instanceId, probe, status).toMap());
+            return notRunning(instanceId, status).toMap();
         }
         Figure held = last(instanceId);
-        return new LiveFigureView(instanceId,
-            held == null || held.state() == LiveFigureState.NOT_RUNNING ? null : held.toMap());
+        return held == null || held.state() == LiveFigureState.NOT_RUNNING ? null : held.toMap();
+    }
+
+    /** @return {@link #viewOf(Row, GamePackage)} with the app's package read (one query for a template's) */
+    public static @Nullable LiveFigureView viewOf(@NonNull Row instance) {
+        return viewOf(instance, GamePackages.of(instance));
+    }
+
+    /**
+     * @return whether a round could send an app variable: an ask names one, some fact is read from that ask and the
+     *         port it asks on is published; otherwise nothing of the app's variables is read
+     */
+    private static boolean needsVariables(@NonNull Target target) {
+        GamePackage declared = target.gamePackage();
+        for (GamePackage.Ask ask : declared.asks().values()) {
+            if (!target.reaches(ask) || declared.factsOf(ask.name()).isEmpty()) {
+                continue;
+            }
+            for (String named : ask.protocol().variableSettings()) {
+                if (ask.settings().containsKey(named)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** {@link #subscribe(Collection, Consumer, IntConsumer)} for a viewer that needs no end notice. */
@@ -210,6 +316,13 @@ public final class InstanceFigures {
                                                                 @NonNull Consumer<Figure> viewer) {
         return subscribe(instances, viewer, instanceId -> {
         });
+    }
+
+    /** {@link #subscribe(Collection, Consumer, IntConsumer, boolean)} for a viewer that shows no Players lists. */
+    public static @NonNull Map<Integer, Subscription> subscribe(@NonNull Collection<Row> instances,
+                                                                @NonNull Consumer<Figure> viewer,
+                                                                @NonNull IntConsumer ended) {
+        return subscribe(instances, viewer, ended, false);
     }
 
     /**
@@ -222,21 +335,23 @@ public final class InstanceFigures {
      * @param ended     told once of an instance whose session ended while the viewer was still attached (deleted, its
      *                  probe removed, or {@link #shutdown}), after its last figure; nothing more of it reaches the
      *                  viewer until it subscribes again
+     * @param lists     whether the viewer shows the Players tab's lists, whose facts a round asks only while one does
      * @return a handle per instance that declares a probe and got a session; closing it detaches the viewer, and
      *         stops the asking when it was the last one
      */
     public static @NonNull Map<Integer, Subscription> subscribe(@NonNull Collection<Row> instances,
                                                                 @NonNull Consumer<Figure> viewer,
-                                                                @NonNull IntConsumer ended) {
+                                                                @NonNull IntConsumer ended, boolean lists) {
         Map<Integer, PublishedPortProbe> lanes = new HashMap<>();
         Map<Integer, Subscription> subscriptions = new LinkedHashMap<>();
+        Map<Integer, GamePackage> packages = GamePackages.of(instances);
         for (Row instance : instances) {
-            Target target = Target.of(instance, serverId -> lanes.computeIfAbsent(serverId,
-                PublishedPortProbe::forHost));
+            Target target = Target.of(instance, packages.get((Integer) instance.get(InstanceModel.ID)),
+                serverId -> lanes.computeIfAbsent(serverId, PublishedPortProbe::forHost));
             if (target == null) {
                 continue;
             }
-            Subscription subscription = subscribe(target, viewer, ended);
+            Subscription subscription = subscribe(target, viewer, ended, lists);
             if (subscription != null) {
                 subscriptions.put(target.instanceId(), subscription);
             }
@@ -244,9 +359,12 @@ public final class InstanceFigures {
         return subscriptions;
     }
 
-    /** @return the handle, or null when {@link #MAX_SESSIONS} instances are asked already */
+    /**
+     * @param lists whether the viewer shows the Players tab's lists, so the session asks their facts while it stays
+     * @return the handle, or null when {@link #MAX_SESSIONS} instances are asked already
+     */
     private static @Nullable Subscription subscribe(@NonNull Target target, @NonNull Consumer<Figure> viewer,
-                                                    @NonNull IntConsumer ended) {
+                                                    @NonNull IntConsumer ended, boolean lists) {
         int instanceId = target.instanceId();
         while (true) {
             Session session = SESSIONS.compute(instanceId, (id, existing) ->
@@ -262,7 +380,7 @@ public final class InstanceFigures {
             }
             // A session its last viewer stopped between the lookup and here refuses the attach; the next lookup
             // replaces it with a fresh one.
-            Attached attached = session.attach(viewer, ended, target);
+            Attached attached = session.attach(viewer, ended, target, lists);
             if (attached != null) {
                 // Outside the session's monitor: the held figure reaches the viewer here (the class's lock order).
                 attached.outbox.drain();
@@ -283,6 +401,39 @@ public final class InstanceFigures {
         return session == null ? null : session.last;
     }
 
+    private static boolean stopHookInstalled;
+
+    /**
+     * Ends an instance's held figure once it stops: every save leaving it not meant to run has its session ask again
+     * as soon as that save commits, so its viewers hear its own state at once instead of an interval later, and a
+     * just-stopped app never reads as answering.
+     */
+    public static synchronized void installStopHook() {
+        if (stopHookInstalled) {
+            return;
+        }
+        stopHookInstalled = true;
+        InstanceModel.SCHEMA.addAfterSaveHook(context -> {
+            Row row = context.getRow();
+            if (row == null || !row.has(InstanceModel.STATUS.getName())
+                    || !(row.get(InstanceModel.ID) instanceof Integer instanceId)) {
+                return;
+            }
+            InstanceStatus status = InstanceStatus.forToken(row.get(InstanceModel.STATUS));
+            if (status == null || !status.servable()) {
+                Models.get(InstanceModel.class).getResolvedDatasource().afterCommit(() -> restate(instanceId));
+            }
+        });
+    }
+
+    /** Has the instance's session, if it has one, end its wait and ask again now. */
+    private static void restate(int instanceId) {
+        Session session = SESSIONS.get(instanceId);
+        if (session != null) {
+            session.nudge.complete(null);
+        }
+    }
+
     /** @return how many viewers follow the instance's figure right now */
     public static int viewers(int instanceId) {
         Session session = SESSIONS.get(instanceId);
@@ -295,40 +446,267 @@ public final class InstanceFigures {
         return session != null && !session.stopped;
     }
 
+    /**
+     * The figure of each app a read hands a reader who watches nothing (a tool's read): the held one when it is
+     * there, else the one round the hub's asking gives within {@link #TOLD_WAIT}, the Players tab's lists included;
+     * nothing is asked that a round within its ask's {@code every} already asked.
+     *
+     * @param instances rows the caller already admitted and read
+     * @return per instance id, its figure; an app with no package, or none told in time, is absent
+     */
+    public static @NonNull Map<Integer, Figure> told(@NonNull Collection<Row> instances) {
+        Map<Integer, GamePackage> packages = GamePackages.of(instances);
+        Map<Integer, CompletableFuture<Figure>> pending = new ConcurrentHashMap<>();
+        packages.keySet().forEach(id -> pending.put(id, new CompletableFuture<>()));
+        Consumer<Figure> viewer = figure -> {
+            CompletableFuture<Figure> wanted = pending.get(figure.instanceId());
+            GamePackage declared = packages.get(figure.instanceId());
+            if (wanted != null && figure.state() != LiveFigureState.WAITING && (figure.state()
+                    != LiveFigureState.ANSWERING || declared == null || holdsLists(figure, declared))) {
+                wanted.complete(figure);
+            }
+        };
+        Map<Integer, Subscription> subscriptions = subscribe(instances, viewer, id -> {
+            CompletableFuture<Figure> ended = pending.get(id);
+            if (ended != null) {
+                ended.complete(null);
+            }
+        }, true);
+        try {
+            pending.keySet().retainAll(subscriptions.keySet());
+            Pace.await(CompletableFuture.allOf(pending.values().toArray(CompletableFuture[]::new)), TOLD_WAIT);
+        } catch (TimeoutException | ExecutionException waitedOut) {
+            // What did not answer in time is said as not told; the rest stands.
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            subscriptions.values().forEach(Subscription::close);
+        }
+        Map<Integer, Figure> told = new HashMap<>();
+        pending.forEach((id, figure) -> {
+            Figure done = figure.getNow(null);
+            if (done != null) {
+                told.put(id, done);
+            }
+        });
+        return told;
+    }
+
     /** Stop every session; the test cleanup hook. */
     public static void shutdown() {
         for (Session session : SESSIONS.values()) {
             session.stop();
         }
         SESSIONS.clear();
+        KEPT.clear();
     }
 
-    /** Ask the target once; whatever the port answers, a malformed answer included, reads as a figure. */
-    static @NonNull Figure read(@NonNull Target target) {
-        Integer port = target.port();
-        if (port == null) {
-            return silent(target);
-        }
-        PublishedPortProbe lane = target.lane();
-        return switch (target.probe()) {
-            case MINECRAFT_JAVA -> {
-                MinecraftStatusPing.Reading reading = MinecraftStatusPing.read(lane.exchange(port,
-                    MinecraftStatusPing.request(port), MinecraftStatusPing::complete, MinecraftStatusPing.MAX_ANSWER,
-                    PROBE_WAIT));
-                yield reading == null ? silent(target)
-                    : new Figure(Now.millis(), target.instanceId(), target.probe(), LiveFigureState.ANSWERING,
-                        reading.online(), reading.capacity(), null);
+    /** {@link #read(Target, Figure, boolean)} asking every fact, the Players tab's lists included. */
+    public static @NonNull Figure read(@NonNull Target target, @Nullable Figure previous) {
+        return read(target, previous, true);
+    }
+
+    /**
+     * Asks the target once: each ask with a fact that is due once (one line exchange carrying every line its facts
+     * send), every fact read from its ask's answer; an ask whose facts were all asked within its {@code every} keeps
+     * what {@code previous} read from it, an answer that held no value included. A fact never asked yet (a Players tab
+     * just opened) is due at once. Whatever a port answers, a malformed answer included, reads as a figure.
+     *
+     * @param lists whether a viewer shows the Players tab's lists: without one, the facts only those lists show are
+     *              not asked at all
+     */
+    public static @NonNull Figure read(@NonNull Target target, @Nullable Figure previous, boolean lists) {
+        GamePackage declared = target.gamePackage();
+        long now = Now.millis();
+        long deadline = now + ROUND_WAIT.toMillis();
+        Map<String, Object> facts = new LinkedHashMap<>();
+        Map<String, Long> askedAt = new HashMap<>();
+        Set<String> told = new HashSet<>();
+        boolean answered = false;
+        for (GamePackage.Ask ask : declared.asks().values()) {
+            List<GamePackage.Fact> asked = declared.factsOf(ask.name()).stream()
+                .filter(fact -> lists || !declared.listOnly(fact.name())).toList();
+            if (asked.isEmpty()) {
+                continue;
             }
-        };
+            if (!due(ask, asked, previous, now)) {
+                for (GamePackage.Fact fact : asked) {
+                    askedAt.put(fact.name(), previous.askedAt().get(fact.name()));
+                    if (previous.told().contains(fact.name())) {
+                        told.add(fact.name());
+                        answered = true;
+                        Object held = previous.facts().get(fact.name());
+                        if (held != null) {
+                            facts.put(fact.name(), held);
+                        }
+                    }
+                }
+                continue;
+            }
+            long left = deadline - Now.millis();
+            if (left <= 0) {
+                // The round's time is spent: this ask waits for the next round, its facts untold and still due.
+                continue;
+            }
+            asked.forEach(fact -> askedAt.put(fact.name(), now));
+            if (!target.reaches(ask)) {
+                continue;
+            }
+            List<String> lines = asked.stream().map(GamePackage.Fact::send).filter(Objects::nonNull).distinct()
+                .toList();
+            List<Pattern> patterns = asked.stream().map(GamePackage.Fact::pattern).filter(Objects::nonNull)
+                .distinct().toList();
+            Duration wait = Duration.ofMillis(Math.min(PROBE_WAIT.toMillis(), left));
+            GameAsk.Answer answer = ask.protocol().ask(new GameAsk.Asking(target.instanceId(), target.lane(),
+                ask.protocol().onPort() ? target.ports().get(ask.port()) : null, plainSettings(ask),
+                secretsOf(ask, target), lines, patterns, wait));
+            if (answer == null) {
+                continue;
+            }
+            answered = true;
+            for (GamePackage.Fact fact : asked) {
+                told.add(fact.name());
+                Object value = valueOf(fact, answer, lines);
+                if (value != null) {
+                    facts.put(fact.name(), value);
+                }
+            }
+        }
+        if (!answered) {
+            return new Figure(now, target.instanceId(), LiveFigureState.SILENT, 0, 0, null, Map.of(), askedAt,
+                Set.of(), null);
+        }
+        String headline = declared.headline();
+        if (headline != null && facts.get(headline) instanceof Map<?, ?> count
+                && count.get(HohenheimFigureFunctions.COUNT_KEY) instanceof Integer online) {
+            int capacity = count.get(HohenheimFigureFunctions.MAXIMUM_KEY) instanceof Integer most ? most : 0;
+            return new Figure(now, target.instanceId(), LiveFigureState.ANSWERING, online, capacity,
+                declared.facts().get(headline).label(), facts, askedAt, told, null);
+        }
+        return new Figure(now, target.instanceId(), LiveFigureState.ANSWERING, 0, 0, null, facts, askedAt, told,
+            null);
     }
 
+    /**
+     * @return whether a round asks the ask: no answering figure before it, or one of its facts never asked or asked
+     *         longer than its {@code every} ago
+     */
+    private static boolean due(GamePackage.@NonNull Ask ask, @NonNull List<GamePackage.Fact> asked,
+                               @Nullable Figure previous, long now) {
+        if (previous == null || previous.state() != LiveFigureState.ANSWERING) {
+            return true;
+        }
+        for (GamePackage.Fact fact : asked) {
+            Long last = previous.askedAt().get(fact.name());
+            if (last == null || now - last >= ask.every().toMillis()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return whether the figure was asked every fact the package's Players lists show */
+    private static boolean holdsLists(@Nullable Figure figure, @NonNull GamePackage declared) {
+        if (figure == null) {
+            return false;
+        }
+        for (GamePackage.PlayerList list : declared.lists().values()) {
+            if (!figure.askedAt().containsKey(list.fact())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return the ask's settings that are no variable's name, as declared */
+    private static @NonNull Map<String, String> plainSettings(GamePackage.@NonNull Ask ask) {
+        Map<String, String> settings = new HashMap<>(ask.settings());
+        settings.keySet().removeAll(ask.protocol().variableSettings());
+        return settings;
+    }
+
+    /** @return each of the ask's settings that names an app variable, holding that variable's secret value */
+    private static @NonNull Map<String, Secret> secretsOf(GamePackage.@NonNull Ask ask, @NonNull Target target) {
+        Map<String, Secret> secrets = new HashMap<>();
+        for (String named : ask.protocol().variableSettings()) {
+            String variable = ask.settings().get(named);
+            Secret value = variable == null || target.variables() == null ? null : target.variables().get(variable);
+            if (value != null) {
+                secrets.put(named, value);
+            }
+        }
+        return secrets;
+    }
+
+    /** @return the fact's value in its wire shape, read from the answer of its ask; null when it holds none */
+    private static @Nullable Object valueOf(GamePackage.@NonNull Fact fact, GameAsk.@NonNull Answer answer,
+                                            @NonNull List<String> lines) {
+        Object raw;
+        Object maximum = null;
+        if (answer.structure() != null) {
+            raw = pathIn(answer.structure(), fact.read());
+            maximum = pathIn(answer.structure(), fact.maximum());
+        } else {
+            int index = lines.indexOf(fact.send());
+            String text = index < 0 || index >= answer.lines().size() ? null : answer.lines().get(index);
+            if (text == null) {
+                return null;
+            }
+            raw = text;
+            if (fact.pattern() != null) {
+                List<List<String>> finds = GamePatterns.find(fact.pattern(), text, fact.each());
+                if (fact.each()) {
+                    // Every find is one entry, its first group the name (a list said in sentences of its own).
+                    return fact.type().value(finds.stream().map(List::getFirst).filter(Objects::nonNull).toList(),
+                        null);
+                }
+                if (finds.isEmpty()) {
+                    return null;
+                }
+                raw = finds.getFirst().getFirst();
+                maximum = finds.getFirst().size() >= 2 ? finds.getFirst().get(1) : null;
+            }
+        }
+        return fact.type().value(raw, maximum);
+    }
+
+    /** @return the value a dotted path names inside a structured answer, null when it names none */
+    private static @Nullable Object pathIn(@NonNull Map<String, Object> structure, @Nullable String path) {
+        if (path == null) {
+            return null;
+        }
+        Object at = structure;
+        for (String step : path.split("\\.")) {
+            if (!(at instanceof Map<?, ?> map)) {
+                return null;
+            }
+            at = map.get(step);
+        }
+        return at;
+    }
+
+
+    /** @return whether the figure's Players list facts differ from the held one's (a first answer counts as one) */
+    private static boolean listsDiffer(@Nullable Figure held, @NonNull Figure figure, @Nullable Target target) {
+        if (target == null || target.gamePackage().lists().isEmpty()) {
+            return false;
+        }
+        for (GamePackage.PlayerList list : target.gamePackage().lists().values()) {
+            Object before = held == null ? null : held.facts().get(list.fact());
+            if (!Objects.equals(before, figure.facts().get(list.fact()))) {
+                return true;
+            }
+        }
+        return held != null && held.state() != figure.state();
+    }
     private static @NonNull Figure silent(@NonNull Target target) {
-        return new Figure(Now.millis(), target.instanceId(), target.probe(), LiveFigureState.SILENT, 0, 0, null);
+        return new Figure(Now.millis(), target.instanceId(), LiveFigureState.SILENT, 0, 0, null, Map.of(), Map.of(),
+            Set.of(), null);
     }
 
-    private static @NonNull Figure notRunning(int instanceId, @NonNull StatusProbe probe,
-                                              @Nullable InstanceStatus status) {
-        return new Figure(Now.millis(), instanceId, probe, LiveFigureState.NOT_RUNNING, 0, 0, status);
+    private static @NonNull Figure notRunning(int instanceId, @Nullable InstanceStatus status) {
+        return new Figure(Now.millis(), instanceId, LiveFigureState.NOT_RUNNING, 0, 0, null, Map.of(), Map.of(),
+            Set.of(), status);
     }
 
     // -- one instance's asking ------------------------------------------------
@@ -339,10 +717,12 @@ public final class InstanceFigures {
         private final @NonNull SerialOutbox<Runnable> outbox;
         private final @NonNull Consumer<Figure> viewer;
         private final @NonNull IntConsumer ended;
+        private final boolean lists;
 
-        Attached(int instanceId, @NonNull Consumer<Figure> viewer, @NonNull IntConsumer ended) {
+        Attached(int instanceId, @NonNull Consumer<Figure> viewer, @NonNull IntConsumer ended, boolean lists) {
             this.viewer = viewer;
             this.ended = ended;
+            this.lists = lists;
             this.outbox = new SerialOutbox<>(notice -> {
                 try {
                     notice.run();
@@ -378,12 +758,29 @@ public final class InstanceFigures {
         private boolean started;
         private @Nullable Thread thread;
 
+        /**
+         * Completed to end the wait after the round in flight at once: a Players tab opened while the held figure
+         * holds none of its lists, which the next round then asks (only the asks those lists need are due).
+         */
+        private volatile @NonNull CompletableFuture<Void> nudge = new CompletableFuture<>();
+
         Session(int instanceId) {
             this.instanceId = instanceId;
+            Figure kept = KEPT.get(instanceId);
+            if (kept != null && Now.millis() - kept.at() < INTERVAL.toMillis()) {
+                // The figure a session before it recorded a moment ago: held for the first viewer, and its first round
+                // asks only what is due since (read's previous).
+                this.last = kept;
+            }
         }
 
         synchronized int viewerCount() {
             return this.viewers.size();
+        }
+
+        /** @return whether a viewer shows the Players tab's lists, so a round asks their facts */
+        synchronized boolean wantsLists() {
+            return this.viewers.stream().anyMatch(attached -> attached.lists);
         }
 
         /**
@@ -393,7 +790,7 @@ public final class InstanceFigures {
          * @return the attachment, null when the session stopped, so the caller looks again
          */
         synchronized @Nullable Attached attach(@NonNull Consumer<Figure> viewer, @NonNull IntConsumer ended,
-                                               @NonNull Target target) {
+                                               @NonNull Target target, boolean lists) {
             if (this.stopped) {
                 return null;
             }
@@ -406,12 +803,26 @@ public final class InstanceFigures {
                 this.started = true;
             }
             this.target = target;
-            Attached attached = new Attached(this.instanceId, viewer, ended);
+            Attached attached = new Attached(this.instanceId, viewer, ended, lists);
             Figure held = this.last;
+            if (held != null && held.state() != LiveFigureState.NOT_RUNNING && !target.running()) {
+                // Stopped since the figure was held (a criteria update runs no save hook): the viewer hears its own
+                // state, never a count from before, and the asking reads the row again now.
+                held = notRunning(this.instanceId, target.status());
+                this.last = held;
+                KEPT.put(this.instanceId, held);
+                this.nudge.complete(null);
+            }
             if (held != null) {
                 attached.offer(held);
             }
             this.viewers.add(attached);
+            if (lists && (held == null || held.state() == LiveFigureState.ANSWERING)
+                    && !holdsLists(held, target.gamePackage())) {
+                // The tab shows the lists at once: the round after the one in flight asks them now, not an interval
+                // later. A held figure answering without them is the only case; a silent server keeps its backoff.
+                this.nudge.complete(null);
+            }
             return attached;
         }
 
@@ -444,11 +855,23 @@ public final class InstanceFigures {
             }
         }
 
-        /** Hold the figure and queue it for every viewer, under the monitor attach queues the held figure under. */
-        private synchronized @NonNull List<Attached> record(@NonNull Figure figure) {
-            this.last = figure;
-            List<Attached> heard = List.copyOf(this.viewers);
-            heard.forEach(attached -> attached.offer(figure));
+        /**
+         * Hold the figure and queue it for every viewer, under the monitor attach queues the held figure under; a
+         * Players list that changed tells the open Players tabs to read again ({@link #LISTS_TOPIC}).
+         */
+        private @NonNull List<Attached> record(@NonNull Figure figure) {
+            boolean listsChanged;
+            List<Attached> heard;
+            synchronized (this) {
+                listsChanged = listsDiffer(this.last, figure, this.target);
+                this.last = figure;
+                KEPT.put(this.instanceId, figure);
+                heard = List.copyOf(this.viewers);
+                heard.forEach(attached -> attached.offer(figure));
+            }
+            if (listsChanged) {
+                LiveServer.INVALIDATIONS.changed(LISTS_TOPIC, ModelChanges.Keys.of(this.instanceId));
+            }
             return heard;
         }
 
@@ -470,6 +893,8 @@ public final class InstanceFigures {
                 Backoff.Attempts unanswered = SILENT_BACKOFF.attempts();
                 boolean first = true;
                 while (!this.stopped) {
+                    // A fresh nudge per round, made before the round: a Players tab opening during it ends the wait.
+                    this.nudge = new CompletableFuture<>();
                     Target aimed = first ? this.target : this.reaim();
                     first = false;
                     if (aimed == null) {
@@ -494,7 +919,11 @@ public final class InstanceFigures {
                         // Never recorded by a probe; a full interval claims nothing.
                         case WAITING -> INTERVAL;
                     };
-                    Pace.sleep(wait);
+                    try {
+                        Pace.await(this.nudge, wait);
+                    } catch (TimeoutException | ExecutionException waitedOut) {
+                        // The interval passed with no Players tab asking sooner: the next round is due.
+                    }
                 }
             } catch (InterruptedException interrupted) {
                 // stop(): the session ends.
@@ -513,12 +942,13 @@ public final class InstanceFigures {
             }
         }
 
-        /** @return the instance's target read afresh, null when it is gone or declares no probe any more */
+        /** @return the instance's target read afresh, null when it is gone or draws from no package any more */
         private @Nullable Target reaim() {
             Target fresh;
             try {
                 Row instance = Models.get(InstanceModel.class).findById(this.instanceId);
-                fresh = instance == null ? null : Target.of(instance, PublishedPortProbe::forHost);
+                fresh = instance == null ? null
+                    : Target.of(instance, GamePackages.of(instance), PublishedPortProbe::forHost);
             } catch (RuntimeException unreadable) {
                 Blast.log("FIGURE: instance", this.instanceId, "could not be read again:", unreadable.getMessage());
                 return this.target;
@@ -530,16 +960,19 @@ public final class InstanceFigures {
         }
 
         /**
-         * One probe inside the global bound; anything it throws reads as unanswered. An instance not meant to run is
-         * never asked: its figure is its own state, and it takes no probe slot.
+         * One round inside the global bound; anything it throws reads as unanswered. An instance not meant to run is
+         * never asked: its figure is its own state, and it takes no probe slot. The app's own variables an ask names
+         * (a password) are read here, on the asking thread, never by a subscriber; its environment's never are.
          */
         private @NonNull Figure probe(@NonNull Target aimed) throws InterruptedException {
             if (!aimed.running()) {
-                return notRunning(aimed.instanceId(), aimed.probe(), aimed.status());
+                return notRunning(aimed.instanceId(), aimed.status());
             }
             PROBES.acquire();
             try {
-                return read(aimed);
+                Target asked = needsVariables(aimed)
+                    ? aimed.withVariables(new InstanceVariables().ownValuesFor(aimed.instanceId())) : aimed;
+                return read(asked, this.last, this.wantsLists());
             } catch (RuntimeException | StackOverflowError failed) {
                 Blast.log("FIGURE: probe of instance", this.instanceId, "failed:", failed.getMessage());
                 return silent(aimed);

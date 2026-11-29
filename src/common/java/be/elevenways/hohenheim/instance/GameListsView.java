@@ -1,0 +1,57 @@
+package be.elevenways.hohenheim.instance;
+
+import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
+import be.elevenways.zenit.common.routing.RouteTarget;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * What an app's Players tab draws under a card's title, as {@code hohenheim:cms/hh-game-lists} draws it: in the main
+ * card how many are online, or quietly why nobody can be listed (stopped, not answering), and in each card its lists'
+ * own fields ("add to whitelist"). Showing it holds the Players tab's figure link, so the hub asks the lists' facts
+ * while the tab is open and not otherwise.
+ *
+ * @param instanceId   the app whose figure the tab follows
+ * @param seed         the newest figure the hub held, in its wire shape, or null when nobody was watching
+ * @param state        whether it says how many are online, or why nobody can be listed (the main card's)
+ * @param count        the package's headline count fact, null for none
+ * @param adds         the card's lists' own fields, in the package's order; empty where the viewer may send none
+ * @param target       the placed game action's invoke a field posts to
+ * @param confirmParam the confirmation proof's field name
+ * @param confirmProof the proof a field posts, its action asking no confirmation
+ * @param returnParam  the return target's field name
+ * @param returnUrl    the page a field lands back on
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@HawkeyeClass
+public record GameListsView(
+    int instanceId,
+    @Nullable Map<String, Object> seed,
+    boolean state,
+    @Nullable String count,
+    @NonNull List<Add> adds,
+    @NonNull RouteTarget target,
+    @NonNull String confirmParam,
+    @NonNull String confirmProof,
+    @NonNull String returnParam,
+    @NonNull String returnUrl
+) {
+
+    /**
+     * One list's own field: a typed name sent with its action.
+     *
+     * @param list    the list's name in the package
+     * @param label   the list's words
+     * @param action  the action's name, posted as the operation's action
+     * @param button  the action's words
+     * @param confirm whether the action destroys something, so it is confirmed first
+     */
+    @HawkeyeClass
+    public record Add(@NonNull String list, @NonNull String label, @NonNull String action, @NonNull String button,
+                      boolean confirm) {
+    }
+}

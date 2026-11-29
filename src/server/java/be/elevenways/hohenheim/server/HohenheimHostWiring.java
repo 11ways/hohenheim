@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.cms.AdminSources;
 import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.ManagePanel;
 import be.elevenways.hohenheim.server.cms.RoleGatedKindReads;
+import be.elevenways.hohenheim.server.project.ProjectDoors;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.zenit.auth.server.ZenitAuthModule;
 import be.elevenways.zenit.cms.server.boot.CmsBoot;
@@ -82,6 +83,8 @@ public final class HohenheimHostWiring implements ZenitModule {
         // GET /: operators land on /admin (landingWeight 50), manage-only
         // tenants on /manage (default 100), nobody-with-a-panel gets a refusal.
         CmsPanels.installLandingRedirect();
+        // A project's addresses: doors where its people sign in and find only its things (ProjectDoors).
+        ProjectDoors.install();
 
         // Native security engine: local event sink, event vocabulary, own-IP
         // guard, nftables setup + resync, ban-cache warmup. Before the first

@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance.variable;
 import be.elevenways.hohenheim.instance.VariableTypeInfo;
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -23,10 +24,24 @@ public interface VariableTypeHandler extends VariableTypeInfo {
      * The typed form field for one declared variable. The field's name is the variable
      * KEY, so submitted form values land under it and violations anchor on it.
      *
+     * @param help     the template's one line of help under the field, null or blank for none
      * @param settings the variable row's per-type settings (this type's own schema)
      */
-    @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label,
+    @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label, @Nullable String help,
                                     boolean required, @NonNull Map<String, Object> settings);
+
+    /**
+     * A variable's field builder carrying its template's words: its label and, when it has one, its help line. Both are
+     * catalog data the template carries, never localized copy.
+     */
+    static <B extends Field.Builder<?, ?, ?, B>> @NonNull B worded(@NonNull B builder, @NonNull String label,
+                                                                   @Nullable String help) {
+        builder.label(Microcopy.literal(label));
+        if (help != null && !help.isBlank()) {
+            builder.help(Microcopy.literal(help.strip()));
+        }
+        return builder;
+    }
 
     /**
      * The stored string form of a coerced value (variables persist as strings; the

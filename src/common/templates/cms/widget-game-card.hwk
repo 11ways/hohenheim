@@ -1,0 +1,8 @@
+{# A game package's card on its app's Play tab (InstancePlayPage): the element follows the app's figure over the page's
+   ONE figure link, the link every card, the overview and the list share; this widget only hands it the card. #}
+{% declare widget: WidgetInstance %}
+{% declare data: GameCardView = null %}
+
+{% if data %}
+<hh-game-card card={% data %}></hh-game-card>
+{% /if %}
