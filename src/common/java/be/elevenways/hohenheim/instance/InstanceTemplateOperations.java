@@ -165,13 +165,13 @@ public final class InstanceTemplateOperations {
     /**
      * One coerced create: the template's variables as their typed values, a secret one as the pipeline sealed it.
      *
-     * @param memoryReservedMb the app's reserved memory over its template's, null for the template's
-     * @param memoryLimitMb    the app's maximum memory over its template's, null for the template's (or its question's)
+     * @param memory_reserved_mb the app's reserved memory over its template's, null for the template's
+     * @param memory_limit_mb the app's maximum memory over its template's, null for the template's (or its question's)
      * @param variables        by variable key; attribution (project, environment) is never a variable
      */
     public record CreateFromTemplate(@Nullable String name, @Nullable Integer hostId, @Nullable Integer projectId,
-                                     @Nullable Integer environmentId, @Nullable Integer memoryReservedMb,
-                                     @Nullable Integer memoryLimitMb, @NonNull Map<String, Object> variables) {
+                                     @Nullable Integer environmentId, @Nullable Integer memory_reserved_mb,
+                                     @Nullable Integer memory_limit_mb, @NonNull Map<String, Object> variables) {
 
         public CreateFromTemplate {
             variables = Collections.unmodifiableMap(new LinkedHashMap<>(variables));

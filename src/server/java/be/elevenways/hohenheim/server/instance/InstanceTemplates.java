@@ -275,7 +275,7 @@ public final class InstanceTemplates {
             ? secret.reveal() : value));
         String name = input.name() == null ? "" : input.name();
         return create(template, name, input.hostId(), input.projectId(), input.environmentId(),
-            new Memory(input.memoryReservedMb(), input.memoryLimitMb()), TYPED_OWNER_FIELDS,
+            new Memory(input.memory_reserved_mb(), input.memory_limit_mb()), TYPED_OWNER_FIELDS,
             templateId -> variables, ctx);
     }
 
