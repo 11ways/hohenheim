@@ -175,7 +175,7 @@ public final class DatabaseWrites {
             new DatabaseService().changePassword(recordId, password);
         } catch (IOException refused) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_password_failed")
-                .withArg("name", String.valueOf((Object) database.get(DatabaseModel.NAME)))
+                .withArg("name", String.valueOf(TenantDatabases.shownName(database)))
                 .withArg("reason", String.valueOf(refused.getMessage())));
         }
     }
@@ -188,15 +188,16 @@ public final class DatabaseWrites {
      */
     public static void destroy(@NonNull Row database) {
         String name = database.get(DatabaseModel.NAME);
-        refuseWhileAttached(name, database.get(DatabaseModel.ID));
+        refuseWhileAttached(database);
         try {
             new DatabaseService().destroy(name, true, UnfinishedDestroys.Policy.REQUESTED);
         } catch (IOException e) {
             String detail = WithheldFailure.operatorDetail(e);
+            String shown = TenantDatabases.shownName(database);
             throw Violations.ofForm(detail == null
-                ? HohenheimMicrocopy.VIOLATIONS.of("database_destroy_failed_tenant").withArg("name", name)
+                ? HohenheimMicrocopy.VIOLATIONS.of("database_destroy_failed_tenant").withArg("name", shown)
                 : HohenheimMicrocopy.VIOLATIONS.of("database_destroy_failed")
-                    .withArg("name", name)
+                    .withArg("name", shown)
                     .withArg("reason", detail));
         }
         // Links to soft-deleted owners are debris once the database is gone: the row delete inside destroy takes them
@@ -219,7 +220,7 @@ public final class DatabaseWrites {
             }
             String detail = WithheldFailure.operatorDetail(e);
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_old_engine_failed")
-                .withArg("name", name)
+                .withArg("name", TenantDatabases.shownName(database))
                 .withArg("reason", detail != null ? detail : String.valueOf(e.getMessage())));
         }
     }
@@ -233,7 +234,7 @@ public final class DatabaseWrites {
         String name = database.get(DatabaseModel.NAME);
         // The same in-use refusal the delete makes, asked BEFORE the engine instance is abandoned: the funnel would
         // refuse the row delete anyway, but by then the abandon has already run.
-        refuseWhileAttached(name, database.get(DatabaseModel.ID));
+        refuseWhileAttached(database);
         new DatabaseService().forceDestroyRecord(name);
     }
 
@@ -342,11 +343,11 @@ public final class DatabaseWrites {
     }
 
     /** @throws Violations {@code database_in_use} naming the workloads */
-    private static void refuseWhileAttached(@Nullable String name, @Nullable Integer id) {
-        String workloads = DeleteImpact.workloadsHolding(id);
+    private static void refuseWhileAttached(@NonNull Row database) {
+        String workloads = DeleteImpact.workloadsHolding(database.get(DatabaseModel.ID));
         if (!workloads.isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_in_use")
-                .withArg("name", name)
+                .withArg("name", TenantDatabases.shownName(database))
                 .withArg("workloads", workloads));
         }
     }

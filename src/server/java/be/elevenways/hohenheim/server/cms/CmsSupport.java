@@ -28,7 +28,6 @@ import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.ActivitySources;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
-import be.elevenways.zenit.cms.common.resource.ResourceFieldBinding;
 import be.elevenways.zenit.cms.server.panel.PanelGate;
 import be.elevenways.zenit.cms.server.panel.ChildCreates;
 import be.elevenways.zenit.cms.server.panel.PartsReads;
@@ -43,7 +42,6 @@ import be.elevenways.zenit.common.routing.RouteLocales;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
-import be.elevenways.zenit.common.edit.FieldAccess;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -95,20 +93,6 @@ public final class CmsSupport {
      * questions are answered by the per-column filter row rather than a saved rule tree.
      */
     public static final ListChrome WIDE_LIST = ListChrome.MINIMAL.withColumnPicker(true);
-
-    /**
-     * Binds a fact the record's writer stores, an outcome and never an input (a status, a ban's state): hidden on the
-     * create form, which has none to say, read-only on every record, and queryable across records since every stored
-     * row reads it.
-     *
-     * AIDEV-NOTE: the sibling of zenit-cms ResourceFieldBinding.frozenAfterCreate, kept here until it moves there.
-     */
-    static @NonNull ResourceFieldBinding storedState(@NonNull String path) {
-        return ResourceFieldBinding.of(path, FieldAccess.customRecordAware((ctx, record) -> record == null
-                ? FieldAccess.Decision.HIDDEN : FieldAccess.Decision.READONLY)
-            .acrossRecords(ctx -> FieldAccess.Decision.READONLY)
-            .readableWhere(ctx -> null));
-    }
 
     /**
      * High volume AND a real filter vocabulary: the advanced builder is the only way to ask

@@ -325,7 +325,7 @@ public final class BanParts {
                 ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN)));
         for (String stored : STORED_STATE) {
             // Hidden only on the CREATE form, never on a record: the list still filters and sorts by these facts.
-            bindings.add(CmsSupport.storedState(stored));
+            bindings.add(ResourceFieldBinding.storedState(stored));
         }
         return bindings;
     }

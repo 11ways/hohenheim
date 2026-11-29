@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.traffic.AppDestinations;
 import be.elevenways.hohenheim.server.traffic.DestinationKind;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -85,7 +86,7 @@ public final class DestinationNames {
             } else if (model.equals(DatabaseModel.MODEL_ID)) {
                 rows = Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.in(ids)).all();
                 idOf = row -> row.get(DatabaseModel.ID);
-                nameOf = row -> row.get(DatabaseModel.NAME);
+                nameOf = TenantDatabases.shownNamesOf(rows);
             } else {
                 rows = Models.get(SiteModel.class).find().where(SiteModel.ID.in(ids)).all();
                 idOf = row -> row.get(SiteModel.ID);

@@ -23,10 +23,12 @@ import java.util.Map;
  * @param command      the console line that stops it, null for none (the stop signal alone)
  * @param graceSeconds how long it may take to exit, within {@link #MOST_GRACE_SECONDS}
  * @param templates    whether the command is its template's, the app setting none of its own
+ * @param graceSet     whether the app or its template sets the grace; false where the default applies, which is no
+ *                     fact of this app and so is never said as one
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-public record WorkloadStop(@Nullable String command, int graceSeconds, boolean templates) {
+public record WorkloadStop(@Nullable String command, int graceSeconds, boolean templates, boolean graceSet) {
 
     /** The longest grace a stop waits; a stop asked of the daemon must still answer within its request's time. */
     public static final int MOST_GRACE_SECONDS = 300;
@@ -53,6 +55,6 @@ public record WorkloadStop(@Nullable String command, int graceSeconds, boolean t
             grace = template.get(InstanceTemplateModel.STOP_GRACE_SECONDS);
         }
         int seconds = grace == null ? InstanceKindFields.STOP_GRACE_SECONDS : grace;
-        return new WorkloadStop(command, Math.max(1, Math.min(seconds, MOST_GRACE_SECONDS)), templates);
+        return new WorkloadStop(command, Math.max(1, Math.min(seconds, MOST_GRACE_SECONDS)), templates, grace != null);
     }
 }

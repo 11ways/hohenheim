@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.auth.SiteAuthProviderGuards;
 import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -33,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * What a delete takes with it or why it is dead: the facts a per-record delete confirmation names and every
@@ -83,6 +85,10 @@ public final class DeleteImpact {
     /** Request-scoped snapshot of every managed database, so an attachment listing names it once. */
     private static final IdentifierKey<List<Row>> DATABASES =
         IdentifierKey.of("hohenheim", "delete_impact_databases");
+
+    /** Request memo of the names those databases are shown by (TenantDatabases.shownNamesOf), read on the first ask. */
+    private static final IdentifierKey<Function<Row, @Nullable String>> DATABASE_NAMES =
+        IdentifierKey.of("hohenheim", "delete_impact_database_names");
 
     /** Request-scoped snapshot of every instance, so an attachment listing names its workload once. */
     private static final IdentifierKey<List<Row>> INSTANCES =
@@ -158,11 +164,12 @@ public final class DeleteImpact {
     static @NonNull List<@Nullable Microcopy> databasesInUse(@NonNull List<? extends Row> databases) {
         Map<Integer, List<Row>> holding = InstanceDatabaseLinks.liveInstancesAmong(idsOf(databases, DatabaseModel.ID));
         List<Microcopy> reasons = new ArrayList<>(databases.size());
+        Function<Row, @Nullable String> names = TenantDatabases.shownNamesOf(List.<Row>copyOf(databases));
         for (Row database : databases) {
             Integer id = database.get(DatabaseModel.ID);
             String workloads = workloadNames(id == null ? List.of() : holding.getOrDefault(id, List.of()));
             reasons.add(workloads.isEmpty() ? null : HohenheimMicrocopy.DATABASE.of("delete_in_use")
-                .withArg("name", String.valueOf((Object) database.get(DatabaseModel.NAME)))
+                .withArg("name", String.valueOf(names.apply(database)))
                 .withArg("workloads", workloads));
         }
         return reasons;
@@ -390,14 +397,14 @@ public final class DeleteImpact {
         return null;
     }
 
-    /** @return the managed database's name, or null when the reference is absent or dangling */
+    /** @return the managed database's name as it is shown, or null when the reference is absent or dangling */
     static @Nullable String databaseNameOf(@Nullable Integer databaseId) {
         if (databaseId == null) {
             return null;
         }
         for (Row database : databases()) {
             if (databaseId.equals(database.get(DatabaseModel.ID))) {
-                return database.get(DatabaseModel.NAME);
+                return RouteScope.memo(DATABASE_NAMES, () -> TenantDatabases.shownNamesOf(databases())).apply(database);
             }
         }
         return null;

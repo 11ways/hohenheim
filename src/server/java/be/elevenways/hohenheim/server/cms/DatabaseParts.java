@@ -184,27 +184,26 @@ public final class DatabaseParts {
     /**
      * The operator's create and resize form, in the order of the project's New database (board FO135 New-Database):
      * the project it is made for first, since it decides what else is asked, the name beside the app that uses it, the
-     * kind and where it goes; the operator's own questions after.
+     * kind beside the server it goes on and where it lives, in the twin's words (DatabaseCreateChoices' entries); the
+     * operator's own questions after, asked only while no project is chosen, which derives them
+     * (DatabaseCreateChoices.askedWithoutProject).
      */
-    private static final FormSpec ADMIN_FORM = FormSpec.builder()
+    private static final FormSpec ADMIN_FORM = DatabaseCreateChoices.askedWithoutProject(FormSpec.builder()
         .createTitle(CREATE_TITLE)
         // The project it is made for: then made as that project's, through the one allocation funnel, on the server
         // named or the project's default of its kind (DatabaseCreateChoices.createAsOperator).
         .add(Select.of(DatabaseRecordWrites.PROJECT).options(PROJECTS).clearable(true).build())
-        .add(DatabaseModel.NAME)
-        // The app it is used by, attached as it is made, as the twin's create attaches it
-        // (DatabaseCreateChoices.made).
-        .add(Select.of(DatabaseRecordWrites.USED_BY).options(OptionSource.dynamic(DatabaseCreateChoices::apps))
-            .clearable(true).build())
-        .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseModel.ENGINE))
-        // Where the record lives, and (for a shared one) which database server of its kind. Blank means the project's
-        // default, else the general server of its kind on its host, created on demand. The host follows from the
-        // server named, so the pick waits on the kind alone.
-        .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseModel.PLACEMENT))
+        .add(DatabaseCreateChoices.nameEntry())
+        .add(DatabaseCreateChoices.usedByEntry())
+        .add(DatabaseCreateChoices.kindEntry())
+        // Which database server of its kind, for a shared one. Blank means the project's default, else the general
+        // server of its kind on its host, created on demand. The host follows from the server named, so the pick waits
+        // on the kind alone.
         .add(RelationPick.of(DatabaseModel.ENGINE_ID, DatabaseEngineModel.MODEL_ID).creatable(false)
             .rulesFromSiblings(new HohenheimPickRules.DatabaseServerRules(DatabaseModel.ENGINE.getName()),
                 DatabaseModel.ENGINE.getName())
             .build())
+        .add(DatabaseCreateChoices.whereEntry())
         // See InstanceParts: a host is enrolled deliberately, never inline.
         .add(RelationPick.of(DatabaseModel.HOST_ID, HostModel.MODEL_ID).creatable(false).build())
         .add(DatabaseModel.DB_NAME)
@@ -220,8 +219,9 @@ public final class DatabaseParts {
         .add(RelationPick.of(DatabaseModel.BACKUP_TARGET_ID, BackupTargetModel.MODEL_ID).creatable(false)
             .clearable(true).build())
         .add(DatabaseModel.DUMPS_KEPT)
-        // The board's line: the name beside the app that uses it.
+        // The board's lines: the name beside the app that uses it, the kind beside the server it goes on.
         .row(DatabaseModel.NAME.getName(), DatabaseRecordWrites.USED_BY.getName())
+        .row(DatabaseModel.ENGINE.getName(), DatabaseModel.ENGINE_ID.getName())
         .section(FormSection.of("backups", HohenheimMicrocopy.INSTANCE.of("backups"),
             DatabaseModel.BACKUP_TARGET_ID.getName(), DatabaseModel.DUMPS_KEPT.getName()))
         // A managed database is an engine, a database name and its credentials. The image override, the
@@ -236,7 +236,7 @@ public final class DatabaseParts {
         .showWhen(DatabaseModel.MEMORY_LIMIT_MB.getName(), DatabaseModel.PLACEMENT.getName(),
             DatabaseModel.PLACEMENT_DEDICATED)
         .showWhen(DatabaseModel.CPU_LIMIT.getName(), DatabaseModel.PLACEMENT.getName(),
-            DatabaseModel.PLACEMENT_DEDICATED)
+            DatabaseModel.PLACEMENT_DEDICATED))
         .build();
 
     /** The engine create and resize form. */
@@ -570,7 +570,7 @@ public final class DatabaseParts {
             .deleteConfirmation(deleteConfirmation())
             .actions(List.of(backUpNow(), backupLink(HohenheimIds.id("backup_database"), false), changePassword(),
                 moveToShared(), finishOldEngine(),
-                forceDelete(FORCE_DELETE, HohenheimMicrocopy.DATABASE, DatabaseModel.NAME)))
+                forceDelete(FORCE_DELETE, HohenheimMicrocopy.DATABASE, PageShownNames::ofDatabase)))
             // The overview first (the record's front door), then the restore tab; no history, as the legacy subpages()
             // override had it; contributed tabs (zenit-auth's Access tab) join like on every converted entry.
             .tabs(ResourceTabs.<Row>of(List.of(DatabaseOverview.tab(), DatabaseDumpParts.tab(),
@@ -721,7 +721,7 @@ public final class DatabaseParts {
                 // The name it is shown by, as its title and list say it; the stored one stays the connection's.
                 Map<String, Object> mapped = new LinkedHashMap<>(values);
                 if (mapped.containsKey(DatabaseModel.NAME.getName())) {
-                    mapped.put(DatabaseModel.NAME.getName(), TenantDatabases.shownNames(List.of(database)).getFirst());
+                    mapped.put(DatabaseModel.NAME.getName(), TenantDatabases.shownName(database));
                 }
                 for (String entry : asked) mapped.put(entry, null);
                 return mapped;
@@ -821,7 +821,7 @@ public final class DatabaseParts {
     private static @NonNull List<ResourceFieldBinding> adminBindings() {
         // STATUS is service-owned: read on a record, never asked on a create.
         return List.of(
-            CmsSupport.storedState(DatabaseModel.STATUS.getName()),
+            ResourceFieldBinding.storedState(DatabaseModel.STATUS.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.NAME.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.ENGINE.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.DB_NAME.getName()),
@@ -897,7 +897,7 @@ public final class DatabaseParts {
                 HohenheimMicrocopy.DATABASE.of("delete_confirm")))
             .forRow((database, request) -> DeleteConfirmation.body(HohenheimMicrocopy.DATABASE.of(
                     DatabaseModel.isShared(database) ? "delete_confirm_shared" : "delete_confirm")
-                .withArg("name", String.valueOf((Object) database.get(DatabaseModel.NAME)))));
+                .withArg("name", String.valueOf(PageShownNames.ofDatabase(database)))));
     }
 
     /**
@@ -929,7 +929,7 @@ public final class DatabaseParts {
     private static @NonNull PanelAction<Row> moveToShared() {
         return PanelAction.<Row, Void>places(MOVE_TO_SHARED, ActionPlacement.ROW,
                 (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE.of("move_started")
-                    .withArg("name", request.subject().get(DatabaseModel.NAME))))
+                    .withArg("name", PageShownNames.ofDatabase(request.subject()))))
             .inlineInRow(false)
             .inlineOnRecord(false)
             // The record-less fallback the framework requires beside a dynamic one.
@@ -938,7 +938,8 @@ public final class DatabaseParts {
                 HohenheimMicrocopy.DATABASE.of("move_shared_confirm_generic"), ActionStyle.PRIMARY))
             .dynamicConfirmation(database -> ConfirmationSpec.of(HohenheimMicrocopy.DATABASE.of("move_shared"),
                 HohenheimMicrocopy.DATABASE.of("move_shared_ok"),
-                HohenheimMicrocopy.DATABASE.of("move_shared_confirm").withArg("name", database.get(DatabaseModel.NAME)),
+                HohenheimMicrocopy.DATABASE.of("move_shared_confirm")
+                    .withArg("name", PageShownNames.ofDatabase(database)),
                 ActionStyle.PRIMARY))
             .build();
     }
@@ -948,7 +949,7 @@ public final class DatabaseParts {
         return PanelAction.<Row, Void>places(FINISH_OLD_ENGINE, ActionPlacement.ROW,
                 (request, result) -> CmsActionResult.refreshWithToast(
                     HohenheimMicrocopy.DATABASE.of("finish_old_engine_done")
-                        .withArg("name", request.subject().get(DatabaseModel.NAME))))
+                        .withArg("name", PageShownNames.ofDatabase(request.subject()))))
             .inlineInRow(false)
             .inlineOnRecord(false)
             .build();
@@ -961,19 +962,21 @@ public final class DatabaseParts {
      *
      * @param scope the record kind's copy: {@code force_delete}, {@code force_delete_confirm_generic},
      *              {@code force_delete_confirm} and {@code force_delete_done}
+     * @param named the name the record is shown by, which its typed confirmation asks
      */
     private static @NonNull PanelAction<Row> forceDelete(@NonNull Operation<Row, Void, Void> operation,
-                                                         @NonNull HohenheimMicrocopy scope, @NonNull StringField name) {
+                                                         @NonNull HohenheimMicrocopy scope,
+                                                         @NonNull Function<Row, @Nullable String> named) {
         ConfirmationSpec force = ConfirmationSpec.verb(scope.of("force_delete"),
             scope.of("force_delete_confirm_generic"), ActionStyle.DESTRUCTIVE);
         return PanelAction.<Row, Void>places(operation, ActionPlacement.ROW,
                 (request, result) -> CmsActionResult.refreshWithToast(scope.of("force_delete_done")
-                    .withArg("name", request.subject().get(name))))
+                    .withArg("name", named.apply(request.subject()))))
             .style(ActionStyle.DESTRUCTIVE)
             .inlineInRow(false)
             .confirmation(force)
             .dynamicConfirmation(row -> force.withBody(scope.of("force_delete_confirm")
-                .withArg("name", row.get(name))).withTypedConfirmation(row.get(name)))
+                .withArg("name", named.apply(row))).withTypedConfirmation(String.valueOf(named.apply(row))))
             .build();
     }
 
@@ -983,7 +986,7 @@ public final class DatabaseParts {
     private static @NonNull PanelAction<Row> backUpNow() {
         return PanelAction.<Row, Void>places(BACK_UP_NOW, ActionPlacement.ROW,
                 (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE.of("back_up_started")
-                    .withArg("name", request.subject().get(DatabaseModel.NAME))))
+                    .withArg("name", PageShownNames.ofDatabase(request.subject()))))
             .build();
     }
 
@@ -996,12 +999,12 @@ public final class DatabaseParts {
             HohenheimMicrocopy.DATABASE.of("change_password_confirm_generic"), ActionStyle.DEFAULT);
         return PanelAction.<Row, Void>places(CHANGE_PASSWORD, ActionPlacement.ROW,
                 (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE.of("password_changed")
-                    .withArg("name", request.subject().get(DatabaseModel.NAME))))
+                    .withArg("name", PageShownNames.ofDatabase(request.subject()))))
             .inlineInRow(false)
             .inlineOnRecord(false)
             .confirmation(confirm)
             .dynamicConfirmation(database -> confirm.withBody(HohenheimMicrocopy.DATABASE.of("change_password_confirm")
-                .withArg("name", database.get(DatabaseModel.NAME))))
+                .withArg("name", PageShownNames.ofDatabase(database))))
             .build();
     }
 
@@ -1371,7 +1374,7 @@ public final class DatabaseParts {
                     request) -> DeleteConfirmation.body(HohenheimMicrocopy.DATABASE_ENGINE.of("delete_confirm")
                     .withArg("name", String.valueOf((Object) engine.get(DatabaseEngineModel.NAME))))))
             .actions(List.of(forceDelete(FORCE_DELETE_ENGINE, HohenheimMicrocopy.DATABASE_ENGINE,
-                DatabaseEngineModel.NAME)))
+                engine -> engine.get(DatabaseEngineModel.NAME))))
             .tabs(ResourceTabs.<Row>none().withHistory().withContributions())
             .build();
     }
@@ -1409,7 +1412,7 @@ public final class DatabaseParts {
     /** Every field describing the provisioned container is frozen once it exists, except the ceilings. */
     private static @NonNull List<ResourceFieldBinding> engineBindings() {
         return List.of(
-            CmsSupport.storedState(DatabaseEngineModel.STATUS.getName()),
+            ResourceFieldBinding.storedState(DatabaseEngineModel.STATUS.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseEngineModel.NAME.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseEngineModel.ENGINE.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseEngineModel.IMAGE.getName()),

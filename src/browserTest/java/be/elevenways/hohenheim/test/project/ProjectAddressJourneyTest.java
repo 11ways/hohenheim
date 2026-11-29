@@ -158,7 +158,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -1716,14 +1715,32 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 HardDeletes.row(Models.get(InstanceModel.class), ownEngine);
             });
         HardDeletes.row(Models.get(DatabaseModel.class), ownRedis);
-        // The operator's New database form, without a project and with Mine chosen, which decides what else it asks.
+        // 5b. In a browser, at each width, the operator's New database asks what a project derives only while no project
+        //     is chosen: Mine chosen takes the database name, password and backups away, its host and kind stay.
         String operatorNew = "/admin/" + HohenheimSlugs.DATABASES + "/new";
-        screens(null, "", operatorNew, sessionToken, "db7-operator-new-database");
-        screens(null, "", operatorNew, sessionToken, "db7-operator-new-database-project", page -> {
-            page.locator("pl-field[data-path='project'] .pl-select-field").click();
-            page.locator("he-bottom .pl-select-popup[data-open] [role='option'][data-value='"
+        List<String> derived = List.of("db_name", "password", "backup_target_id");
+        inBrowser(null, "", sessionToken, (shown, width) -> {
+            shown.navigate(url(null, "", operatorNew));
+            settled(shown);
+            for (String entry : derived) {
+                assertThat(shown.locator("fieldset[data-conditional-entry='" + entry + "']").isVisible())
+                    .as("step 5b: no project asks " + entry + ", " + width).isTrue();
+            }
+            shot(shown, "db7-operator-new-database");
+            shown.locator("pl-field[data-path='project'] .pl-select-field").click();
+            shown.locator("he-bottom .pl-select-popup[data-open] [role='option'][data-value='"
                 + mine.get(ProjectModel.ID) + "']").click();
-            page.waitForCondition(() -> page.locator("he-bottom .pl-select-popup[data-open]").count() == 0);
+            shown.waitForCondition(() -> shown.locator("he-bottom .pl-select-popup[data-open]").count() == 0);
+            waitForReactiveIdle(shown, "step 5b: Mine chosen");
+            for (String entry : derived) {
+                assertThat(shown.locator("fieldset[data-conditional-entry='" + entry + "']").isVisible())
+                    .as("step 5b: THE ASSERTION -- Mine chosen derives " + entry + ", " + width).isFalse();
+            }
+            assertThat(shown.locator("pl-field[data-path='server_id']").isVisible())
+                .as("step 5b: the host stays the operator's to name, " + width).isTrue();
+            assertThat(shown.locator("pl-toggle-group[name='engine'] pl-toggle-group-item[data-value='postgres']")
+                .isVisible()).as("step 5b: the kind as the project's form draws it, " + width).isTrue();
+            shot(shown, "db7-operator-new-database-project");
         });
         Row kept = Models.get(DatabaseModel.class).createEmptyRow();
         Map.<String, Object>of(DatabaseModel.NAME.getName(), PREFIX + "mine_site", DatabaseModel.ENGINE.getName(),
@@ -2102,19 +2119,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
      */
     private void screens(@Nullable Integer port, String host, String path, String session, String name)
             throws Exception {
-        screens(port, host, path, session, name, page -> { });
-    }
-
-    /** @param prepare what is done on the page once it loaded, before each shot (a choice made on a form) */
-    private void screens(@Nullable Integer port, String host, String path, String session, String name,
-                         Consumer<Page> prepare) throws Exception {
         if (System.getProperty("hohenheim.screens") == null) {
             return;
         }
         inBrowser(port, host, session, (shown, width) -> {
             shown.navigate(url(port, host, path));
             settled(shown);
-            prepare.accept(shown);
             shot(shown, name);
         });
     }

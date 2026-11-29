@@ -77,7 +77,8 @@ public final class TemplateDatabases {
             String stored = TenantDatabases.storedNameFor(ctx, label);
             if (databases.findByName(stored) != null) {
                 throw Violations.ofField(DatabaseModel.NAME.getName(), stored,
-                    HohenheimMicrocopy.VIOLATIONS.of("database_name_taken").withArg("name", stored));
+                    HohenheimMicrocopy.VIOLATIONS.of("database_name_taken")
+                        .withArg("name", TenantDatabases.shownNameFor(ctx, label)));
             }
         }
     }
@@ -106,7 +107,7 @@ public final class TemplateDatabases {
                 // instance's daemon: a database elsewhere would be credentials for a host
                 // the workload cannot reach, which is the silent-success shape.
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("template_database_host_mismatch")
-                    .withArg("name", String.valueOf((Object) database.get(DatabaseModel.NAME)))
+                    .withArg("name", String.valueOf(TenantDatabases.shownName(database)))
                     .withArg("server", HostModel.nameOf(placed))
                     .withArg("instance_server", HostModel.nameOf(serverId)));
             }

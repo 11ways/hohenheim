@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceAttachmentOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -645,7 +646,7 @@ public final class InstanceAttachmentParts {
         if (databaseServer != instanceServer) {
             throw Violations.ofField("database_id", databaseId,
                 HohenheimMicrocopy.VIOLATIONS.of("database_instance_server_mismatch")
-                    .withArg("name", database.get(DatabaseModel.NAME))
+                    .withArg("name", TenantDatabases.shownName(database))
                     .withArg("server", HostModel.nameOf(databaseServer))
                     .withArg("instance_server", HostModel.nameOf(instanceServer)));
         }

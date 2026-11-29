@@ -27,9 +27,12 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -153,7 +156,17 @@ public final class TenantDatabases {
      * @return null for a database without a name
      */
     public static @Nullable String shownName(@NonNull Row database, @Nullable Row project) {
-        String stored = database.get(DatabaseModel.NAME);
+        return withoutPrefix(database.get(DatabaseModel.NAME), project);
+    }
+
+    /** @return {@link #shownName} of the database {@code ctx} would store under {@code label} ({@link #storedNameFor}) */
+    public static @NonNull String shownNameFor(@Nullable AccessContext ctx, @NonNull String label) {
+        return Objects.requireNonNull(withoutPrefix(storedNameFor(ctx, label),
+            Projects.projectForSubjects(HohenheimAccess.creationOwnerSubjects(ctx))));
+    }
+
+    /** @return the stored name without its project's prefix, as it is when the project put none before it */
+    private static @Nullable String withoutPrefix(@Nullable String stored, @Nullable Row project) {
         String prefix = project == null ? "" : ownerPrefix(Projects.ownerSubjectsOf(project));
         return stored != null && !prefix.isEmpty() && stored.startsWith(prefix) && stored.length() > prefix.length()
             ? stored.substring(prefix.length()) : stored;
@@ -172,6 +185,30 @@ public final class TenantDatabases {
             names.add(shownName(database, projects.get(String.valueOf((Object) database.get(DatabaseModel.ID)))));
         }
         return names;
+    }
+
+    /** @return {@link #shownName} of one database, its project read for it alone */
+    public static @Nullable String shownName(@NonNull Row database) {
+        return shownNames(List.of(database)).getFirst();
+    }
+
+    /**
+     * @return {@link #shownName} of each of these databases by its id, their projects read once for them all on the
+     *         first name asked, never when none is; a row outside them reads its stored name
+     */
+    public static @NonNull Function<Row, @Nullable String> shownNamesOf(@NonNull List<Row> databases) {
+        Map<Object, @Nullable String> byId = new HashMap<>();
+        return database -> {
+            if (byId.isEmpty() && !databases.isEmpty()) {
+                List<@Nullable String> names = shownNames(databases);
+                for (int i = 0; i < databases.size(); i++) {
+                    Object id = databases.get(i).get(DatabaseModel.ID);
+                    if (id != null) byId.put(id, names.get(i));
+                }
+            }
+            Object id = database.get(DatabaseModel.ID);
+            return id != null && byId.containsKey(id) ? byId.get(id) : database.get(DatabaseModel.NAME);
+        };
     }
 
     /**

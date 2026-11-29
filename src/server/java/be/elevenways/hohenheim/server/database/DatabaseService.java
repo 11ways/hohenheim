@@ -69,6 +69,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 /**
  * Lifecycle entry point for managed databases: ties the persisted {@link DatabaseModel}
@@ -2046,8 +2047,10 @@ public class DatabaseService extends DatasourceScoped {
     public static @NonNull List<@Nullable Microcopy> moveRefusals(@NonNull List<? extends Row> rows) {
         List<Microcopy> refusals = new ArrayList<>(rows.size());
         List<Row> candidates = new ArrayList<>();
+        // Each named as it is shown, a project's by the name it gave: their projects read once, on the first refusal.
+        Function<Row, @Nullable String> names = TenantDatabases.shownNamesOf(List.<Row>copyOf(rows));
         for (Row row : rows) {
-            Microcopy own = ownMoveRefusal(row);
+            Microcopy own = ownMoveRefusal(row, names);
             refusals.add(own);
             if (own == null) {
                 candidates.add(row);
@@ -2077,6 +2080,8 @@ public class DatabaseService extends DatasourceScoped {
         Map<Integer, List<Row>> held = KeyedRows.byAsked(Models.get(DatabaseModel.class).find()
                 .orderBy(DatabaseModel.ID, SortOrder.ASC), DatabaseModel.ENGINE_ID,
             engines.values().stream().map(engine -> (Integer) engine.get(DatabaseEngineModel.ID)).toList());
+        Function<Row, @Nullable String> holderNames = TenantDatabases.shownNamesOf(
+            held.values().stream().flatMap(List::stream).toList());
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);
             if (refusals.get(i) != null) {
@@ -2094,21 +2099,21 @@ public class DatabaseService extends DatasourceScoped {
                 refusals.set(i, HohenheimMicrocopy.VIOLATIONS.of("database_logical_name_taken")
                     .withArg("database", row.get(DatabaseModel.DB_NAME))
                     .withArg("engine", existing.get(DatabaseEngineModel.NAME))
-                    .withArg("record", holder.get(DatabaseModel.NAME)));
+                    .withArg("record", holderNames.apply(holder)));
             }
         }
         return refusals;
     }
 
     /** @return why this record cannot move by its own state alone, null when only its host's engine can refuse it */
-    private static @Nullable Microcopy ownMoveRefusal(@NonNull Row row) {
+    private static @Nullable Microcopy ownMoveRefusal(@NonNull Row row, @NonNull Function<Row, @Nullable String> names) {
         if (DatabaseModel.isShared(row)) {
             return HohenheimMicrocopy.VIOLATIONS.of("database_already_shared")
-                .withArg("name", row.get(DatabaseModel.NAME));
+                .withArg("name", names.apply(row));
         }
         if (!DatabaseModel.STATUS_ACTIVE.equals(row.get(DatabaseModel.STATUS))) {
             return HohenheimMicrocopy.VIOLATIONS.of("database_not_active")
-                .withArg("name", row.get(DatabaseModel.NAME))
+                .withArg("name", names.apply(row))
                 .withArg("status", String.valueOf((Object) row.get(DatabaseModel.STATUS)));
         }
         ManagedDatabase.Engine engine =
@@ -2142,14 +2147,14 @@ public class DatabaseService extends DatasourceScoped {
             throw Violations.ofField(DatabaseModel.DB_NAME.getName(), database,
                 HohenheimMicrocopy.VIOLATIONS.of("database_logical_name_taken")
                     .withArg("database", database).withArg("engine", engineName)
-                    .withArg("record", nameHolder.get(DatabaseModel.NAME)));
+                    .withArg("record", TenantDatabases.shownName(nameHolder)));
         }
         Row userHolder = holderOf(engineId, DatabaseModel.DB_USER, user, excludeRecordId);
         if (userHolder != null) {
             throw Violations.ofField(DatabaseModel.DB_USER.getName(), user,
                 HohenheimMicrocopy.VIOLATIONS.of("database_logical_user_taken")
                     .withArg("user", user).withArg("engine", engineName)
-                    .withArg("record", userHolder.get(DatabaseModel.NAME)));
+                    .withArg("record", TenantDatabases.shownName(userHolder)));
         }
     }
 

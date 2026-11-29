@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -59,9 +60,11 @@ public final class DatabaseAttention {
         // Every database judged together: the serving instances and their hosts are read once, never once per row.
         List<Row> databases = Models.get(DatabaseModel.class).find().all();
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
+        // Each named as it is shown, a project's by the name it gave (one read of their projects for them all).
+        Function<Row, String> names = TenantDatabases.shownNamesOf(databases);
         for (Row row : databases) {
             DatabaseVerdict verdict = verdicts.apply(row);
-            Microcopy title = verdict.state().attentionTitle(row.get(DatabaseModel.NAME));
+            Microcopy title = verdict.state().attentionTitle(names.apply(row));
             AttentionSeverity severity = verdict.state().severity();
             Integer id = row.get(DatabaseModel.ID);
             if (title == null || severity == null || id == null) {
@@ -80,16 +83,18 @@ public final class DatabaseAttention {
         // a failed move rolled the record back onto its untouched dedicated engine and
         // stamped WHY there, so without this the operator learns nothing happened only by
         // opening the record.
-        for (Row row : Models.get(DatabaseModel.class).find()
-                .where(DatabaseModel.STATUS.eq(DatabaseModel.STATUS_ACTIVE))
-                .where(DatabaseModel.FAILURE_REASON.isNotNull())
-                .all()) {
+        List<Row> rolledBack = Models.get(DatabaseModel.class).find()
+            .where(DatabaseModel.STATUS.eq(DatabaseModel.STATUS_ACTIVE))
+            .where(DatabaseModel.FAILURE_REASON.isNotNull())
+            .all();
+        Function<Row, String> rolledBackNames = TenantDatabases.shownNamesOf(rolledBack);
+        for (Row row : rolledBack) {
             String reason = row.get(DatabaseModel.FAILURE_REASON);
             if (reason == null || reason.isBlank()) {
                 continue;
             }
             items.add(item(AttentionSeverity.WARNING, "database",
-                HohenheimMicrocopy.ATTENTION_TITLE.of("database").withArg("name", row.get(DatabaseModel.NAME)),
+                HohenheimMicrocopy.ATTENTION_TITLE.of("database").withArg("name", rolledBackNames.apply(row)),
                 HohenheimMicrocopy.ATTENTION_DETAIL.of("database_operation_failed").withArg("reason", reason),
                 CmsRoutes.detail(ADMIN, HohenheimSlugs.DATABASES, row.get(DatabaseModel.ID)),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_database")));
@@ -114,18 +119,19 @@ public final class DatabaseAttention {
             .all().stream().filter(row -> !Boolean.TRUE.equals(row.get(DatabaseModel.EPHEMERAL))).toList();
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(active);
         List<Row> covered = active.stream()
-            .filter(row -> verdicts.apply(row).state().attentionTitle(row.get(DatabaseModel.NAME)) == null).toList();
+            .filter(row -> verdicts.apply(row).state().attentionTitle("") == null).toList();
         if (covered.isEmpty()) {
             return;
         }
         List<Integer> ids = covered.stream().map(row -> (Integer) row.get(DatabaseModel.ID)).toList();
         Map<Integer, Row> latest = DatabaseBackups.latestAttemptOf(ids);
         Map<Integer, DatabaseBackups.Stored> newest = DatabaseBackups.newestOf(ids);
+        Function<Row, String> names = TenantDatabases.shownNamesOf(covered);
         Integer days = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.STALE_AFTER_DAYS);
         Instant threshold = days == null || days <= 0 ? null : Now.instant().minus(Duration.ofDays(days));
         for (Row database : covered) {
             Integer id = database.get(DatabaseModel.ID);
-            String name = database.get(DatabaseModel.NAME);
+            String name = names.apply(database);
             RouteTarget backups = CmsRoutes.subpage(ADMIN, HohenheimSlugs.DATABASES, id, HohenheimSlugs.Tab.BACKUPS);
             Row attempt = latest.get(id);
             if (attempt != null && BackupStatus.FAILED.key().equals(attempt.get(DatabaseDumpModel.STATUS))) {
@@ -170,17 +176,18 @@ public final class DatabaseAttention {
      */
     static void moveLeftovers(List<AttentionItem> items) {
         List<Leftover> leftovers = new ArrayList<>(leftovers().values());
-        Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(
-            leftovers.stream().map(Leftover::database).toList());
+        List<Row> databases = leftovers.stream().map(Leftover::database).toList();
+        Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
+        Function<Row, String> names = TenantDatabases.shownNamesOf(databases);
         for (Leftover leftover : leftovers) {
             Row database = leftover.database();
             Integer databaseId = database.get(DatabaseModel.ID);
-            if (verdicts.apply(database).state().attentionTitle(database.get(DatabaseModel.NAME)) != null) {
+            if (verdicts.apply(database).state().attentionTitle("") != null) {
                 continue;
             }
             items.add(item(AttentionSeverity.WARNING, "database",
                 HohenheimMicrocopy.ALERT.of("database_move_leftover_subject")
-                    .withArg("name", database.get(DatabaseModel.NAME)),
+                    .withArg("name", names.apply(database)),
                 leftoverLine(leftover.instance()), CmsRoutes.open(ADMIN, HohenheimSlugs.DATABASES, databaseId),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_database"))
                 .about(AttentionSubject.database(databaseId), null));
@@ -338,6 +345,7 @@ public final class DatabaseAttention {
             databases.add(found.get(0));
         }
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
+        Function<Row, String> names = TenantDatabases.shownNamesOf(databases);
         for (Row link : links) {
             Integer instanceId = link.get(InstanceDatabaseModel.INSTANCE_ID);
             List<Row> app = instanceId == null ? null : instances.get(instanceId);
@@ -358,7 +366,7 @@ public final class DatabaseAttention {
             items.add(item(AttentionSeverity.WARNING, "database",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("app_database_down")
                     .withArg("name", instance.get(InstanceModel.NAME))
-                    .withArg("database", database.get(DatabaseModel.NAME)),
+                    .withArg("database", names.apply(database)),
                 verdict.reason() != null ? verdict.reason() : verdict.state().label(),
                 InstanceParts.recordRoute(ADMIN, instance, HohenheimSlugs.Tab.DATABASES),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_databases"))

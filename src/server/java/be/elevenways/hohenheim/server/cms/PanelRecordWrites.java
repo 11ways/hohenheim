@@ -616,13 +616,14 @@ public final class PanelRecordWrites {
 
     /**
      * Refuses an argument the call writes whose entry the resource's form takes only while a sibling holds a value
-     * it does not hold: the form lane drops such an entry unwritten, as the panel's form hides it, so the call would
-     * answer done for a value nothing stored.
+     * it does not hold, or only while a sibling holds none: the form lane drops such an entry unwritten, as the panel's
+     * form hides it, so the call would answer done for a value nothing stored.
      *
      * @param values  what the form judges its conditions on, as the write holds them: the posted values over the create
      *                defaults on a create, over the record's own on a change
      * @param written the arguments the write carries
-     * @throws Violations {@code argument_applies_when}, naming the argument, the sibling and the values it needs
+     * @throws Violations {@code argument_applies_when}, naming the argument, the sibling and the values it needs, or
+     *         {@code argument_applies_unset}, naming the argument and the sibling it needs left out
      */
     private void requireApplies(@NonNull PanelResource<Row> resource, @NonNull Map<String, Object> values,
                                 @NonNull Set<String> written, boolean onTwin) {
@@ -634,13 +635,18 @@ public final class PanelRecordWrites {
             for (FormCondition condition : spec.conditionFactsFor(entry)) {
                 if (condition.selector() == null || condition.matches(values)) continue;
                 Part chooser = this.partAt(condition.selector(), onTwin);
+                String sibling = chooser == null ? condition.selector() : chooser.argument();
+                if (condition.empty()) {
+                    throw Violations.ofField(part.argument(), null, HohenheimMicrocopy.VIOLATIONS
+                        .of("argument_applies_unset").withArg("name", part.argument()).withArg("sibling", sibling));
+                }
                 List<String> words = new ArrayList<>();
                 for (Object token : condition.accepted()) {
                     words.add(String.valueOf(chooser == null ? token : chooser.shown(token)));
                 }
                 throw Violations.ofField(part.argument(), null, HohenheimMicrocopy.VIOLATIONS
                     .of("argument_applies_when").withArg("name", part.argument())
-                    .withArg("sibling", chooser == null ? condition.selector() : chooser.argument())
+                    .withArg("sibling", sibling)
                     .withArg("values", String.join(" or ", words)));
             }
         }

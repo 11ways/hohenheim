@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -397,7 +398,7 @@ final class AppHealth {
                 return Verdict.causedBy(AttentionSubject.database(down.database().get(DatabaseModel.ID)),
                     RecordHealth.broken(Headline.ERROR_PAGE.copy())
                         .detail(HohenheimMicrocopy.APP_HEALTH.of("database_not_serving")
-                        .withArg("name", down.database().get(DatabaseModel.NAME))
+                        .withArg("name", TenantDatabases.shownName(down.database()))
                         .withArg("state", down.verdict().state().label().withFilter("case", "sentence"))));
             }
             return Verdict.notServing(RecordHealth.broken(Headline.ERROR_PAGE.copy())
@@ -621,7 +622,7 @@ final class AppHealth {
             Row database = facts.staleCredentialsOf(instance);
             return database == null ? running : RecordHealth.attention(Headline.CREDENTIALS_NOT_LIVE.copy())
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("credentials_not_live_detail")
-                    .withArg("database", database.get(DatabaseModel.NAME)))
+                    .withArg("database", facts.staleNamed().apply(database)))
                 .fixedBy(InstanceOperations.RESTART.id());
         }
         if (ApplicationReleases.deploying(instance.get(InstanceModel.ID))
@@ -1156,13 +1157,15 @@ final class AppHealth {
     /**
      * Everything a page of instance verdicts reads: the sites serving each, those sites' own facts, the row whose
      * status speaks for each one's runtime, when each was last deployed and which attached database's password each
-     * runs behind (both read once, and only when a healthy verdict asks), and each host's placement answer, asked once
-     * per host however many of its instances the page holds.
+     * runs behind (both read once, and only when a healthy verdict asks) and the names those databases are shown by
+     * (read once, on the first named), and each host's placement answer, asked once per host however many of its
+     * instances the page holds.
      */
     private record InstanceFacts(@NonNull Map<Integer, List<Row>> sitesByInstance, @NonNull SiteFacts sites,
                                  @NonNull Map<Integer, Row> runtimes,
                                  @NonNull Supplier<Map<Integer, Instant>> deploys,
                                  @NonNull Supplier<Map<Integer, Row>> staleCredentials,
+                                 @NonNull Function<Row, @Nullable String> staleNamed,
                                  @NonNull Map<String, Optional<Microcopy>> placements,
                                  @NonNull Map<String, Integer> placementHosts) {
 
@@ -1185,11 +1188,15 @@ final class AppHealth {
             }
             AtomicReference<Map<Integer, Instant>> deploys = new AtomicReference<>();
             AtomicReference<Map<Integer, Row>> stale = new AtomicReference<>();
+            Supplier<Map<Integer, Row>> staleRead = () -> stale.updateAndGet(read -> read != null ? read
+                : InstanceDatabaseLinks.staleCredentials(idsOf(instances)));
+            AtomicReference<Function<Row, @Nullable String>> staleNames = new AtomicReference<>();
             return new InstanceFacts(sitesByInstance, SiteFacts.of(serving, access),
                 ApplicationReleases.runtimeRows(instances),
-                () -> deploys.updateAndGet(read -> read != null ? read : lastDeploys(instances)),
-                () -> stale.updateAndGet(read -> read != null ? read
-                    : InstanceDatabaseLinks.staleCredentials(idsOf(instances))), new HashMap<>(), new HashMap<>());
+                () -> deploys.updateAndGet(read -> read != null ? read : lastDeploys(instances)), staleRead,
+                database -> staleNames.updateAndGet(read -> read != null ? read
+                    : TenantDatabases.shownNamesOf(List.copyOf(staleRead.get().values()))).apply(database),
+                new HashMap<>(), new HashMap<>());
         }
 
         /** @return the row whose status speaks for this instance's runtime, the instance itself when none other */

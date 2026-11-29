@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -28,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * What uses each storage (board FO128): the recovery archive and the dumps a server setting sends there, the sites
@@ -187,11 +189,12 @@ final class StorageUsage {
                         .toUrl()));
             });
             // A database choosing the storage for its own dumps before it took one there.
-            for (Row database : Models.get(DatabaseModel.class).find()
-                    .where(DatabaseModel.BACKUP_TARGET_ID.eq(id)).all()) {
+            List<Row> choosing = Models.get(DatabaseModel.class).find().where(DatabaseModel.BACKUP_TARGET_ID.eq(id)).all();
+            Function<Row, @Nullable String> names = TenantDatabases.shownNamesOf(choosing);
+            for (Row database : choosing) {
                 Integer databaseId = database.get(DatabaseModel.ID);
                 if (!dumps.containsKey(databaseId)) {
-                    facts.add(WidgetFact.link(String.valueOf((Object) database.get(DatabaseModel.NAME)),
+                    facts.add(WidgetFact.link(String.valueOf(names.apply(database)),
                         access.text(HohenheimMicrocopy.BACKUP_TARGET.of("keeps_no_dumps_yet")),
                         CmsRoutes.detail(panelSlug, HohenheimSlugs.DATABASES, databaseId).toUrl()));
                 }

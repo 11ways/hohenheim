@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.host.TrustLaneView;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.*;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostFact;
@@ -568,10 +569,11 @@ public final class HostOverviewState {
                 CmsRoutes.detail(panel, HohenheimSlugs.STACKS, stack.get(StackModel.ID))));
         }
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
+        Function<Row, @Nullable String> names = TenantDatabases.shownNamesOf(databases);
         for (Row database : databases) {
             Row instance = owned.get(ownerKey(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID)));
             workloads.add(new WorkloadView(
-                String.valueOf((Object) database.get(DatabaseModel.NAME)),
+                String.valueOf(names.apply(database)),
                 WorkloadTier.DATABASE,
                 // What it does, never the stored "active" (DatabaseVerdict, the page's databases judged together):
                 // the list and the attention band agree.

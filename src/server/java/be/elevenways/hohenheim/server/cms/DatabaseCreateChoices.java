@@ -7,7 +7,6 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -24,7 +23,6 @@ import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.Select;
-import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -63,7 +61,14 @@ import java.util.function.Supplier;
  *
  * AIDEV-NOTE: the operator's create of a database for a project goes through the same funnel
  * ({@link #createAsOperator}), so a database an administrator makes for a project is that project's exactly as one its
- * people make; until 2026-11-29 the operator's form had no project and its tool refused one.
+ * people make; until 2026-11-29 the operator's form had no project and its tool refused one. What the funnel derives
+ * for a project's database is {@link #PROJECT_DERIVED}, which the operator's form asks only while no project is chosen
+ * ({@link #askedWithoutProject}), so the form never shows it and a tool naming it beside a project is refused by name
+ * (PanelRecordWrites.requireApplies).
+ *
+ * AIDEV-NOTE: the name, the kind, where it lives and the app using it are ONE declaration each
+ * ({@link #nameEntry}, {@link #kindEntry}, {@link #whereEntry}, {@link #usedByEntry}), in a person's words, on both the
+ * twin's form and the operator's; the operator's field help speaks of containers and volumes.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -78,16 +83,53 @@ final class DatabaseCreateChoices {
     private DatabaseCreateChoices() {
     }
 
+    /**
+     * What the funnel derives for a project's database (its database name, user, password and image), or gives a
+     * project's database no part of (a tmpfs, a CPU ceiling, a storage of its own and a number of dumps kept): the
+     * operator's form asks these only while no project is chosen.
+     */
+    static final List<Field<?, ?>> PROJECT_DERIVED = List.of(DatabaseModel.DB_NAME, DatabaseModel.DB_USER,
+        DatabaseModel.DB_PASSWORD, DatabaseModel.IMAGE, DatabaseModel.EPHEMERAL, DatabaseModel.CPU_LIMIT,
+        DatabaseModel.BACKUP_TARGET_ID, DatabaseModel.DUMPS_KEPT);
+
+    /** @return the form, each of {@link #PROJECT_DERIVED} shown only while its project entry holds none */
+    static FormSpec.@NonNull Builder askedWithoutProject(FormSpec.@NonNull Builder form) {
+        for (Field<?, ?> derived : PROJECT_DERIVED) {
+            form.showWhenEmpty(derived.getInputName(), DatabaseRecordWrites.PROJECT.getInputName());
+        }
+        return form;
+    }
+
+    /** @return the name, with what it may hold in a person's words */
+    static @NonNull Plain nameEntry() {
+        return Plain.of(DatabaseModel.NAME).withHelp(record -> HohenheimMicrocopy.DATABASE.of("name_help"));
+    }
+
+    /** @return the app it is used by, attached as it is made ({@link #made}) */
+    static @NonNull Select<Integer> usedByEntry() {
+        return Select.of(DatabaseRecordWrites.USED_BY).options(OptionSource.dynamic(DatabaseCreateChoices::apps))
+            .clearable(true).build();
+    }
+
+    /** @return the kind, as segments whose choice says below it that it cannot be changed afterwards */
+    static @NonNull Select<String> kindEntry() {
+        return Select.of(DatabaseModel.ENGINE).options(OptionSource.dynamic(DatabaseCreateChoices::kinds))
+            .presentation(Select.Presentation.SEGMENTS).describesChoiceBelow().build();
+    }
+
+    /** @return where it lives, as cards; no help of its own on screen: its choices say it */
+    static @NonNull Select<String> whereEntry() {
+        return Select.of(DatabaseModel.PLACEMENT).options(OptionSource.dynamic(DatabaseCreateChoices::wheres))
+            .presentation(Select.Presentation.CARDS).help(record -> Microcopy.literal("")).build();
+    }
+
     /** @return the twin's create form */
     static @NonNull FormSpec form(@NonNull Microcopy title) {
         return FormSpec.builder()
             .createTitle(title)
-            // What a name may hold in a person's words; the operator's field help speaks of its container and volume.
-            .add(Plain.of(DatabaseModel.NAME).withHelp(record -> HohenheimMicrocopy.DATABASE.of("name_help")))
-            .add(Select.of(DatabaseRecordWrites.USED_BY).options(OptionSource.dynamic(DatabaseCreateChoices::apps))
-                .clearable(true).build())
-            .add(Select.of(DatabaseModel.ENGINE).options(OptionSource.dynamic(DatabaseCreateChoices::kinds))
-                .presentation(Select.Presentation.SEGMENTS).describesChoiceBelow().build())
+            .add(nameEntry())
+            .add(usedByEntry())
+            .add(kindEntry())
             .add(Select.of(DatabaseRecordWrites.DATABASE_SERVER)
                 .options(OptionSource.dynamic(DatabaseCreateChoices::servers))
                 .clearable(true)
@@ -95,10 +137,7 @@ final class DatabaseCreateChoices {
                     : HohenheimMicrocopy.DATABASE.of("server_other_kind"))
                 .contextHelp(DatabaseCreateChoices::serverHelp)
                 .build())
-            .add(Select.of(DatabaseModel.PLACEMENT).options(OptionSource.dynamic(DatabaseCreateChoices::wheres))
-                // No help of its own on screen: its choices say it, and the field's speaks of engine containers.
-                .presentation(Select.Presentation.CARDS).help(record -> Microcopy.literal(""))
-                .build())
+            .add(whereEntry())
             .add(Plain.of(DatabaseModel.MEMORY_LIMIT_MB).withContextHelp(DatabaseCreateChoices::memoryHelp))
             .add(Select.of(DatabaseRecordWrites.PROJECT).options(OptionSource.dynamic(DatabaseCreateChoices::projects))
                 .clearable(true).build())
@@ -192,36 +231,16 @@ final class DatabaseCreateChoices {
      * The operator's create: made for the project it names as the twin's create is, through the one allocation
      * funnel, on the database server its pick names (the record's engine column) and the host it names, else the host
      * of the server it lands on; without a project, as the operator's own record. Either is attached to the app picked
-     * as the twin's is ({@link #made}).
-     *
-     * AIDEV-NOTE: what the funnel derives for a project's database (its database name, user, password and image), and
-     * what it gives a project's database no part of (a tmpfs, a CPU ceiling, a storage of its own and a number of dumps
-     * kept), is refused when given beside a project, never dropped.
+     * as the twin's is ({@link #made}). Beside a project the form takes none of {@link #PROJECT_DERIVED}
+     * ({@link #askedWithoutProject}).
      *
      * @return the new database's id
-     * @throws Violations {@code database_project_derives} on such an entry, and the funnel's refusals
+     * @throws Violations the funnel's refusals
      */
     static @NonNull Object createAsOperator(@NonNull AccessContext access, @NonNull Map<String, Object> written) {
         Map<String, Object> values = carried(written);
         if (number(values.get(DatabaseRecordWrites.PROJECT.getName())) == null) {
             return made(access, values, () -> DatabaseWrites.create(values));
-        }
-        for (Field<?, ?> derived : List.of(DatabaseModel.DB_NAME, DatabaseModel.DB_USER, DatabaseModel.IMAGE,
-                DatabaseModel.CPU_LIMIT, DatabaseModel.BACKUP_TARGET_ID, DatabaseModel.DUMPS_KEPT)) {
-            Object given = values.get(derived.getName());
-            if (given != null && !String.valueOf(given).isBlank()) {
-                throw Violations.ofField(derived.getName(), given,
-                    HohenheimMicrocopy.VIOLATIONS.of("database_project_derives"));
-            }
-        }
-        Object password = new OperationInput.Values(values).get(DatabaseModel.DB_PASSWORD);
-        if (password != null && !String.valueOf(password).isBlank()) {
-            throw Violations.ofField(DatabaseModel.DB_PASSWORD.getInputName(), null,
-                HohenheimMicrocopy.VIOLATIONS.of("database_project_derives"));
-        }
-        if (RawValues.isOn(values, DatabaseModel.EPHEMERAL)) {
-            throw Violations.ofField(DatabaseModel.EPHEMERAL.getName(), true,
-                HohenheimMicrocopy.VIOLATIONS.of("database_project_derives"));
         }
         return made(access, values, () -> allocated(access, values,
             number(values.get(DatabaseModel.ENGINE_ID.getName())), number(values.get(DatabaseModel.HOST_ID.getName()))));
@@ -404,18 +423,20 @@ final class DatabaseCreateChoices {
     /**
      * @return where it lives: on the kind's one server by its name ("On mysql-minecraft"), beside the project's other
      *         databases, or on a server of its own taking its memory; each shared choice offered only beside the kinds
-     *         it is true for, so a kind no shared server holds (Redis) offers its own server alone
+     *         it is true for, so a kind no shared server holds (Redis) offers its own server alone; a caller no project
+     *         binds (the operator) is offered both by their names alone, no project's memory being taken
      */
     private static @NonNull List<FieldOption<String>> wheres(@NonNull EditContext context) {
         List<ProjectAllowances.Offer> offers = offersOf(context.accessContext());
+        List<FieldOption<String>> options = new ArrayList<>();
+        if (offers.isEmpty()) {
+            options.add(FieldOption.of(DatabaseModel.PLACEMENT_SHARED, HohenheimMicrocopy.DATABASE.of("lives_shared")));
+            options.add(FieldOption.of(DatabaseModel.PLACEMENT_DEDICATED, HohenheimMicrocopy.DATABASE.of("lives_own")));
+            return options;
+        }
         String project = offers.size() == 1 ? String.valueOf((Object) offers.getFirst().project().get(
             ProjectModel.NAME)) : "";
         Microcopy beside = HohenheimMicrocopy.DATABASE.of("lives_shared_hint").withArg("project", project);
-        List<FieldOption<String>> options = new ArrayList<>();
-        if (offers.isEmpty()) {
-            options.add(FieldOption.of(DatabaseModel.PLACEMENT_SHARED, HohenheimMicrocopy.DATABASE.of("lives_shared"))
-                .withDescription(beside));
-        }
         // Per kind the servers it may go on, by name; one server is named, several are the pick's to name.
         Map<String, Set<String>> named = new LinkedHashMap<>();
         for (ProjectAllowances.Offer offer : offers) {

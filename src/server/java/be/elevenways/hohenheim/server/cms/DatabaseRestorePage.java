@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
@@ -47,7 +48,8 @@ public final class DatabaseRestorePage implements RecordTab.Rendered<Row> {
         String name = record.get(DatabaseModel.NAME);
         Map<String, Object> vars = new HashMap<>(DatabaseConnectionCard.facts(record,
             !CmsSupport.isDelegatedPanel(conduit)));
-        vars.put("title", CmsSupport.pageTitle(conduit, HohenheimMicrocopy.DATABASE_RESTORE, name));
+        String shown = String.valueOf(TenantDatabases.shownName(record));
+        vars.put("title", CmsSupport.pageTitle(conduit, HohenheimMicrocopy.DATABASE_RESTORE, shown));
         Microcopy refusal = restoreRefusal(record);
         if (refusal != null) {
             vars.put("restoreRefusal", refusal);
@@ -55,7 +57,7 @@ public final class DatabaseRestorePage implements RecordTab.Rendered<Row> {
             vars.put("restoreUrl", HohenheimEndpoints.DATABASES_RESTORE
                 .with(HohenheimEndpoints.DATABASE_NAME, name).toUrl());
             vars.put("restoreConfirm", HohenheimMicrocopy.DATABASE_TAB.of("restore_upload_confirm")
-                .withArg("name", name));
+                .withArg("name", shown));
         }
         vars.put("usedBy", usedBy(record.get(DatabaseModel.ID)));
         vars.put("head", recordHead(conduit));

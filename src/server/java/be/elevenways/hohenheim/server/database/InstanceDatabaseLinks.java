@@ -121,8 +121,7 @@ public final class InstanceDatabaseLinks {
             }
         }
         throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_in_use")
-            .withArg("name", database != null
-                ? String.valueOf((Object) database.get(DatabaseModel.NAME)) : "")
+            .withArg("name", database != null ? String.valueOf(TenantDatabases.shownName(database)) : "")
             .withArg("workloads", String.join(", ", names)));
     }
 

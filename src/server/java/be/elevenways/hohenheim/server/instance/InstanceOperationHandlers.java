@@ -70,6 +70,7 @@ import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -301,7 +302,7 @@ public final class InstanceOperationHandlers {
             }
             GameReads.lines(keys).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
-            stopLines(keys).forEach((key, line) ->
+            stopLines(keys, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             return lines;
         });
@@ -345,9 +346,13 @@ public final class InstanceOperationHandlers {
      * What stops each app and whose setting that is: its own, else its template's; the app's own stop command field
      * alone reads "not set" for one its template stops, which is not what applies (a real import's finding).
      *
-     * @return per key, its stop line; two reads whatever the number of apps
+     * AIDEV-NOTE: the grace is said only where the app or its template sets one; the default grace is no fact of this
+     * app, as an unset limit reads "not set" (a customer's read holds no number of Hohenheim's own).
+     *
+     * @return per key, its stop line in the reader's words; two reads whatever the number of apps
      */
-    private static @NonNull Map<String, RecordReadLines.Line> stopLines(@NonNull Collection<String> keys) {
+    private static @NonNull Map<String, RecordReadLines.Line> stopLines(@NonNull Collection<String> keys,
+                                                                       @NonNull AccessContext access) {
         List<Integer> ids = new ArrayList<>();
         for (String key : keys) {
             Integer id = RawValues.positiveInt(key);
@@ -370,12 +375,22 @@ public final class InstanceOperationHandlers {
         for (Row app : apps) {
             Integer templateId = app.get(InstanceModel.TEMPLATE_ID);
             WorkloadStop stop = WorkloadStop.of(app, templateId == null ? null : templates.get(templateId));
-            String said = stop.command() == null
-                ? "its image's stop signal, killed after " + stop.graceSeconds() + "s"
-                : stop.command() + " on its console (" + (stop.templates() ? "its template's, "
-                    + RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(templateId))
-                    : "its own") + "), killed after " + stop.graceSeconds() + "s";
-            lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), new RecordReadLines.Line("stops by", said));
+            Microcopy said;
+            if (stop.command() == null) {
+                said = HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_stop_signal");
+            } else if (stop.templates()) {
+                said = HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_stop_template")
+                    .withArg("command", stop.command()).withArg("template",
+                        RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(templateId)));
+            } else {
+                said = HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_stop_own").withArg("command", stop.command());
+            }
+            if (stop.graceSet()) {
+                said = HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_stop_grace").withArg("how", said)
+                    .withArg("grace", Duration.ofSeconds(stop.graceSeconds()));
+            }
+            lines.put(String.valueOf((Object) app.get(InstanceModel.ID)),
+                new RecordReadLines.Line("stops by", access.text(said)));
         }
         return lines;
     }

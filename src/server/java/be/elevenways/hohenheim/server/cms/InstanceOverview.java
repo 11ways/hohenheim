@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
@@ -301,20 +302,26 @@ public final class InstanceOverview {
                                                            @Nullable MessageResolver resolver) {
         List<WidgetFact> facts = new ArrayList<>();
         String label = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("database").resolve(locales, resolver);
+        List<Row> databases = new ArrayList<>();
         for (Row link : Models.get(InstanceDatabaseModel.class).find()
                 .where(InstanceDatabaseModel.INSTANCE_ID.eq(instanceId)).all()) {
-            Integer databaseId = link.get(InstanceDatabaseModel.DATABASE_ID);
-            Row database = Models.get(DatabaseModel.class).findById(databaseId);
-            if (database == null) {
-                continue;
+            Row database = Models.get(DatabaseModel.class).findById(link.get(InstanceDatabaseModel.DATABASE_ID));
+            if (database != null) {
+                databases.add(database);
             }
+        }
+        // Each named as it is shown, a project's by the name it gave: their projects read once for them all.
+        List<@Nullable String> names = TenantDatabases.shownNames(databases);
+        for (int i = 0; i < databases.size(); i++) {
+            Row database = databases.get(i);
+            Integer databaseId = database.get(DatabaseModel.ID);
             DatabaseVerdict verdict = DatabaseVerdict.ofDatabase(database);
             Microcopy state = verdict.state().label().withFilter("case", "sentence");
             Microcopy value = (verdict.state().serves()
                     ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("database_value")
                     : HohenheimMicrocopy.INSTANCE_OVERVIEW.of("database_value_state")
                         .withArg("state", state))
-                .withArg("name", database.get(DatabaseModel.NAME))
+                .withArg("name", names.get(i))
                 .withArg("engine", WidgetBadge.of(DatabaseModel.ENGINE, database.get(DatabaseModel.ENGINE), locales,
                     resolver).label());
             String words = value.resolve(locales, resolver);

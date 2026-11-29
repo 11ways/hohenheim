@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -43,6 +44,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * The Backups tab: the framework's child list sections of the hosting panel (its /manage twin there) narrowed to this
@@ -153,9 +155,11 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
         ColumnSpec lastBackup = Objects.requireNonNull(PartsLists.<Row>tableSpec(databases).column(LAST_BACKUP_COLUMN),
             () -> "the " + HohenheimSlugs.DATABASES + " list draws no " + LAST_BACKUP_COLUMN + " column");
         List<AttachedDatabaseBackup> lines = new ArrayList<>();
-        for (Row database : PartsReads.<Row>loadRows(request, databases, ids, access)) {
+        List<Row> loaded = PartsReads.<Row>loadRows(request, databases, ids, access);
+        Function<Row, @Nullable String> names = TenantDatabases.shownNamesOf(loaded);
+        for (Row database : loaded) {
             Object cell = PartsReads.cellValue(request, databases, null, database, lastBackup);
-            lines.add(new AttachedDatabaseBackup(String.valueOf((Object) database.get(DatabaseModel.NAME)),
+            lines.add(new AttachedDatabaseBackup(String.valueOf(names.apply(database)),
                 CmsRoutes.open(request.panelSlug(), HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID)).toUrl(),
                 cell instanceof StateLineCell state ? state : null));
         }

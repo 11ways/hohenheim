@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.protoblast.common.key.IdentityKey;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -208,7 +209,7 @@ public final class DatabaseDumpParts {
                     call.subject().get(DatabaseDumpModel.ID), Objects.requireNonNullElse(name, ""));
                 call.attachSubject(DATABASE, created);
                 call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_new")
-                    .withArg("name", created.get(DatabaseModel.NAME)));
+                    .withArg("name", TenantDatabases.shownName(created)));
                 return created.get(DatabaseModel.ID);
             });
         OperationHandlers.attach(RESTORE_IN_PLACE)
@@ -218,7 +219,7 @@ public final class DatabaseDumpParts {
                 Row before = DatabaseRestores.restoreInPlace(new DatabaseService(),
                     call.subject().get(DatabaseDumpModel.ID));
                 call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
-                    .withArg("name", call.subject().get(DatabaseDumpModel.DATABASE_NAME))
+                    .withArg("name", PageShownNames.ofDump(call.subject()))
                     .withArg("before", taken(before)));
                 return before.get(DatabaseDumpModel.ID);
             });
@@ -234,7 +235,7 @@ public final class DatabaseDumpParts {
                 Row before = DatabaseRestores.restoreOutsideInPlace(new DatabaseService(), database, dump,
                     () -> call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_file_fetched")));
                 Microcopy restored = HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
-                    .withArg("name", database.get(DatabaseModel.NAME)).withArg("before", taken(before));
+                    .withArg("name", TenantDatabases.shownName(database)).withArg("before", taken(before));
                 call.reportStepDone(restored);
                 call.reportOutcome(restored);
                 return before.get(DatabaseDumpModel.ID);
@@ -355,7 +356,7 @@ public final class DatabaseDumpParts {
             .confirmation(confirm)
             .dynamicConfirmation(dump -> confirm.withBody(HohenheimMicrocopy.DATABASE_DUMP.of(
                     "dump_restore_in_place_confirm")
-                .withArg("name", dump.get(DatabaseDumpModel.DATABASE_NAME))
+                .withArg("name", PageShownNames.ofDump(dump))
                 .withArg("at", taken(dump))))
             .build();
     }
