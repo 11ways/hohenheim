@@ -87,7 +87,10 @@ import java.util.function.Supplier;
  * AIDEV-NOTE: an entry the resource's form shows only while a sibling holds a value (a shared database's server, a
  * database server's "only for") is dropped unwritten by the form lane when the sibling does not hold it, so an argument
  * written to such an entry is refused by name with the values it needs (requireApplies) instead of answering done; until
- * 2026-11-29 a database_engine named without placement shared landed the database on the host's general server.
+ * 2026-11-29 a database_engine named without placement shared landed the database on the host's general server. A
+ * create judges it with the create's own judged values (zenit-cms ResourceWrites.createJudgedValues): each sibling the
+ * call leaves out at its create default as the form holds it beside the call's values (a Redis database's placement
+ * moves to a server of its own, so a server named for it is refused by name).
  * An argument written to an entry the caller's form withholds from him (a pick its bindings hide, a column the
  * resource withholds) is dropped by the same lane, so it is refused by name alike (requireTaken); until that day a
  * tenant's placement dedicated, where the project gives no database a server of its own, made it on a shared one unsaid.
@@ -592,35 +595,12 @@ public final class PanelRecordWrites {
     }
 
     /**
-     * Posts the create default of each sibling an entry the call writes is shown by, where the call leaves it out, as
-     * the panel's form posts the default it draws: the form lane judges which entries apply on what is posted before it
-     * lays its own defaults (zenit-cms RecordFormWrite.resolveCreate), so a selector left to its default (a database's
-     * shared placement) would drop the entry unwritten, and a caller would have to restate a default to name it.
-     *
-     * @param defaults the resource's create defaults for the caller (PartsForms.createValues)
-     */
-    private void postSelectorDefaults(@NonNull PanelResource<Row> resource, @NonNull Map<String, Object> posted,
-                                      @NonNull Map<String, Object> defaults, @NonNull Set<String> written,
-                                      boolean onTwin) {
-        FormSpec spec = PartsForms.formSpec(resource);
-        for (Part part : this.parts) {
-            if (!written.contains(part.argument()) || part.container() != null) continue;
-            for (FormCondition condition : spec.conditionFactsFor(part.column(onTwin).getInputName())) {
-                String selector = condition.selector();
-                if (selector != null && !posted.containsKey(selector) && defaults.get(selector) != null) {
-                    posted.put(selector, defaults.get(selector));
-                }
-            }
-        }
-    }
-
-    /**
      * Refuses an argument the call writes whose entry the resource's form takes only while a sibling holds a value
      * it does not hold, or only while a sibling holds none: the form lane drops such an entry unwritten, as the panel's
      * form hides it, so the call would answer done for a value nothing stored.
      *
-     * @param values  what the form judges its conditions on, as the write holds them: the posted values over the create
-     *                defaults on a create, over the record's own on a change
+     * @param values  what the form judges its conditions on, as the write holds them: on a create the create's own
+     *                judged values (ResourceWrites.createJudgedValues), on a change the posted ones over the record's
      * @param written the arguments the write carries
      * @throws Violations {@code argument_applies_when}, naming the argument, the sibling and the values it needs, or
      *         {@code argument_applies_unset}, naming the argument and the sibling it needs left out
@@ -805,8 +785,8 @@ public final class PanelRecordWrites {
         Object parent = parentKey == null ? null
             : postParent(resource, raw, parentKey, Objects.requireNonNull(parentColumn, "a parent has its column"));
         Map<String, Object> posted = this.posted(resource, raw);
-        this.postSelectorDefaults(resource, posted, PartsForms.createValues(panel, resource, caller), written, onTwin);
-        this.requireApplies(resource, posted, written, onTwin);
+        this.requireApplies(resource, ResourceWrites.createJudgedValues(panel, resource, posted, caller), written,
+            onTwin);
         this.requireTaken(resource, written, null, caller, onTwin);
         Object key = KindSettingsWrites.speaking(() -> parent == null
             ? ResourceWrites.create(panel, resource, posted, caller)

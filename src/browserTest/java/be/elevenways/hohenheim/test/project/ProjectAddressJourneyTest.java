@@ -1676,13 +1676,14 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("On a shared database server")
             .as("step 5: no help of its own, never the kind's sentence twice")
             .doesNotContain("engine container");
-        // A server named for a kind it does not run is refused by name, never left out unsaid; the form's own pick,
-        // opened on MySQL's default, is no server a Redis database named.
+        // A server named for a Redis database is refused by name, never left out unsaid: beside Redis the form holds
+        // where it lives on a server of its own (the shared choice is MySQL's), where no server is picked.
         McpHttpSession.Answer otherKind = creatorTools.call("database_set", Map.of("name", PREFIX + "own-redis",
             "engine", "redis", "project", mineCode, DatabaseRecordWrites.ENGINE, serverCode(general),
             "request", UUID.randomUUID().toString()));
         assertThat(otherKind.error()).as("step 5: " + otherKind.text()).isTrue();
-        assertThat(otherKind.text()).as("step 5: in the pick's words").contains("Runs another kind");
+        assertThat(otherKind.text()).as("step 5: naming the argument and the choice it needs")
+            .contains(DatabaseRecordWrites.ENGINE + " applies only when placement is shared");
         // A database on a server of its own is placed where Mine's new things run: refused in words while Mine allows
         // no host, on the one it allows once it does.
         McpHttpSession.Answer homeless = creatorTools.call("database_set", Map.of("name", PREFIX + "own-redis",
@@ -1716,7 +1717,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             });
         HardDeletes.row(Models.get(DatabaseModel.class), ownRedis);
         // 5b. In a browser, at each width, the operator's New database asks what a project derives only while no project
-        //     is chosen: Mine chosen takes the database name, password and backups away, its host and kind stay.
+        //     is chosen: Mine chosen takes the database name, password and backups away, the Backups heading with them
+        //     (no heading stands over nothing), its host and kind stay.
+        String backups = "pl-card.zf-form-section[data-section='backups']";
         String operatorNew = "/admin/" + HohenheimSlugs.DATABASES + "/new";
         List<String> derived = List.of("db_name", "password", "backup_target_id");
         inBrowser(null, "", sessionToken, (shown, width) -> {
@@ -1726,6 +1729,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 assertThat(shown.locator("fieldset[data-conditional-entry='" + entry + "']").isVisible())
                     .as("step 5b: no project asks " + entry + ", " + width).isTrue();
             }
+            assertThat(shown.locator(backups).isVisible()).as("step 5b: no project, the Backups section, " + width)
+                .isTrue();
             shot(shown, "db7-operator-new-database");
             shown.locator("pl-field[data-path='project'] .pl-select-field").click();
             shown.locator("he-bottom .pl-select-popup[data-open] [role='option'][data-value='"
@@ -1736,6 +1741,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 assertThat(shown.locator("fieldset[data-conditional-entry='" + entry + "']").isVisible())
                     .as("step 5b: THE ASSERTION -- Mine chosen derives " + entry + ", " + width).isFalse();
             }
+            assertThat(shown.locator(backups).isVisible())
+                .as("step 5b: THE ASSERTION -- no Backups heading over nothing, " + width).isFalse();
             assertThat(shown.locator("pl-field[data-path='server_id']").isVisible())
                 .as("step 5b: the host stays the operator's to name, " + width).isTrue();
             assertThat(shown.locator("pl-toggle-group[name='engine'] pl-toggle-group-item[data-value='postgres']")
@@ -1750,6 +1757,18 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE).forEach(kept::set);
         Models.get(DatabaseModel.class).save(kept);
         Projects.adoptRecord(mine, DatabaseModel.MODEL_ID, kept.get(DatabaseModel.ID));
+        // 5c. Its edit page, made for Mine, still says how to connect: the database name and user stand, since only a
+        //     create asks for a project.
+        String keptEdit = "/admin/" + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID);
+        inBrowser(null, "", sessionToken, (shown, width) -> {
+            shown.navigate(url(null, "", keptEdit));
+            settled(shown);
+            for (String fact : List.of(DatabaseModel.DB_NAME.getName(), DatabaseModel.DB_USER.getName())) {
+                assertThat(shown.locator("pl-field[data-path='" + fact + "']").isVisible())
+                    .as("step 5c: a project's database still says " + fact + ", " + width).isTrue();
+            }
+            shot(shown, "db7-operator-edit-project-database");
+        });
         screens(port, MINE, newDatabase, creatorSession, "db5-new-database-own");
         screens(port, MINE, "/manage/" + HohenheimSlugs.DATABASES, creatorSession, "db5-databases");
         screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db5-home");
