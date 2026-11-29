@@ -125,9 +125,16 @@ public final class ProjectAllowanceParts {
     static {
         OperationHandlers.attach(SET)
             // A patch is applied over what the project may use now, so a pick shown only beside its kind's servers
-            // (showWhenHolding) is judged beside the servers the project keeps.
-            .patchBase(PatchBase.ofValues(SET,
-                (project, access) -> project == null ? Map.of() : currentValues(project)))
+            // (showWhenHolding) is judged beside the servers the project keeps; the Databases switch is left out of
+            // it, so a patch that names database servers without the switch reads it on (its default), as before.
+            .patchBase(PatchBase.ofValues(SET, (project, access) -> {
+                if (project == null) {
+                    return Map.of();
+                }
+                Map<String, Object> current = currentValues(project);
+                current.remove(DATABASES);
+                return current;
+            }))
             .handle(call -> set(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
                 Objects.requireNonNull(call.access(), "the operator sets it")));
     }
