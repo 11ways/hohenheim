@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.migration.M006_SharedRecords;
 import be.elevenways.hohenheim.migration.M007_LinkConfirmations;
 import be.elevenways.hohenheim.migration.M008_StreamPortLists;
 import be.elevenways.hohenheim.migration.M009_StorageChoices;
+import be.elevenways.hohenheim.migration.M010_GamePagesAndProjects;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.Migration;
@@ -339,11 +340,11 @@ class MigrationIntegrityTest {
     void theBaselineRefusesARollbackAndKeepsTheSchema() throws Exception {
         SqliteDatasource datasource = emptyDatabase("rollback");
         // The chain up to its published migration, the least a runner admits of this stream, with core's baseline
-        // that the published M006 depends on and zenit-auth's, whose grants the published M009 reads.
+        // that the published M006 and M010 depend on and zenit-auth's, whose grants the published M009 reads.
         List<Supplier<Migration>> chain = List.of(M001_ZenitBaseline::new, M001_AuthBaseline::new,
             M001_HohenheimBaseline::new, M002_AfterBaseline::new, M003_CertificateSigningRequests::new,
             M004_SiteOutages::new, M005_LinkedServers::new, M006_SharedRecords::new, M007_LinkConfirmations::new,
-            M008_StreamPortLists::new, M009_StorageChoices::new);
+            M008_StreamPortLists::new, M009_StorageChoices::new, M010_GamePagesAndProjects::new);
 
         // 1. Build the whole schema with no stream but core's and zenit-auth's baselines beside it.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess()).as("step 1: the schema builds")
@@ -354,7 +355,7 @@ class MigrationIntegrityTest {
         // 2. Rolling the chain back is refused up front at the baseline, and every table survives it, the published
         //    migrations' own included: no down() ran.
         assertThatThrownBy(() -> new MigrationRunner(datasource, chain).rollback(List.of(
-                MigrationKey.of(new M009_StorageChoices()),
+                MigrationKey.of(new M010_GamePagesAndProjects()), MigrationKey.of(new M009_StorageChoices()),
                 MigrationKey.of(new M008_StreamPortLists()), MigrationKey.of(new M007_LinkConfirmations()),
                 MigrationKey.of(new M006_SharedRecords()),
                 MigrationKey.of(new M005_LinkedServers()),
@@ -378,8 +379,9 @@ class MigrationIntegrityTest {
         List<Supplier<Migration>> chain = List.of(M001_ZenitBaseline::new, M001_AuthBaseline::new,
             M001_HohenheimBaseline::new, M002_AfterBaseline::new, M003_CertificateSigningRequests::new,
             M004_SiteOutages::new, M005_LinkedServers::new, M006_SharedRecords::new, M007_LinkConfirmations::new,
-            M008_StreamPortLists::new, M009_StorageChoices::new);
-        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M009_StorageChoices()),
+            M008_StreamPortLists::new, M009_StorageChoices::new, M010_GamePagesAndProjects::new);
+        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M010_GamePagesAndProjects()),
+            MigrationKey.of(new M009_StorageChoices()),
             MigrationKey.of(new M008_StreamPortLists()),
             MigrationKey.of(new M007_LinkConfirmations()), MigrationKey.of(new M006_SharedRecords()),
             MigrationKey.of(new M005_LinkedServers()), MigrationKey.of(new M004_SiteOutages()));
@@ -388,10 +390,10 @@ class MigrationIntegrityTest {
         String instances = "SELECT name FROM pragma_table_info('instances')";
 
         // 1. The chain through M004 builds, a site stored before it included, and the sites table keeps its columns.
-        //    A runner admits no chain short of the published M009 (with the core and zenit-auth baselines M006 and
-        //    M009 depend on), so the database before M004 is the whole chain with M009 down to M004 rolled back;
-        //    M005 to M009 only add linked_servers tables, columns, generation rows, stream settings and storage
-        //    columns of their own, which apply again with M004.
+        //    A runner admits no chain short of the published M010 (with the core and zenit-auth baselines M006,
+        //    M009 and M010 depend on), so the database before M004 is the whole chain with M010 down to M004 rolled
+        //    back; M005 to M010 only add linked_servers tables, columns, generation rows, stream settings, storage
+        //    columns and the round's game and project tables of their own, which apply again with M004.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess())
             .as("step 1: the published chain builds").isTrue();
         assertThat(new MigrationRunner(datasource, chain).rollback(throughM004).isSuccess())
