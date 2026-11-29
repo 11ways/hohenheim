@@ -59,6 +59,7 @@ import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.cms.common.resource.PlacedCreates;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.cms.server.panel.PlacedCreateWrites;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.channel.ChannelHandler;
 import be.elevenways.zenit.common.edit.EditContext;
@@ -100,10 +101,12 @@ import be.elevenways.zenit.delivery.server.transport.TransportTypes;
 import be.elevenways.zenit.notifications.server.NotificationDispatcher;
 import be.elevenways.zenit.notifications.server.Notifications;
 import be.elevenways.zenit.server.http.SessionCookies;
+import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.peer.CodeHomes;
 import be.elevenways.zenit.server.peer.KeptRow;
+import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
@@ -1403,6 +1406,22 @@ class LinkedServersJourneyTest {
                 assertThat(formThree.executedNaming(table)).as("step 11s: the form reads %s as often for three"
                     + " servers", table).isEqualTo(formOne.executedNaming(table)).isPositive();
             }
+            //      A linked server that never told it makes databases (an older build, or its databases role off) is
+            //      not offered, and the form asked for it anyway says so in words and draws nothing.
+            UUID unserved = plant("gaston", "https://gaston.cluster.test");
+            try {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(unserved))
+                    .assign(LinkedServerModel.BUILD, LinkedServers.ownVersion()).updateAll();
+                assertThat(asAdministrator(newDatabase).body()).as("step 11s: offered only where databases are made")
+                    .contains("data-cms-place=\"" + peer + "\"").doesNotContain("data-cms-place=\"" + unserved + "\"");
+                HttpResponse<String> unservedForm = asAdministrator(newDatabase + "?" + PlacedCreates.PARAM + "="
+                    + unserved);
+                assertThat(unservedForm.statusCode()).as("step 11s: refused").isEqualTo(404);
+                assertThat(unservedForm.body()).as("step 11s: in words")
+                    .contains("gaston has no Databases list, so nothing can be made there.");
+            } finally {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(unserved)).delete();
+            }
 
             // 11t. A name Kuifje refuses comes back on the name field, in Kuifje's words, on the form drawn for
             //      Kuifje again (board FO136 Refusal); Kuifje makes nothing.
@@ -1416,6 +1435,14 @@ class LinkedServersJourneyTest {
                 HohenheimSlugs.DATABASES, Map.of(PlacedCreates.PARAM, peer), database, TenantConduits.operator());
             assertThat(refusedDatabase.status()).as("step 11t: refused on the form").isEqualTo(422);
             assertThat(kuifje.ask("database -bad")).as("step 11t: nothing made on Kuifje").isEqualTo("none");
+            //      A create of a list Kuifje does not keep (its sites role is off) carried there anyway is refused
+            //      there in words, never as another version, and nothing is made.
+            DomainRefusal unkept = assertThrows(DomainRefusal.class, () -> CarriedOperations.answered(PeerCalls.carry(
+                peer, new PeerCalls.Call(PlacedCreateWrites.SURFACE, Map.of("panel", HohenheimSlugs.ADMIN, "resource",
+                    HohenheimSlugs.SITES, "values", Map.of(SiteModel.NAME.getName(), "unkept-on-kuifje")),
+                    TenantConduits.operator(), true))));
+            assertThat(english(unkept.shown())).as("step 11t: Kuifje says it keeps no such list")
+                .isEqualTo("That server has no such list, so nothing was made there.");
 
             // 11u. Created on Kuifje: Kuifje makes the database through its own create, names the person through
             //      the master, and the master's answer lands where the made database is shown: its Databases list,
@@ -1463,14 +1490,16 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("database tooled_on_kuifje")).as("step 11v: made on Kuifje").startsWith("database ");
             settle(kuifje);
 
-            // 11w. The master's Database servers list shows Kuifje's beside its own, under Kuifje's name, its state
-            //      as Kuifje told it (board FO136 Database-Engines), read as often for three servers as for one.
-            kuifje.ask("engine kuifje-pg");
+            // 11w. The master's Database servers list shows Kuifje's beside its own, under Kuifje's name, its host
+            //      by the name Kuifje keeps for it, its state as Kuifje told it (board FO136 Database-Engines), read
+            //      as often for three servers as for one.
+            assertThat(kuifje.ask("engine kuifje-pg")).as("step 11w: Kuifje holds the database server")
+                .startsWith("engine ");
             settle(kuifje);
             awaitSyncs();
             String engines = masterList(HohenheimSlugs.DATABASE_ENGINES, "kuifje-pg");
-            assertThat(rowOf(engines, "kuifje-pg")).as("step 11w: Kuifje's database server, under Kuifje")
-                .contains("Kuifje");
+            assertThat(rowOf(engines, "kuifje-pg")).as("step 11w: Kuifje's database server, under Kuifje, on its host")
+                .contains("Kuifje").contains(ForkedHohenheim.FAKE_HOST);
             String enginesPath = "/admin/" + HohenheimSlugs.DATABASE_ENGINES;
             DatasourceProbe.Statements enginesOne = formProbe.statementsOf(() -> asAdministrator(enginesPath));
             List<UUID> enginePlants = new ArrayList<>();

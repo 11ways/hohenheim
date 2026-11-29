@@ -220,8 +220,6 @@ public final class CertificateParts {
         // shared datetime cell with dateStyle(ABSOLUTE) now, not a renderer partial.)
         .column(dateColumn(CertificateModel.ISSUED_ON).hidden().build())
         .column(dateColumn(CertificateModel.EXPIRES_ON).filterable().build())
-        // The server a certificate lives on, while this server manages one (board FO119).
-        .column(HELD.column())
         // Hidden by default since the date cells became two-line (stamp over relative):
         // the list still ran past a 1440px viewport, and the next attempt only carries
         // information while a renewal is failing, which Status already says.
@@ -245,7 +243,6 @@ public final class CertificateParts {
             .label(FieldLabels.labelFor(CertificateModel.EXPIRES_ON)).build())
         .filter(FilterSpec.leaf(CertificateModel.CREATED_AT, CoreTypes.BETWEEN, CoreTypes.GTE, CoreTypes.LTE)
             .label(FieldLabels.labelFor(CertificateModel.CREATED_AT)).build())
-        .filter(HELD.filter())
         .defaultSort(SortSpec.asc(CertificateModel.EXPIRES_ON.getName()))
         .build();
 

@@ -507,8 +507,6 @@ public final class DatabaseParts {
                 .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
             .column(ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("last_backup_column"))
                 .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
-            // The server a database lives on, while this server manages one.
-            .column(HELD_DATABASES.column())
             .column(ColumnSpec.fromField(DatabaseModel.DB_NAME).filterable().copyable().hidden().build())
             .column(ColumnSpec.fromField(DatabaseModel.HOST_ID)
                 .relation(RelationPick.of(DatabaseModel.HOST_ID, HostModel.MODEL_ID).build()).hidden().build())
@@ -530,7 +528,6 @@ public final class DatabaseParts {
                 .label(FieldLabels.labelFor(DatabaseModel.EPHEMERAL)).build())
             .filter(FilterSpec.leaf(DatabaseModel.STATUS, CoreTypes.EQUALS)
                 .label(FieldLabels.labelFor(DatabaseModel.STATUS)).build())
-            .filter(HELD_DATABASES.filter())
             .build();
         return entry(HohenheimIds.id("database"), Set.of())
             // The database's state, read for a page at once: the list's glyph and the overview's first band.
@@ -1295,8 +1292,6 @@ public final class DatabaseParts {
                 .relation(RelationPick.of(DatabaseEngineModel.HOST_ID, HostModel.MODEL_ID).build())
                 .build())
             .column(ColumnSpec.virtual(WHO_COLUMN, HohenheimMicrocopy.DATABASE_ENGINE.of("who_may_use")).build())
-            // The server a database server lives on, while this server manages one (board FO136 Database-Engines).
-            .column(HELD_ENGINES.column())
             .column(stateColumn())
             .column(ColumnSpec.virtual(DATABASES_COLUMN,
                 HohenheimMicrocopy.DATABASE_ENGINE.of("databases")).build())
@@ -1308,7 +1303,6 @@ public final class DatabaseParts {
                 .label(FieldLabels.labelFor(DatabaseEngineModel.ENGINE)).build())
             .filter(FilterSpec.leaf(DatabaseEngineModel.STATUS, CoreTypes.EQUALS)
                 .label(FieldLabels.labelFor(DatabaseEngineModel.STATUS)).build())
-            .filter(HELD_ENGINES.filter())
             .build();
         return PanelResource.builder(HohenheimIds.id("database_engine"), HohenheimSlugs.DATABASE_ENGINES, ENGINE)
             .label(HohenheimMicrocopy.DATABASE_ENGINE.of("plural"))
@@ -1339,7 +1333,7 @@ public final class DatabaseParts {
                         () -> ProjectAllowances.ownersOf(Models.get(DatabaseEngineModel.class).find().all()))
                         .get(engine.get(DatabaseEngineModel.ID))).asString(request.conduit()))
                 // Every linked server's database servers beside this one's, drawn from what each told (FO136).
-                .held(HELD_ENGINES)
+                .held(HELD_ENGINES, DatabaseEngineModel.HOST_ID.getName())
                 .build())
             .form(ResourceForm.<Row>of(ENGINE_FORM)
                 .placedCreates(ClusterLists.PLACED)
@@ -1475,8 +1469,8 @@ public final class DatabaseParts {
 
     /**
      * @return a held database server's cell: its state as its server told it (a silent server's when it last
-     *         answered), its host by the name that server keeps, its databases counted among the databases kept of
-     *         that server, every other column its own told value
+     *         answered), its databases counted among the databases kept of that server, every other column its own
+     *         told value (its host a relation the framework titles from the hosts kept of that server)
      */
     private static @Nullable Object heldEngineCell(@NonNull Row row, @NonNull ColumnSpec column) {
         KeptRow engine = (KeptRow) row;
@@ -1499,11 +1493,6 @@ public final class DatabaseParts {
             List<KeptRow> on = ClusterLists.grouped(Models.get(DatabaseModel.class), DatabaseModel.MODEL_ID,
                 DatabaseModel.ENGINE_ID.getName()).get(ClusterLists.sibling(engine, engine.get(DatabaseEngineModel.ID)));
             return on == null ? 0L : (long) on.size();
-        }
-        if (DatabaseEngineModel.HOST_ID.getName().equals(column.name())) {
-            KeptRow host = ClusterLists.byKey(Models.get(HostModel.class), HostModel.MODEL_ID)
-                .get(ClusterLists.sibling(engine, engine.get(DatabaseEngineModel.HOST_ID)));
-            return host == null ? null : host.title();
         }
         return column.source() == null ? null : engine.get(column.source().getName());
     }

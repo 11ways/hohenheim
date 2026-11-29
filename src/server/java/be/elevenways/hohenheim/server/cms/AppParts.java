@@ -256,7 +256,7 @@ public final class AppParts {
             });
         if (held != null) {
             list.search(NAME.getName(), ADDRESS_TEXT.getName(), HOST.getName());
-            list.held(held);
+            list.held(held, HOST.getName());
             list.notice(held::notice);
             list.toolNote(access -> held.counted(access, own(panelSlug, access).size()));
         } else {
@@ -345,7 +345,6 @@ public final class AppParts {
             // A website no instance serves runs on no host: a dash, never the framework's "None".
             table.column(ColumnSpec.fromField(HOST).sortable().absent(HohenheimMicrocopy.APP_LIST.of("host_none"))
                 .build());
-            table.column(held.column());
         }
         // The main address's HTTPS in the Addresses list's words and cell, never the app's overall verdict; then the
         // framework's fix cell ("Get a certificate"), offered as the app's record's band offers it.
@@ -374,10 +373,6 @@ public final class AppParts {
                 .build());
         }
         table.filter(FilterSpec.leaf(STATE, CoreTypes.EQUALS).label(HohenheimMicrocopy.APP_LIST.of("state")).build());
-        if (held != null) {
-            // The board's order: Kind, Host, State, Server.
-            table.filter(held.filter());
-        }
         return table.build();
     }
 

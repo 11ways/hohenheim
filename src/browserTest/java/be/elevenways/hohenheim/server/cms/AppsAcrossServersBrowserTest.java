@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.CertCoverage;
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -8,6 +9,7 @@ import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -31,6 +33,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.cms.server.panel.PlacedCreateWrites;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
@@ -339,6 +342,16 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                             new Locator.FilterOptions().setHasText(create[1].startsWith("databases") ? "kuifje-shop-db"
                                 : "kuifje-pg"))).isVisible();
                     }
+                    if (create[1].startsWith("new-database")) {
+                        assertThat(page.locator("[data-cms-place='" + peerOf(gaston) + "']").count())
+                            .as("step 10: Gaston never told it makes databases, so it is not offered").isZero();
+                    }
+                    if (create[1].equals("database-servers") && width == 1280) {
+                        assertThat(page.locator("pl-table-body pl-table-row").filter(new Locator.FilterOptions()
+                                .setHasText("kuifje-pg")).locator("pl-table-cell[data-column='"
+                                + DatabaseEngineModel.HOST_ID.getName() + "']").textContent().trim())
+                            .as("step 10: its host by the name Kuifje keeps for it").isEqualTo("kuifje-host");
+                    }
                     page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve(create[1] + "-" + width
                         + ".png")).setFullPage(true));
                 }
@@ -385,6 +398,11 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         database.set(DatabaseModel.HOST_ID, 502);
         database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
         keep(server, DatabaseModel.MODEL_ID, "504", "kuifje-shop-db", portable(databases, database));
+        // Kuifje makes databases and database servers for its master, as its told creates say.
+        for (String resource : List.of("database", "database_engine")) {
+            String id = HohenheimIds.id(resource).toString();
+            keep(server, PlacedCreateWrites.SERVED, id, id, "{}");
+        }
     }
 
     /** @return a site of this server's own, made for the journey */

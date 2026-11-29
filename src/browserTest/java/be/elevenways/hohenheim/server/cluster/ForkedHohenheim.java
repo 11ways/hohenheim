@@ -557,6 +557,7 @@ final class ForkedHohenheim implements AutoCloseable {
                     engine.set(DatabaseEngineModel.ENGINE, "postgres");
                     engine.set(DatabaseEngineModel.HOST_ID, fakeHost());
                     engine.set(DatabaseEngineModel.ROOT_USER, "root");
+                    engine.set(DatabaseEngineModel.ROOT_PASSWORD, "kuifje-root-secret");
                     engine.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
                     Models.get(DatabaseEngineModel.class).save(engine);
                     yield "engine " + engine.get(DatabaseEngineModel.ID);

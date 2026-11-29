@@ -315,10 +315,6 @@ public final class DomainParts {
             .column(ColumnSpec.virtual(CERTIFICATE_COLUMN,
                     HohenheimMicrocopy.SITE_DOMAINS.of("https_column"))
                 .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build());
-        if (held != null) {
-            // The server an address lives on, while this server manages one (board FO119).
-            columns.column(held.column());
-        }
         columns.column(ColumnSpec.fromField(SiteDomainModel.FORCE_SSL).filterable().hidden().build())
             .filter(FilterSpec.leaf(SiteDomainModel.HOSTNAME, CoreTypes.CONTAINS)
                 .label(FieldLabels.labelFor(SiteDomainModel.HOSTNAME)).build())
@@ -326,9 +322,6 @@ public final class DomainParts {
                 .label(FieldLabels.labelFor(SiteDomainModel.MATCH_TYPE)).build())
             .filter(FilterSpec.leaf(SiteDomainModel.FORCE_SSL, CoreTypes.IS_TRUE, CoreTypes.IS_FALSE)
                 .label(FieldLabels.labelFor(SiteDomainModel.FORCE_SSL)).build());
-        if (held != null) {
-            columns.filter(held.filter());
-        }
         TableSpec<Row> table = columns.build();
         ResourceList.Builder<Row> list = ResourceList.rows(table)
             .chrome(held == null ? ListChrome.MINIMAL : ListChrome.MINIMAL.withNoticeOverRows(true))

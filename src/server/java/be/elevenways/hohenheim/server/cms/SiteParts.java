@@ -301,8 +301,6 @@ public final class SiteParts {
                 .renderer(HohenheimTemplateIds.CELL_SITE_UPSTREAM).build())
             .column(ColumnSpec.virtual(TLS_COLUMN, HohenheimMicrocopy.SITE.of("tls"))
                 .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
-            // The board's last column (FO119): the server a site lives on, while this server manages one.
-            .column(held.column())
             // Enabled reads as ROW STATE (a disabled site renders muted, the strip keeps the tri-state filter)
             // instead of costing a column; the picker still offers it.
             .column(ColumnSpec.fromField(SiteModel.ENABLED).filterable().hidden().build())
@@ -319,8 +317,6 @@ public final class SiteParts {
                 .label(FieldLabels.labelFor(SiteModel.UPSTREAM_KIND)).build())
             .filter(FilterSpec.leaf(SiteModel.ENABLED, CoreTypes.IS_TRUE, CoreTypes.IS_FALSE)
                 .label(FieldLabels.labelFor(SiteModel.ENABLED)).build())
-            // The board's order: Serves, Enabled, Server.
-            .filter(held.filter())
             .filter(FilterSpec.leaf(SiteModel.CREATED_AT, CoreTypes.BETWEEN, CoreTypes.GTE, CoreTypes.LTE)
                 .label(FieldLabels.labelFor(SiteModel.CREATED_AT)).build())
             .filter(FilterSpec.globalLeaf(ResourceList.ARCHIVED_FILTER,
@@ -339,7 +335,8 @@ public final class SiteParts {
             // A deleted site lands in the Trash, from where it is restored (the model's save, so every site write
             // hook runs and the quota re-books the slot) or deleted for good.
             .trash()
-            .held(held)
+            // The board's last column (FO119), and its filter order: Serves, Enabled, Server.
+            .held(held, null, SiteModel.ENABLED.getName())
             .notice(held::notice)
             .toolNote(access -> held.counted(access, Models.get(SiteModel.class).find().count()))
             .computed(Objects.requireNonNull(table.column(HOSTNAMES_COLUMN)), (row, request) -> addressCellOf(row))

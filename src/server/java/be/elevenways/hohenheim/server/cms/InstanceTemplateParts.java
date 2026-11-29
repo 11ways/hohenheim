@@ -135,7 +135,7 @@ public final class InstanceTemplateParts {
             .list(ResourceList.rows(adminTable()).chrome(ListChrome.MINIMAL)
                 .search(InstanceTemplateModel.NAME, InstanceTemplateModel.DESCRIPTION,
                     InstanceTemplateModel.INSTALL_IMAGE, InstanceTemplateModel.SOURCE)
-                .held(HELD)
+                .held(HELD, InstanceTemplateModel.NAME.getName())
                 .notice(HELD::notice)
                 .build())
             .writes(ResourceMutations.rows().create().update().delete(DELETE).build())
@@ -251,7 +251,6 @@ public final class InstanceTemplateParts {
             // Its description under its name, as the manage list words it; the version a column of its own, named,
             // never a bare number under the name.
             .column(ColumnSpec.fromField(InstanceTemplateModel.NAME).filterable().subtext("description").build())
-            .column(HELD.column())
             .column(ColumnSpec.fromField(InstanceTemplateModel.DESCRIPTION).hidden().build())
             .column(ColumnSpec.fromField(InstanceTemplateModel.VERSION).build())
             .column(ColumnSpec.fromField(InstanceTemplateModel.KIND).filterable().build())
@@ -263,7 +262,6 @@ public final class InstanceTemplateParts {
                 .label(FieldLabels.labelFor(InstanceTemplateModel.NAME)).build())
             .filter(FilterSpec.leaf(InstanceTemplateModel.KIND, CoreTypes.EQUALS)
                 .label(FieldLabels.labelFor(InstanceTemplateModel.KIND)).build())
-            .filter(HELD.filter())
             .build();
     }
 
