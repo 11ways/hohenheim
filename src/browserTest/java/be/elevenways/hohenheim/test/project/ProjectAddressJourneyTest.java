@@ -1644,6 +1644,13 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("On a shared database server")
             .as("step 5: no help of its own, never the kind's sentence twice")
             .doesNotContain("engine container");
+        // A server named for a kind it does not run is refused by name, never left out unsaid; the form's own pick,
+        // opened on MySQL's default, is no server a Redis database named.
+        McpHttpSession.Answer otherKind = creatorTools.call("database_set", Map.of("name", PREFIX + "own-redis",
+            "engine", "redis", "project", mineCode, DatabaseRecordWrites.ENGINE, serverCode(general),
+            "request", UUID.randomUUID().toString()));
+        assertThat(otherKind.error()).as("step 5: " + otherKind.text()).isTrue();
+        assertThat(otherKind.text()).as("step 5: in the pick's words").contains("Runs another kind");
         // A database on a server of its own is placed where Mine's new things run: refused in words while Mine allows
         // no host, on the one it allows once it does.
         McpHttpSession.Answer homeless = creatorTools.call("database_set", Map.of("name", PREFIX + "own-redis",

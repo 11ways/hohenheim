@@ -165,10 +165,27 @@ final class DatabaseCreateChoices {
      * Makes the database the form asks for through the one allocation funnel, then attaches it to the app picked
      * ({@link #made}).
      *
+     * AIDEV-NOTE: a server running another kind than the one chosen is never one the caller picked, since a posted
+     * pick is judged by the kind (judgedBySibling) as it is coerced: it is the create defaults' pick, opened on the
+     * default of THEIR kind, which a create of another kind leaves out. Until 2026-11-29 it refused a project's Redis
+     * database by tool as on an unknown server the call never named.
+     *
      * @return the new database's id
      */
-    static @NonNull Object create(@NonNull AccessContext access, @NonNull Map<String, Object> values) {
-        return made(access, values, () -> allocated(access, values, number(values.get(SERVER)), null));
+    static @NonNull Object create(@NonNull AccessContext access, @NonNull Map<String, Object> written) {
+        Map<String, Object> values = carried(written);
+        Integer server = number(values.get(SERVER));
+        String kind = server == null ? null : kindOf(EditContext.of(access), server);
+        Integer picked = kind != null && !kind.equals(String.valueOf(values.get(KIND))) ? null : server;
+        return made(access, values, () -> allocated(access, values, picked, null));
+    }
+
+    /**
+     * @return the entries a create's write carries, an absent one reading as none: a create starts from nothing, and
+     *         the write itself refuses a read of an entry it does not carry on a debug server (CoercedWrite)
+     */
+    private static @NonNull Map<String, Object> carried(@NonNull Map<String, Object> written) {
+        return new LinkedHashMap<>(written);
     }
 
     /**
@@ -184,7 +201,8 @@ final class DatabaseCreateChoices {
      * @return the new database's id
      * @throws Violations {@code database_project_derives} on such an entry, and the funnel's refusals
      */
-    static @NonNull Object createAsOperator(@NonNull AccessContext access, @NonNull Map<String, Object> values) {
+    static @NonNull Object createAsOperator(@NonNull AccessContext access, @NonNull Map<String, Object> written) {
+        Map<String, Object> values = carried(written);
         if (number(values.get(DatabaseRecordWrites.PROJECT.getName())) == null) {
             return made(access, values, () -> DatabaseWrites.create(values));
         }

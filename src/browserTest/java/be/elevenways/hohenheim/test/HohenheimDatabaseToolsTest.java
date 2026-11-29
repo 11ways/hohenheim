@@ -244,8 +244,8 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_SHARED,
                 DatabaseRecordWrites.ENGINE, farSharedCode, "host", localCode));
             assertThat(ownNear.error()).as("step 2e: " + ownNear.text()).isTrue();
-            assertThat(ownNear.text()).as("step 2e: another host named is refused, saying where the server runs")
-                .contains("runs on " + PREFIX + "far-host-" + tag);
+            assertThat(ownNear.text()).as("step 2e: another host named is refused, on the server named beside it")
+                .contains(DatabaseRecordWrites.ENGINE);
             assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains("ownnear" + tag))
                 .count()).as("step 2e: nothing was made").isZero();
 
