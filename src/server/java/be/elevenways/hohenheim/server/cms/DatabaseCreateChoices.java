@@ -121,8 +121,8 @@ final class DatabaseCreateChoices {
     }
 
     /**
-     * @return the create's defaults: a shared database of the first kind offered, at a project's address on the
-     *         project's default server of it where it has several
+     * @return the create's defaults: a shared database of the first kind offered, at a project's address the first
+     *         kind it has several servers of, its pick opened on the project's default of it (board New-Database-Two)
      */
     static @NonNull Map<String, Object> defaults(@NonNull FormSpec form, @NonNull AccessContext access) {
         Map<String, Object> values = new LinkedHashMap<>(form.defaultValues());
@@ -131,13 +131,16 @@ final class DatabaseCreateChoices {
         if (kinds.isEmpty()) {
             return values;
         }
-        String kind = kinds.getFirst().value();
-        values.put(KIND, kind);
+        values.put(KIND, kinds.getFirst().value());
         List<ProjectAllowances.Offer> offers = offersOf(access);
-        Row chosen = offers.size() == 1 && offers.getFirst().ofKind(kind).size() > 1
-            ? offers.getFirst().defaultOf(kind) : null;
-        if (chosen != null) {
-            values.put(SERVER, chosen.get(DatabaseEngineModel.ID));
+        for (FieldOption<String> kind : offers.size() == 1 ? kinds : List.<FieldOption<String>>of()) {
+            ProjectAllowances.Offer offer = offers.getFirst();
+            Row chosen = offer.ofKind(kind.value()).size() > 1 ? offer.defaultOf(kind.value()) : null;
+            if (chosen != null) {
+                values.put(KIND, kind.value());
+                values.put(SERVER, chosen.get(DatabaseEngineModel.ID));
+                break;
+            }
         }
         return values;
     }

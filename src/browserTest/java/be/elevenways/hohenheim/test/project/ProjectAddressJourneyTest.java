@@ -1556,8 +1556,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .doesNotContain("MongoDB");
         Row kept = Models.get(DatabaseModel.class).createEmptyRow();
         Map.<String, Object>of(DatabaseModel.NAME.getName(), PREFIX + "mine_site", DatabaseModel.ENGINE.getName(),
-            "mysql", DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED,
-            DatabaseModel.ENGINE_ID.getName(), id(general), DatabaseModel.DB_NAME.getName(), "minesite",
+            "mysql", DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED, DatabaseModel.HOST_ID.getName(),
+            host, DatabaseModel.ENGINE_ID.getName(), id(general), DatabaseModel.DB_NAME.getName(), "minesite",
             DatabaseModel.DB_USER.getName(), "minesite", DatabaseModel.DB_PASSWORD.getName(), "mine-site-secret-password",
             DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE).forEach(kept::set);
         Models.get(DatabaseModel.class).save(kept);
