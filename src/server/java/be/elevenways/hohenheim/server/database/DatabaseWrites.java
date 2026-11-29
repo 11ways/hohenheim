@@ -89,9 +89,7 @@ public final class DatabaseWrites {
         }
         String image = trimmed(values.get(DatabaseModel.IMAGE.getName()));
         boolean ephemeral = RawValues.isOn(values, DatabaseModel.EPHEMERAL);
-        // The FK is canonical; the service API still speaks the (unique) server name.
-        String server = HostModel.nameOf(
-            values.get(DatabaseModel.HOST_ID.getName()) instanceof Integer serverId ? serverId : null);
+        Integer host = values.get(DatabaseModel.HOST_ID.getName()) instanceof Integer serverId ? serverId : null;
         ResourceLimits limits = ResourceLimits.of(
             values.get(DatabaseModel.MEMORY_LIMIT_MB.getName()) instanceof Integer mb ? mb : null,
             values.get(DatabaseModel.CPU_LIMIT.getName()) instanceof Double cpus ? cpus : null);
@@ -101,9 +99,12 @@ public final class DatabaseWrites {
         Integer engineId = values.get(DatabaseModel.ENGINE_ID.getName()) instanceof Integer id ? id : null;
         Row named = engineId == null ? null : Models.get(DatabaseEngineModel.class).findById(engineId);
         if (named != null) {
-            // The operator's own database, made for no project.
+            // The operator's own database, made for no project, on the host of the server it names, as a project's.
             ProjectAllowances.requireServerFor(named, null);
+            host = TenantDatabases.hostOn(named, host);
         }
+        // The FK is canonical; the service API still speaks the (unique) server name: none is this machine.
+        String server = HostModel.nameOf(host);
         Row created = new DatabaseService().createAsync(name, engine, image.isEmpty() ? null : image, user, password,
             database, ephemeral, server, limits, placement.isEmpty() ? null : placement, engineId);
         return created.get(DatabaseModel.ID);

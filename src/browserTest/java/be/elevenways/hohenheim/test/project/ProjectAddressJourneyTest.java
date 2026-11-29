@@ -13,6 +13,8 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
@@ -26,6 +28,7 @@ import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
 import be.elevenways.hohenheim.server.cms.ProjectInvitationParts;
 import be.elevenways.hohenheim.server.cms.ProjectMembershipParts;
 import be.elevenways.hohenheim.server.cms.TenantScopes;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
@@ -33,6 +36,7 @@ import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.variable.IntegerVariableType;
 import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -1418,6 +1422,17 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
      */
     @Test
     void aProjectsPeopleMakeDatabasesOnlyOnWhatItMayUse() throws Exception {
+        // The databases made by tool provision in the background: the fake daemon stands in for Docker on every host
+        // reached through this machine's socket, so none touches a real one.
+        new FakeDockerDaemon().install();
+        try {
+            makeDatabasesOnlyOnWhatItMayUse();
+        } finally {
+            FakeDockerDaemon.restore();
+        }
+    }
+
+    private void makeDatabasesOnlyOnWhatItMayUse() throws Exception {
         Row mine = addressed(PREFIX + "Mine", MINE);
         Row rival = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Rival"));
         if (proxy != null) {
@@ -1504,15 +1519,15 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .as("step 3: nor by tool").isTrue();
         assertThat(ProjectAllowances.of(mine).databases().servers()).as("step 3: nothing changed")
             .containsExactly(id(general));
-        // The one server is no question by tool either: its code names nothing a tenant reads. Nor is where it lives,
-        // which Mine does not let its people choose: a server of its own asked anyway is refused by name, never made
-        // on the shared one unsaid.
+        // The one server is no question by tool either: its code names the server Mine may use, which a call need not
+        // name and is refused by name for naming. Nor is where it lives, which Mine does not let its people choose: a
+        // server of its own asked anyway is refused by name, never made on the shared one unsaid.
         McpHttpSession.Answer named = creatorTools.call("database_set", Map.of("name", PREFIX + "named", "engine",
             "mysql", "project", mineCode, DatabaseRecordWrites.ENGINE, serverCode(general),
             "request", UUID.randomUUID().toString()));
         assertThat(named.error()).as("step 3: " + named.text()).isTrue();
-        assertThat(named.text()).as("step 3: the server is no record its people can name")
-            .contains("Nothing here is named " + serverCode(general));
+        assertThat(named.text()).as("step 3: the one server is no choice its form asks")
+            .contains(DatabaseRecordWrites.ENGINE + " cannot be set here").doesNotContain("Nothing here is named");
         McpHttpSession.Answer own = creatorTools.call("database_set", Map.of("name", PREFIX + "named", "engine",
             "mysql", "project", mineCode, "placement", DatabaseModel.PLACEMENT_DEDICATED,
             "request", UUID.randomUUID().toString()));
@@ -1549,6 +1564,34 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("Nothing here is named " + serverCode(rivals));
         assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains(PREFIX + "on-rival"))
             .count()).as("step 4: nothing was made").isZero();
+        // Its people learn by tool which servers Mine may use, by name and kind, and which takes new ones of its kind;
+        // never Rival's, never the host any runs on. One of them named is where the database goes.
+        McpHttpSession.Answer listed = creatorTools.call("list", Map.of("kind", "database_engine"));
+        assertThat(listed.error()).as("step 4: " + listed.text()).isFalse();
+        assertThat(listed.text()).as("step 4: THE ASSERTION -- the servers Mine may use, listed by tool")
+            .contains(serverCode(general), serverCode(second), serverCode(postgres))
+            .contains(PREFIX + "mysql-general", PREFIX + "mysql-second", PREFIX + "postgres-general")
+            .doesNotContain(serverCode(rivals)).doesNotContain(PREFIX + "mysql-rival");
+        String secondRead = creatorTools.call("read", Map.of("codes", List.of(serverCode(second)))).text();
+        assertThat(secondRead).as("step 4: its read names its kind and the project it is the default of")
+            .contains(PREFIX + "mysql-second").containsPattern("(?m)^engine\\b")
+            .containsPattern("(?m)^default_for\\b[^\\n]*" + Pattern.quote(PREFIX + "Mine"))
+            .as("step 4: and never its host").doesNotContain(PREFIX + "mine-db-host");
+        assertThat(creatorTools.call("read", Map.of("codes", List.of(serverCode(general)))).text())
+            .as("step 4: the other is no default").doesNotContain("default_for");
+        McpHttpSession.Answer onGeneral = creatorTools.call("database_set", Map.of("name", PREFIX + "on-general",
+            "engine", "mysql", "project", mineCode, DatabaseRecordWrites.ENGINE, serverCode(general),
+            "request", UUID.randomUUID().toString()));
+        assertThat(onGeneral.error()).as("step 4: " + onGeneral.text()).isFalse();
+        Row onGeneralRow = Models.get(DatabaseModel.class).find()
+            .where(DatabaseModel.NAME.contains(PREFIX + "on-general")).first();
+        assertThat(onGeneralRow).as("step 4: made").isNotNull();
+        assertThat((Object) onGeneralRow.get(DatabaseModel.ENGINE_ID)).as("step 4: on the server named, not the default")
+            .isEqualTo(id(general));
+        assertThat(Projects.projectOf(DatabaseModel.MODEL_ID, String.valueOf((Object) onGeneralRow.get(
+            DatabaseModel.ID)))).as("step 4: Mine's").extracting(row -> (Object) row.get(ProjectModel.ID))
+            .isEqualTo(mine.get(ProjectModel.ID));
+        HardDeletes.row(Models.get(DatabaseModel.class), onGeneralRow);
         assertThat(admin.call("read", Map.of("codes", List.of(mineCode))).text())
             .as("step 4: read of the project says where its databases go").contains(PREFIX + "mysql-second");
         assertThat(twoForm).as("step 4: the pick says where new ones go, the kind no longer does")
@@ -1601,6 +1644,40 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("On a shared database server")
             .as("step 5: no help of its own, never the kind's sentence twice")
             .doesNotContain("engine container");
+        // A database on a server of its own is placed where Mine's new things run: refused in words while Mine allows
+        // no host, on the one it allows once it does.
+        McpHttpSession.Answer homeless = creatorTools.call("database_set", Map.of("name", PREFIX + "own-redis",
+            "engine", "redis", "project", mineCode, "request", UUID.randomUUID().toString()));
+        assertThat(homeless.error()).as("step 5: " + homeless.text()).isTrue();
+        assertThat(homeless.text()).as("step 5: THE ASSERTION -- in words, naming Mine")
+            .contains(PREFIX + "Mine has no host its new things may run on");
+        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "hosts",
+            List.of(codeOf(HostModel.MODEL_ID, host)), "request", UUID.randomUUID().toString())).error())
+            .as("step 5: a host allowed").isFalse();
+        McpHttpSession.Answer placed = creatorTools.call("database_set", Map.of("name", PREFIX + "own-redis",
+            "engine", "redis", "project", mineCode, "request", UUID.randomUUID().toString()));
+        assertThat(placed.error()).as("step 5: " + placed.text()).isFalse();
+        Row ownRedis = Objects.requireNonNull(Models.get(DatabaseModel.class).find()
+            .where(DatabaseModel.NAME.contains(PREFIX + "own-redis")).first(), "step 5: made");
+        assertThat((Object) ownRedis.get(DatabaseModel.HOST_ID)).as("step 5: THE ASSERTION -- on Mine's host")
+            .isEqualTo(host);
+        assertThat((Object) ownRedis.get(DatabaseModel.PLACEMENT)).as("step 5: on a server of its own")
+            .isEqualTo(DatabaseModel.PLACEMENT_DEDICATED);
+        Row ownEngine = DatabaseInstances.owned(ownRedis.get(DatabaseModel.ID));
+        assertThat(ownEngine).as("step 5: its own server, reserved there").isNotNull();
+        assertThat((Object) ownEngine.get(InstanceModel.HOST_ID)).as("step 5: on Mine's host too").isEqualTo(host);
+        // A generated row goes only in its owner's scope, with what it holds, as its owner's own teardown removes it.
+        OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID,
+            ownRedis.get(DatabaseModel.ID), () -> {
+                HardDeletes.where(Models.get(InstanceVariableModel.class),
+                    InstanceVariableModel.INSTANCE_ID.eq(ownEngine.get(InstanceModel.ID)));
+                HardDeletes.where(Models.get(InstanceVolumeModel.class),
+                    InstanceVolumeModel.INSTANCE_ID.eq(ownEngine.get(InstanceModel.ID)));
+                HardDeletes.row(Models.get(InstanceModel.class), ownEngine);
+            });
+        HardDeletes.row(Models.get(DatabaseModel.class), ownRedis);
+        // The operator's New database form, with the project it is made for and the app that uses it.
+        screens(null, "", "/admin/" + HohenheimSlugs.DATABASES + "/new", sessionToken, "db6-operator-new-database");
         Row kept = Models.get(DatabaseModel.class).createEmptyRow();
         Map.<String, Object>of(DatabaseModel.NAME.getName(), PREFIX + "mine_site", DatabaseModel.ENGINE.getName(),
             "mysql", DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED, DatabaseModel.HOST_ID.getName(),

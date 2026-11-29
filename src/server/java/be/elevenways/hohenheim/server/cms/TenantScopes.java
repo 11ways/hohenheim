@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.BuildHookModel;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
@@ -204,6 +205,19 @@ public final class TenantScopes {
     /** Managed databases; tenants only the ones they hold {@code view} on. */
     public static final RowScope DATABASES = RowScope.perPrincipal(
         ctx -> HohenheimAccess.databaseScope(ctx, HohenheimCapabilities.VIEW));
+
+    /**
+     * Database servers: an operator every one, anyone else exactly those a project lets him make databases on, as the
+     * New database form offers them ({@link DatabaseCreateChoices#offeredServers}); another project's stays unknown.
+     */
+    public static final RowScope DATABASE_SERVERS = RowScope.perPrincipal(ctx -> {
+        if (HohenheimAccess.isAdmin(ctx)) {
+            return null;
+        }
+        Set<Integer> offered = DatabaseCreateChoices.offeredServers(ctx);
+        return offered.isEmpty() ? Models.get(DatabaseEngineModel.class).matchNone()
+            : DatabaseEngineModel.ID.in(new ArrayList<>(offered));
+    });
 
     /** Devices attached to an instance; tenants only those of viewable instances. */
     public static final RowScope INSTANCE_DEVICES = InstanceAttachmentParts.DEVICE_ROWS.andPerPrincipal(

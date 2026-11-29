@@ -154,8 +154,10 @@ public final class HohenheimMcpModule implements ZenitModule {
         List<RecordSource<?>> sources = new ArrayList<>();
         Map<Identifier, RecordSource<?>> ownLists = ownLists();
         for (Identifier model : LISTED) {
-            // A source a role leaves out (backup targets without the instance role) is no tool there.
+            // A source a role leaves out (backup targets without the instance role) is no tool there. A kind listed
+            // by what a reader may use (the database servers) is listed by its reference policy.
             RecordSource<?> source = RecordSourceRegistry.INSTANCE.declaredFor(model);
+            if (source == null) source = RecordSourceRegistry.INSTANCE.referencePolicyFor(model);
             if (source == null) source = ownLists.get(model);
             if (source != null) sources.add(source);
         }
@@ -225,8 +227,6 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(InstanceSnapshotModel.MODEL_ID, RecordSource.of(InstanceSnapshotModel.REF).project(
             InstanceSnapshotModel.NOTE, InstanceSnapshotModel.STATUS, InstanceSnapshotModel.CREATED_AT,
             InstanceSnapshotModel.INSTANCE_ID));
-        made.put(DatabaseEngineModel.MODEL_ID, RecordSource.of(DatabaseEngineModel.REF)
-            .search(DatabaseEngineModel.NAME));
         made.put(DatabaseDumpModel.MODEL_ID, RecordSource.of(DatabaseDumpModel.REF).project(DatabaseDumpModel.STATUS,
             DatabaseDumpModel.CREATED_AT, DatabaseDumpModel.DATABASE_ID));
         made.put(StackModel.MODEL_ID, RecordSource.of(StackModel.REF).search(StackModel.NAME));

@@ -738,14 +738,16 @@ public final class DatabaseParts {
     }
 
     /**
-     * The placement defaults to the shared tier; the host is left to the create, which places a database for a project
-     * on the host of the server it lands on and the operator's own on this machine.
+     * The placement defaults to the shared tier; the host is left to the create, which places a database on the host
+     * of the server it names or lands on (TenantDatabases.hostOn), else a project's as placement chooses and the
+     * operator's own on this machine.
      *
      * AIDEV-NOTE: shared is a DEFAULT, not a resolution. An engine that cannot host logical databases (Redis) and a
      * tmpfs database are dedicated by definition, and leaving the select on shared for one of those is refused BY NAME
      * ({@code database_placement_unsupported} / {@code database_ephemeral_shared}) rather than silently rewritten.
      * Until 2026-11-29 the host defaulted to this machine, so a database for a project whose default server lives on
-     * another host was refused as on the wrong host.
+     * another host was refused as on the wrong host. That default was never what made this machine's host row: the
+     * boot's seed does (LocalHostSeeder), and a blank host resolves to it (HostModel.canonicalHostId).
      */
     private static @NonNull Map<String, Object> createDefaults(@NonNull AccessContext access) {
         Map<String, Object> values = new LinkedHashMap<>(ADMIN_FORM.defaultValues());

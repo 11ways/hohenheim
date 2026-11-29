@@ -557,6 +557,8 @@ public final class ProjectAllowances {
      * @param owner   the creation owner's subjects (the project's, inside Projects.createInto)
      * @param unbound the global permission that creates the thing unbound
      * @return the allowed host ids, null for no restriction
+     * @throws Violations {@code project_no_hosts}, naming the project, for a bound create into a project that allows
+     *                    no host: the chooser would only say no host accepts it
      */
     public static @Nullable Set<Integer> placeableHosts(@Nullable AccessContext ctx, @NonNull Set<String> owner,
                                                         @NonNull Permission unbound) {
@@ -564,7 +566,15 @@ public final class ProjectAllowances {
             return null;
         }
         Row project = Projects.projectForSubjects(owner);
-        return project == null ? Set.of() : of(project).hosts();
+        if (project == null) {
+            return Set.of();
+        }
+        Set<Integer> hosts = of(project).hosts();
+        if (hosts.isEmpty()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("project_no_hosts")
+                .withArg("project", nameOf(project)));
+        }
+        return hosts;
     }
 
     /**

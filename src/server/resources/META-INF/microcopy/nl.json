@@ -22328,5 +22328,7 @@
   "proxy_backend_removed": [
     {"text": "Proxybackend weggehaald", "scope": "hohenheim", "target": "history_fact"},
     {"text": "{$actor} haalde een backend uit proxy {$subject}", "scope": "hohenheim", "target": "happened"}
-  ]
+  ],
+  "home_line": {"text": "{$kind}, gebruikt door {$apps}", "scope": "database_list"},
+  "project_no_hosts": {"text": "{$project} heeft geen host waarop zijn nieuwe dingen mogen draaien: een beheerder laat er eerst een toe", "scope": "violations"}
 }

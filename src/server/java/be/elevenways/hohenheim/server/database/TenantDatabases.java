@@ -223,19 +223,9 @@ public final class TenantDatabases {
         Map<String, Object> placementSettings = Map.of("engine", engine.token(),
             InstanceKindFields.IMAGE, resolvedImage);
         Row server = serverId == null ? null : Models.get(DatabaseEngineModel.class).findById(serverId);
-        if (server != null && requestedServerId != null && HostModel.canonicalHostId(requestedServerId)
-                != HostModel.canonicalHostId(server.get(DatabaseEngineModel.HOST_ID))) {
-            // A database on a named server lives on that server's host: another host named beside it is refused.
-            throw Violations.ofField(DatabaseModel.HOST_ID.getName(), requestedServerId,
-                HohenheimMicrocopy.VIOLATIONS.of("database_engine_host_mismatch")
-                    .withArg("name", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
-                    .withArg("server", HostModel.nameOf(HostModel.canonicalHostId(server.get(
-                        DatabaseEngineModel.HOST_ID))))
-                    .withArg("database_server", HostModel.nameOf(HostModel.canonicalHostId(requestedServerId))));
-        }
         // A database on a named server lives on that server's host; any other is placed as a workload, a database's
         // own permission creating it unbound and a create without it bound by a project's allowance.
-        int hostId = server != null ? HostModel.canonicalHostId(server.get(DatabaseEngineModel.HOST_ID))
+        int hostId = server != null ? hostOn(server, requestedServerId)
             : InstancePlacement.forActor(ctx, requestedServerId,
                 InstancePlacement.Workload.of(kind, placementSettings), DATABASES_CREATE);
 
@@ -298,6 +288,25 @@ public final class TenantDatabases {
         Models.get(DatabaseModel.class).find()
             .where(DatabaseModel.ID.eq(databaseId)).delete();
         HohenheimAccess.revokeCreatorManage(DatabaseModel.MODEL_ID, databaseId, ctx);
+    }
+
+    /**
+     * THE host of a new database on a database server, a project's or an operator's own: that server's.
+     *
+     * @param requested the host named beside it, null for none
+     * @return the server's host
+     * @throws Violations {@code database_engine_host_mismatch} for another host named
+     */
+    public static int hostOn(@NonNull Row server, @Nullable Integer requested) {
+        int host = HostModel.canonicalHostId(server.get(DatabaseEngineModel.HOST_ID));
+        if (requested != null && HostModel.canonicalHostId(requested) != host) {
+            throw Violations.ofField(DatabaseModel.HOST_ID.getName(), requested,
+                HohenheimMicrocopy.VIOLATIONS.of("database_engine_host_mismatch")
+                    .withArg("name", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
+                    .withArg("server", HostModel.nameOf(host))
+                    .withArg("database_server", HostModel.nameOf(HostModel.canonicalHostId(requested))));
+        }
+        return host;
     }
 
     private static ManagedDatabase.@NonNull Engine engineOf(@NonNull String token) {

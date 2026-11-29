@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
@@ -49,6 +50,7 @@ import be.elevenways.zenit.cms.common.panel.Labels;
 import be.elevenways.zenit.cms.common.panel.PanelLink;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
@@ -494,7 +496,25 @@ public final class ManagePanel extends Panel {
             .title()
             .scopedBy(TenantScopes.INSTANCE_DATABASES)
             .build());
+
+        // Database servers: the model's REFERENCE policy, what a caller may name or list one by: an operator every
+        // one, a project's person those his project lets him make databases on (TenantScopes.DATABASE_SERVERS), each
+        // by name and kind and, beside it, the project of his it is the default of. The operator's own picks name the
+        // engines panel's source explicitly (RelationPick.of(field, model)), so they keep its host rules.
+        // AIDEV-NOTE: until 2026-11-29 the kind was read by operators alone (RoleGatedKindReads), so a project's
+        // person could name no server by tool, not even one his New database form offered.
+        RecordSourceRegistry.INSTANCE.override(RecordSource.of(DatabaseEngineModel.REF)
+            .id(HohenheimIds.id("usable_database_engine"))
+            .project(DatabaseEngineModel.NAME, DatabaseEngineModel.ENGINE)
+            .search(DatabaseEngineModel.NAME)
+            .scopedBy(TenantScopes.DATABASE_SERVERS)
+            .referencePolicy()
+            .build());
+        RecordReadLines.registerListed(DatabaseEngineModel.MODEL_ID, ManagePanel.class, SERVER_DEFAULTS);
     }
+
+    /** The one reader of a database server's defaults, held so a replayed declaration registers the same one. */
+    private static final RecordReadLines.Reader SERVER_DEFAULTS = DatabaseCreateChoices::defaultsSaid;
 
     /**
      * Inline create through an admin entry's own create form, offered only to whoever holds the admin panel's access:

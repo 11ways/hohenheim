@@ -224,6 +224,31 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains("near" + tag))
                 .count()).as("step 2d: nothing was made").isZero();
 
+            // 2e. The administrator's own database, for no project, on a server of another host, given no host, runs on
+            //     that server's host, as a project's does; another host named beside it is refused alike.
+            McpHttpSession.Answer farShared = admin.call("database_engine_set", Map.of("name",
+                PREFIX + "far-shared-" + tag, "engine", DatabaseModel.ENGINE_POSTGRES, "host", farHostCode));
+            assertThat(farShared.error()).as("step 2e: " + farShared.text()).isFalse();
+            String farSharedCode = codeIn(farShared.text(), "DE");
+            keyOf(DatabaseEngineModel.MODEL_ID, farSharedCode, cleanUp);
+            McpHttpSession.Answer ownFar = admin.call("database_set", Map.of("name", PREFIX + "ownfar" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_SHARED,
+                DatabaseRecordWrites.ENGINE, farSharedCode));
+            assertThat(ownFar.error()).as("step 2e: " + ownFar.text()).isFalse();
+            int ownFarId = keyOf(DatabaseModel.MODEL_ID, codeIn(ownFar.text(), "DB"), cleanUp);
+            assertThat((Integer) row(DatabaseModel.MODEL_ID, ownFarId).get(DatabaseModel.HOST_ID))
+                .as("step 2e: THE ASSERTION, on the host of the server it names").isEqualTo(farHost);
+            assertThat(Projects.projectOf(DatabaseModel.MODEL_ID, String.valueOf(ownFarId)))
+                .as("step 2e: no project's").isNull();
+            McpHttpSession.Answer ownNear = admin.call("database_set", Map.of("name", PREFIX + "ownnear" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_SHARED,
+                DatabaseRecordWrites.ENGINE, farSharedCode, "host", localCode));
+            assertThat(ownNear.error()).as("step 2e: " + ownNear.text()).isTrue();
+            assertThat(ownNear.text()).as("step 2e: another host named is refused, saying where the server runs")
+                .contains("runs on " + PREFIX + "far-host-" + tag);
+            assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains("ownnear" + tag))
+                .count()).as("step 2e: nothing was made").isZero();
+
             // 3. Its ceiling changes; a password and a generated one at once are refused by name, and a password
             //    change runs the Change password button's availability (a database that does not serve yet).
             McpHttpSession.Answer ceiling = admin.call("database_set",

@@ -31,10 +31,13 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodeOperations;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -249,6 +252,47 @@ final class DatabaseCreateChoices {
     /** @return what the caller may make databases in when a project binds him (ProjectAllowances.offersTo) */
     private static @NonNull List<ProjectAllowances.Offer> offersOf(@NonNull AccessContext ctx) {
         return ProjectAllowances.offersTo(ctx, TenantDatabases.DATABASES_CREATE);
+    }
+
+    /** @return the ids of the database servers the caller may make databases on, as the form offers them */
+    static @NonNull Set<Integer> offeredServers(@NonNull AccessContext ctx) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        for (ProjectAllowances.Offer offer : offersOf(ctx)) {
+            for (Row server : offer.servers()) ids.add(server.get(DatabaseEngineModel.ID));
+        }
+        return ids;
+    }
+
+    /** The read line naming the project a database server is the default of. */
+    static final String DEFAULT_FOR = "default_for";
+
+    /**
+     * What a list or read of database servers tells the caller beside each one's name and kind: the project of his
+     * whose new databases of its kind go to it unless another is picked, by code and name ({@link #defaults}' pick).
+     *
+     * @return per server key it is the default of a project of the caller's, those projects
+     */
+    static @NonNull Map<String, List<RecordReadLines.Line>> defaultsSaid(@NonNull Collection<String> keys,
+                                                                        @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        List<ProjectAllowances.Offer> offers = offersOf(access);
+        List<String> projects = new ArrayList<>();
+        for (ProjectAllowances.Offer offer : offers) {
+            projects.add(String.valueOf((Object) offer.project().get(ProjectModel.ID)));
+        }
+        Map<String, String> named = projects.isEmpty() ? Map.of()
+            : RecordCodeOperations.referencedNames(ProjectModel.MODEL_ID, projects, access);
+        for (ProjectAllowances.Offer offer : offers) {
+            String project = String.valueOf((Object) offer.project().get(ProjectModel.ID));
+            for (String kind : offer.kinds()) {
+                Row chosen = offer.defaultOf(kind);
+                String key = chosen == null ? null : String.valueOf((Object) chosen.get(DatabaseEngineModel.ID));
+                if (key == null || !keys.contains(key)) continue;
+                lines.computeIfAbsent(key, ignored -> new ArrayList<>()).add(new RecordReadLines.Line(DEFAULT_FOR,
+                    named.getOrDefault(project, String.valueOf((Object) offer.project().get(ProjectModel.NAME)))));
+            }
+        }
+        return lines;
     }
 
     /**

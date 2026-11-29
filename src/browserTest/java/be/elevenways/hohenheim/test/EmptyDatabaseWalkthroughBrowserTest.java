@@ -2,13 +2,24 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hawkeye.testSupport.HawkeyeBrowserTestBase;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.HohenheimHost;
+import be.elevenways.hohenheim.server.cms.DatabaseParts;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.protoblast.common.http.HttpMethod;
 import be.elevenways.protoblast.common.http.Uri;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.AuthEndpoints;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelCluster;
@@ -18,11 +29,15 @@ import be.elevenways.zenit.cms.common.render.panel.PanelNavStates;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.common.resource.ResourceVerb;
+import be.elevenways.zenit.cms.server.page.ResourceWrites;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.registry.Registries;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.routing.EndpointRoute;
 import be.elevenways.zenit.common.routing.PageEndpoint;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.cli.HostConsole;
@@ -48,6 +63,8 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
@@ -151,6 +168,9 @@ class EmptyDatabaseWalkthroughBrowserTest extends HawkeyeBrowserTestBase {
 
     @Test
     void freshBootAdminCanWalkEveryDeclaredSurface() {
+        // 1a. The boot itself made this machine's host row (the seed), before any page or create asked for it.
+        assertThat(Models.get(HostModel.class).findByName(HostModel.LOCAL_HOST_NAME))
+            .as("step 1a: this machine's host row exists after the first boot").isNotNull();
         List<Tab> tabs = new ArrayList<>();
         tabs.add(new Tab(page));
         Tab first = tabs.getFirst();
@@ -256,6 +276,40 @@ class EmptyDatabaseWalkthroughBrowserTest extends HawkeyeBrowserTestBase {
         // 9. Finish the complete crawl before failing, so one run reports every affected page to its owner.
         assertThat(visits).as("step 9: the crawl made actual HTTP page visits").isGreaterThan(panels.size());
         assertThat(reds).as("step 9: empty-database walkthrough reds:\n%s", String.join("\n\n", reds)).isEmpty();
+
+        // 10. The first database on the fresh install, once its operator admitted this machine: made by the operator's
+        //     form, as his panel creates it, and by tool, each giving no host and landing on this machine. The fake
+        //     daemon stands in for Docker, so the background provisioning touches no real one.
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        daemon.install();
+        try {
+            HostFixtures.makeLocalPlaceable(16L * 1024);
+            Row administrator = Objects.requireNonNull(Models.get(UserModel.class).find()
+                .where(UserModel.EMAIL.eq(ADMIN_EMAIL)).first(), "step 10: the administrator of step 2");
+            AccessContext operator = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(
+                administrator.get(UserModel.ID), "Hohenheim Administrator")));
+            Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
+            Object inPanel = ResourceWrites.create(admin, DatabaseParts.admin(), Map.of(
+                DatabaseModel.NAME.getName(), "first-in-panel", DatabaseModel.ENGINE.getName(),
+                DatabaseModel.ENGINE_POSTGRES, DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED),
+                operator);
+            Row panelMade = Objects.requireNonNull(Models.get(DatabaseModel.class).findById(inPanel),
+                "step 10: the panel's first database is stored");
+            assertThat((Object) panelMade.get(DatabaseModel.HOST_ID)).as("step 10: THE ASSERTION, on this machine")
+                .isEqualTo(HostModel.localHostId());
+            McpHttpSession tools = HohenheimMcpTest.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                    HohenheimMcpModule.SERVER_NAME)), URI.create(url("/zn/mcp/" + HohenheimMcpModule.SERVER_NAME)),
+                administrator.get(UserModel.ID), "Hohenheim Administrator");
+            McpHttpSession.Answer byTool = tools.call("database_set", Map.of("name", "first-by-tool",
+                "engine", DatabaseModel.ENGINE_POSTGRES));
+            assertThat(byTool.error()).as("step 10: by tool, " + byTool.text()).isFalse();
+            Row toolMade = Objects.requireNonNull(Models.get(DatabaseModel.class).findByName("first-by-tool"),
+                "step 10: the tool's first database is stored");
+            assertThat((Object) toolMade.get(DatabaseModel.HOST_ID)).as("step 10: and on this machine too")
+                .isEqualTo(HostModel.localHostId());
+        } finally {
+            FakeDockerDaemon.restore();
+        }
     }
 
     /**
