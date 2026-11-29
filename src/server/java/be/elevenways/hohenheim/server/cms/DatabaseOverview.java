@@ -91,7 +91,7 @@ final class DatabaseOverview {
         // The project it is made for, a fact of its own beside the name its project gave it.
         Integer recordId = database.get(DatabaseModel.ID);
         Row project = recordId == null ? null : Projects.projectOf(DatabaseModel.MODEL_ID, recordId);
-        if (project != null && DatabaseParts.saysProject(project, access)) {
+        if (project != null && DatabaseParts.projectsSaid(access).test(project)) {
             facts.add(WidgetFact.of(HohenheimMicrocopy.HOHENHEIM_FIELD.of("project").resolve(locales, resolver),
                 String.valueOf((Object) project.get(ProjectModel.NAME))));
         }

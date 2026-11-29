@@ -121,6 +121,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The managed-database tier's parts: the operator's databases, their /manage twin and the shared engines (stage 4
@@ -701,6 +702,7 @@ public final class DatabaseParts {
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
                 Map<Integer, DatabaseBackups.Stored> newest = DatabaseBackups.newestOf(idsOf(databases));
                 Map<String, Row> projects = Projects.projectsOf(DatabaseModel.MODEL_ID, idsOf(databases));
+                Predicate<Row> said = projectsSaid(access);
                 return (database, column) -> {
                     Row project = projects.get(String.valueOf((Object) database.get(DatabaseModel.ID)));
                     if (column.name().equals(DatabaseModel.NAME.getName())) {
@@ -710,7 +712,8 @@ public final class DatabaseParts {
                         case STATE_COLUMN -> verdicts.apply(database).cell();
                         case LAST_BACKUP_COLUMN -> lastBackupCell(database,
                             backupOf(database, newest.get(database.get(DatabaseModel.ID))), access.conduit());
-                        case PROJECT_COLUMN -> projectCell(project, access);
+                        case PROJECT_COLUMN -> projectCell(project != null && said.test(project) ? project : null,
+                            access);
                         default -> null;
                     };
                 };
@@ -726,11 +729,11 @@ public final class DatabaseParts {
     }
 
     /**
-     * The project a database is made for, by name, opening the project; "No project" for the operator's own, and for
-     * one whose project the reader is not told of ({@link #saysProject}).
+     * The project a database is made for, by name, opening the project; "No project" for the operator's own and for
+     * one the reader is not told of ({@link #projectsSaid}).
      */
     private static @NonNull RecordLinksCell projectCell(@Nullable Row project, @NonNull AccessContext access) {
-        if (project == null || !saysProject(project, access)) {
+        if (project == null) {
             return RecordLinksCell.none(HohenheimMicrocopy.DATABASE_LIST.of("project_none"));
         }
         Integer id = project.get(ProjectModel.ID);
@@ -739,12 +742,19 @@ public final class DatabaseParts {
     }
 
     /**
-     * @return whether a surface tells the reader which project a database is made for, as a fact of its own: never at
-     *         a project's own address, where it is implied, and only to a reader who may see that project
+     * @return which projects a surface tells the reader a database is made for, as a fact of its own, read once: none
+     *         at a project's own address, where it is implied, else the projects the reader sees (Projects.visibleTo)
      */
-    static boolean saysProject(@NonNull Row project, @NonNull AccessContext access) {
-        return Projects.doorProjectId(access) == null && HohenheimAccess.reachesRecord(access, ProjectModel.MODEL_ID,
-            project.get(ProjectModel.ID), HohenheimCapabilities.VIEW);
+    static @NonNull Predicate<Row> projectsSaid(@NonNull AccessContext access) {
+        if (Projects.doorProjectId(access) != null) {
+            return project -> false;
+        }
+        if (HohenheimAccess.isAdmin(access)) {
+            return project -> true;
+        }
+        Set<Object> visible = new HashSet<>();
+        for (Row project : Projects.visibleTo(access)) visible.add(project.get(ProjectModel.ID));
+        return project -> visible.contains(project.get(ProjectModel.ID));
     }
 
     /**
@@ -757,12 +767,13 @@ public final class DatabaseParts {
     static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                      @NonNull AccessContext access) {
         Map<String, Row> projects = Projects.projectsOf(DatabaseModel.MODEL_ID, keys);
-        Set<String> told = new LinkedHashSet<>();
+        Predicate<Row> told = projectsSaid(access);
+        Set<String> toldIds = new LinkedHashSet<>();
         projects.forEach((key, project) -> {
-            if (saysProject(project, access)) told.add(String.valueOf((Object) project.get(ProjectModel.ID)));
+            if (told.test(project)) toldIds.add(String.valueOf((Object) project.get(ProjectModel.ID)));
         });
-        Map<String, String> projectNames = told.isEmpty() ? Map.of()
-            : RecordCodeOperations.referencedNames(ProjectModel.MODEL_ID, told, access);
+        Map<String, String> projectNames = toldIds.isEmpty() ? Map.of()
+            : RecordCodeOperations.referencedNames(ProjectModel.MODEL_ID, toldIds, access);
         List<Integer> ids = new ArrayList<>();
         for (String key : keys) {
             Integer id = RawValues.parsedInt(key);
