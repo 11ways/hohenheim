@@ -84,7 +84,7 @@ public class DatabaseModel extends Model {
     public static final String ENGINE_MONGO = "mongo";
 
     public static final EnumField ENGINE = SCHEMA.addField(engineFieldBuilder("engine")
-        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("engine"))
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind"))
         .help(HohenheimMicrocopy.HELP.of("engine"))
         .build());
 

@@ -47,6 +47,8 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.Labels;
+import be.elevenways.zenit.cms.common.panel.Panel;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.render.CmsTemplateIds;
 import be.elevenways.zenit.cms.common.render.table.RecordLink;
@@ -159,8 +161,11 @@ public final class DatabaseParts {
     private static final IdentifierKey<Map<Integer, Long>> DATABASE_COUNTS =
         IdentifierKey.of("hohenheim", "database_engine_database_counts");
 
-    /** The create verb in the Databases page's words: the list's button and the form's heading. */
+    /** The create verb in the Databases page's words: the operator's list button and form heading, the twin's submit. */
     private static final Microcopy CREATE_TITLE = HohenheimMicrocopy.DATABASE.of("create_title");
+
+    /** The twin's list button and form heading (board FO135 New-Database): "New database", created by its submit. */
+    private static final Microcopy NEW_TITLE = HohenheimMicrocopy.DATABASE.of("new_title");
 
     /** The operator's create and resize form. */
     private static final FormSpec ADMIN_FORM = FormSpec.builder()
@@ -552,7 +557,7 @@ public final class DatabaseParts {
      * allows ({@link DatabaseCreateChoices}) and not at all where it allows none.
      */
     public static @NonNull PanelResource<Row> manage() {
-        FormSpec form = DatabaseCreateChoices.form(CREATE_TITLE);
+        FormSpec form = DatabaseCreateChoices.form(NEW_TITLE);
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(DatabaseModel.NAME).build())
             .column(ColumnSpec.fromField(DatabaseModel.ENGINE).build())
@@ -568,13 +573,14 @@ public final class DatabaseParts {
             .build();
         // A row of the tenant's sidebar, in its place (ManagePanel's sidebar note), shown while the tenant
         // holds a database or may create one (the doors drawn only where they open). reachesAny,
-        // because an id set cannot express every-record authority.
+        // because an id set cannot express every-record authority. At a project's address where its reader may make
+        // none, its databases are on Home instead (board FO135 Home-No-Databases, onHome).
         return ManageTwin.listed(entry(ManageTwin.id("database"), Set.of(DatabaseRecordWrites.USED_BY.getName(),
                     DatabaseRecordWrites.PROJECT.getName(), DatabaseRecordWrites.DATABASE_SERVER.getName())),
                 TenantScopes.DATABASES,
                 ResourceTabs.<Row>of(List.of(new ManageDatabaseCredentialsPage())),
-                access -> HohenheimAccess.reachesAny(access, DatabaseModel.MODEL_ID, HohenheimCapabilities.VIEW)
-                    || TenantDatabases.canAllocate(access))
+                access -> TenantDatabases.canAllocate(access) || (!onHome(access)
+                    && HohenheimAccess.reachesAny(access, DatabaseModel.MODEL_ID, HohenheimCapabilities.VIEW)))
             .navGroup(NavGroup.DEFAULT)
             .navOrder(30)
             .shownAtDoors()
@@ -590,6 +596,7 @@ public final class DatabaseParts {
             .form(ResourceForm.<Row>of(form)
                 .bindings(DatabaseCreateChoices.bindings())
                 .createDefaults((access, panel) -> DatabaseCreateChoices.defaults(form, access))
+                .createLabel(CREATE_TITLE)
                 .build())
             // THE tenant allocation funnel, in one call: the namespaced name, the credentials, the placement, the
             // creator's manage grant and the quota charge. Hidden AND enforced without the type-level allocation
@@ -603,6 +610,45 @@ public final class DatabaseParts {
             .deleteConfirmation(deleteConfirmation())
             .actions(List.of(backupLink(ManageTwin.id("backup_database"), true), changePassword()))
             .build();
+    }
+
+    /**
+     * @return whether, at a project's address, its databases are on Home rather than a sidebar row of their own: where
+     *         its reader may make none (board FO135 Home-No-Databases; Home where he may, board Home, lists none)
+     */
+    static boolean onHome(@NonNull AccessContext access) {
+        return Projects.doorProjectId(access) != null && !TenantDatabases.canAllocate(access);
+    }
+
+    /**
+     * Home's Databases card at a project's address where its reader may make none: each database he may see, its kind
+     * and the apps using it, opening its page. Nothing elsewhere, or while he sees none.
+     */
+    static @NonNull WidgetTree homeCard(@NonNull ListScope scope) {
+        AccessContext access = scope.accessContext();
+        if (!onHome(access)) {
+            return WidgetTree.empty();
+        }
+        Conduit conduit = access.conduit();
+        String panelSlug = CmsSupport.panelSlug(conduit);
+        Panel panel = PanelRegistry.getBySlug(panelSlug);
+        List<Row> databases = panel == null ? List.of() : AppDirectory.listed(panel, HohenheimSlugs.DATABASES, access);
+        if (databases.isEmpty()) {
+            return WidgetTree.empty();
+        }
+        List<WidgetFact> facts = new ArrayList<>();
+        for (Row database : databases) {
+            Microcopy kind = CmsSupport.enumValueLabel(DatabaseModel.ENGINE,
+                String.valueOf((Object) database.get(DatabaseModel.ENGINE)));
+            String apps = DeleteImpact.workloadsHolding(database.get(DatabaseModel.ID));
+            facts.add(WidgetFact.link(String.valueOf((Object) database.get(DatabaseModel.NAME)),
+                (apps.isEmpty() ? kind : HohenheimMicrocopy.DATABASE_LIST.of("home_line").withArg("kind", kind)
+                    .withArg("apps", apps)).asString(conduit),
+                CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID)).toUrl()));
+        }
+        WidgetInstance card = new WidgetInstance(CardWidget.ID,
+            Map.of("title", HohenheimMicrocopy.DATABASE.of("plural")), new WidgetTree(List.of(FactListWidget.of(facts))));
+        return new WidgetTree(List.of(AdminDashboard.section(card)));
     }
 
     /**

@@ -12084,7 +12084,7 @@
       "scope": "admin_inbox"
     },
     {
-      "text": "Shared database servers that hold many managed databases on one host.",
+      "text": "A database server holds many databases, each with its own user. Hohenheim starts one per host and kind when the first database needs it.",
       "scope": "database_engine"
     },
     {
@@ -15150,7 +15150,7 @@
     "scope": "hohenheim"
   },
   "placement": {
-    "text": "Placement",
+    "text": "Where it lives",
     "scope": "hohenheim_field"
   },
   "database_engine": [
@@ -22280,17 +22280,20 @@
   "goes_own_server": {"text": "It gets a server of its own, which takes memory of {$project}'s.", "scope": "database"},
   "goes_on": {"text": "It goes on {$server}, {$project}'s database server for {$kind}.", "scope": "database"},
   "goes_on_default": {"text": "{$project} has {$count :number} for {$kind}. New databases go to {$server} unless you pick another.", "scope": "database"},
-  "server_pick_help": {"text": "Leave empty for {$project}'s default of the kind.", "scope": "database"},
   "lives_shared": {"text": "On a shared database server", "scope": "database"},
   "lives_shared_hint": {"text": "Beside {$project}'s other databases.", "scope": "database"},
   "lives_own": {"text": "On a server of its own", "scope": "database"},
   "lives_own_hint": {"text": "Alone on it. Takes memory of {$project}'s.", "scope": "database"},
-  "lives_own_memory": {"text": "{$hint} {$memory}", "scope": "database"},
   "who_may_use": {"text": "Who may use it", "scope": "database_engine"},
   "for_operator": {"text": "Only administrators", "scope": "database_engine"},
   "for_project": {"text": "Only for {$project}", "scope": "database_engine"},
   "database_own_server_and_server": {"text": "A database on a server of its own goes on no other database server", "scope": "violations"},
   "database_server": {"text": "Database server", "scope": "hohenheim_field"},
   "database_server_pick": {"text": "Leave empty for the project's default of the kind.", "scope": "help"},
-  "database_server_code": {"text": "The database engine (DE3) it goes on, for someone who is no administrator: one its project allows; left out, the project's default of the kind.", "scope": "help"}
+  "database_server_code": {"text": "The database engine (DE3) it goes on, for someone who is no administrator: one its project allows; left out, the project's default of the kind.", "scope": "help"},
+  "new_title": {"text": "New database", "scope": "database"},
+  "name_help": {"text": "Letters, digits, dots, dashes and underscores.", "scope": "database"},
+  "kind_fixed": {"text": "Cannot be changed afterwards.", "scope": "database"},
+  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
+  "home_line": {"text": "{$kind}, used by {$apps}", "scope": "database_list"}
 }

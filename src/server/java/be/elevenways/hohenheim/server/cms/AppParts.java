@@ -172,12 +172,15 @@ public final class AppParts {
                                               @Nullable String putOnline) {
         // A tenant granted nothing an app is made of sees no empty entry; the list stays scoped. Through a project's
         // address it is the project's one home page (servers and sites), with "New server" for whoever may create
-        // there: a Creator of a project that has nothing yet still lands on it.
+        // there: a Creator of a project that has nothing yet still lands on it, and so does a reader whose databases
+        // are on Home there (DatabaseParts.onHome).
         return ManageTwin.listed(onward(entry(ManageTwin.id("app"), HohenheimSlugs.MANAGE, false), related, shown,
                     putOnline, InstanceTemplateParts::offersTenantCatalog),
                 access -> HohenheimAccess.managesAnySite(access)
                     || HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW)
-                    || Projects.mayCreateAtDoor(access))
+                    || Projects.mayCreateAtDoor(access)
+                    || DatabaseParts.onHome(access)
+                        && HohenheimAccess.reachesAny(access, DatabaseModel.MODEL_ID, HohenheimCapabilities.VIEW))
             .shownAtDoors()
             .build();
     }
@@ -258,6 +261,8 @@ public final class AppParts {
             list.toolNote(access -> held.counted(access, own(panelSlug, access).size()));
         } else {
             list.search(NAME.getName(), ADDRESS_TEXT.getName());
+            // At a project's address where its reader may make no database, Home lists his databases under the apps.
+            list.widgetsBelow(DatabaseParts::homeCard);
         }
         return PanelResource.builder(id, HohenheimSlugs.APPS, AppDirectory.APP)
             .label(HohenheimMicrocopy.APP_LIST.of("plural"))

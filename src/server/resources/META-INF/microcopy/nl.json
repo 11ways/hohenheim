@@ -11956,7 +11956,7 @@
       "scope": "server"
     },
     {
-      "text": "Beheerde databanken die je apps gebruiken, met hun back-ups.",
+      "text": "Beheerde databanken die uw apps gebruiken, met hun back-ups.",
       "scope": "database"
     },
     {
@@ -12084,7 +12084,7 @@
       "scope": "admin_inbox"
     },
     {
-      "text": "Gedeelde databaseservers die op een host meerdere beheerde databases dragen.",
+      "text": "Een databaseserver bevat veel databanken, elk met een eigen gebruiker. Hohenheim start er een per host en soort zodra de eerste databank er een nodig heeft.",
       "scope": "database_engine"
     },
     {
@@ -15150,7 +15150,7 @@
     "scope": "hohenheim"
   },
   "placement": {
-    "text": "Plaatsing",
+    "text": "Waar hij staat",
     "scope": "hohenheim_field"
   },
   "database_engine": [
@@ -22280,17 +22280,20 @@
   "goes_own_server": {"text": "Hij krijgt een eigen server, die geheugen van {$project} neemt.", "scope": "database"},
   "goes_on": {"text": "Hij komt op {$server}, de databaseserver van {$project} voor {$kind}.", "scope": "database"},
   "goes_on_default": {"text": "{$project} heeft er {$count :number} voor {$kind}. Nieuwe databases gaan naar {$server}, tenzij u een andere kiest.", "scope": "database"},
-  "server_pick_help": {"text": "Laat leeg voor de standaard van {$project} voor die soort.", "scope": "database"},
   "lives_shared": {"text": "Op een gedeelde databaseserver", "scope": "database"},
   "lives_shared_hint": {"text": "Naast de andere databases van {$project}.", "scope": "database"},
   "lives_own": {"text": "Op een eigen server", "scope": "database"},
   "lives_own_hint": {"text": "Alleen erop. Neemt geheugen van {$project}.", "scope": "database"},
-  "lives_own_memory": {"text": "{$hint} {$memory}", "scope": "database"},
   "who_may_use": {"text": "Wie mag hem gebruiken", "scope": "database_engine"},
   "for_operator": {"text": "Alleen beheerders", "scope": "database_engine"},
   "for_project": {"text": "Alleen voor {$project}", "scope": "database_engine"},
   "database_own_server_and_server": {"text": "Een database op een eigen server komt op geen andere databaseserver", "scope": "violations"},
   "database_server": {"text": "Databaseserver", "scope": "hohenheim_field"},
   "database_server_pick": {"text": "Laat leeg voor de standaard van het project voor die soort.", "scope": "help"},
-  "database_server_code": {"text": "De database-engine (DE3) waarop hij komt, voor wie geen beheerder is: een die zijn project toestaat; weggelaten de standaard van het project voor die soort.", "scope": "help"}
+  "database_server_code": {"text": "De database-engine (DE3) waarop hij komt, voor wie geen beheerder is: een die zijn project toestaat; weggelaten de standaard van het project voor die soort.", "scope": "help"},
+  "new_title": {"text": "Nieuwe databank", "scope": "database"},
+  "name_help": {"text": "Letters, cijfers, punten, streepjes en liggende streepjes.", "scope": "database"},
+  "kind_fixed": {"text": "Kan achteraf niet gewijzigd worden.", "scope": "database"},
+  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
+  "home_line": {"text": "{$kind}, gebruikt door {$apps}", "scope": "database_list"}
 }

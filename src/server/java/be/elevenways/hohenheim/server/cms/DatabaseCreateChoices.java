@@ -19,6 +19,7 @@ import be.elevenways.zenit.common.edit.FieldAccess;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -37,15 +38,19 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The /manage twin's "New database" (board FO135 New-Database): its name, the app that uses it, its kind, and where it
- * goes, each offered only as far as what the caller may make allows ({@link ProjectAllowances}): one allowed database
- * server is no question but a line under the kind saying where it goes, two are one pick opened on the default, and a
- * project allowing servers of their own adds where it lives and the memory it takes of the project's.
+ * The /manage twin's "New database" (board FO135 New-Database): its name beside the app that uses it, its kind beside
+ * where it goes, each offered only as far as what the caller may make allows ({@link ProjectAllowances}): one allowed
+ * database server is no question but a line under the kind saying where it goes, two are one pick opened on the
+ * default, and a project allowing servers of their own adds where it lives and the memory it takes of the project's.
  *
  * AIDEV-NOTE: what is not allowed is not shown, and what is shown is what the funnel accepts: every option is read
- * from the same offer TenantDatabases.allocate judges with (ProjectAllowances.databasePlace), so a server another
- * project owns is neither an option nor accepted, by form or by tool. A caller allocating by his own permission is
- * bound by no project and keeps the plain form: a name and a kind, on the host's general server.
+ * from the same offer TenantDatabases.allocate judges with (ProjectAllowances.databasePlace), so a kind the project
+ * cannot make and a server another project owns are neither an option nor accepted, by form or by tool. A caller
+ * allocating by his own permission is bound by no project and keeps the plain form: a name and a kind, on the host's
+ * general server.
+ *
+ * AIDEV-NOTE: the kind's band describes its choice below it (Select.describesChoiceBelow), which takes the help's
+ * place, so every kind's description starts with the help's "Cannot be changed afterwards".
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -64,7 +69,8 @@ final class DatabaseCreateChoices {
     static @NonNull FormSpec form(@NonNull Microcopy title) {
         return FormSpec.builder()
             .createTitle(title)
-            .add(DatabaseModel.NAME)
+            // What a name may hold in a person's words; the operator's field help speaks of its container and volume.
+            .add(Plain.of(DatabaseModel.NAME).withHelp(record -> HohenheimMicrocopy.DATABASE.of("name_help")))
             .add(Select.of(DatabaseRecordWrites.USED_BY).options(OptionSource.dynamic(DatabaseCreateChoices::apps))
                 .clearable(true).build())
             .add(Select.of(DatabaseModel.ENGINE).options(OptionSource.dynamic(DatabaseCreateChoices::kinds))
@@ -77,10 +83,15 @@ final class DatabaseCreateChoices {
                 .contextHelp(DatabaseCreateChoices::serverHelp)
                 .build())
             .add(Select.of(DatabaseModel.PLACEMENT).options(OptionSource.dynamic(DatabaseCreateChoices::wheres))
-                .presentation(Select.Presentation.CARDS).build())
-            .add(DatabaseModel.MEMORY_LIMIT_MB)
+                // In the reader's words: the field's own help speaks of engine containers and what a host shares.
+                .presentation(Select.Presentation.CARDS).help(record -> HohenheimMicrocopy.DATABASE.of("kind_fixed"))
+                .build())
+            .add(Plain.of(DatabaseModel.MEMORY_LIMIT_MB).withContextHelp(DatabaseCreateChoices::memoryHelp))
             .add(Select.of(DatabaseRecordWrites.PROJECT).options(OptionSource.dynamic(DatabaseCreateChoices::projects))
                 .clearable(true).build())
+            // The board's two lines: the name beside the app that uses it, the kind beside where it goes.
+            .row(DatabaseModel.NAME.getName(), DatabaseRecordWrites.USED_BY.getName())
+            .row(KIND, SERVER)
             .showWhen(MEMORY, WHERE, DatabaseModel.PLACEMENT_DEDICATED)
             .build();
     }
@@ -109,12 +120,25 @@ final class DatabaseCreateChoices {
                 FieldAccess.when(ctx -> Projects.doorProjectId(ctx) == null && !offersOf(ctx).isEmpty())));
     }
 
-    /** @return the create's defaults: a shared database, of the first kind offered */
+    /**
+     * @return the create's defaults: a shared database of the first kind offered, at a project's address on the
+     *         project's default server of it where it has several
+     */
     static @NonNull Map<String, Object> defaults(@NonNull FormSpec form, @NonNull AccessContext access) {
         Map<String, Object> values = new LinkedHashMap<>(form.defaultValues());
         values.put(WHERE, DatabaseModel.PLACEMENT_SHARED);
         List<FieldOption<String>> kinds = kinds(EditContext.of(access));
-        if (!kinds.isEmpty()) values.put(KIND, kinds.getFirst().value());
+        if (kinds.isEmpty()) {
+            return values;
+        }
+        String kind = kinds.getFirst().value();
+        values.put(KIND, kind);
+        List<ProjectAllowances.Offer> offers = offersOf(access);
+        Row chosen = offers.size() == 1 && offers.getFirst().ofKind(kind).size() > 1
+            ? offers.getFirst().defaultOf(kind) : null;
+        if (chosen != null) {
+            values.put(SERVER, chosen.get(DatabaseEngineModel.ID));
+        }
         return values;
     }
 
@@ -148,8 +172,8 @@ final class DatabaseCreateChoices {
     }
 
     /**
-     * @return the kinds offered, each saying where a database of it goes at a project's address: on its one server,
-     *         or the project's default among several; every kind for a caller no project binds
+     * @return the kinds offered, each saying it cannot be changed afterwards and, at a project's address, where a
+     *         database of it goes when nothing else on the form asks it; every kind for a caller no project binds
      */
     private static @NonNull List<FieldOption<String>> kinds(@NonNull EditContext context) {
         List<ProjectAllowances.Offer> offers = offersOf(context.accessContext());
@@ -158,45 +182,48 @@ final class DatabaseCreateChoices {
             kinds.addAll(DatabaseModel.ENGINE.getValues().keySet());
         }
         for (ProjectAllowances.Offer offer : offers) kinds.addAll(offer.kinds());
+        Microcopy fixed = HohenheimMicrocopy.DATABASE.of("kind_fixed");
         List<FieldOption<String>> options = new ArrayList<>();
         for (String kind : kinds) {
             Microcopy label = CmsSupport.enumValueLabel(DatabaseModel.ENGINE, kind);
-            options.add(FieldOption.of(kind, label)
-                .withDescription(offers.size() == 1 ? whereItGoes(offers.getFirst(), kind, label) : null));
+            Microcopy where = offers.size() == 1 ? whereItGoes(offers.getFirst(), kind, label) : null;
+            options.add(FieldOption.of(kind, label).withDescription(where == null ? fixed
+                : HohenheimMicrocopy.DATABASE.of("kind_fixed_where").withArg("fixed", fixed).withArg("where", where)));
         }
         return options;
     }
 
-    /** @return where a database of the kind goes in the project: its one server, its default of several, its own */
+    /**
+     * @return where a database of the kind goes in the project, said only where no other question on the form says
+     *         it: its one server, or a server of its own for a kind that lives on no other; null where the pick or
+     *         where it lives asks it
+     */
     private static @Nullable Microcopy whereItGoes(ProjectAllowances.@NonNull Offer offer, @NonNull String kind,
                                                    @NonNull Microcopy label) {
         List<Row> servers = offer.ofKind(kind);
-        Row chosen = offer.defaultOf(kind);
         String project = String.valueOf((Object) offer.project().get(ProjectModel.NAME));
-        if (chosen == null) {
+        if (servers.isEmpty()) {
             return HohenheimMicrocopy.DATABASE.of("goes_own_server").withArg("project", project);
         }
-        String name = String.valueOf((Object) chosen.get(DatabaseEngineModel.NAME));
-        if (servers.size() == 1) {
-            return HohenheimMicrocopy.DATABASE.of("goes_on").withArg("server", name).withArg("project", project)
-                .withArg("kind", label);
+        if (servers.size() > 1 || offer.databases().ownServers()) {
+            return null;
         }
-        return HohenheimMicrocopy.DATABASE.of("goes_on_default").withArg("server", name)
-            .withArg("project", project).withArg("kind", label).withArg("count", servers.size());
+        return HohenheimMicrocopy.DATABASE.of("goes_on").withArg("project", project).withArg("kind", label)
+            .withArg("server", String.valueOf((Object) servers.getFirst().get(DatabaseEngineModel.NAME)));
     }
 
-    /** @return every allowed server of every offer, by name, each in its kind's group */
+    /** @return the allowed servers of every kind that has several, by name, each in its kind's group */
     private static @NonNull List<FieldOption<Integer>> servers(@NonNull EditContext context) {
         List<FieldOption<Integer>> options = new ArrayList<>();
         Set<Integer> seen = new LinkedHashSet<>();
         for (ProjectAllowances.Offer offer : offersOf(context.accessContext())) {
             for (Row server : offer.servers()) {
                 Integer id = server.get(DatabaseEngineModel.ID);
-                if (!seen.add(id)) continue;
+                String kind = String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE));
+                if (offer.ofKind(kind).size() < 2 || !seen.add(id)) continue;
                 options.add(FieldOption.of(id, Microcopy.literal(String.valueOf((Object) server.get(
                         DatabaseEngineModel.NAME))))
-                    .inGroup(CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
-                        String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE)))));
+                    .inGroup(CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind)));
             }
         }
         return options;
@@ -211,11 +238,25 @@ final class DatabaseCreateChoices {
         return null;
     }
 
-    /** @return the pick's line at a project's address: left empty, the project's default of the kind is used */
+    /** @return the pick's line at a project's address: how many it has of the kind, and where new ones go */
     private static @Nullable Microcopy serverHelp(@NonNull EditContext context) {
         List<ProjectAllowances.Offer> offers = offersOf(context.accessContext());
-        return offers.size() != 1 ? null : HohenheimMicrocopy.DATABASE.of("server_pick_help").withArg("project",
-            String.valueOf((Object) offers.getFirst().project().get(ProjectModel.NAME)));
+        if (offers.size() != 1) {
+            return null;
+        }
+        ProjectAllowances.Offer offer = offers.getFirst();
+        for (String kind : offer.kinds()) {
+            List<Row> servers = offer.ofKind(kind);
+            Row chosen = offer.defaultOf(kind);
+            if (servers.size() > 1 && chosen != null) {
+                return HohenheimMicrocopy.DATABASE.of("goes_on_default")
+                    .withArg("project", String.valueOf((Object) offer.project().get(ProjectModel.NAME)))
+                    .withArg("kind", CmsSupport.enumValueLabel(DatabaseModel.ENGINE, kind))
+                    .withArg("count", servers.size())
+                    .withArg("server", String.valueOf((Object) chosen.get(DatabaseEngineModel.NAME)));
+            }
+        }
+        return null;
     }
 
     /** @return where it lives: beside the project's other databases, or on a server of its own taking its memory */
@@ -223,15 +264,17 @@ final class DatabaseCreateChoices {
         List<ProjectAllowances.Offer> offers = offersOf(context.accessContext());
         String project = offers.size() == 1 ? String.valueOf((Object) offers.getFirst().project().get(
             ProjectModel.NAME)) : "";
-        Microcopy memory = offers.size() == 1 ? ProjectAllowanceParts.memoryLead(offers.getFirst().project()) : null;
-        Microcopy own = HohenheimMicrocopy.DATABASE.of("lives_own_hint").withArg("project", project);
         return List.of(
             FieldOption.of(DatabaseModel.PLACEMENT_SHARED, HohenheimMicrocopy.DATABASE.of("lives_shared"))
                 .withDescription(HohenheimMicrocopy.DATABASE.of("lives_shared_hint").withArg("project", project)),
             FieldOption.of(DatabaseModel.PLACEMENT_DEDICATED, HohenheimMicrocopy.DATABASE.of("lives_own"))
-                .withDescription(memory == null ? own
-                    : HohenheimMicrocopy.DATABASE.of("lives_own_memory").withArg("hint", own).withArg("memory",
-                        memory)));
+                .withDescription(HohenheimMicrocopy.DATABASE.of("lives_own_hint").withArg("project", project)));
+    }
+
+    /** @return the memory's line at a project's address: how much of the project's is left (board New-Database-Own) */
+    private static @Nullable Microcopy memoryHelp(@NonNull EditContext context) {
+        List<ProjectAllowances.Offer> offers = offersOf(context.accessContext());
+        return offers.size() == 1 ? ProjectAllowanceParts.memoryLead(offers.getFirst().project()) : null;
     }
 
     /** @return the apps a new database may be attached to: those of the offers' projects the caller may configure */

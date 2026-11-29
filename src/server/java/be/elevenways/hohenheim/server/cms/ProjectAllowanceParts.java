@@ -50,6 +50,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -195,20 +196,22 @@ public final class ProjectAllowanceParts {
                 .describe(HohenheimMicrocopy.PROJECT.of("allowance_quota_help")))
             .add(choice(TEMPLATES, TEMPLATES, HohenheimMicrocopy.PROJECT.of("allowance_templates_help"),
                 HohenheimMicrocopy.PROJECT.of("allowance_templates_choose"), InstanceTemplateModel.MODEL_ID,
-                context -> templateOptions()))
+                context -> templateOptions(), true))
             .add(choice(HOSTS, HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts_help"),
                 HohenheimMicrocopy.PROJECT.of("allowance_hosts_choose"), HostModel.MODEL_ID,
-                context -> options(HostModel.class, HostModel.ID, HostModel.NAME, row -> null)))
+                context -> options(HostModel.class, HostModel.ID, HostModel.NAME, row -> null), true))
             .add(Plain.of(MAY_MAKE_DATABASES).inGroup(DATABASES)
                 .withHelp(record -> record instanceof Row project
                     ? HohenheimMicrocopy.PROJECT.of("allowance_databases_may_screen")
                         .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null))
             .add(choice(DATABASE_SERVERS, DATABASES, HohenheimMicrocopy.PROJECT.of("allowance_servers_help"),
                 HohenheimMicrocopy.PROJECT.of("allowance_servers_choose"), DatabaseEngineModel.MODEL_ID,
-                ProjectAllowanceParts::serverOptions))
+                context -> serverOptions(context, 1), true))
+            // Where new databases go is a pick among the servers of a kind it may have several of, never a second
+            // set of checkboxes beside the allowed ones (board FO135 Project-May-Use's "New databases go to").
             .add(choice(DATABASE_DEFAULTS, DATABASES, HohenheimMicrocopy.PROJECT.of("allowance_defaults_help"),
                 HohenheimMicrocopy.PROJECT.of("allowance_defaults_choose"), DatabaseEngineModel.MODEL_ID,
-                ProjectAllowanceParts::serverOptions))
+                context -> serverOptions(context, 2), false))
             .add(Plain.of(ProjectModel.OWN_DATABASE_SERVERS).inGroup(DATABASES)
                 .withHelp(record -> record instanceof Row project
                     ? HohenheimMicrocopy.PROJECT.of("allowance_own_servers_screen")
@@ -246,22 +249,50 @@ public final class ProjectAllowanceParts {
     }
 
     /**
-     * @param group  the card the choice is drawn in
-     * @param help   what a tool reads: the records named by their codes
-     * @param chosen what a person reads on screen, where the records are choices by their names
-     * @return the records of one model as one closed choice in the card, each record a checkbox
+     * @param group   the card the choice is drawn in
+     * @param help    what a tool reads: the records named by their codes
+     * @param chosen  what a person reads on screen, where the records are choices by their names
+     * @param toggles whether every record is a checkbox on screen, else one picker of them
+     * @return the records of one model as one closed choice in the card
      */
     private static @NonNull Array<String> choice(@NonNull String name, @NonNull String group, @NonNull Microcopy help,
                                                  @NonNull Microcopy chosen, @NonNull Identifier model,
-                                                 @NonNull Function<EditContext, List<FieldOption<String>>> options) {
+                                                 @NonNull Function<EditContext, List<FieldOption<String>>> options,
+                                                 boolean toggles) {
         StringField item = StringField.builder("text").build();
-        return Array.of(ListField.builder(item).name(name).label(Microcopy.literal("")).help(help)
-                .attribute(FieldAttributes.GROUP, group)
+        Array.Builder<String> array = Array.of(ListField.builder(item).name(name).label(Microcopy.literal(""))
+                .help(help).attribute(FieldAttributes.GROUP, group)
                 .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(model)).build(), item)
-            .options(OptionSource.dynamic(options)).toggles()
+            .options(OptionSource.dynamic(options))
             .contextHelp(context -> context.record() instanceof Row project
-                ? chosen.withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null)
-            .build();
+                ? chosen.withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null);
+        return (toggles ? array.toggles() : array).build();
+    }
+
+    /**
+     * @param least the fewest offered servers of a kind for its servers to be choices
+     * @return the database servers the project on screen may be allowed, by kind, each saying whose it is: "Only for"
+     *         its project, or "Everyone may use it"; without a project (a tool's schema) every one for everyone
+     */
+    private static @NonNull List<FieldOption<String>> serverOptions(@NonNull EditContext context, int least) {
+        List<Row> servers = context.record() instanceof Row project ? ProjectAllowances.offeredTo(project)
+            : Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.FOR_EVERYONE.eq(true))
+                .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
+        Map<String, Integer> perKind = new HashMap<>();
+        for (Row server : servers) perKind.merge(String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE)), 1,
+            Integer::sum);
+        Map<Integer, Row> owners = ProjectAllowances.ownersOf(servers);
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (Row server : servers) {
+            String kind = String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE));
+            if (perKind.get(kind) < least) continue;
+            Row owner = owners.get(server.get(DatabaseEngineModel.ID));
+            options.add(FieldOption.of(String.valueOf((Object) server.get(DatabaseEngineModel.ID)),
+                    Microcopy.literal(String.valueOf((Object) server.get(DatabaseEngineModel.NAME))))
+                .inGroup(CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind))
+                .withDescription(DatabaseParts.audience(server, owner)));
+        }
+        return options;
     }
 
     /**
