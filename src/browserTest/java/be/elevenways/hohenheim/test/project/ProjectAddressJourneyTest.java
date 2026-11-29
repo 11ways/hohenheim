@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.cms.InstancePlayPage;
 import be.elevenways.hohenheim.server.cms.ProjectAddressParts;
 import be.elevenways.hohenheim.server.cms.ProjectAllowancePage;
@@ -1510,9 +1511,11 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains(PREFIX + "mysql-second").contains(PREFIX + "mysql-general")
             .doesNotContain(PREFIX + "mysql-rival");
         McpHttpSession.Answer rivalByTool = creatorTools.call("database_set", Map.of("name", PREFIX + "on-rival",
-            "engine", "mysql", "project", mineCode, "database_server", serverCode(rivals),
+            "engine", "mysql", "project", mineCode, DatabaseRecordWrites.GOES_ON, serverCode(rivals),
             "request", UUID.randomUUID().toString()));
         assertThat(rivalByTool.error()).as("step 4: nor by tool, " + rivalByTool.text()).isTrue();
+        assertThat(rivalByTool.text()).as("step 4: refused as a server it does not know")
+            .contains("No database server");
         assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains(PREFIX + "on-rival"))
             .count()).as("step 4: nothing was made").isZero();
         assertThat(admin.call("read", Map.of("codes", List.of(mineCode))).text())

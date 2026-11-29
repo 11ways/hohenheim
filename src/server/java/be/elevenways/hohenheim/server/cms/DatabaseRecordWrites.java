@@ -49,6 +49,12 @@ public final class DatabaseRecordWrites {
     /** The argument naming the shared engine a database goes on. */
     public static final String ENGINE = "database_engine";
 
+    /**
+     * The argument naming the database engine a tenant's new database goes on (the /manage twin's pick of its
+     * project's database server); a tool argument never says "server", which is a host's word there.
+     */
+    public static final String GOES_ON = "goes_on";
+
     /** The argument naming the host a database or an engine runs on. */
     public static final String HOST = "host";
 
@@ -110,7 +116,7 @@ public final class DatabaseRecordWrites {
         .link(PROJECT.getName(), HohenheimMicrocopy.HELP.of("database_project_code"), PROJECT, ProjectModel.MODEL_ID,
             true)
         // The twin's pick of its project's database server; the operator's form names the engine itself.
-        .link(DATABASE_SERVER.getName(), HohenheimMicrocopy.HELP.of("database_server_code"), DATABASE_SERVER,
+        .link(GOES_ON, HohenheimMicrocopy.HELP.of("database_server_code"), DATABASE_SERVER,
             DatabaseEngineModel.MODEL_ID, true)
         .also(List.of(KindSettingsWrites.entryOf(DatabaseModel.DB_PASSWORD), Plain.of(GENERATE)),
             DatabaseRecordWrites::passwordChange)
