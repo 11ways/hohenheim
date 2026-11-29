@@ -1,12 +1,14 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimChannels;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.channel.ChannelHandler;
 import be.elevenways.zenit.common.channel.ChannelLink;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.websocket.WebSocketSession;
+import be.elevenways.zenit.server.peer.RelayedChannels;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -38,9 +40,14 @@ public final class InstanceStatsHandler implements ChannelHandler<Object, Object
         this.link = link;
     }
 
-    /** Install the factory; called at the MODULES boot stage. */
+    /**
+     * Install the factory; called at the MODULES boot stage. The channel is served where its instance lives: a
+     * linked server's app's page opens it by its key among every server's (RelayedChannels), and that server's
+     * handler streams it, opened with the app's id as its own overview opens it.
+     */
     public static void init() {
-        HohenheimChannels.INSTANCE_STATS.setHandlerFactory(InstanceStatsHandler::new);
+        RelayedChannels.serve(HohenheimChannels.INSTANCE_STATS, InstanceModel.class,
+            instance -> instance.get(InstanceModel.ID), InstanceStatsHandler::new);
     }
 
     @Override

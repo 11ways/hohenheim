@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -46,6 +47,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpCarriedCalls;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.ApiKeyService;
@@ -119,6 +121,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * A second, real Hohenheim in a child JVM on this JVM's classpath, for the journeys of two linked servers: its own
@@ -550,6 +553,24 @@ final class ForkedHohenheim implements AutoCloseable {
                     yield app == null ? "none" : "started " + app.get(InstanceModel.STATUS) + " "
                         + app.get(InstanceModel.STARTED_AT);
                 }
+                // "push-stats ID MEMORY": a second later, one stats reading of MEMORY bytes into the stream Kuifje's
+                // hub opened for the app, once it holds one; "pushed false" when no viewer opened it within the wait.
+                case "push-stats" -> {
+                    int id = Integer.parseInt(words[1]);
+                    boolean open = waited(() -> InstanceStats.viewers(id) > 0 && FakeNativeDaemons.statsOpen(id));
+                    Now.setOffset(Now.offset().plus(Duration.ofSeconds(1)));
+                    yield "pushed " + (open && FakeNativeDaemons.pushStats(id, "{\"cpu_stats\":{\"cpu_usage\":"
+                        + "{\"total_usage\":1000},\"system_cpu_usage\":10000,\"online_cpus\":4},\"memory_stats\":"
+                        + "{\"usage\":" + words[2] + ",\"limit\":1073741824},\"networks\":{}}"));
+                }
+                // "stats-viewers ID COUNT": "viewers N" once Kuifje's hub holds COUNT viewers of the app, or after
+                // the wait.
+                case "stats-viewers" -> {
+                    int id = Integer.parseInt(words[1]);
+                    int count = Integer.parseInt(words[2]);
+                    waited(() -> InstanceStats.viewers(id) == count);
+                    yield "viewers " + InstanceStats.viewers(id);
+                }
                 // "snapshots ID": "snapshots <count> <notes>" of the app's snapshot records here, oldest first.
                 case "snapshots" -> {
                     List<String> notes = new ArrayList<>();
@@ -804,6 +825,16 @@ final class ForkedHohenheim implements AutoCloseable {
                 default -> "unknown " + command;
             };
         }
+        /** @return whether the condition held within ten seconds */
+        private static boolean waited(@NonNull BooleanSupplier condition) {
+            try {
+                Poll.until("a condition of the journey", Duration.ofSeconds(10), condition);
+                return true;
+            } catch (AssertionError late) {
+                return false;
+            }
+        }
+
 
         /** @return the id of Kuifje's own host of the fake runtime, admitted on first use */
         private static int fakeHost() {

@@ -549,8 +549,10 @@ final class AppOverview {
         Wording words = Wording.of(access);
         HeldApp app = facts == null ? HeldApp.unreadable(row.key(), row.title(), server, words)
             : HeldApp.of(facts, server, words);
+        List<WidgetInstance> resources = source == Source.WORKLOAD ? List.of(resources(InstanceOverview.heldGauges(row,
+            access.conduit().getLocales(), access.conduit().getMessageResolver()))) : List.of();
         return heldWidgets(app, domains, facts == null ? null : facts.open(),
-            facts == null || facts.address() == null ? null : facts.address().primary(), access);
+            facts == null || facts.address() == null ? null : facts.address().primary(), resources, access);
     }
 
     /**
@@ -648,13 +650,15 @@ final class AppOverview {
      * addresses (with what HTTPS gives each, as told, and its main one where that server's own page marks it) and Open
      * site where that server says visitors reach it, and its Details. An app its server keeps no address of (a stack,
      * an app not online yet) draws no Addresses card: its empty card here could only ask for an address this server
-     * cannot add. Its Details then take the wide column, as a local stack's do.
+     * cannot add. Its Details then take the wide column, as a local stack's do, unless its live Resources card does.
      *
-     * @param open where its Open site goes, as its server told it; null for none
-     * @param main the address its server's own page marks as its main one (the told primary), null for none
+     * @param open      where its Open site goes, as its server told it; null for none
+     * @param main      the address its server's own page marks as its main one (the told primary), null for none
+     * @param resources its live Resources card, a workload's: the gauges whose link that server streams, none else
      */
     private static @NonNull WidgetTree heldWidgets(@NonNull HeldApp app, @NonNull List<KeptRow> domains,
                                                    @Nullable String open, @Nullable String main,
+                                                   @NonNull List<WidgetInstance> resources,
                                                    @NonNull AccessContext access) {
         Cells cells = app.cells();
         String server = app.held().name();
@@ -663,16 +667,19 @@ final class AppOverview {
             access.text(HohenheimMicrocopy.HELD_APP.of("held_app_waiting_tabs").withArg("server", server))));
         WidgetInstance details = details(identity(cells, null, server, access));
         if (domains.isEmpty()) {
-            return compose(top, List.of(details), List.of());
+            return resources.isEmpty() ? compose(top, List.of(details), List.of())
+                : compose(top, resources, List.of(details));
         }
         List<AppAddress> rows = new ArrayList<>();
         for (KeptRow domain : domains) {
             rows.add(heldAddress(domain, String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)).equals(main),
                 app.held(), access));
         }
-        List<WidgetInstance> wide = List.of(card(HohenheimMicrocopy.APP_OVERVIEW.of("addresses"),
+        List<WidgetInstance> wide = new ArrayList<>();
+        wide.add(card(HohenheimMicrocopy.APP_OVERVIEW.of("addresses"),
             new WidgetInstance(HohenheimWidgets.APP_ADDRESSES.id(), Map.of()).withData(rows),
             HohenheimMicrocopy.APP_OVERVIEW.of("open_site"), open, "up-right-from-square"));
+        wide.addAll(resources);
         return compose(top, wide, List.of(details));
     }
 

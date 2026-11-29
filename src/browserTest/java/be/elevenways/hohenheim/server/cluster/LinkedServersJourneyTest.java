@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimStatsFunctions;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkRole;
@@ -53,6 +55,7 @@ import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.channel.ChannelHandler;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
@@ -100,11 +103,13 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.peer.PeerRecords;
+import be.elevenways.zenit.server.peer.RelayedChannels;
 import be.elevenways.zenit.server.peer.SharedRowsPage;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import be.elevenways.zenit.test.support.FakeChannelLink;
 import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.OutboundTlsStub;
 import be.elevenways.zenit.test.support.ServedApp;
@@ -1315,11 +1320,65 @@ class LinkedServersJourneyTest {
                 .isEqualTo(noteReads + 1);
             assertThat(manyReads).as("step 11q: flat as the kept hosts grow").isEqualTo(fewReads);
 
+            // 11r. Kuifje's apps' live memory and CPU on the master's page: the overview draws them as a local app's
+            //      overview does. The app Kuifje stopped (step 11) uses none, said in words, from its kept state.
+            assertThat(asAdministrator(appPage).body()).as("step 11r: a stopped app's gauges say it uses none")
+                .contains("It is not running, so it uses none.").doesNotContain("hh-instance-gauges");
+            //      A running one gets the gauges element a local app's overview draws. Its link names the app by its
+            //      key among every server's; the master opens Kuifje's OWN stats channel there with one prompt call,
+            //      as the person, and the readings Kuifje's hub decodes arrive on the master's link in order, as data.
+            String gaugedKey = after("app ", kuifje.ask("fake-app carried-gauges")).split(" ")[0];
+            settle(kuifje);
+            awaitSyncs();
+            String gaugedList = peer + "-" + gaugedKey;
+            assertThat(asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + gaugedList + "/page/"
+                + RecordOverview.SLUG).body()).as("step 11r: a running app's page draws the live gauges")
+                .contains("hh-instance-gauges");
+            int beforeGauges = relay.accepted();
+            FakeChannelLink<Object, Object> gauges = new FakeChannelLink<>(HohenheimChannels.INSTANCE_STATS,
+                "held-gauges").principal(TenantConduits.operator().principal());
+            ChannelHandler<Object, Object> gaugesLink = RelayedChannels.handler(gauges);
+            gaugesLink.onOpen(gaugedList);
+            assertThat(relay.accepted()).as("step 11r: one call opened it on Kuifje").isEqualTo(beforeGauges + 1);
+            assertThat(kuifje.ask("push-stats " + gaugedKey + " 268435456")).as("step 11r: Kuifje's hub reads")
+                .isEqualTo("pushed true");
+            assertThat(kuifje.ask("push-stats " + gaugedKey + " 536870912")).as("step 11r: and reads again")
+                .isEqualTo("pushed true");
+            List<String> memories = new ArrayList<>();
+            List<Object> samples = gauges.awaitSubmitted(frame -> frame instanceof Map<?, ?>, 2,
+                Duration.ofSeconds(10));
+            for (Object sample : samples) {
+                memories.add(String.valueOf(((Map<?, ?>) sample).get(HohenheimStatsFunctions.Metric.MEMORY.key())));
+            }
+            assertThat(memories).as("step 11r: both readings, in order").containsExactly("268435456", "536870912");
+            //      The page is left: the end is carried, and Kuifje's hub holds no viewer of the app any more.
+            gauges.close();
+            gaugesLink.onClose();
+            assertThat(kuifje.ask("stats-viewers " + gaugedKey + " 0")).as("step 11r: Kuifje's hub is released")
+                .isEqualTo("viewers 0");
+            assertThat(RelayedChannels.relaying()).as("step 11r: nothing relayed here").isZero();
+            //      A person who is no administrator of the master is refused before anything is sent.
+            int beforeStranger = relay.accepted();
+            DomainRefusal strangerGauges = assertThrows(DomainRefusal.class, () -> RelayedChannels.handler(
+                new FakeChannelLink<>(HohenheimChannels.INSTANCE_STATS, "stranger-gauges").principal(
+                    new UserPrincipal(stranger, "Cluster Stranger"))).onOpen(gaugedList));
+            assertThat(strangerGauges.getMessage()).as("step 11r: refused in words").isEqualTo("Only an"
+                + " administrator of this server can act on Kuifje from here for now; nothing was changed.");
+            assertThat(relay.accepted()).as("step 11r: nothing sent for it").isEqualTo(beforeStranger);
+
             // 12. Kuifje does not answer: its app's page says so once, since when, offers Try again (the Servers list's
             //     re-check of Kuifje's link) and none of Kuifje's verbs, and shows what the master remembers of it.
             relay.retarget(closedPort());
             LinkedServers.sweep();
             awaitSyncs();
+            //     A live view of Kuifje's app opened now is refused before anything is sent, in those words too.
+            int silentSent = relay.accepted();
+            DomainRefusal silentGauges = assertThrows(DomainRefusal.class, () -> RelayedChannels.handler(
+                new FakeChannelLink<>(HohenheimChannels.INSTANCE_STATS, "silent-gauges").principal(
+                    TenantConduits.operator().principal())).onOpen(listKey));
+            assertThat(silentGauges.getMessage()).as("step 12: a live view says Kuifje does not answer")
+                .startsWith("Kuifje does not answer since ");
+            assertThat(relay.accepted()).as("step 12: no live view was sent for").isEqualTo(silentSent);
             String silentPage = asAdministrator(appPage).body();
             //     Its template stays in the catalog and offers no create; a create asked anyway is refused before it
             //     is sent, in the words Kuifje's pages say it with, and nothing is made there.

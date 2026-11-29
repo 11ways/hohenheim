@@ -4,7 +4,7 @@
 {% declare data: InstanceLiveUsageView = null %}
 
 {% if data %}
-<hh-instance-gauges instanceId={% data.instanceId %}
+<hh-instance-gauges subject={% data.subject %}
                     latestSeed={% data.latestSeed %}
                     previousSeed={% data.previousSeed %}
                     bookedBytes={% data.bookedBytes %}

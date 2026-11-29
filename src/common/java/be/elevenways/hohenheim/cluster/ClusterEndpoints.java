@@ -45,6 +45,14 @@ public final class ClusterEndpoints {
         .keyBy(RateLimitPolicy.KeyBy.IP)
         .named("hh_cluster_tool");
 
+    /**
+     * Frame pushes one address may make per minute: every live view a master relays from it (at most 64 at once,
+     * RelayedChannels.PER_INSTALL) pushes at most one at a time, a stats view about one a second.
+     */
+    private static final RateLimitPolicy FRAMES_LIMIT = RateLimitPolicy.of(12_000, Duration.ofMinutes(1))
+        .keyBy(RateLimitPolicy.KeyBy.IP)
+        .named("hh_cluster_frames");
+
     /** A master asks this server to be managed by it, presenting a join code this server issued. */
     public static final Endpoint<Object> JOIN = Endpoint.<Object>builder()
         .identifier(HohenheimIds.id("cluster_join"))
@@ -133,6 +141,18 @@ public final class ClusterEndpoints {
             .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("run").build())
         .authenticatesItself()
         .rateLimit(TOOL_LIMIT)
+        .build();
+
+    /**
+     * A managed server tells its master frames of a live view the master relays from it (core RelayedChannels): only
+     * a server this one manages may, and only of a view relayed from it.
+     */
+    public static final Endpoint<Object> FRAMES = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_frames"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("frames").build())
+        .authenticatesItself()
+        .rateLimit(FRAMES_LIMIT)
         .build();
 
     private ClusterEndpoints() {

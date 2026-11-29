@@ -28,6 +28,7 @@ import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.peer.PeerRecords;
+import be.elevenways.zenit.server.peer.RelayedChannels;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -35,6 +36,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -86,6 +88,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
         PeerCalls.SEAM.installSole(CARRIER);
         CarriedOperations.serve();
         McpCarriedCalls.serve();
+        RelayedChannels.serveCarried();
     }
 
     /**
@@ -111,30 +114,55 @@ final class ClusterCalls implements PeerCalls.Carrier {
     }
 
     @Override
+    public boolean carries(@NonNull String install, @NonNull AccessContext caller) {
+        UUID id = Uuids.canonical(install);
+        Row server = id == null ? null : LinkedServers.byId(id);
+        return server != null && refusal(server, caller) == null
+            && LinkState.of(server, LinkedServers.ownVersion()) != LinkState.NOT_ANSWERING;
+    }
+
+    /**
+     * @return why a call of the caller about the things of a server is not carried whatever it asks, null when it
+     *         may be: a server that is gone, that stopped being sent to, that runs another version, and a caller who
+     *         is no administrator of this server signed in as an account
+     */
+    private static @Nullable CarriedCallRefusal refusal(@Nullable Row server, @NonNull AccessContext caller) {
+        if (server == null || LinkedServers.roleOf(server) != LinkRole.MANAGES) {
+            return CarriedCallRefusal.GONE;
+        }
+        if (LinkedServers.stopsSending(server)) {
+            return CarriedCallRefusal.REFUSED;
+        }
+        if (LinkState.of(server, LinkedServers.ownVersion()) == LinkState.OTHER_VERSION) {
+            return CarriedCallRefusal.OTHER_VERSION;
+        }
+        // The person, signed in here or through a key of theirs: an account, its scopes the key's (a session
+        // declares none), never a principal that is no account.
+        PrincipalRef reference = caller.principal().reference();
+        if (!HohenheimAccess.isAdmin(caller) || reference == null || !reference.kind().account()) {
+            return CarriedCallRefusal.NOT_ADMINISTRATOR;
+        }
+        return null;
+    }
+
+    @Override
     public PeerCalls.@NonNull Answer carry(@NonNull String install, PeerCalls.@NonNull Call call) {
         AccessContext caller = call.caller();
         UUID id = Uuids.canonical(install);
         Row server = id == null ? null : LinkedServers.byId(id);
-        if (server == null || LinkedServers.roleOf(server) != LinkRole.MANAGES) {
-            return refused(CarriedCallRefusal.GONE, "");
+        CarriedCallRefusal refused = refusal(server, caller);
+        String name = server == null ? "" : String.valueOf((Object) server.get(LinkedServerModel.NAME));
+        if (refused != null || server == null) {
+            CarriedCallRefusal why = Objects.requireNonNullElse(refused, CarriedCallRefusal.GONE);
+            return refused(why, why == CarriedCallRefusal.GONE ? "" : name);
         }
-        String name = String.valueOf((Object) server.get(LinkedServerModel.NAME));
-        if (LinkedServers.stopsSending(server)) {
-            return refused(CarriedCallRefusal.REFUSED, name);
-        }
-        if (LinkState.of(server, LinkedServers.ownVersion()) == LinkState.OTHER_VERSION) {
-            return refused(CarriedCallRefusal.OTHER_VERSION, name);
-        }
-        // The person, signed in here or through a key of theirs: an account, its scopes the key's (a session
-        // declares none), never a principal that is no account.
         Principal person = caller.principal();
-        PrincipalRef reference = person.reference();
-        if (!HohenheimAccess.isAdmin(caller) || reference == null || !reference.kind().account()) {
-            return refused(CarriedCallRefusal.NOT_ADMINISTRATOR, name);
-        }
+        PrincipalRef reference = Objects.requireNonNull(person.reference(), "an administrator's account");
         // A change asked of a server already known silent is refused before it is sent, in the words its things'
-        // pages say it with: sent, it could only answer "may or may not have been made".
-        if (call.writes() && LinkState.of(server, LinkedServers.ownVersion()) == LinkState.NOT_ANSWERING) {
+        // pages say it with: sent, it could only answer "may or may not have been made". A prompt call (a live
+        // view's open) is refused so too: sent, it could only wait for its deadline.
+        if ((call.writes() || call.prompt())
+                && LinkState.of(server, LinkedServers.ownVersion()) == LinkState.NOT_ANSWERING) {
             return new PeerCalls.Refused(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_tool_silent")
                 .withArg("name", name).withArg("since", LinkedServers.silentSince(name,
                     server.get(LinkedServerModel.LAST_SEEN_AT), caller.getReader())));
@@ -147,7 +175,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
         body.put("surface", call.surface().toString());
         body.put("call", call.body());
         LinkCalls.Answer answer = LinkCalls.carried(server.get(LinkedServerModel.BASE_URL),
-            server.get(LinkedServerModel.LINK_KEY), body, caller.locales().tags());
+            server.get(LinkedServerModel.LINK_KEY), body, caller.locales().tags(), call.prompt());
         CarriedCallRefusal unsure = call.writes() ? CarriedCallRefusal.MAY_HAVE_ARRIVED
             : CarriedCallRefusal.NOT_ANSWERING;
         return switch (answer) {
@@ -188,6 +216,22 @@ final class ClusterCalls implements PeerCalls.Carrier {
         PENDING.merge(invocation, told, (waiting, latest) -> ended(waiting) && !ended(latest) ? waiting : latest);
         RELAY.ask();
         return true;
+    }
+
+    @Override
+    public boolean tell(@NonNull UUID stream, @NonNull List<Object> frames, boolean ended) {
+        Row master = LinkedServers.master();
+        if (master == null || LinkedServers.stopsSending(master)) {
+            return false;
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("stream", stream.toString());
+        body.put("frames", frames);
+        body.put("ended", ended);
+        LinkCalls.Answer answer = LinkCalls.frames(master.get(LinkedServerModel.BASE_URL),
+            master.get(LinkedServerModel.LINK_KEY), body);
+        return answer instanceof LinkCalls.Answered answered && answered.status() == 200
+            && Boolean.TRUE.equals(answered.body().get("taken"));
     }
 
     /** @return whether the state is one a run ends with */

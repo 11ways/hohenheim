@@ -59,6 +59,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.KnownCapabilities;
 import be.elevenways.zenit.common.security.KnownCapability;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
 import be.elevenways.zenit.widget.common.builtin.AlertVariant;
@@ -439,9 +440,41 @@ public final class InstanceOverview {
     /** @param compact whether each gauge draws as one line over its bar ({@link AppOverview#gauge}) */
     private static @NonNull List<WidgetInstance> liveGauges(@NonNull Row instance, @NonNull LocaleChain locales,
                                                            @Nullable MessageResolver resolver, boolean compact) {
+        int instanceId = instance.get(InstanceModel.ID);
+        return liveGauges(instance, String.valueOf(instanceId), InstanceStats.history(instanceId), true, compact,
+            locales, resolver);
+    }
+
+    /**
+     * The memory and CPU gauges of a linked server's app on its page here: the same element, whose link opens the
+     * same channel by the app's key among every server's, relayed from that server (core RelayedChannels), so its
+     * readings are that server's hub's; nothing of this server's hub seeds it.
+     *
+     * AIDEV-NOTE: whether its driver reads live stats depends on its host there, which this server does not hold (the
+     * kept host id names another record here), so it is not judged here: that server's handler refuses a link of an
+     * app without the lane, and the gauges keep waiting. Whether it runs is the kept record's state.
+     *
+     * @return the gauge widgets, memory first
+     */
+    static @NonNull List<WidgetInstance> heldGauges(@NonNull KeptRow app, @NonNull LocaleChain locales,
+                                                   @Nullable MessageResolver resolver) {
+        return liveGauges(app, app.listKey(), List.of(), false, false, locales, resolver);
+    }
+
+    /**
+     * @param subject    the key the element's link names the record by
+     * @param held       the readings the gauges are seeded with, oldest first
+     * @param judgesLane whether this server judges the record's live stats lane (its host is this server's)
+     * @param compact    whether each gauge draws as one line over its bar ({@link AppOverview#gauge})
+     */
+    private static @NonNull List<WidgetInstance> liveGauges(@NonNull Row instance, @NonNull String subject,
+                                                            @NonNull List<InstanceStats.Sample> held,
+                                                            boolean judgesLane, boolean compact,
+                                                            @NonNull LocaleChain locales,
+                                                            @Nullable MessageResolver resolver) {
         Microcopy memoryLabel = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("memory");
         Microcopy cpuLabel = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("cpu");
-        Microcopy unmeasured = !InstanceKinds.offers(instance, WorkloadLane.LIVE_STATS)
+        Microcopy unmeasured = judgesLane && !InstanceKinds.offers(instance, WorkloadLane.LIVE_STATS)
             ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("live_no_lane")
             : !InstanceModel.STATUS_RUNNING.equals(instance.get(InstanceModel.STATUS))
             ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("live_not_running") : null;
@@ -449,10 +482,8 @@ public final class InstanceOverview {
             UsageData none = UsageData.unmeasured(unmeasured.resolve(locales, resolver));
             return List.of(AppOverview.gauge(memoryLabel, none, compact), AppOverview.gauge(cpuLabel, none, compact));
         }
-        int instanceId = instance.get(InstanceModel.ID);
-        List<InstanceStats.Sample> held = InstanceStats.history(instanceId);
         long booked = ByteUnit.MEGABYTE.bytes(InstanceCapacity.bookedMbOf(instance));
-        InstanceLiveUsageView view = new InstanceLiveUsageView(instanceId,
+        InstanceLiveUsageView view = new InstanceLiveUsageView(subject,
             held.isEmpty() ? null : held.get(held.size() - 1).toMap(),
             held.size() < 2 ? null : held.get(held.size() - 2).toMap(),
             booked > 0 ? booked : null,

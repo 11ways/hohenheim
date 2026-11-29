@@ -99,6 +99,9 @@ public final class HohenheimStatsFunctions {
      * Opens the live stats link for an instance and routes every arriving sample to
      * {@code onSample}, for as long as {@code owner} is connected; opening again replaces the
      * link, never stacks one.
+     *
+     * AIDEV-NOTE: the subject is the instance's id (a number or its text) for this server's own, and a linked server's
+     * app's key among every server's, which the channel serves relayed from that server (RelayedChannels).
      */
     @HawkeyeFunction(
         name = "connect",
@@ -109,21 +112,21 @@ public final class HohenheimStatsFunctions {
         arguments = {
             @Arg(name = "owner", required = true, type = CustomElement.class, expectsReference = false,
                  description = "The element that owns the link"),
-            @Arg(name = "instanceId", required = true, type = Integer.class, expectsReference = false,
-                 description = "The instance to watch"),
+            @Arg(name = "subject", required = true, type = Object.class, expectsReference = false,
+                 description = "The instance to watch: its id, or a linked server's app's key"),
             @Arg(name = "onSample", required = true, type = LambdaReference1.class, expectsReference = false,
                  description = "Called with every sample map that arrives")
         }
     )
     public static void connect(RenderContext context,
                                @Nullable CustomElement owner,
-                               @Nullable Integer instanceId,
+                               @Nullable Object subject,
                                @Nullable LambdaReference1<Object, ?> onSample) {
 
-        if (!Blast.IS_TEAVM || owner == null || instanceId == null || onSample == null) {
+        if (!Blast.IS_TEAVM || owner == null || subject == null || onSample == null) {
             return;
         }
-        ChannelLinks.openWhileConnected(owner, HohenheimChannels.INSTANCE_STATS, instanceId,
+        ChannelLinks.openWhileConnected(owner, HohenheimChannels.INSTANCE_STATS, subject,
                 sample -> onSample.invoke(context, sample));
     }
 

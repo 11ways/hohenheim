@@ -140,8 +140,19 @@ final class LinkCalls {
      */
     static @NonNull Answer carried(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body,
                                    @NonNull String locales) {
+        return carried(baseUrl, key, body, locales, false);
+    }
+
+    /**
+     * @param prompt whether its answer comes at once (a live view's open, message or end): it then waits
+     *               {@link #DEADLINE}, never {@link #TOOL_DEADLINE}
+     * @return the answer of the server at {@code baseUrl} to its master carrying a call, in {@code body}
+     */
+    static @NonNull Answer carried(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body,
+                                   @NonNull String locales, boolean prompt) {
         FetchRequest request = request(baseUrl, ClusterEndpoints.CALL, body, key);
-        return send(locales.isBlank() ? request : request.withHeader("Accept-Language", locales), toolFetcher());
+        return send(locales.isBlank() ? request : request.withHeader("Accept-Language", locales),
+            prompt ? fetcher() : toolFetcher());
     }
 
     /**
@@ -150,6 +161,14 @@ final class LinkCalls {
      */
     static @NonNull Answer run(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
         return call(baseUrl, ClusterEndpoints.RUN, body, key);
+    }
+
+    /**
+     * @param key the key this server presents to its master
+     * @return the answer of the master at {@code baseUrl} to this server telling frames of a live view it relays
+     */
+    static @NonNull Answer frames(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
+        return call(baseUrl, ClusterEndpoints.FRAMES, body, key);
     }
 
     private static @NonNull Answer call(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,

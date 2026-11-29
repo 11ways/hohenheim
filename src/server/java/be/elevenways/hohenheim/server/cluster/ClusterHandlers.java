@@ -27,6 +27,7 @@ import be.elevenways.zenit.common.security.PermissionChecker;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.StoredRecordPrincipal;
 import be.elevenways.zenit.server.operation.CarriedOperations;
+import be.elevenways.zenit.server.peer.RelayedChannels;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRows;
 import be.elevenways.zenit.server.peer.SharedRowsPage;
@@ -59,7 +60,9 @@ import java.util.UUID;
  * generations and rows do (401, then 403 for a server this one manages); the call runs on the master's word as the
  * person it names (ClusterCalls). A body that cannot be read is 400, a surface or a call this build does not
  * serve 404, and scopes not admitting the surface 403. "run" is the opposite way, like "changed": only a server this
- * one manages tells it a state of a run, and only of a run carried to that server (404 for any other).
+ * one manages tells it a state of a run, and only of a run carried to that server (404 for any other). "frames"
+ * goes the same way: frames of a live view relayed from that server (core RelayedChannels), answered not taken for a
+ * view this server does not relay from it.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -131,6 +134,7 @@ public final class ClusterHandlers {
         ClusterEndpoints.CODES.setHandler(ClusterHandlers::codes);
         ClusterEndpoints.CALL.setHandler(ClusterHandlers::call);
         ClusterEndpoints.RUN.setHandler(ClusterHandlers::run);
+        ClusterEndpoints.FRAMES.setHandler(ClusterHandlers::frames);
         ClusterEndpoints.JOIN.setHandler(ClusterHandlers::join);
         ClusterEndpoints.STATUS.setHandler(conduit -> {
             Row row = LinkedServers.byKey(keyOf(conduit));
@@ -293,6 +297,26 @@ public final class ClusterHandlers {
             return new JsonResult<>(Map.of("error", "no such run"));
         }
         return new JsonResult<>(Map.of("told", true));
+    }
+
+    /** Takes frames of a live view this server relays from the server telling them; see the class note. */
+    private static @NonNull ActionResult<Object> frames(@NonNull Conduit conduit) {
+        Row row = LinkedServers.byKey(keyOf(conduit));
+        if (row == null) {
+            return unknownKey(conduit);
+        }
+        if (LinkedServers.roleOf(row) != LinkRole.MANAGES) {
+            return refusal(conduit, ZenitRefusalReason.FORBIDDEN);
+        }
+        Map<String, Object> body = bodyOf(conduit);
+        UUID stream = body != null && body.get("stream") instanceof String id ? Uuids.canonical(id) : null;
+        if (stream == null || !(body.get("frames") instanceof List<?> frames)
+                || frames.size() > RelayedChannels.PER_PUSH || !(body.get("ended") instanceof Boolean ended)) {
+            return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+        }
+        // A view that ended here, or never was relayed from that server, is answered not taken: that server ends it.
+        return new JsonResult<>(Map.of("taken", RelayedChannels.told(ClusterRecords.peerKey(row), stream, frames,
+            ended)));
     }
 
     private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, @NonNull JoinRefusal refusal) {

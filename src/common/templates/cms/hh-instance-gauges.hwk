@@ -4,8 +4,9 @@
        hh-instance-stats shape), so the overview reads on its own and holds no feed once it is left. The hub replays
        its held readings on connect, the seed among them, so only a sample newer than the newest held one moves the
        gauges. Each gauge is the framework's usage bar; its data comes from the one derivation the server seed uses
-       (InstanceStats.memoryUsage/cpuUsage). */
-    public required instanceId: Integer
+       (InstanceStats.memoryUsage/cpuUsage). The subject is the instance's key: its id here, a linked server's app's
+       key among every server's, whose readings that server streams through this one (RelayedChannels). */
+    public required subject: String
     public latestSeed: Map = null
     public previousSeed: Map = null
     public bookedBytes: Long = null
@@ -30,7 +31,7 @@
 
     @mount
     function connect() {
-        InstanceStats.connect(this, instanceId, (sample) => { apply(sample) })
+        InstanceStats.connect(this, subject, (sample) => { apply(sample) })
     }
 
     function apply(sample: Map) {

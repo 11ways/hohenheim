@@ -65,6 +65,7 @@ Linked servers are reached on the public internet only, unless the host declares
 | codes | `/api/cluster/codes` | the key this server presents to its master; at joining also the master's `ticket` in the body | `blocks`: per prefix `prefix`, `first`, `last`; or `refusal` |
 | call | `/api/cluster/call` | the key of this server's master | `answer`: the carried call's answer as its surface's data; or `refusal` |
 | run | `/api/cluster/run` | the key of a server this one manages | `told`; the run the master carried there takes the state |
+| frames | `/api/cluster/frames` | the key of a server this one manages | `taken`: whether the master's live view goes on |
 
 The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `key` (the key the managed
 server presents to the master) and `ticket` (see "One code per thing"). A join refusal answers one of `no_such_code`,
@@ -96,6 +97,14 @@ this build does not serve 404, and scopes not admitting it 403. A call may take 
 operation started tells the master every state it records (run: `invocation`, `state`), pushed as it happens, the
 latest one per run when several wait; only a server this one manages may, and only of a run carried to it (404
 otherwise).
+
+Surface `zenit:channel` is a live view of a linked server's thing (core `RelayedChannels`): `op` `open` (`channel`,
+`subject`: the thing's key there, `stream`), `message` (`stream`, `message`) or `end` (`stream`); answers `opened`,
+`taken` or `ended`, or `refusal` as an operation's. These calls are prompt: they wait the ten seconds of a status
+call, never a tool's three minutes, and an open of a server known silent is refused before it is sent. The linked
+server pushes the frames of an opened view to its master with frames (`stream`, `frames`: at most 64, in order,
+`ended`), one push of a view on its way at a time, at most 256 frames waiting behind it; past that, or when the
+master answers `taken` false (the view ended there, or it knows no such view of that server), the view ends there.
 
 ## Checking each other
 
@@ -257,7 +266,10 @@ answers.
 A linked server's app opens on the master's SAME record page as a local one: a workload at
 `/admin/instances/<server key>-<id>/page/overview`, a website at `/admin/sites/<server key>-<id>/...`, the record
 being the master's kept row of it (zenit `KeptRow`, a `HeldRow`). Only the overview opens (`servesHeld`, drawn from
-what that server told); every other tab, the form and every verb that does not declare
+what that server told, its live memory and CPU gauges from that server's own stats channel relayed through the master:
+the same element as a local app's, its link naming the app by its key among every server's, `RelayedChannels`;
+only an administrator of the master opens it, and the view ends when that right ends, at the socket's next check, or
+when that server goes silent); every other tab, the form and every verb that does not declare
 `OperationFact.RUNS_WHERE_SUBJECT_LIVES` are absent. Start, Deploy, Stop, Restart, Roll back, App update and Move host
 declare it, so the same buttons a local app shows carry the same operation to that server (`/api/cluster/call`), and a
 silent server's app offers none. App update is offered on whatever that server tells it applies to (whether the app's

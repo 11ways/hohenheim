@@ -135,6 +135,27 @@ public final class FakeNativeDaemons {
         return "fake-instance-" + instanceId;
     }
 
+    /**
+     * Pushes one Docker NDJSON stats reading into the stats stream the hub opened for an instance, for a test in
+     * another package or process (a linked server's journey).
+     *
+     * @return false when the hub holds no stats stream of it
+     */
+    public static boolean pushStats(int instanceId, @NonNull String reading) {
+        ScriptedStream stream = STATS_STREAMS.get(handleOf(instanceId));
+        if (stream == null) {
+            return false;
+        }
+        stream.push(reading + "\n");
+        return true;
+    }
+
+    /** @return whether the hub opened a stats stream of an instance that is still open */
+    public static boolean statsOpen(int instanceId) {
+        ScriptedStream stream = STATS_STREAMS.get(handleOf(instanceId));
+        return stream != null && !stream.isClosed();
+    }
+
     /** The volume store of a host record, created on first use. */
     static Map<String, FakeVolume> volumesOf(int serverId) {
         return VOLUME_STORES.computeIfAbsent(HostModel.nameOf(serverId),
