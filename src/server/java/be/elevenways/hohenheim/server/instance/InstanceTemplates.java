@@ -247,7 +247,10 @@ public final class InstanceTemplates {
                                   @Nullable AccessContext ctx) {
         Integer projectId = HandlerSupport.submittedInteger(rawVariableValues, "project_id");
         Integer environmentId = HandlerSupport.submittedInteger(rawVariableValues, "environment_id");
-        return create(template, name, serverId, projectId, environmentId, RAW_OWNER_FIELDS, templateId -> {
+        Memory memory = new Memory(
+            HandlerSupport.submittedInteger(rawVariableValues, InstanceTemplateOperations.MEMORY_RESERVED.getName()),
+            HandlerSupport.submittedInteger(rawVariableValues, InstanceTemplateOperations.MEMORY_LIMIT.getName()));
+        return create(template, name, serverId, projectId, environmentId, memory, RAW_OWNER_FIELDS, templateId -> {
             FormSpec spec = variableFormSpec(templateId);
             Map<String, Object> coerced = SubmittedValueCoercion.coerceFormOrThrow(spec,
                 withSecretDefaults(templateId, rawVariableValues));
@@ -272,7 +275,17 @@ public final class InstanceTemplates {
             ? secret.reveal() : value));
         String name = input.name() == null ? "" : input.name();
         return create(template, name, input.hostId(), input.projectId(), input.environmentId(),
-            TYPED_OWNER_FIELDS, templateId -> variables, ctx);
+            new Memory(input.memoryReservedMb(), input.memoryLimitMb()), TYPED_OWNER_FIELDS,
+            templateId -> variables, ctx);
+    }
+
+    /**
+     * The memory a create gives the new app over its template's.
+     *
+     * @param reservedMb what its host books for it, null for the template's
+     * @param limitMb    its maximum, null for the template's (or the answer to its memory question)
+     */
+    private record Memory(@Nullable Integer reservedMb, @Nullable Integer limitMb) {
     }
 
     /** The field names an owner refusal lands on: the raw submit's, or the typed input's. */
@@ -285,7 +298,8 @@ public final class InstanceTemplates {
         InstanceTemplateOperations.PROJECT_ID.getName(), InstanceTemplateOperations.ENVIRONMENT_ID.getName());
 
     private int create(@NonNull Row template, @NonNull String name, @Nullable Integer serverId,
-                       @Nullable Integer projectId, @Nullable Integer environmentId, @NonNull OwnerFields fields,
+                       @Nullable Integer projectId, @Nullable Integer environmentId, @NonNull Memory memory,
+                       @NonNull OwnerFields fields,
                        @NonNull IntFunction<Map<String, Object>> variableValues, @Nullable AccessContext ctx) {
         projectId = Projects.intoDoor(projectId, environmentId, ctx);
         // The global permission, or a role in the named project that may create there (Projects.mayCreate).
@@ -296,11 +310,11 @@ public final class InstanceTemplates {
 
         // A create INTO a project rides the one ownership funnel every create-into lane shares.
         return Projects.createInto(projectId, environmentId, ctx, template, fields.project(), fields.environment(),
-            () -> createRecord(template, name, serverId, environmentId, variableValues, ctx));
+            () -> createRecord(template, name, serverId, environmentId, memory, variableValues, ctx));
     }
 
     private int createRecord(@NonNull Row template, @NonNull String name,
-                             @Nullable Integer serverId, @Nullable Integer environmentId,
+                             @Nullable Integer serverId, @Nullable Integer environmentId, @NonNull Memory memory,
                              @NonNull IntFunction<Map<String, Object>> variableValues,
                              @Nullable AccessContext ctx) {
         if (name.isBlank()) {
@@ -315,6 +329,7 @@ public final class InstanceTemplates {
         // The answers are coerced BEFORE placement: the server's memory question prices the workload on its host.
         Map<String, Object> coerced = variableValues.apply(templateId);
         askedMemory(templateId, coerced, placedSettings);
+        givenMemory(templateId, memory, placedSettings);
         // The settings travel WITH the runtime: they price the workload against each
         // host's memory budget and answer the kind's own host requirements (a prepared
         // image must already be published on the host that gets chosen).
@@ -390,6 +405,34 @@ public final class InstanceTemplates {
         } catch (Violations beyond) {
             throw Violations.ofField(key, InstanceTemplateOperations.VARIABLES + "." + key, answers.get(key),
                 beyond.all().getFirst().message());
+        }
+    }
+
+    /**
+     * The memory the create names, over the template's settings: its reservation always, its maximum unless the
+     * template asks the server's memory as a question, whose answer is then the one place a maximum is given.
+     *
+     * @throws Violations {@code template_memory_asked} on the maximum for a template asking it; the app ceiling's
+     *         refusal on the maximum
+     */
+    private void givenMemory(int templateId, @NonNull Memory memory, @NonNull Map<String, Object> settings) {
+        String limitField = InstanceTemplateOperations.MEMORY_LIMIT.getName();
+        if (memory.limitMb() != null) {
+            Row question = memoryQuestion(templateId);
+            if (question != null) {
+                throw Violations.ofField(limitField, memory.limitMb(), HohenheimMicrocopy.VIOLATIONS
+                    .of("template_memory_asked").withArg("question",
+                        String.valueOf((Object) question.get(InstanceTemplateVariableModel.KEY))));
+            }
+            settings.put(InstanceKindFields.MEMORY_LIMIT_MB, memory.limitMb());
+            try {
+                InstanceQuota.requireWithinAppCeiling(InstanceQuota.creationBucket(), memory.limitMb());
+            } catch (Violations beyond) {
+                throw Violations.ofField(limitField, memory.limitMb(), beyond.all().getFirst().message());
+            }
+        }
+        if (memory.reservedMb() != null) {
+            settings.put(InstanceKindFields.MEMORY_RESERVED_MB, memory.reservedMb());
         }
     }
 

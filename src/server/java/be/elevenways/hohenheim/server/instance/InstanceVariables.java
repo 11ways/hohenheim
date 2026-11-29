@@ -16,7 +16,9 @@ import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypeHandler;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypes;
 import be.elevenways.hohenheim.server.util.EnvVars;
+import be.elevenways.zenit.common.edit.submit.SubmittedValueCoercion;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -411,7 +413,32 @@ public final class InstanceVariables {
                 throw Violations.ofField("key", key, HohenheimMicrocopy.VIOLATIONS.of("variable_holds_secret"));
             }
         }
+        requireAnswerable(instanceId, key, value);
         this.setValue(instanceId, null, key, VariableKind.PLAIN.token(), value);
+    }
+
+    /**
+     * A key the app's template asks as a question takes what that question's field takes, as the create from the
+     * template judged it: one rule for both ways a value reaches the app (a choice outside the declared options is
+     * refused by both).
+     *
+     * @throws Violations the question's field's refusal, naming the key
+     */
+    @SuppressWarnings("unchecked")
+    private static void requireAnswerable(int instanceId, @NonNull String key, @NonNull String value) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        if (instance == null) {
+            return;
+        }
+        for (Row question : InstanceStartup.questionsOf(instance)) {
+            VariableTypeHandler handler = handlerOf(question);
+            if (!key.equals(question.get(InstanceTemplateVariableModel.KEY)) || handler.isSecretValue()) {
+                continue;
+            }
+            Field<Object, ?> field = (Field<Object, ?>) handler.buildField(key, key, null, false,
+                RawValues.map(question.get(InstanceTemplateVariableModel.SETTINGS)));
+            SubmittedValueCoercion.coerceFieldOrThrow(field, value);
+        }
     }
 
     /**

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.game;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.GameProxyBackendModel;
@@ -11,6 +12,8 @@ import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -18,6 +21,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -26,7 +30,8 @@ import java.util.Objects;
  * secret hand-off.
  *
  * AIDEV-NOTE: a backend's proxy and app are its identity and never change; its name is the operator's, unique per
- * proxy and in the proxy's grammar (ProxyConfigFile.admitsName), refused naming the clash. A create without a name
+ * proxy and in the grammar the proxy's game package declares (ProxyConfigFile.admitsName), refused naming the clash;
+ * an app whose package declares no proxy file takes no backend. A create without a name
  * takes the app's name folded to the grammar, numbered when taken. A rename rewrites the fallbacks of the proxy's
  * addresses; a removal is refused while an address routes to the backend and otherwise leaves no fallback naming it.
  * The system sweep of a removed app (GameDomains.deleteForInstance) removes the addresses first, so it never meets
@@ -119,12 +124,13 @@ public final class GameProxyBackends {
         } else {
             requirePlaceable(model, proxyId, backendId);
         }
+        ProxyConfigFile config = Objects.requireNonNull(GameDomains.placeOf(proxyId, true)).config();
         String name = row.afterWrite(GameProxyBackendModel.NAME, stored);
         if ((name == null || name.isBlank()) && stored == null) {
-            name = defaultName(model, proxyId, backendId);
+            name = defaultName(model, config, proxyId, backendId);
             row.set(GameProxyBackendModel.NAME, name);
         }
-        requireName(model, proxyId, row.get(GameProxyBackendModel.ID), name);
+        requireName(model, config, proxyId, row.get(GameProxyBackendModel.ID), name);
         Integer port = row.afterWrite(GameProxyBackendModel.PORT, stored);
         if (port != null && (port < 1 || port > 65535)) {
             throw Violations.ofField(GameProxyBackendModel.PORT.getName(), port,
@@ -165,10 +171,10 @@ public final class GameProxyBackends {
     }
 
     /** The name is the proxy's grammar's and no other backend of the proxy carries it. */
-    private static void requireName(@NonNull GameProxyBackendModel model, int proxyId, @Nullable Integer id,
-                                    @Nullable String name) {
+    private static void requireName(@NonNull GameProxyBackendModel model, @NonNull ProxyConfigFile config,
+                                    int proxyId, @Nullable Integer id, @Nullable String name) {
         String field = GameProxyBackendModel.NAME.getName();
-        if (name == null || !VelocityConfigs.FILE.admitsName(name)) {
+        if (name == null || !config.admitsName(name)) {
             throw Violations.ofField(field, name, HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_name_invalid")
                 .withArg("name", String.valueOf(name)));
         }
@@ -181,13 +187,14 @@ public final class GameProxyBackends {
     }
 
     /** @return the app's name folded to the grammar, numbered after the first that is free on the proxy */
-    private static @NonNull String defaultName(@NonNull GameProxyBackendModel model, int proxyId, int backendId) {
+    private static @NonNull String defaultName(@NonNull GameProxyBackendModel model, @NonNull ProxyConfigFile config,
+                                               int proxyId, int backendId) {
         Row app = Models.get(InstanceModel.class).findById(backendId);
         String named = app == null ? null : app.get(InstanceModel.NAME);
         String base = named == null ? "" : SlugText.slugify(named).replaceAll("[^A-Za-z0-9_-]", "");
         base = base.replaceAll("^[_-]+", "");
         if (base.length() > 56) base = base.substring(0, 56);
-        if (base.isEmpty() || !VelocityConfigs.FILE.admitsName(base)) base = "backend";
+        if (base.isEmpty() || !config.admitsName(base)) base = "backend";
         List<String> taken = new ArrayList<>();
         for (Row other : model.findByProxyId(proxyId)) {
             taken.add(other.get(GameProxyBackendModel.NAME));
@@ -212,6 +219,15 @@ public final class GameProxyBackends {
             rewriteFallbacks(proxyId, old, row.get(GameProxyBackendModel.NAME));
         }
         GameDomains.backendChanged(proxyId, backendId, false);
+        Row app = Models.get(InstanceModel.class).findById(backendId);
+        Integer port = row.get(GameProxyBackendModel.PORT);
+        History.event(Models.get(InstanceModel.class), proxyId, Change.fact(HohenheimActivityAction.PROXY_BACKEND_WRITTEN,
+            Map.of(HohenheimActivityAction.NAME_KEY, String.valueOf((Object) row.get(GameProxyBackendModel.NAME)),
+                HohenheimActivityAction.APP_KEY, app == null ? String.valueOf(backendId)
+                    : String.valueOf((Object) app.get(InstanceModel.NAME)),
+                HohenheimActivityAction.PORT_KEY, port != null ? port : GameProxyBackendModel.DEFAULT_PORT,
+                HohenheimActivityAction.TRIED_KEY, !Boolean.FALSE.equals(row.get(GameProxyBackendModel.TRIED)),
+                HohenheimActivityAction.PATH_KEY, Objects.requireNonNullElse(GameDomains.proxyFilePath(proxyId), ""))));
     }
 
     private static void beforeRemove(@NonNull RemoveFromDatasource context) {
@@ -248,6 +264,10 @@ public final class GameProxyBackends {
             if (each instanceof Gone gone) {
                 rewriteFallbacks(gone.proxyId(), gone.name(), null);
                 GameDomains.backendRemoved(gone.proxyId(), gone.backendId(), sweeping);
+                History.event(Models.get(InstanceModel.class), gone.proxyId(), Change.fact(
+                    HohenheimActivityAction.PROXY_BACKEND_REMOVED, Map.of(HohenheimActivityAction.NAME_KEY,
+                        gone.name(), HohenheimActivityAction.PATH_KEY,
+                        Objects.requireNonNullElse(GameDomains.proxyFilePath(gone.proxyId()), ""))));
             }
         }
     }

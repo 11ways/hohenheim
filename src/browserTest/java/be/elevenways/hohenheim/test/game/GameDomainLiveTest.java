@@ -27,7 +27,6 @@ import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
-import be.elevenways.hohenheim.server.game.VelocityConfigs;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
@@ -142,13 +141,13 @@ class GameDomainLiveTest {
                 "gamelive-backend", null, Map.of(), null);
             assertThat(new InstanceVariables().valuesFor(backendId))
                 .as("step 1: the backend's optional forwarding secret is absent until a mapping supplies it")
-                .doesNotContainKey(GameDomains.BACKEND_SECRET_KEY);
+                .doesNotContainKey("VELOCITY_FORWARDING_SECRET");
             int strangerId = strangerInstance();
             String proxyHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, proxyId);
             String backendHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, backendId);
             String strangerHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, strangerId);
             String proxySecret = new InstanceVariables().valuesFor(proxyId)
-                .get(GameDomains.PROXY_SECRET_KEY);
+                .get("FORWARDING_SECRET");
             assertThat(proxySecret)
                 .as("step 1: the Velocity template MINTED a forwarding secret")
                 .isNotBlank();
@@ -461,7 +460,7 @@ class GameDomainLiveTest {
     private static Row proxyFileRow(int proxyId) {
         return Models.get(InstanceFileModel.class).find()
             .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH))
+            .and(InstanceFileModel.CONTAINER_PATH.eq("/data/velocity.toml"))
             .first();
     }
 

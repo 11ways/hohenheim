@@ -22,29 +22,37 @@ import java.util.Map;
  *
  * @param command      the console line that stops it, null for none (the stop signal alone)
  * @param graceSeconds how long it may take to exit, within {@link #MOST_GRACE_SECONDS}
+ * @param templates    whether the command is its template's, the app setting none of its own
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-public record WorkloadStop(@Nullable String command, int graceSeconds) {
+public record WorkloadStop(@Nullable String command, int graceSeconds, boolean templates) {
 
     /** The longest grace a stop waits; a stop asked of the daemon must still answer within its request's time. */
     public static final int MOST_GRACE_SECONDS = 300;
 
     /** @return how this workload stops */
     public static @NonNull WorkloadStop of(@NonNull Row instance) {
-        Map<String, Object> settings = InstanceModel.settingsOf(instance);
         Object templateId = instance.get(InstanceModel.TEMPLATE_ID);
-        Row template = templateId instanceof Integer id ? Models.get(InstanceTemplateModel.class).findById(id) : null;
+        return of(instance, templateId instanceof Integer id ? Models.get(InstanceTemplateModel.class).findById(id)
+            : null);
+    }
+
+    /** @return how this workload stops, its template already read (null for an app made from none) */
+    public static @NonNull WorkloadStop of(@NonNull Row instance, @Nullable Row template) {
+        Map<String, Object> settings = InstanceModel.settingsOf(instance);
         String command = settings.get(InstanceKindFields.STOP_COMMAND) instanceof String own
             ? Texts.trimmedOrNull(own) : null;
+        boolean templates = false;
         if (command == null && template != null) {
             command = Texts.trimmedOrNull(template.get(InstanceTemplateModel.STOP_COMMAND));
+            templates = command != null;
         }
         Integer grace = settings.get(InstanceKindFields.STOP_GRACE) instanceof Number own ? own.intValue() : null;
         if (grace == null && template != null) {
             grace = template.get(InstanceTemplateModel.STOP_GRACE_SECONDS);
         }
         int seconds = grace == null ? InstanceKindFields.STOP_GRACE_SECONDS : grace;
-        return new WorkloadStop(command, Math.max(1, Math.min(seconds, MOST_GRACE_SECONDS)));
+        return new WorkloadStop(command, Math.max(1, Math.min(seconds, MOST_GRACE_SECONDS)), templates);
     }
 }

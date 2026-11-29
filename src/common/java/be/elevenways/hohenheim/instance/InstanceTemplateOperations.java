@@ -69,6 +69,15 @@ public final class InstanceTemplateOperations {
     /** No picker offers an environment here: every placement fixes it to null. */
     public static final IntegerField ENVIRONMENT_ID = IntegerField.builder("environmentId").build();
 
+    /**
+     * The new app's reserved memory, over its template's; what its host books for it. Absent, it books its maximum, as
+     * the app's own setting reads.
+     */
+    public static final IntegerField MEMORY_RESERVED = InstanceKindFields.memoryReserved();
+
+    /** The new app's maximum memory, over its template's; refused where the template asks it as a question. */
+    public static final IntegerField MEMORY_LIMIT = InstanceKindFields.memoryLimit();
+
     /** The template's own typed variables, resolved per admitted template on the server. */
     public static final String VARIABLES = "variables";
 
@@ -87,11 +96,13 @@ public final class InstanceTemplateOperations {
         .add(RelationPick.of(IntegerField.builder(PROJECT_ID.getName())
             .help(HohenheimMicrocopy.HELP.of("app_create_project")).build(), ProjectModel.MODEL_ID).build())
         .add(ENVIRONMENT_ID)
+        .add(MEMORY_RESERVED)
+        .add(MEMORY_LIMIT)
         .add(Nested.of(VARIABLES).subSpec(FormSpec.builder().build()).answeredAsPairs()
             .help(HohenheimMicrocopy.HELP.of("template_variables_answers")).build())
         .step(FormStep.of("details", HohenheimMicrocopy.INSTANCE_FROM_TEMPLATE.of("step_details"), NAME.getName(),
             HOST_ID.getName(),
-            PROJECT_ID.getName(), ENVIRONMENT_ID.getName()))
+            PROJECT_ID.getName(), ENVIRONMENT_ID.getName(), MEMORY_RESERVED.getName(), MEMORY_LIMIT.getName()))
         .step(new FormStep(VARIABLES, HohenheimMicrocopy.TEMPLATE_CONTENTS.of("variables"),
             HohenheimMicrocopy.INSTANCE_FROM_TEMPLATE.of("step_variables_lead"), List.of(VARIABLES)))
         .build();
@@ -109,7 +120,7 @@ public final class InstanceTemplateOperations {
             .gate(OperationGate.open())
             .input(OperationInput.of(INPUT, CreateFromTemplate.class, values -> new CreateFromTemplate(
                 values.get(NAME), values.get(HOST_ID), values.get(PROJECT_ID), values.get(ENVIRONMENT_ID),
-                variables(values.get(VARIABLES)))))
+                values.get(MEMORY_RESERVED), values.get(MEMORY_LIMIT), variables(values.get(VARIABLES)))))
             .result(Integer.class)
             // The new app is answered by its code (AP12), whatever surface asked.
             .createdRecord(InstanceModel.MODEL_ID, id -> id)
@@ -154,10 +165,13 @@ public final class InstanceTemplateOperations {
     /**
      * One coerced create: the template's variables as their typed values, a secret one as the pipeline sealed it.
      *
-     * @param variables by variable key; attribution (project, environment) is never a variable
+     * @param memoryReservedMb the app's reserved memory over its template's, null for the template's
+     * @param memoryLimitMb    the app's maximum memory over its template's, null for the template's (or its question's)
+     * @param variables        by variable key; attribution (project, environment) is never a variable
      */
     public record CreateFromTemplate(@Nullable String name, @Nullable Integer hostId, @Nullable Integer projectId,
-                                     @Nullable Integer environmentId, @NonNull Map<String, Object> variables) {
+                                     @Nullable Integer environmentId, @Nullable Integer memoryReservedMb,
+                                     @Nullable Integer memoryLimitMb, @NonNull Map<String, Object> variables) {
 
         public CreateFromTemplate {
             variables = Collections.unmodifiableMap(new LinkedHashMap<>(variables));

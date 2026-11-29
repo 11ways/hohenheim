@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.instance.variable.BooleanVariableType;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
 import be.elevenways.hohenheim.server.instance.variable.SelectVariableType;
+import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -33,11 +34,13 @@ import java.util.Objects;
  * pair the game-domains mapping fronts. Ledgered {@code once} starter content -- operator edits and deletions stick
  * -- and all land UNAPPROVED: only an explicit operator act makes a template tenant-selectable.
  *
- * AIDEV-NOTE: the Velocity template ships NO velocity.toml -- a proxy without one starts from VelocityConfigs.FILE's
- * document, which is then the operator's, GameDomains writing only its servers and forced hosts. It ships the
- * forwarding.secret file riding the auto-generated FORWARDING_SECRET variable, and the backend template consumes the
- * SAME value via VELOCITY_FORWARDING_SECRET
- * (generate off: the mapping materializer fills it from the proxy, a random mint would break the pair). A change to
+ * AIDEV-NOTE: the Velocity template ships its velocity.toml as a template file (its starting document, then the
+ * operator's, GameDomains writing only its servers and forced hosts) and the forwarding.secret file riding the
+ * auto-generated FORWARDING_SECRET variable; its package names the file and the key naming the secret
+ * ({@link #VELOCITY_PACKAGE}'s {@code proxy}). The backend's package names the variable a backend takes the secret in
+ * for each server type (Paper's VELOCITY_FORWARDING_SECRET, which its paper-global.yml file reads; Fabric's
+ * FABRIC_PROXY_SECRET, which the FabricProxy-Lite mod reads), generate off: the mapping materializer fills it from the
+ * proxy's file, a random mint would break the pair. A change to
  * a seeded starter is a new once-key that upgrades installed rows still carrying what was seeded
  * ({@link #upgradeStarters}), never an edit of a ledgered block alone, which would reach fresh installs only.
  */
@@ -50,6 +53,17 @@ public final class GameTemplateSeeder implements Seeder {
     private static final String KEY_TYPE = "TYPE";
     private static final String KEY_MEMORY = "MEMORY";
     private static final String KEY_EULA = "EULA";
+    private static final String KEY_ONLINE_MODE = "ONLINE_MODE";
+    private static final String KEY_CUSTOM_SERVER = "CUSTOM_SERVER";
+
+    /** The Velocity template's own secret variable, which its forwarding.secret file renders. */
+    private static final String KEY_FORWARDING_SECRET = "FORWARDING_SECRET";
+
+    /** The backend's variable Paper takes the proxy's secret in, rendered into its paper-global.yml. */
+    private static final String KEY_BACKEND_SECRET = "VELOCITY_FORWARDING_SECRET";
+
+    /** The Velocity starter's config file, in its data volume. */
+    private static final String VELOCITY_CONFIG_PATH = "/data/velocity.toml";
 
     /** The standalone server's name, shown as the chooser's "Minecraft server" family. */
     public static final String MINECRAFT_SERVER = StarterTemplate.MINECRAFT_SERVER.familyName();
@@ -155,8 +169,35 @@ public final class GameTemplateSeeder implements Seeder {
         }
         """;
 
-    /** The Velocity proxy's game package: the players of its whole network, its version and MOTD. */
-    static final String VELOCITY_PACKAGE = """
+    /**
+     * The Velocity proxy's game package: the players of its whole network, its version and MOTD, and the file it takes
+     * its backends in (velocity.toml in its data volume, the key naming its forwarding secret's file, its reload).
+     */
+    public static final String VELOCITY_PACKAGE = """
+        {
+          "v": 1,
+          "name": "Velocity",
+          "headline": "players",
+          "asks": {
+            "ping": {"protocol": "hohenheim:server_list_ping", "port": "game"}
+          },
+          "facts": {
+            "players": {"type": "hohenheim:count", "label": "players online", "ask": "ping",
+                        "read": "players.online", "maximum": "players.max"},
+            "version": {"type": "hohenheim:text", "label": "Version", "ask": "ping", "read": "version.name"},
+            "motd": {"type": "hohenheim:text", "label": "MOTD", "ask": "ping", "read": "description"}
+          },
+          "cards": [
+            {"widget": "hohenheim:game_facts", "title": "Network", "facts": ["players", "version", "motd"]}
+          ],
+          "proxy": {"volume": "data", "file": "velocity.toml", "servers": "servers", "try": "try",
+                    "forced_hosts": "forced-hosts", "names": "[A-Za-z0-9][A-Za-z0-9_-]{0,63}",
+                    "secret": "forwarding-secret-file", "reload": "velocity reload"}
+        }
+        """;
+
+    /** The package {@link #declareGamePackages} seeded on the Velocity starter, before it named its file: frozen. */
+    private static final String VELOCITY_PACKAGE_FIRST = """
         {
           "v": 1,
           "name": "Velocity",
@@ -175,6 +216,46 @@ public final class GameTemplateSeeder implements Seeder {
           ]
         }
         """;
+
+    /**
+     * The backend's game package: the Minecraft server's own, asked on loopback ports that are no way in for players
+     * (players come through the proxy), and how it takes the proxy's forwarding secret per server type.
+     */
+    public static final String BACKEND_PACKAGE = """
+        {
+          "v": 1,
+          "extends": "Minecraft: Java Edition",
+          "name": "Minecraft: Java Edition behind a proxy",
+          "asks": {
+            "ping": {"protocol": "hohenheim:server_list_ping", "port": "status"}
+          },
+          "proxy_secret": [
+            {"when": {"TYPE": ["PAPER", "PURPUR"]}, "variable": "VELOCITY_FORWARDING_SECRET",
+             "label": "Paper reads it from config/paper-global.yml (proxies.velocity), which this template writes."},
+            {"when": {"TYPE": ["FABRIC"]}, "variable": "FABRIC_PROXY_SECRET",
+             "label": "The FabricProxy-Lite mod reads it from FABRIC_PROXY_SECRET. Hohenheim installs no mod: without FabricProxy-Lite in mods/ players arrive unforwarded."}
+          ]
+        }
+        """;
+
+    /** The Velocity starter's velocity.toml as it ships: then the operator's, Hohenheim writing two tables of it. */
+    public static final String VELOCITY_CONFIG = """
+        # Velocity proxy configuration. Hohenheim writes [servers] (with try) and [forced-hosts] from the
+        # game addresses; every other setting here is yours and is kept as written.
+        config-version = "2.6"
+        bind = "0.0.0.0:25577"
+        motd = "A hohenheim-managed Velocity proxy"
+        online-mode = true
+        player-info-forwarding-mode = "modern"
+        forwarding-secret-file = "forwarding.secret"
+
+        [servers]
+
+        [forced-hosts]
+
+        [advanced]
+        """;
+
     public GameTemplateSeeder() {
     }
 
@@ -204,6 +285,104 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.game-package", GameTemplateSeeder::declareGamePackages);
         ctx.once("hohenheim.game-templates.question-order", GameTemplateSeeder::orderStartupQuestions);
         ctx.once("hohenheim.game-templates.player-lists", GameTemplateSeeder::declarePlayerLists);
+        ctx.once("hohenheim.game-templates.proxy-and-backend", GameTemplateSeeder::declareProxyAndBackend);
+    }
+
+    /** The server type the Minecraft starters offered before they could run what is already in the files: frozen. */
+    private static final Map<String, Object> TYPE_FIRST = Map.of(
+        "options", List.of("PAPER", "PURPUR", "FABRIC", "FORGE", "VANILLA"),
+        "labels", Map.of("PAPER", "Paper", "PURPUR", "Purpur", "FABRIC", "Fabric", "FORGE", "Forge",
+            "VANILLA", "Vanilla"));
+
+    /** The server types the Minecraft starters offer, the jar already in the files among them. */
+    private static final Map<String, Object> TYPE_NOW = Map.of(
+        "options", List.of("PAPER", "PURPUR", "FABRIC", "FORGE", "VANILLA", "CUSTOM"),
+        "labels", Map.of("PAPER", "Paper", "PURPUR", "Purpur", "FABRIC", "Fabric", "FORGE", "Forge",
+            "VANILLA", "Vanilla", "CUSTOM", "Run what is already in its files"));
+
+    /**
+     * The Velocity starter names the file it takes backends in and ships it; the backend gets the Minecraft package
+     * (asked on loopback ports, with how it takes the proxy's secret per server type), its RCON password and its
+     * online mode as a question instead of a withheld environment value; both Minecraft starters offer running the
+     * server jar already in the files. Each part only where a starter still holds what was seeded; an operator's edit
+     * sticks.
+     *
+     * AIDEV-NOTE: the backend's online mode has no default: left empty, the server keeps its own server.properties
+     * (an imported world's whitelist and player data are keyed by the identities it had), and the question's words
+     * state the template's rule behind a proxy. An app made from the backend before keeps its environment row.
+     */
+    public static void declareProxyAndBackend() {
+        var templates = Models.get(InstanceTemplateModel.class);
+        for (Row row : starters(VELOCITY_PROXY)) {
+            Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(row.get(InstanceTemplateModel.SETTINGS)));
+            if (VELOCITY_PACKAGE_FIRST.equals(settings.get(GamePackages.SETTING))) {
+                settings.put(GamePackages.SETTING, VELOCITY_PACKAGE);
+                row.set(InstanceTemplateModel.SETTINGS, settings);
+                templates.save(row);
+            }
+            int templateId = row.get(InstanceTemplateModel.ID);
+            boolean shipped = Models.get(InstanceTemplateFileModel.class).findByTemplateId(templateId).stream()
+                .anyMatch(file -> VELOCITY_CONFIG_PATH.equals(file.get(InstanceTemplateFileModel.CONTAINER_PATH)));
+            if (!shipped) {
+                file(templateId, VELOCITY_CONFIG_PATH, VELOCITY_CONFIG, "0644");
+            }
+        }
+        upgradeUnedited(Map.of(MINECRAFT_BACKEND, startupSettings(MINECRAFT_BACKEND, backendSettings())),
+            (name, row, baseline) -> {
+                int templateId = row.get(InstanceTemplateModel.ID);
+                Map<String, Object> settings = new LinkedHashMap<>(baseline);
+                settings.remove(InstanceKindFields.ENVIRONMENT_VARIABLES);
+                settings.put(GamePackages.SETTING, BACKEND_PACKAGE);
+                settings.put(PublishedPort.FIELD, Map.of(
+                    "status", PublishedPort.LOOPBACK + "::25565/" + PublishedPort.TCP,
+                    PortPurpose.RCON.token(), PublishedPort.LOOPBACK + "::" + RCON_PORT + "/" + PublishedPort.TCP));
+                if (!asks(templateId, KEY_RCON_PASSWORD)) {
+                    variable(templateId, KEY_RCON_PASSWORD, "RCON password",
+                        "The password Hohenheim asks the server's RCON with, to list who is online and send actions.",
+                        SecretVariableType.ID, false, null, Map.of("generate", true, "generate_bytes", 24));
+                }
+                if (!asks(templateId, KEY_ONLINE_MODE)) {
+                    variable(templateId, KEY_ONLINE_MODE, "Online mode",
+                        "Behind a proxy that forwards who joins, this template's rule is off: the proxy checks every"
+                            + " player and the server takes the identity it forwards. Left empty, the server keeps the"
+                            + " setting in its own server.properties, so an imported world keeps the player identities"
+                            + " its whitelist and player data are keyed by.",
+                        SelectVariableType.ID, false, null,
+                        Map.of("options", List.of("FALSE", "TRUE"), "labels", Map.of(
+                            "FALSE", "Off: the proxy checks who joins",
+                            "TRUE", "On: the server checks who joins itself")));
+                }
+                return settings;
+            });
+        var questions = Models.get(InstanceTemplateVariableModel.class);
+        for (String name : List.of(MINECRAFT_SERVER, MINECRAFT_BACKEND)) {
+            for (Row starter : starters(name)) {
+                int templateId = starter.get(InstanceTemplateModel.ID);
+                for (Row question : questions.findByTemplateId(templateId)) {
+                    if (!KEY_TYPE.equals(question.get(InstanceTemplateVariableModel.KEY))
+                            || !sameValue(question.get(InstanceTemplateVariableModel.SETTINGS), TYPE_FIRST)) {
+                        continue;
+                    }
+                    question.set(InstanceTemplateVariableModel.SETTINGS, TYPE_NOW);
+                    questions.save(question);
+                    // The jar it runs goes with the type that runs it: a starter whose types an operator edited
+                    // asks nothing new.
+                    if (!asks(templateId, KEY_CUSTOM_SERVER)) {
+                        variable(templateId, KEY_CUSTOM_SERVER, "Server jar in its files",
+                            "With \"Run what is already in its files\" as the server type: the jar it runs, as its"
+                                + " path in the server's files (/data/fabric-server-launch.jar). Left empty for every"
+                                + " other type.",
+                            StringVariableType.ID, false, null, Map.of());
+                    }
+                }
+            }
+        }
+    }
+
+    /** @return whether the template asks a question under {@code key} */
+    private static boolean asks(int templateId, @NonNull String key) {
+        return Models.get(InstanceTemplateVariableModel.class).findByTemplateId(templateId).stream()
+            .anyMatch(question -> key.equals(question.get(InstanceTemplateVariableModel.KEY)));
     }
 
     /**
@@ -321,7 +500,7 @@ public final class GameTemplateSeeder implements Seeder {
                 Map<String, Object> settings = new LinkedHashMap<>(baseline);
                 settings.remove(STATUS_PROBE_SETTING);
                 if (VELOCITY_PROXY.equals(name)) {
-                    settings.put(GamePackages.SETTING, VELOCITY_PACKAGE);
+                    settings.put(GamePackages.SETTING, VELOCITY_PACKAGE_FIRST);
                     return settings;
                 }
                 settings.put(GamePackages.SETTING, MINECRAFT_PACKAGE_FIRST);
@@ -418,10 +597,7 @@ public final class GameTemplateSeeder implements Seeder {
         if (!asked.contains(KEY_TYPE)) {
             variable(templateId, KEY_TYPE, "Server type",
                 "Paper and Purpur run plugins, Fabric and Forge run mods, Vanilla is the game as Mojang ships it.",
-                SelectVariableType.ID, false, "PAPER",
-                Map.of("options", List.of("PAPER", "PURPUR", "FABRIC", "FORGE", "VANILLA"),
-                    "labels", Map.of("PAPER", "Paper", "PURPUR", "Purpur", "FABRIC", "Fabric", "FORGE", "Forge",
-                        "VANILLA", "Vanilla")));
+                SelectVariableType.ID, false, "PAPER", TYPE_FIRST);
         }
         if (!asked.contains(KEY_MEMORY)) {
             List<String> sizes = List.of("1", "2", "3", "4", "6", "8", "12", "16");
@@ -563,12 +739,12 @@ public final class GameTemplateSeeder implements Seeder {
             velocitySettings(),
             "Done (",
             "shutdown");
-        variable(templateId, GameDomains.PROXY_SECRET_KEY, "Forwarding secret",
+        variable(templateId, KEY_FORWARDING_SECRET, "Forwarding secret",
             "Velocity's player-info forwarding secret; minted automatically and handed"
                 + " to every mapped backend.",
             SecretVariableType.ID, false, null, Map.of("generate", true, "generate_bytes", 32));
         file(templateId, "/data/forwarding.secret",
-            "{{" + GameDomains.PROXY_SECRET_KEY + "}}", "0644");
+            "{{" + KEY_FORWARDING_SECRET + "}}", "0644");
     }
 
     private static void seedMinecraft() {
@@ -579,7 +755,7 @@ public final class GameTemplateSeeder implements Seeder {
             backendSettings(),
             ")! For help, type",
             "stop");
-        variable(templateId, GameDomains.BACKEND_SECRET_KEY, "Velocity forwarding secret",
+        variable(templateId, KEY_BACKEND_SECRET, "Velocity forwarding secret",
             "Filled from the proxy's forwarding secret by the game-domain mapping;"
                 + " leave blank.",
             SecretVariableType.ID, false, null, Map.of("generate", false));
@@ -589,7 +765,7 @@ public final class GameTemplateSeeder implements Seeder {
                 + "  velocity:\n"
                 + "    enabled: true\n"
                 + "    online-mode: true\n"
-                + "    secret: \"{{" + GameDomains.BACKEND_SECRET_KEY + "}}\"\n",
+                + "    secret: \"{{" + KEY_BACKEND_SECRET + "}}\"\n",
             "0644");
     }
 

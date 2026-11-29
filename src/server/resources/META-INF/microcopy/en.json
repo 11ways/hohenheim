@@ -22307,5 +22307,26 @@
   "app_files_way_sftp": {"text": "Large files go in by SFTP: {$host}, port {$port}, user {$user}; the password is an API key with the scopes {$scopes}, or sign in with an SSH key of the account. One file moves up to {$max :bytes}; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.", "scope": "hohenheim"},
   "app_files_way_sftp_here": {"text": "Large files go in by SFTP: this server's own address, port {$port}, user {$user}; the password is an API key with the scopes {$scopes}, or sign in with an SSH key of the account. One file moves up to {$max :bytes}; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.", "scope": "hohenheim"},
   "app_files_way_sftp_failed": {"text": "SFTP is on here but did not start; the server's operator finds why on the dashboard. Until it runs only text goes in by tool (file_write), and an upload reference (request_upload_path) never reaches an app's files.", "scope": "hohenheim"},
-  "app_files_way_sftp_off": {"text": "SFTP is off on this server, so only text goes in by tool (file_write), and an upload reference (request_upload_path) never reaches an app's files. Only the host's operator turns SFTP on (the host-only setting {$setting}); it takes effect after Hohenheim restarts.", "scope": "hohenheim"}
+  "app_files_way_sftp_off": {"text": "SFTP is off on this server, so only text goes in by tool (file_write), and an upload reference (request_upload_path) never reaches an app's files. Only the host's operator turns SFTP on (the host-only setting {$setting}); it takes effect after Hohenheim restarts.", "scope": "hohenheim"},
+  "game_proxy_not_proxy": {"text": "{$proxy} takes no backends: its game package declares no proxy file.", "scope": "violations"},
+  "game_proxy_volume_missing": {"text": "{$proxy} has no volume named {$volume}, where its game package keeps {$file}. Declare that volume (the folder the proxy keeps {$file} in), then try again.", "scope": "violations"},
+  "game_proxy_file_missing": {"text": "{$proxy} has no {$path}. Hohenheim writes only the backends and game addresses into the proxy's own file and never makes one: put the proxy's file there (or start the proxy once so it writes its own), then try again.", "scope": "violations"},
+  "template_memory_asked": {"text": "This template asks the server's memory as its question {$question}: answer that instead of giving a maximum memory.", "scope": "violations"},
+  "told_written_reloaded": {"text": "Written into {$path} of {$proxy}, and the running proxy was asked to read it again ({$command}).", "scope": "game_proxy_backend"},
+  "told_written_reload_failed": {"text": "Written into {$path} of {$proxy}, but asking it to read the file again ({$command}) failed: {$reason}. It reads it at its next restart.", "scope": "game_proxy_backend"},
+  "told_written_no_reload": {"text": "Written into {$path} of {$proxy}. Its game package declares no way to reload it, so the running proxy reads it at its next restart.", "scope": "game_proxy_backend"},
+  "told_written_at_start": {"text": "Written into {$path} of {$proxy}, which is not running: it reads it when it starts.", "scope": "game_proxy_backend"},
+  "told_written_later": {"text": "Written for {$path} of {$proxy}, which has no container now: the file is put in place at its next deploy.", "scope": "game_proxy_backend"},
+  "told_secret_handed": {"text": "{$backend} gets the forwarding secret {$proxy} reads from {$file}, in its variable {$variable}, at its next start. {$way}", "scope": "game_proxy_backend"},
+  "told_secret_no_way": {"text": "{$backend} gets no forwarding secret: its game package declares no way for its server to take one as it runs now. Players reach it through the proxy without their forwarded identity until its server takes the secret {$proxy} reads from {$file} (a mod or plugin of its own). Hohenheim installs no mods.", "scope": "game_proxy_backend"},
+  "told_secret_unnamed": {"text": "{$path} of {$proxy} names no forwarding secret file ({$key}), so no backend gets a secret from it.", "scope": "game_proxy_backend"},
+  "told_secret_missing": {"text": "{$path} of {$proxy} names {$file} as its forwarding secret, which is not there or cannot be read now, so no backend gets a secret from it.", "scope": "game_proxy_backend"},
+  "proxy_backend_written": [
+    {"text": "Proxy backend written", "scope": "hohenheim", "target": "history_fact"},
+    {"text": "{$actor} wrote a backend into proxy {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "proxy_backend_removed": [
+    {"text": "Proxy backend taken out", "scope": "hohenheim", "target": "history_fact"},
+    {"text": "{$actor} took a backend out of proxy {$subject}", "scope": "hohenheim", "target": "happened"}
+  ]
 }

@@ -103,11 +103,11 @@ public final class GamePackages {
      * wait, holding one of the shared probe permits.
      */
     private static final Map<String, Integer> MOST = Map.of("asks", 4, "facts", 32, "actions", 32, "cards", 16,
-        "lists", 4, "commands", 16);
+        "lists", 4, "commands", 16, "proxy_secret", 8);
 
     /** A package's own members; {@link #EXTENDS} and {@link #REMOVE} are a child's only. */
     private static final List<String> MEMBERS = List.of("v", "name", "headline", "asks", "facts", "actions", "cards",
-        "lists", "commands");
+        "lists", "commands", "proxy", "proxy_secret");
 
     /** The sections whose entries are keyed by their name, merged entry by entry. */
     private static final List<String> KEYED_SECTIONS = List.of("asks", "facts", "actions", "lists");
@@ -872,7 +872,76 @@ public final class GamePackages {
                 command(command, actions);
             }
             return new GamePackage(this.text, name, headline, asks, facts, actions, List.copyOf(cards),
-                Collections.unmodifiableMap(lists), List.copyOf(commands), this.basis);
+                Collections.unmodifiableMap(lists), List.copyOf(commands), this.proxy(root), this.secretWays(root),
+                this.basis);
+        }
+
+        /**
+         * @return the proxy config file the package declares, null for a package of no proxy
+         * AIDEV-NOTE: the file is a path inside one volume of the app, never an absolute path or one leaving it, so a
+         * package can name nothing but the app's own data.
+         */
+        private @Nullable ProxyConfigFile proxy(@NonNull Map<String, Object> root) {
+            if (root.get("proxy") == null) {
+                return null;
+            }
+            String at = "proxy";
+            Map<String, Object> entry = Tree.map(root.get(at), at);
+            Tree.onlyKeys(entry, at, "volume", "file", "servers", "try", "forced_hosts", "names", "secret", "reload");
+            String volume = Tree.requiredString(entry, "volume", at);
+            if (!volume.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")) {
+                throw shape(Tree.child(at, "volume"));
+            }
+            String file = Tree.requiredString(entry, "file", at);
+            if (file.startsWith("/") || file.endsWith("/") || file.contains("//")
+                    || List.of(file.split("/")).stream().anyMatch(step -> step.equals("..") || step.equals("."))
+                    || !GameInputKind.TEXT.admits(file)) {
+                throw shape(Tree.child(at, "file"));
+            }
+            Pattern names;
+            try {
+                names = Pattern.compile(Tree.requiredString(entry, "names", at));
+            } catch (PatternSyntaxException unreadable) {
+                throw refused(HohenheimMicrocopy.VIOLATIONS.of("game_package_pattern")
+                    .withArg("line", lineAt(Tree.child(at, "names"))).withArg("entry", at)
+                    .withArg("reason", unreadable.getDescription()));
+            }
+            String reload = optional(entry, "reload", at);
+            if (reload != null && !GameInputKind.TEXT.admits(reload)) {
+                // One line, no control character: a reload is a console line like an action's.
+                throw shape(Tree.child(at, "reload"));
+            }
+            return new ProxyConfigFile(volume, file, Tree.requiredString(entry, "servers", at),
+                Tree.requiredString(entry, "try", at), Tree.requiredString(entry, "forced_hosts", at), names,
+                optional(entry, "secret", at), reload);
+        }
+
+        /** @return the ways a server behind a proxy takes its secret, in document order */
+        private @NonNull List<GamePackage.SecretWay> secretWays(@NonNull Map<String, Object> root) {
+            List<GamePackage.SecretWay> ways = new ArrayList<>();
+            List<Object> declared = Tree.optionalList(root, "proxy_secret", "");
+            for (int index = 0; index < declared.size(); index++) {
+                String at = Tree.index("proxy_secret", index);
+                Map<String, Object> entry = Tree.map(declared.get(index), at);
+                Tree.onlyKeys(entry, at, "when", "variable", "label");
+                String variable = Tree.requiredString(entry, "variable", at);
+                if (!variable.matches(VARIABLE_NAME)) {
+                    throw shape(Tree.child(at, "variable"));
+                }
+                Map<String, List<String>> when = new LinkedHashMap<>();
+                String whenAt = Tree.child(at, "when");
+                Map<String, Object> conditions = entry.get("when") == null ? Map.of()
+                    : Tree.map(entry.get("when"), whenAt);
+                for (String name : conditions.keySet()) {
+                    if (!name.matches(VARIABLE_NAME)) {
+                        throw shape(whenAt);
+                    }
+                    when.put(name, List.copyOf(Tree.stringList(conditions, name, whenAt)));
+                }
+                ways.add(new GamePackage.SecretWay(Collections.unmodifiableMap(when), variable,
+                    Tree.requiredString(entry, "label", at)));
+            }
+            return List.copyOf(ways);
         }
 
         /**

@@ -327,6 +327,38 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(new InstanceVariables().valuesFor(madeId)).as("step 6b: and the answers given by tool")
                 .containsEntry("MOTD", "Hello").containsEntry("RCON_PASSWORD", rconAnswer);
 
+            // 6c. One rule for both ways a value reaches an app: a choice outside a question's options is refused by
+            //     a create and by variable_set on the app alike. The create takes the new app's memory, so a host's
+            //     room is answered by tool, and a read says what stops the app and whose setting that is.
+            assertThat(admin.call("template_variable_set", Map.of("template", game, "key", "LOADER", "type", "select",
+                "label", "Loader", "options", List.of("paper", "fabric"))).error()).as("step 6c: a choice").isFalse();
+            McpHttpSession.Answer outside = admin.call("app_create_from_template", Map.of("template", game,
+                "name", PREFIX + "mc3-" + tag, "variables", List.of(Map.of("key", "LOADER", "value", "forge"))));
+            assertThat(outside.error()).as("step 6c: the create refuses a value outside the options").isTrue();
+            String madeCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, madeId, operator);
+            McpHttpSession.Answer setOutside = admin.call("variable_set", Map.of("owner", madeCode, "set",
+                List.of(Map.of("key", "LOADER", "value", "forge"))));
+            assertThat(setOutside.error()).as("step 6c: so does variable_set on the app: " + setOutside.text())
+                .isTrue();
+            assertThat(admin.call("variable_set", Map.of("owner", madeCode, "set",
+                List.of(Map.of("key", "LOADER", "value", "fabric")))).error()).as("step 6c: an offered one is taken")
+                .isFalse();
+            McpHttpSession.Answer sized = admin.call("app_create_from_template", Map.of("template", game,
+                "name", PREFIX + "mc4-" + tag, "memory_reserved_mb", 256, "memory_limit_mb", 1024));
+            assertThat(sized.error()).as("step 6c: " + sized.text()).isFalse();
+            Row sizedApp = Objects.requireNonNull(Models.get(InstanceModel.class).find()
+                .where(InstanceModel.NAME.eq(PREFIX + "mc4-" + tag)).first(), "step 6c: the sized app");
+            Map<String, Object> sizedSettings = RawValues.map(sizedApp.get(InstanceModel.SETTINGS));
+            assertThat(String.valueOf(sizedSettings.get("memory_reserved_mb")) + "/"
+                + sizedSettings.get("memory_limit_mb")).as("step 6c: its memory as the create named it")
+                .isEqualTo("256/1024");
+            assertThat(admin.call("read", Map.of("codes", List.of(madeCode))).text())
+                .as("step 6c: a read says what stops it and that it is its template's")
+                .contains("stop on its console (its template's, " + game + ")");
+            assertThat(admin.call("delete", Map.of("code", HohenheimMcpTest.code(InstanceModel.MODEL_ID,
+                sizedApp.get(InstanceModel.ID), operator), "with_data", true)).error())
+                .as("step 6c: the sized app is deleted").isFalse();
+
             // The app goes as an assistant removes one, its claimed game port with it.
             assertThat(admin.call("delete", Map.of("code", HohenheimMcpTest.code(InstanceModel.MODEL_ID, madeId,
                 operator), "with_data", true)).error()).as("step 6b: the app made from it is deleted").isFalse();

@@ -8,7 +8,7 @@ import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.game.GameDomains;
-import be.elevenways.hohenheim.server.game.VelocityConfigs;
+import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -49,6 +49,18 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
     private static final String ZONE = "gamedomain.test";
     private static final String PROXY_SECRET = "fixture-forwarding-secret-value";
 
+    /** Where the proxy keeps its velocity.toml: its data volume at /data, as the Velocity package names it. */
+    private static final String CONFIG_PATH = "/data/velocity.toml";
+
+    /** The variable the backend's own package takes the proxy's secret in. */
+    private static final String BACKEND_SECRET = "VELOCITY_FORWARDING_SECRET";
+
+    /** The backend's own package: a Paper server taking the proxy's secret in its variable. */
+    private static final String PAPER_PACKAGE = """
+        {"v": 1, "name": "Paper behind Velocity", "proxy_secret": [
+          {"variable": "VELOCITY_FORWARDING_SECRET", "label": "Paper reads it from config/paper-global.yml."}]}
+        """;
+
     private static int siteId;
     private static int domainId;
     private static int backendId;
@@ -79,9 +91,21 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         domains.save(domain);
         domainId = domain.get(SiteDomainModel.ID);
 
-        backendId = instance("game-backend");
+        backendId = instance("game-backend", Map.of("image", "alpine", "tag", "latest", "game_package", PAPER_PACKAGE));
         secondBackendId = instance("game-backend-2");
-        proxyId = instance("game-proxy");
+        // A proxy made from the Velocity starter: its package, its data volume, the velocity.toml and the
+        // forwarding.secret the template ships, the secret rendered from its own variable.
+        proxyId = instance("game-proxy", Map.of("image", "alpine", "tag", "latest", "volumes", Map.of("data", "/data"),
+            "game_package", GameTemplateSeeder.VELOCITY_PACKAGE));
+        for (Map.Entry<String, String> shipped : Map.of(CONFIG_PATH, GameTemplateSeeder.VELOCITY_CONFIG,
+                "/data/forwarding.secret", "{{FORWARDING_SECRET}}").entrySet()) {
+            Row file = Models.get(InstanceFileModel.class).createEmptyRow();
+            file.set(InstanceFileModel.INSTANCE_ID, proxyId);
+            file.set(InstanceFileModel.CONTAINER_PATH, shipped.getKey());
+            file.set(InstanceFileModel.MODE, "0644");
+            file.set(InstanceFileModel.CONTENT, shipped.getValue());
+            Models.get(InstanceFileModel.class).save(file);
+        }
 
         tenantInstancesId = ApiSupport.user("tenant-instances@gamedomain.test");
         tenantDomainId = ApiSupport.user("tenant-domain@gamedomain.test");
@@ -113,7 +137,7 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         var variables = Models.get(InstanceVariableModel.class);
         Row secret = variables.createEmptyRow();
         secret.set(InstanceVariableModel.INSTANCE_ID, proxyId);
-        secret.set(InstanceVariableModel.KEY, GameDomains.PROXY_SECRET_KEY);
+        secret.set(InstanceVariableModel.KEY, "FORWARDING_SECRET");
         secret.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
         secret.set(InstanceVariableModel.SECRET_VALUE, PROXY_SECRET);
         variables.save(secret);
@@ -126,12 +150,16 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
     }
 
     private static int instance(String name) {
+        return instance(name, Map.of("image", "alpine", "tag", "latest"));
+    }
+
+    private static int instance(String name, Map<String, Object> settings) {
         var model = Models.get(InstanceModel.class);
         Row row = model.createEmptyRow();
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
-        row.set(InstanceModel.SETTINGS, Map.of("image", "alpine", "tag", "latest"));
+        row.set(InstanceModel.SETTINGS, settings);
         model.save(row);
         return row.get(InstanceModel.ID);
     }
@@ -157,7 +185,7 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
     private static Row proxyFileRow() {
         return Models.get(InstanceFileModel.class).find()
             .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH))
+            .and(InstanceFileModel.CONTAINER_PATH.eq(CONFIG_PATH))
             .first();
     }
 
@@ -230,8 +258,8 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
     }
 
     private void materializationWritesTheProxyFileDnsAndSecret(int mappingId) {
-        // 1. The proxy's velocity.toml row is the OPERATOR's: no attribution, the starting document with Hohenheim's
-        //    servers and forced hosts written in, and never the forwarding secret.
+        // 1. The proxy's velocity.toml row is the OPERATOR's: no attribution, the file its template shipped with
+        //    Hohenheim's servers and forced hosts written in, and never the forwarding secret.
         Row file = proxyFileRow();
         assertThat(file).as("step 1: the proxy file exists").isNotNull();
         assertThat((String) file.get(InstanceFileModel.GENERATED_BY))
@@ -263,16 +291,16 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         assertThat((Integer) srv.get(DnsRecordModel.ZONE_ID))
             .as("step 2: the SRV row lives in the hostname's zone").isEqualTo(zoneId);
 
-        // 3. The forwarding secret was handed to the backend as an ENCRYPTED variable:
-        //    the model read decrypts it to the proxy's value, the raw column is a
-        //    zenc$ envelope that never contains the plaintext.
+        // 3. The forwarding secret the proxy's file names was handed to the backend as an ENCRYPTED variable, the one
+        //    its package declares: the model read decrypts it to the proxy's value, the raw column is a zenc$
+        //    envelope that never contains the plaintext.
         assertThat(new InstanceVariables().valuesFor(backendId)
-            .get(GameDomains.BACKEND_SECRET_KEY))
+            .get(BACKEND_SECRET))
             .as("step 3: the backend received the proxy's forwarding secret")
             .isEqualTo(PROXY_SECRET);
         var raw = HohenheimDatabase.datasource().rawQuery(
             "SELECT secret_value AS c FROM instance_variables WHERE instance_id = "
-                + backendId + " AND key = '" + GameDomains.BACKEND_SECRET_KEY + "'");
+                + backendId + " AND key = '" + BACKEND_SECRET + "'");
         String envelope = String.valueOf(raw.get(0).get("c"));
         assertThat(envelope)
             .as("step 3: the handed-off secret is CIPHERTEXT at rest")

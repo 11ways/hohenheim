@@ -66,6 +66,7 @@ public final class GameProxyBackendParts {
             GameProxyBackendModel.BACKEND_INSTANCE_ID, InstanceModel.MODEL_ID, true)
         .settings(List.of(GameProxyBackendModel.PORT, GameProxyBackendModel.TRIED, GameProxyBackendModel.POSITION))
         .removable(HohenheimMicrocopy.HELP.of("proxy_backend_remove"))
+        .tells(GameDomains::toldAround)
         .build();
 
     private GameProxyBackendParts() {
@@ -118,8 +119,8 @@ public final class GameProxyBackendParts {
     }
 
     /**
-     * The Backends tab of a proxy app: its backends in its order. An app is a proxy when it has backends, its proxy
-     * file or the forwarding secret a proxy hands its backends; any other app has no tab.
+     * The Backends tab of a proxy app: its backends in its order. An app is a proxy when its game package declares the
+     * config file it takes backends in; any other app has no tab.
      */
     public static @NonNull ChildList<Row> tab() {
         return ChildList.<Row>of(admin())

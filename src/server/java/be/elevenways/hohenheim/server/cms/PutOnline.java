@@ -520,7 +520,7 @@ public final class PutOnline {
         /** @return the template create funnel's own input */
         public InstanceTemplateOperations.@NonNull CreateFromTemplate create() {
             return new InstanceTemplateOperations.CreateFromTemplate(this.name, this.hostId, this.projectId,
-                this.environmentId, this.variables);
+                this.environmentId, null, null, this.variables);
         }
 
         /** @return what its HTTPS step answered */
@@ -542,7 +542,7 @@ public final class PutOnline {
         /** @return the template create funnel's own input */
         public InstanceTemplateOperations.@NonNull CreateFromTemplate create() {
             return new InstanceTemplateOperations.CreateFromTemplate(this.name, this.hostId, this.projectId,
-                this.environmentId, this.variables);
+                this.environmentId, null, null, this.variables);
         }
     }
 

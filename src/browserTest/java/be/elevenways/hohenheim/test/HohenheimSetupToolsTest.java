@@ -19,7 +19,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.BuildHookParts;
-import be.elevenways.hohenheim.server.game.GameDomains;
+import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -195,13 +195,21 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
                 row.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
             });
             int backendId = container(PREFIX + "backend-" + tag, cleanUp);
-            int proxyId = container(PREFIX + "proxy-" + tag, cleanUp);
-            HohenheimDataToolsTest.record(InstanceVariableModel.class, cleanUp, row -> {
-                row.set(InstanceVariableModel.INSTANCE_ID, proxyId);
-                row.set(InstanceVariableModel.KEY, GameDomains.PROXY_SECRET_KEY);
-                row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
-                row.set(InstanceVariableModel.SECRET_VALUE, "setup-forwarding-secret");
+            // A proxy drawing from the Velocity package, its velocity.toml in its data volume as its template ships it.
+            int proxyId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+                row.set(InstanceModel.NAME, PREFIX + "proxy-" + tag);
+                row.set(InstanceModel.KIND, "hohenheim:docker_container");
+                row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+                row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
+                    "volumes", Map.of("data", "/data"), "game_package", GameTemplateSeeder.VELOCITY_PACKAGE)));
+                row.set(InstanceModel.HOST_ID, HostModel.localHostId());
             });
+            Row shipped = Models.get(InstanceFileModel.class).createEmptyRow();
+            shipped.set(InstanceFileModel.INSTANCE_ID, proxyId);
+            shipped.set(InstanceFileModel.CONTAINER_PATH, "/data/velocity.toml");
+            shipped.set(InstanceFileModel.MODE, "0644");
+            shipped.set(InstanceFileModel.CONTENT, "[servers]\n\n[forced-hosts]\n");
+            Models.get(InstanceFileModel.class).save(shipped);
             // A game address hands its proxy's forwarding secret to the backend as a variable of that app.
             cleanUp.push(() -> HardDeletes.where(Models.get(InstanceVariableModel.class),
                 InstanceVariableModel.INSTANCE_ID.eq(backendId)));

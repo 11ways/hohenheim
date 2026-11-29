@@ -12,18 +12,22 @@ import java.util.regex.Pattern;
 
 /**
  * What a game package declares, read from its document by {@link GamePackages#parse}: how the server is asked, the
- * facts it tells, the actions sent to it and the cards its app's Play tab draws. Nothing here names a game.
+ * facts it tells, the actions sent to it, the cards its app's Play tab draws, and, for a proxy or a server behind one,
+ * where the proxy keeps its backends and how a backend takes the proxy's forwarding secret. Nothing here names a game.
  *
- * @param text     the document as its author wrote it, which an export hands back unchanged
- * @param name     the package's own name, the author's words
- * @param headline the count fact the app's overview and list say, null for none
- * @param asks     the ways of asking, by name, in document order
- * @param facts    the facts, by name, in document order
- * @param actions  the actions, by name, in document order
- * @param cards    the Play tab's cards, in order
- * @param lists    the Players tab's lists, by name, in document order; none draws no Players tab
- * @param commands the actions Play offers as buttons by the console, in order; each asks at most one input
- * @param basis    what it builds on and what it declares over that, null for a package building on none
+ * @param text        the document as its author wrote it, which an export hands back unchanged
+ * @param name        the package's own name, the author's words
+ * @param headline    the count fact the app's overview and list say, null for none
+ * @param asks        the ways of asking, by name, in document order
+ * @param facts       the facts, by name, in document order
+ * @param actions     the actions, by name, in document order
+ * @param cards       the Play tab's cards, in order
+ * @param lists       the Players tab's lists, by name, in document order; none draws no Players tab
+ * @param commands    the actions Play offers as buttons by the console, in order; each asks at most one input
+ * @param proxy       the config file of a proxy that takes backends, null for an app that is no proxy
+ * @param proxySecret how a server behind a proxy takes the proxy's forwarding secret, the first that holds for how
+ *                    it runs; empty for one that declares no way
+ * @param basis       what it builds on and what it declares over that, null for a package building on none
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -31,7 +35,36 @@ public record GamePackage(@NonNull String text, @NonNull String name, @Nullable 
                           @NonNull Map<String, Ask> asks, @NonNull Map<String, Fact> facts,
                           @NonNull Map<String, Action> actions, @NonNull List<Card> cards,
                           @NonNull Map<String, PlayerList> lists, @NonNull List<String> commands,
+                          @Nullable ProxyConfigFile proxy, @NonNull List<SecretWay> proxySecret,
                           @Nullable Basis basis) {
+
+    /**
+     * One way a server behind a proxy takes the proxy's forwarding secret: the app variable it is handed in, while
+     * the app's environment holds what {@code when} names.
+     *
+     * @param when     per environment name, the values one of which it must hold; empty for always
+     * @param variable the app variable the secret is handed in (the template's file or environment reads it)
+     * @param label    the author's words saying how the server takes it, told when it is handed
+     */
+    public record SecretWay(@NonNull Map<String, List<String>> when, @NonNull String variable,
+                            @NonNull String label) {
+
+        /** @return whether the environment the app starts with holds what this way names */
+        public boolean holdsFor(@NonNull Map<String, String> environment) {
+            for (Map.Entry<String, List<String>> each : this.when.entrySet()) {
+                String held = environment.get(each.getKey());
+                if (held == null || !each.getValue().contains(held)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /** @return the way a server whose environment is {@code environment} takes the secret, null for none */
+    public @Nullable SecretWay secretWayFor(@NonNull Map<String, String> environment) {
+        return this.proxySecret.stream().filter(way -> way.holdsFor(environment)).findFirst().orElse(null);
+    }
 
     /**
      * What a package builds on ({@code "extends"}) and what it declares over it.

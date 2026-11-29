@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.game;
 
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
@@ -51,6 +52,7 @@ class StatusProbeSeedTest extends HohenheimHttpTestBase {
             Row server = starter(made, GameTemplateSeeder.MINECRAFT_SERVER, GameTemplateSeeder.standaloneSettings());
             Row placed = starter(made, GameTemplateSeeder.MINECRAFT_SERVER, GameTemplateSeeder.standaloneSettings());
             Row proxy = starter(made, GameTemplateSeeder.VELOCITY_PROXY, GameTemplateSeeder.velocitySettings());
+            Row backend = starter(made, GameTemplateSeeder.MINECRAFT_BACKEND, GameTemplateSeeder.backendSettings());
             Map<String, Object> edited = new LinkedHashMap<>(GameTemplateSeeder.standaloneSettings());
             edited.put("memory_limit_mb", 4096);
             Row customized = starter(made, GameTemplateSeeder.MINECRAFT_SERVER, edited);
@@ -122,11 +124,52 @@ class StatusProbeSeedTest extends HohenheimHttpTestBase {
             assertThat(GamePackages.ofTemplate(fresh(server)).lists().keySet())
                 .as("step 5: with who is online, who is banned and the whitelist")
                 .containsExactly("online", "banned", "whitelist");
+
+            // 6. The proxy names the file it takes backends in and ships it; the backend draws from the Minecraft
+            //    package asked on loopback ports, says how it takes the proxy's secret per server type, and asks its
+            //    online mode with no default instead of withholding it; both servers can run the jar in their files.
+            GameTemplateSeeder.declareProxyAndBackend();
+            GamePackage velocity = GamePackages.ofTemplate(fresh(proxy));
+            assertThat(velocity.proxy()).as("step 6: the proxy's package names velocity.toml in its data volume")
+                .extracting(ProxyConfigFile::volume, ProxyConfigFile::file, ProxyConfigFile::secretKey,
+                    ProxyConfigFile::reload)
+                .containsExactly("data", "velocity.toml", "forwarding-secret-file", "velocity reload");
+            assertThat(Models.get(InstanceTemplateFileModel.class).findByTemplateId(proxy.get(InstanceTemplateModel.ID))
+                .stream().map(file -> String.valueOf((Object) file.get(InstanceTemplateFileModel.CONTAINER_PATH)))
+                .toList()).as("step 6: and ships it beside its secret file").contains("/data/velocity.toml");
+            assertThat(settingsOf(backend)).as("step 6: the backend carries its package, its environment row gone")
+                .containsEntry(GamePackages.SETTING, GameTemplateSeeder.BACKEND_PACKAGE)
+                .doesNotContainKey(InstanceKindFields.ENVIRONMENT_VARIABLES);
+            assertThat(settingsOf(backend).get("published_ports")).as("step 6: asked on loopback ports only")
+                .isEqualTo(Map.of("status", "127.0.0.1::25565/tcp", "rcon", "127.0.0.1::25575/tcp"));
+            GamePackage behind = GamePackages.ofTemplate(fresh(backend));
+            assertThat(behind.facts().keySet()).as("step 6: the Minecraft package's facts, built on")
+                .contains("players", "player_names", "version");
+            assertThat(behind.asks().get("ping").port()).as("step 6: its ping on the status port").isEqualTo("status");
+            assertThat(behind.secretWayFor(Map.of("TYPE", "PAPER")).variable()).as("step 6: Paper's way")
+                .isEqualTo("VELOCITY_FORWARDING_SECRET");
+            assertThat(behind.secretWayFor(Map.of("TYPE", "FABRIC")).variable()).as("step 6: Fabric's way")
+                .isEqualTo("FABRIC_PROXY_SECRET");
+            assertThat(behind.secretWayFor(Map.of("TYPE", "CUSTOM"))).as("step 6: none for a jar of its own")
+                .isNull();
+            assertThat(questionsOf(backend)).as("step 6: online mode asked with no default, the RCON password too")
+                .contains("ONLINE_MODE=null", "RCON_PASSWORD=null", "CUSTOM_SERVER=null");
+            assertThat(questionValue(backend, "ONLINE_MODE", InstanceTemplateVariableModel.DESCRIPTION))
+                .as("step 6: its words state the rule behind a proxy").contains("this template's rule is off");
+            assertThat(questionValue(server, "TYPE", InstanceTemplateVariableModel.SETTINGS))
+                .as("step 6: the server can run what is already in its files").contains("CUSTOM")
+                .contains("Run what is already in its files");
+            assertThat(questionsOf(server)).as("step 6: naming the jar it runs").contains("CUSTOM_SERVER=null");
+            assertThat(questionsOf(customized)).as("step 6: the edited starter still asks nothing").isEmpty();
         } finally {
             for (Row row : made) {
                 for (Row question : Models.get(InstanceTemplateVariableModel.class)
                         .findByTemplateId(row.get(InstanceTemplateModel.ID))) {
                     HardDeletes.row(Models.get(InstanceTemplateVariableModel.class), question);
+                }
+                for (Row file : Models.get(InstanceTemplateFileModel.class)
+                        .findByTemplateId(row.get(InstanceTemplateModel.ID))) {
+                    HardDeletes.row(Models.get(InstanceTemplateFileModel.class), file);
                 }
                 HardDeletes.row(Models.get(InstanceTemplateModel.class), row);
             }

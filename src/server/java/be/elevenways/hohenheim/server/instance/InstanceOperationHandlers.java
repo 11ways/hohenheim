@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations.ConsoleCommandInput;
 import be.elevenways.hohenheim.instance.InstanceOperations.ExecInput;
@@ -17,6 +18,7 @@ import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
@@ -69,7 +71,9 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -297,6 +301,8 @@ public final class InstanceOperationHandlers {
             }
             GameReads.lines(keys).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            stopLines(keys).forEach((key, line) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             return lines;
         });
         OperationHandlers.attach(InstanceVariableOperations.SET_VARIABLE).source(SUBJECTS)
@@ -333,6 +339,45 @@ public final class InstanceOperationHandlers {
     }
 
     private InstanceOperationHandlers() {
+    }
+
+    /**
+     * What stops each app and whose setting that is: its own, else its template's; the app's own stop command field
+     * alone reads "not set" for one its template stops, which is not what applies (a real import's finding).
+     *
+     * @return per key, its stop line; two reads whatever the number of apps
+     */
+    private static @NonNull Map<String, RecordReadLines.Line> stopLines(@NonNull Collection<String> keys) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.positiveInt(key);
+            if (id != null) ids.add(id);
+        }
+        Map<String, RecordReadLines.Line> lines = new HashMap<>();
+        if (ids.isEmpty()) return lines;
+        List<Row> apps = Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(ids)).all();
+        Set<Integer> templateIds = new HashSet<>();
+        for (Row app : apps) {
+            if (app.get(InstanceModel.TEMPLATE_ID) instanceof Integer templateId) templateIds.add(templateId);
+        }
+        Map<Integer, Row> templates = new HashMap<>();
+        if (!templateIds.isEmpty()) {
+            for (Row template : Models.get(InstanceTemplateModel.class).find()
+                    .where(InstanceTemplateModel.ID.in(templateIds)).all()) {
+                templates.put(template.get(InstanceTemplateModel.ID), template);
+            }
+        }
+        for (Row app : apps) {
+            Integer templateId = app.get(InstanceModel.TEMPLATE_ID);
+            WorkloadStop stop = WorkloadStop.of(app, templateId == null ? null : templates.get(templateId));
+            String said = stop.command() == null
+                ? "its image's stop signal, killed after " + stop.graceSeconds() + "s"
+                : stop.command() + " on its console (" + (stop.templates() ? "its template's, "
+                    + RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(templateId))
+                    : "its own") + "), killed after " + stop.graceSeconds() + "s";
+            lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), new RecordReadLines.Line("stops by", said));
+        }
+        return lines;
     }
 
     /** Loads the class, attaching the handlers and placements; idempotent. */

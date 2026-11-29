@@ -22307,5 +22307,26 @@
   "app_files_way_sftp": {"text": "Grote bestanden gaan erin via SFTP: {$host}, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.", "scope": "hohenheim"},
   "app_files_way_sftp_here": {"text": "Grote bestanden gaan erin via SFTP: het eigen adres van deze server, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.", "scope": "hohenheim"},
   "app_files_way_sftp_failed": {"text": "SFTP staat hier aan maar is niet gestart; de beheerder van de server ziet waarom op het dashboard. Tot het draait gaat er per tool alleen tekst in (file_write), en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.", "scope": "hohenheim"},
-  "app_files_way_sftp_off": {"text": "SFTP staat uit op deze server, dus per tool gaat er alleen tekst in (file_write), en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app. Alleen de beheerder van de host zet SFTP aan (de host-instelling {$setting}); dat werkt na een herstart van Hohenheim.", "scope": "hohenheim"}
+  "app_files_way_sftp_off": {"text": "SFTP staat uit op deze server, dus per tool gaat er alleen tekst in (file_write), en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app. Alleen de beheerder van de host zet SFTP aan (de host-instelling {$setting}); dat werkt na een herstart van Hohenheim.", "scope": "hohenheim"},
+  "game_proxy_not_proxy": {"text": "{$proxy} neemt geen backends: zijn spelpakket noemt geen proxybestand.", "scope": "violations"},
+  "game_proxy_volume_missing": {"text": "{$proxy} heeft geen volume met de naam {$volume}, waar zijn spelpakket {$file} houdt. Declareer dat volume (de map waarin de proxy {$file} houdt) en probeer opnieuw.", "scope": "violations"},
+  "game_proxy_file_missing": {"text": "{$proxy} heeft geen {$path}. Hohenheim schrijft alleen de backends en spel-adressen in het eigen bestand van de proxy en maakt er nooit een: zet het bestand van de proxy daar (of start de proxy een keer zodat hij het zelf schrijft) en probeer opnieuw.", "scope": "violations"},
+  "template_memory_asked": {"text": "Dit sjabloon vraagt het geheugen van de server als zijn vraag {$question}: beantwoord die in plaats van een maximum geheugen op te geven.", "scope": "violations"},
+  "told_written_reloaded": {"text": "Geschreven in {$path} van {$proxy}, en de draaiende proxy is gevraagd het opnieuw te lezen ({$command}).", "scope": "game_proxy_backend"},
+  "told_written_reload_failed": {"text": "Geschreven in {$path} van {$proxy}, maar vragen het bestand opnieuw te lezen ({$command}) mislukte: {$reason}. Hij leest het bij zijn volgende herstart.", "scope": "game_proxy_backend"},
+  "told_written_no_reload": {"text": "Geschreven in {$path} van {$proxy}. Zijn spelpakket noemt geen manier om het opnieuw te laden, dus de draaiende proxy leest het bij zijn volgende herstart.", "scope": "game_proxy_backend"},
+  "told_written_at_start": {"text": "Geschreven in {$path} van {$proxy}, die niet draait: hij leest het wanneer hij start.", "scope": "game_proxy_backend"},
+  "told_written_later": {"text": "Geschreven voor {$path} van {$proxy}, die nu geen container heeft: het bestand wordt geplaatst bij zijn volgende uitrol.", "scope": "game_proxy_backend"},
+  "told_secret_handed": {"text": "{$backend} krijgt het doorstuurgeheim dat {$proxy} uit {$file} leest, in zijn variabele {$variable}, bij zijn volgende start. {$way}", "scope": "game_proxy_backend"},
+  "told_secret_no_way": {"text": "{$backend} krijgt geen doorstuurgeheim: zijn spelpakket noemt geen manier waarop zijn server er een neemt zoals hij nu draait. Spelers bereiken hem via de proxy zonder doorgestuurde identiteit tot zijn server het geheim neemt dat {$proxy} uit {$file} leest (een eigen mod of plugin). Hohenheim installeert geen mods.", "scope": "game_proxy_backend"},
+  "told_secret_unnamed": {"text": "{$path} van {$proxy} noemt geen bestand voor het doorstuurgeheim ({$key}), dus geen backend krijgt er een geheim uit.", "scope": "game_proxy_backend"},
+  "told_secret_missing": {"text": "{$path} van {$proxy} noemt {$file} als zijn doorstuurgeheim, dat er niet is of nu niet te lezen is, dus geen backend krijgt er een geheim uit.", "scope": "game_proxy_backend"},
+  "proxy_backend_written": [
+    {"text": "Proxybackend geschreven", "scope": "hohenheim", "target": "history_fact"},
+    {"text": "{$actor} schreef een backend in proxy {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "proxy_backend_removed": [
+    {"text": "Proxybackend weggehaald", "scope": "hohenheim", "target": "history_fact"},
+    {"text": "{$actor} haalde een backend uit proxy {$subject}", "scope": "hohenheim", "target": "happened"}
+  ]
 }

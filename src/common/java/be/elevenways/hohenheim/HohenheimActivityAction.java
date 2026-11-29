@@ -50,6 +50,13 @@ public enum HohenheimActivityAction implements ActivityAction {
     ROLLED_BACK("rolled_back"),
     VOLUMES_PURGED("volumes_purged"),
     VARIABLE_SET("variable_set"),
+    /**
+     * A proxy's backend written into its config file, by its name, its app, its port and whether players are tried on
+     * it; the file's path. Never the secret, which the file only names.
+     */
+    PROXY_BACKEND_WRITTEN("proxy_backend_written"),
+    /** A proxy's backend taken out of its config file, by its name; the file's path. */
+    PROXY_BACKEND_REMOVED("proxy_backend_removed"),
     VARIABLE_DELETED("variable_deleted"),
     DOMAIN_ADDED("domain_added"),
     DOMAIN_REMOVED("domain_removed"),
@@ -208,6 +215,8 @@ public enum HohenheimActivityAction implements ActivityAction {
     public static final String FROM_KEY = "from";
     public static final String TO_KEY = "to";
     public static final String PATH_KEY = "path";
+    public static final String PORT_KEY = "port";
+    public static final String TRIED_KEY = "tried";
     public static final String REMOVED_KEY = "removed";
     /** What a correction's host reported of the workload, an {@link ObservedWorkload} token. */
     public static final String DAEMON_STATE_KEY = "daemon_state";
@@ -425,6 +434,11 @@ public enum HohenheimActivityAction implements ActivityAction {
                 FactShape.optionalKey(HANDLE_KEY, CoreTypes.TEXT));
             case STOPPED -> FactShape.of(FactShape.optionalKey(HANDLE_KEY, CoreTypes.TEXT));
             case VARIABLE_SET, VARIABLE_DELETED -> FactShape.of(FactShape.key(VARIABLE_KEY, CoreTypes.TEXT));
+            case PROXY_BACKEND_WRITTEN -> FactShape.of(FactShape.key(NAME_KEY, CoreTypes.TEXT),
+                FactShape.key(APP_KEY, CoreTypes.TEXT), FactShape.key(PORT_KEY, CoreTypes.INTEGER),
+                FactShape.key(TRIED_KEY, CoreTypes.BOOLEAN), FactShape.key(PATH_KEY, CoreTypes.TEXT));
+            case PROXY_BACKEND_REMOVED -> FactShape.of(FactShape.key(NAME_KEY, CoreTypes.TEXT),
+                FactShape.key(PATH_KEY, CoreTypes.TEXT));
             case DEVICE_ATTACHED -> FactShape.of(FactShape.optionalKey(DEVICE_KEY, CoreTypes.TEXT),
                 FactShape.optionalKey(TYPE_KEY, CoreTypes.TEXT));
             case DEVICE_RESIZED, DEVICE_DETACHED -> FactShape.of(FactShape.optionalKey(DEVICE_KEY, CoreTypes.TEXT));
@@ -533,6 +547,7 @@ public enum HohenheimActivityAction implements ActivityAction {
             case DEPLOYED, STOPPED, ROLLED_BACK -> List.of(InstanceModel.MODEL_ID, StackModel.MODEL_ID);
             case VOLUMES_PURGED -> List.of(StackModel.MODEL_ID);
             case VARIABLE_SET, VARIABLE_DELETED -> List.of(InstanceModel.MODEL_ID, EnvironmentModel.MODEL_ID);
+            case PROXY_BACKEND_WRITTEN, PROXY_BACKEND_REMOVED -> List.of(InstanceModel.MODEL_ID);
             case DOMAIN_ADDED, DOMAIN_REMOVED, ENABLED, DISABLED, CLONED, REPOSITORY_DEPLOYED, SITE_SIGNED_IN ->
                 List.of(SiteModel.MODEL_ID);
             case TESTED -> List.of(NotificationChannelModel.MODEL_ID);

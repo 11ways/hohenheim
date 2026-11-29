@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.game;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.game.GameDomainOperations;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
@@ -13,7 +14,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.game.GameDomains;
-import be.elevenways.hohenheim.server.game.VelocityConfigs;
+import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -89,16 +90,9 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         domainId = domain.get(SiteDomainModel.ID);
 
         backendId = instance(PREFIX + "backend");
-        proxyId = instance(PREFIX + "proxy");
-
-        // The proxy's forwarding secret, what a Velocity template's secret variable mints in production.
-        var variables = Models.get(InstanceVariableModel.class);
-        Row secret = variables.createEmptyRow();
-        secret.set(InstanceVariableModel.INSTANCE_ID, proxyId);
-        secret.set(InstanceVariableModel.KEY, GameDomains.PROXY_SECRET_KEY);
-        secret.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
-        secret.set(InstanceVariableModel.SECRET_VALUE, "game-ops-forwarding-secret");
-        variables.save(secret);
+        proxyId = proxy(PREFIX + "proxy", "/data");
+        // The proxy's own velocity.toml, as its template ships it: Hohenheim writes into it and never makes one.
+        configFile(proxyId, "/data/velocity.toml", "bind = \"0.0.0.0:25577\"\n\n[servers]\n\n[forced-hosts]\n");
 
         Row admin = Models.get(UserModel.class).find().where(UserModel.EMAIL.eq("test@hohenheim.local")).first();
         operator = contextFor(new UserPrincipal(admin.get(UserModel.ID), "Test Admin"));
@@ -197,6 +191,18 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
     /** The path a Fabric backend's FabricProxy-Lite mod reads its secret from, under the image's data root. */
     private static final String FABRIC_FILE = "/home/container/config/FabricProxy-Lite.toml";
 
+    /** Where an imported proxy keeps its velocity.toml: its data volume is mounted at /home/container. */
+    private static final String HIS_CONFIG = "/home/container/velocity.toml";
+
+    /** The secret file his velocity.toml names, beside it in the same volume. */
+    private static final String HIS_SECRET = "/home/container/forwarding.secret";
+
+    /** The Fabric template's own package: the variable its server takes the proxy's secret in. */
+    private static final String FABRIC_PACKAGE = """
+        {"v": 1, "name": "Fabric behind Velocity", "proxy_secret": [
+          {"variable": "VELOCITY_FORWARDING_SECRET", "label": "FabricProxy-Lite reads it from its config file."}]}
+        """;
+
     @Test
     void aFabricBackendJoinsAnOperatorsProxyByToolsAlone() {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
@@ -206,13 +212,17 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         AccessContext reader = TenantConduits.operator();
         String secret = "his-forwarding-secret-" + tag;
-        int proxy = instance(PREFIX + "his-proxy-" + tag);
+        String proxyName = PREFIX + "his-proxy-" + tag;
+        int proxy = proxy(proxyName, "/home/container");
         Row proxySecret = Models.get(InstanceVariableModel.class).createEmptyRow();
         proxySecret.set(InstanceVariableModel.INSTANCE_ID, proxy);
-        proxySecret.set(InstanceVariableModel.KEY, GameDomains.PROXY_SECRET_KEY);
+        proxySecret.set(InstanceVariableModel.KEY, "FORWARDING_SECRET");
         proxySecret.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
         proxySecret.set(InstanceVariableModel.SECRET_VALUE, secret);
         Models.get(InstanceVariableModel.class).save(proxySecret);
+        String strayCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, instance(PREFIX + "stray-" + tag), reader);
+        String unmountedCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID,
+            proxy(PREFIX + "unmounted-" + tag, null), reader);
         String proxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, proxy, reader);
         String creative = "creative-" + tag + ".proxyjoin.test";
         String heliodor = "heliodor-" + tag + ".proxyjoin.test";
@@ -222,13 +232,25 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try {
             HostFixtures.makeLocalPlaceable(16L * 1024);
-            // 1. His velocity.toml is set as the proxy's config file by tool, before any game address: stored as he
-            //    wrote it, his own server list and forced host included.
+            // 1. Refused in words, nothing written: an app whose package declares no proxy file takes no backends,
+            //    and a proxy lacking the volume its package keeps velocity.toml in has no file to write.
+            assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", strayCode, "name", "lobby",
+                "backend_app", unmountedCode))).as("step 1: an app that is no proxy")
+                .contains("takes no backends: its game package declares no proxy file");
+            assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", unmountedCode, "name", "lobby",
+                "backend_app", strayCode))).as("step 1: a proxy without its data volume")
+                .contains("has no volume named data, where its game package keeps velocity.toml");
+
+            //    His velocity.toml and the secret file it names, set as the proxy's config files by tool before any
+            //    game address, in its data volume at /home/container: stored as he wrote it, his own server list and
+            //    forced host included.
             String his = HIS_HEAD + "# Old entries.\nlobby = \"127.0.0.1:30066\"\ntry = [\"lobby\"]\n" + HIS_MIDDLE
                 + "\"creative.blackblock.rocks\" = [\"creative\", \"lobby\"]\n" + HIS_TAIL;
             answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode,
-                "path", VelocityConfigs.CONFIG_PATH, "content", his), "step 1"));
-            assertThat(proxyFile(proxy)).as("step 1: stored as he wrote it").isEqualTo(his);
+                "path", HIS_CONFIG, "content", his), "step 1"));
+            answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode,
+                "path", HIS_SECRET, "content", "{{FORWARDING_SECRET}}"), "step 1"));
+            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 1: stored as he wrote it").isEqualTo(his);
 
             // 2. A "Fabric behind Velocity" template by tools alone: its image and data root, the mod's config file
             //    naming the backend's forwarding secret variable, and an environment value naming it too.
@@ -238,12 +260,12 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             answers.add(called(admin, "app_docker_container_set", Map.of("template", template,
                 "image", "ghcr.io/rikodev/pterodactyl-graalvm", "tag", "22-JDK",
                 "volumes", List.of(Map.of("name", "data", "container_path", "/home/container")),
-                "request", UUID.randomUUID().toString()), "step 2"));
+                "game_package", FABRIC_PACKAGE, "request", UUID.randomUUID().toString()), "step 2"));
             answers.add(called(admin, "config_file_set", Map.of("owner", template, "path", FABRIC_FILE,
-                "content", "hackOnlineMode = true\nsecret = \"{{" + GameDomains.BACKEND_SECRET_KEY + "}}\"\n"),
+                "content", "hackOnlineMode = true\nsecret = \"{{VELOCITY_FORWARDING_SECRET}}\"\n"),
                 "step 2"));
             answers.add(called(admin, "variable_set", Map.of("owner", template, "set", List.of(Map.of(
-                "key", "FABRIC_PROXY_SECRET", "value", "{{" + GameDomains.BACKEND_SECRET_KEY + "}}"))), "step 2"));
+                "key", "FABRIC_PROXY_SECRET", "value", "{{VELOCITY_FORWARDING_SECRET}}"))), "step 2"));
             answers.add(called(admin, "app_create_from_template", Map.of("template", template,
                 "name", PREFIX + "heliodor-" + tag), "step 2"));
             int templateId = HohenheimAppPartToolsTest.keyOf(InstanceTemplateModel.MODEL_ID, template);
@@ -254,18 +276,18 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, fabric);
 
             // 3. A game address puts it behind his proxy, as a backend named after the app: the proxy file is his but
-            //    for Hohenheim's two tables, and the backend receives the secret in its mod's file at its own data
-            //    root and in its environment.
+            //    for Hohenheim's two tables, and the backend receives the secret his file names, in the variable its
+            //    package declares, which its mod's file at its own data root and its environment read.
             String routed = called(admin, "game_address_set", Map.of("address", creativeCode,
                 "backend_app", fabricCode, "proxy_app", proxyCode), "step 3");
             answers.add(routed);
             String mapping = HohenheimAppPartToolsTest.codeIn(routed, "GD");
             String name = PREFIX + "heliodor-" + tag;
-            assertThat(proxyFile(proxy)).as("step 3: his lines kept, Hohenheim's tables written")
+            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 3: his lines kept, Hohenheim's tables written")
                 .isEqualTo(HIS_HEAD + name + " = \"" + handle + ":25565\"\ntry = [\"" + name + "\"]\n" + HIS_MIDDLE
                     + "\"" + creative + "\" = [\"" + name + "\"]\n" + HIS_TAIL);
             Map<String, String> fabricVariables = new InstanceVariables().valuesFor(fabric);
-            assertThat(fabricVariables.get(GameDomains.BACKEND_SECRET_KEY))
+            assertThat(fabricVariables.get("VELOCITY_FORWARDING_SECRET"))
                 .as("step 3: the backend holds the proxy's secret").isEqualTo(secret);
             Row modFile = Objects.requireNonNull(Models.get(InstanceFileModel.class).find()
                 .where(InstanceFileModel.INSTANCE_ID.eq(fabric))
@@ -277,37 +299,53 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                     .get(InstanceKindFields.ENVIRONMENT_VARIABLES)).get("FABRIC_PROXY_SECRET"))
                 .as("step 3: and its environment carries it under the mod's own name").isEqualTo(secret);
 
-            // 4. Two more changes, a new port on its backend and a second address: his lines stay byte for byte.
-            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", name,
-                "port", 25570), "step 4"));
+            // 4. Two more changes, a new port on its backend and a second address: his lines stay byte for byte, and
+            //    the answer says where Hohenheim wrote, when the proxy reads it and how the backend takes the secret.
+            String told = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", name,
+                "port", 25570), "step 4");
+            answers.add(told);
+            assertThat(told).as("step 4: the proxy has no container, so its file waits for its next deploy")
+                .contains("Written for " + HIS_CONFIG + " of " + proxyName + ", which has no container now");
+            assertThat(told).as("step 4: the backend takes the secret his file names, in its package's variable")
+                .contains(name + " gets the forwarding secret " + proxyName + " reads from " + HIS_SECRET
+                    + ", in its variable VELOCITY_FORWARDING_SECRET, at its next start.")
+                .contains("FabricProxy-Lite reads it from its config file.");
             answers.add(called(admin, "game_address_set", Map.of("address", heliodorCode,
                 "backend_app", fabricCode, "proxy_app", proxyCode), "step 4"));
             String servers = name + " = \"" + handle + ":25570\"\ntry = [\"" + name + "\"]\n";
             String hosts = "\"" + creative + "\" = [\"" + name + "\"]\n\"" + heliodor + "\" = [\"" + name + "\"]\n";
-            assertThat(proxyFile(proxy)).as("step 4: after two changes his lines are still his")
+            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 4: after two changes his lines are still his")
                 .isEqualTo(HIS_HEAD + servers + HIS_MIDDLE + hosts + HIS_TAIL);
 
             // 5. He edits his file by tool again: his new motd is kept, the servers he typed are Hohenheim's again,
             //    and a file Hohenheim cannot read is refused naming its line, the stored file untouched.
             String edited = HIS_HEAD.replace("<#09add3>Blackblock", "Blackblock on Hohenheim");
             answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode,
-                "path", VelocityConfigs.CONFIG_PATH, "content", edited + "stale = \"x:1\"\n" + HIS_MIDDLE
+                "path", HIS_CONFIG, "content", edited + "stale = \"x:1\"\n" + HIS_MIDDLE
                     + HIS_TAIL), "step 5"));
-            assertThat(proxyFile(proxy)).as("step 5: his edit kept, the servers written on the same save")
+            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 5: his edit kept, the servers written on the same save")
                 .isEqualTo(edited + servers + HIS_MIDDLE + hosts + HIS_TAIL);
             McpHttpSession.Answer unreadable = admin.call("config_file_set", Map.of("owner", proxyCode,
-                "path", VelocityConfigs.CONFIG_PATH, "content", "motd = \"\"\"never closed\n"));
+                "path", HIS_CONFIG, "content", "motd = \"\"\"never closed\n"));
             assertThat(unreadable.error()).as("step 5: " + unreadable.text()).isTrue();
             assertThat(unreadable.text()).as("step 5: the refusal names the line").contains("line 1");
-            assertThat(proxyFile(proxy)).as("step 5: the stored file is untouched")
+            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 5: the stored file is untouched")
                 .isEqualTo(edited + servers + HIS_MIDDLE + hosts + HIS_TAIL);
 
-            // 6. The forwarding secret is in no stored proxy file, no recorded change and no tool answer.
+            // 6. The forwarding secret is in no stored proxy file, no recorded change and no tool answer; the proxy's
+            //    history says in words which backend was written where, on which port and whether it is tried.
             int proxyFileId = Objects.requireNonNull(Models.get(InstanceFileModel.class).find()
                 .where(InstanceFileModel.INSTANCE_ID.eq(proxy))
-                .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH)).first())
+                .and(InstanceFileModel.CONTAINER_PATH.eq(HIS_CONFIG)).first())
                 .get(InstanceFileModel.ID);
-            assertThat(proxyFile(proxy)).as("step 6: not in the file").doesNotContain(secret);
+            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 6: not in the file").doesNotContain(secret);
+            Map<String, Object> written = RecordedChanges.of(Models.get(InstanceModel.class), proxy).stream()
+                .map(recorded -> recorded.fact(HohenheimActivityAction.PROXY_BACKEND_WRITTEN))
+                .filter(Objects::nonNull).reduce((first, last) -> last).orElse(Map.of());
+            assertThat(written).as("step 6: the proxy's last backend write, in words")
+                .containsEntry("name", name).containsEntry("app", name).containsEntry("tried", true)
+                .containsEntry("path", HIS_CONFIG);
+            assertThat(String.valueOf(written.get("port"))).as("step 6: on its new port").isEqualTo("25570");
             assertThat(String.valueOf(RecordedChanges.of(Models.get(InstanceFileModel.class), proxyFileId))
                 + RecordedChanges.of(Models.get(InstanceModel.class), proxy)
                 + RecordedChanges.of(Models.get(GameDomainModel.class),
@@ -331,15 +369,17 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         AccessContext reader = TenantConduits.operator();
         String secret = "blackblock-forwarding-secret-" + tag;
-        int proxy = instance(PREFIX + "blackblock-" + tag);
+        int proxy = proxy(PREFIX + "blackblock-" + tag, "/home/container");
         Row proxySecret = Models.get(InstanceVariableModel.class).createEmptyRow();
         proxySecret.set(InstanceVariableModel.INSTANCE_ID, proxy);
-        proxySecret.set(InstanceVariableModel.KEY, GameDomains.PROXY_SECRET_KEY);
+        proxySecret.set(InstanceVariableModel.KEY, "FORWARDING_SECRET");
         proxySecret.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
         proxySecret.set(InstanceVariableModel.SECRET_VALUE, secret);
         Models.get(InstanceVariableModel.class).save(proxySecret);
+        configFile(proxy, HIS_SECRET, "{{FORWARDING_SECRET}}");
         String proxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, proxy, reader);
-        int otherProxy = instance(PREFIX + "other-proxy-" + tag);
+        int otherProxy = proxy(PREFIX + "other-proxy-" + tag, "/data");
+        configFile(otherProxy, "/data/velocity.toml", "[servers]\n\n[forced-hosts]\n");
         String otherProxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, otherProxy, reader);
         int lobby = instance(PREFIX + "lobby-" + tag);
         int heliodor = instance(PREFIX + "heliodor-" + tag);
@@ -363,7 +403,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             String his = HIS_HEAD + "lobby = \"127.0.0.1:30066\"\ntry = [\"lobby\"]\n" + HIS_MIDDLE
                 + "\"creative.blackblock.rocks\" = [\"creative\", \"lobby\"]\n" + HIS_TAIL;
             answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode,
-                "path", VelocityConfigs.CONFIG_PATH, "content", his), "step 1"));
+                "path", HIS_CONFIG, "content", his), "step 1"));
             assertThat(proxyFile(proxy)).as("step 1: stored as he wrote it").isEqualTo(his);
 
             // 2. The upgrade: his lobby was routed before backends had names, so M010 left it as backend-<id>, the
@@ -392,8 +432,12 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             //    list, gypsum; then heliodor first in the proxy's order, so players are tried on heliodor, gypsum.
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
                 "backend_app", heliodorCode, "port", 25570), "step 3"));
-            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
-                "backend_app", creativeCode, "tried", false), "step 3"));
+            String plain = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
+                "backend_app", creativeCode, "tried", false), "step 3");
+            answers.add(plain);
+            assertThat(plain).as("step 3: an app whose package declares no way to take the secret is told so")
+                .contains("gets no forwarding secret: its game package declares no way for its server to take one")
+                .contains("Hohenheim installs no mods.");
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "gypsum",
                 "backend_app", gypsumCode), "step 3"));
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
@@ -530,9 +574,13 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
     }
 
     private static String proxyFile(int proxyId) {
+        return proxyFile(proxyId, HIS_CONFIG);
+    }
+
+    private static String proxyFile(int proxyId, String path) {
         return Objects.requireNonNull(Models.get(InstanceFileModel.class).find()
             .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH)).first(), "the proxy file")
+            .and(InstanceFileModel.CONTAINER_PATH.eq(path)).first(), "the proxy file")
             .get(InstanceFileModel.CONTENT);
     }
 
@@ -576,7 +624,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
     private static Row generatedConfig() {
         return Models.get(InstanceFileModel.class).find()
             .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.CONFIG_PATH))
+            .and(InstanceFileModel.CONTAINER_PATH.eq("/data/velocity.toml"))
             .first();
     }
 
@@ -589,5 +637,35 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         row.set(InstanceModel.SETTINGS, Map.of("image", "alpine", "tag", "latest"));
         model.save(row);
         return row.get(InstanceModel.ID);
+    }
+
+    /**
+     * @param root where its data volume is mounted, null for a proxy declaring none
+     * @return a proxy app as an imported one is: a container drawing from the Velocity package of its own
+     */
+    private static int proxy(String name, String root) {
+        var model = Models.get(InstanceModel.class);
+        Row row = model.createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+        Map<String, Object> settings = new java.util.LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
+            "game_package", GameTemplateSeeder.VELOCITY_PACKAGE));
+        if (root != null) {
+            settings.put("volumes", Map.of("data", root));
+        }
+        row.set(InstanceModel.SETTINGS, settings);
+        model.save(row);
+        return row.get(InstanceModel.ID);
+    }
+
+    /** Gives the app a config file, as config_file_set stores one. */
+    private static void configFile(int app, String path, String content) {
+        Row file = Models.get(InstanceFileModel.class).createEmptyRow();
+        file.set(InstanceFileModel.INSTANCE_ID, app);
+        file.set(InstanceFileModel.CONTAINER_PATH, path);
+        file.set(InstanceFileModel.MODE, "0644");
+        file.set(InstanceFileModel.CONTENT, content);
+        Models.get(InstanceFileModel.class).save(file);
     }
 }

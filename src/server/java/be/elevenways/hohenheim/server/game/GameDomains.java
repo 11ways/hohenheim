@@ -1,7 +1,10 @@
 package be.elevenways.hohenheim.server.game;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
@@ -14,7 +17,8 @@ import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortLedger;
-import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -23,6 +27,7 @@ import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
@@ -31,6 +36,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.TomlTables;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -51,6 +57,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * THE write funnel for game-domain mappings, and their materializer: the proxy's servers and forced hosts written
@@ -69,17 +76,17 @@ import java.util.Set;
  * immediately when the containers are present, and otherwise at deploy -- which REFUSES
  * when the policy cannot be enforced, so deferral is never a bypass. An UNREACHABLE
  * daemon defers the same way, loudly logged.
+ * AIDEV-NOTE: where the proxy's file is, its tables, its secret's key and its reload are the proxy's GAME PACKAGE's
+ * ({@link ProxyConfigFile}): Hohenheim knows no proxy product. The file is the proxy's own: a config-file row at that
+ * path when the app holds one, else the file in its volume, adopted once into a row (every byte kept but the two
+ * tables); a proxy holding neither is refused, never given a default beside its real one (a real import wrote a
+ * fresh velocity.toml into a container layer while the proxy read the one in its volume). The secret a backend gets
+ * is the one the proxy's own file names, handed in the variable the BACKEND's package declares for how it runs.
  */
 public final class GameDomains {
 
     /** {@code generated_by} token for everything this materializer writes. */
     public static final String SOURCE = GeneratedDnsRecords.SOURCE_GAME_DOMAIN;
-
-    /** The proxy-side secret variable a Velocity template declares (auto-generated). */
-    public static final String PROXY_SECRET_KEY = "FORWARDING_SECRET";
-
-    /** The backend-side secret variable this materializer fills from the proxy's. */
-    public static final String BACKEND_SECRET_KEY = "VELOCITY_FORWARDING_SECRET";
 
     /** SRV service prefix; Minecraft clients look up {@code _minecraft._tcp.<host>}. */
     static final String SRV_PREFIX = "_minecraft._tcp";
@@ -165,16 +172,17 @@ public final class GameDomains {
             }
             Row stored = StoredRows.of(Models.get(InstanceFileModel.class), row);
             Object instance = row.afterWrite(InstanceFileModel.INSTANCE_ID, stored);
-            if (!VelocityConfigs.FILE.path().equals(row.afterWrite(InstanceFileModel.CONTAINER_PATH, stored))
-                    || !(instance instanceof Integer proxyId)) {
+            ProxyPlace place = instance instanceof Integer proxyId ? placeOf(proxyId, false) : null;
+            if (place == null || !place.path().equals(row.afterWrite(InstanceFileModel.CONTAINER_PATH, stored))) {
                 return;
             }
+            int proxyId = (Integer) instance;
             ProxyParts parts = partsOf(proxyId);
             if (parts.isEmpty() && Models.get(GameDomainModel.class).findByProxyId(proxyId).isEmpty()) {
                 return;
             }
             Object content = row.afterWrite(InstanceFileModel.CONTENT, stored);
-            row.set(InstanceFileModel.CONTENT, spliced(parts, content == null ? "" : String.valueOf(content),
+            row.set(InstanceFileModel.CONTENT, spliced(place, parts, content == null ? "" : String.valueOf(content),
                 "content"));
         });
     }
@@ -348,22 +356,14 @@ public final class GameDomains {
 
     // -- lifecycle wiring (instance tier) -------------------------------------
 
-    /**
-     * Whether the app is a proxy: it has backends, its proxy file, or the forwarding secret a proxy hands its
-     * backends (a fresh proxy made from its template, before anything was routed through it).
-     */
+    /** Whether the app is a proxy: its game package declares the config file it takes backends in. */
     public static boolean isProxy(@Nullable Integer instanceId) {
         if (instanceId == null) {
             return false;
         }
-        if (Models.get(GameProxyBackendModel.class).find()
-                .where(GameProxyBackendModel.PROXY_INSTANCE_ID.eq(instanceId)).first() != null
-                || proxyFile(instanceId) != null) {
-            return true;
-        }
-        return Models.get(InstanceVariableModel.class).find()
-            .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId))
-            .and(InstanceVariableModel.KEY.eq(PROXY_SECRET_KEY)).first() != null;
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        GamePackage declared = app == null ? null : GamePackages.of(app);
+        return declared != null && declared.proxy() != null;
     }
 
     /**
@@ -443,8 +443,8 @@ public final class GameDomains {
     /** A backend of the proxy was made or changed: its link, the secret hand-off and the proxy's file follow. */
     static void backendChanged(int proxyId, int backendId, boolean tolerateDaemonFailure) {
         ensureLink(proxyId, backendId);
-        syncBackendSecret(proxyId, backendId);
         materializeProxyConfig(proxyId, tolerateDaemonFailure);
+        syncBackendSecret(proxyId, backendId);
     }
 
     /** A backend left the proxy: the proxy's file without it, and its link down. */
@@ -481,31 +481,32 @@ public final class GameDomains {
     }
 
     /**
-     * Write the proxy's backends (its try list among them) and its addresses' forced hosts into its config file,
-     * creating the file from the starting document when it has none (and a backend or address needs it), and push it
-     * into a present container. The last backend gone, the two tables are emptied and the operator's file stays.
+     * Write the proxy's backends (its try list among them) and its addresses' forced hosts into its own config file,
+     * adopting the file in its volume into a config-file row the first time, and push it into a present container.
+     * The last backend gone, the two tables are emptied and the operator's file stays.
+     *
+     * @throws Violations naming a proxy whose package declares no file, the volume it lacks, or a file not there
      */
     static void materializeProxyConfig(int proxyId, boolean tolerateDaemonFailure) {
+        ProxyParts parts = partsOf(proxyId);
+        ProxyPlace place = placeOf(proxyId, !parts.isEmpty());
+        if (place == null) {
+            return;
+        }
         Model files = Models.get(InstanceFileModel.class);
         try {
-            ProxyParts parts = partsOf(proxyId);
-            Row existing = proxyFile(proxyId);
+            Row existing = proxyFile(proxyId, place);
             if (existing != null && SOURCE.equals(existing.get(InstanceFileModel.GENERATED_BY))) {
-                existing = adopt(existing, proxyId);
+                existing = adopt(existing, place, proxyId);
             }
-            if (existing == null && parts.isEmpty()) {
-                return;
-            }
-            Row target = existing != null ? existing : files.createEmptyRow();
-            String document = existing != null ? contentOf(existing)
-                : VelocityConfigs.FILE.starting(proxyBindPort(proxyId));
             if (existing == null) {
-                target.set(InstanceFileModel.INSTANCE_ID, proxyId);
-                target.set(InstanceFileModel.CONTAINER_PATH, VelocityConfigs.FILE.path());
-                target.set(InstanceFileModel.MODE, "0644");
-            }
-            if (target.setIfChanged(InstanceFileModel.CONTENT, spliced(parts, document, null)) || existing == null) {
-                files.save(target);
+                if (parts.isEmpty()) {
+                    return;
+                }
+                adoptFromVolume(proxyId, place, parts);
+            } else if (existing.setIfChanged(InstanceFileModel.CONTENT,
+                    spliced(place, parts, contentOf(existing), null))) {
+                files.save(existing);
             }
         } catch (Violations refused) {
             throw refused;
@@ -514,7 +515,55 @@ public final class GameDomains {
                 .withArg("reason", HohenheimViolations.reasonOf(e)));
         }
 
-        pushFiles(proxyId, tolerateDaemonFailure);
+        pushFiles(proxyId, place, tolerateDaemonFailure);
+    }
+
+    /**
+     * Where one proxy keeps the file it takes backends in.
+     *
+     * @param config what its package declares of the file
+     * @param path   the file's container path, in the app's volume
+     * @param name   the proxy app's name
+     */
+    record ProxyPlace(@NonNull ProxyConfigFile config, @NonNull String path, @NonNull String name) {
+    }
+
+    /**
+     * @param refuse whether an app that is no proxy, or lacks the volume its package names, is refused instead of
+     *               answered with null
+     * @return where the proxy's file is; null for an app whose package declares none or, not refusing, whose volume
+     *         is not declared
+     * @throws Violations {@code game_proxy_not_proxy} or {@code game_proxy_volume_missing} when refusing
+     */
+    static @Nullable ProxyPlace placeOf(int proxyId, boolean refuse) {
+        // Trashed included: destroy re-renders a dying proxy's file while it deletes the proxy's mappings.
+        Row proxy = StoredRows.byId(Models.get(InstanceModel.class), proxyId);
+        GamePackage declared = proxy == null ? null : GamePackages.of(proxy);
+        ProxyConfigFile config = declared == null ? null : declared.proxy();
+        String name = proxy == null ? String.valueOf(proxyId) : String.valueOf((Object) proxy.get(InstanceModel.NAME));
+        if (config == null) {
+            if (refuse) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("game_proxy_not_proxy")
+                    .withArg("proxy", name));
+            }
+            return null;
+        }
+        Object mounted = RawValues.map(InstanceModel.settingsOf(proxy).get(DockerContainerKind.VOLUMES.getName()))
+            .get(config.volume());
+        if (!(mounted instanceof String root) || root.isBlank()) {
+            if (refuse) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("game_proxy_volume_missing")
+                    .withArg("proxy", name).withArg("volume", config.volume()).withArg("file", config.file()));
+            }
+            return null;
+        }
+        return new ProxyPlace(config, config.pathUnder(root.strip()), name);
+    }
+
+    /** @return the container path of the proxy's file, null for an app that is no proxy or lacks its volume */
+    static @Nullable String proxyFilePath(int proxyId) {
+        ProxyPlace place = placeOf(proxyId, false);
+        return place == null ? null : place.path();
     }
 
     /**
@@ -597,23 +646,33 @@ public final class GameDomains {
      * @param field the input a refusal is anchored on, or null for a refusal of the whole write
      * @throws Violations {@code game_file_unreadable} naming the line Hohenheim cannot read past
      */
-    private static @NonNull String spliced(@NonNull ProxyParts parts, @NonNull String document,
-                                           @Nullable String field) {
+    private static @NonNull String spliced(@NonNull ProxyPlace place, @NonNull ProxyParts parts,
+                                           @NonNull String document, @Nullable String field) {
         try {
-            return VelocityConfigs.FILE.withBackends(document, parts.backends(), parts.forcedHosts());
+            return place.config().withBackends(document, parts.backends(), parts.forcedHosts());
         } catch (TomlTables.FormatException unreadable) {
-            var words = HohenheimMicrocopy.VIOLATIONS.of("game_file_unreadable")
-                .withArg("path", VelocityConfigs.FILE.path())
-                .withArg("line", unreadable.line())
-                .withArg("column", unreadable.column());
-            throw field == null ? Violations.ofForm(words) : Violations.ofField(field, null, words);
+            throw unreadable(place, unreadable, field);
         }
     }
 
-    private static @Nullable Row proxyFile(int proxyId) {
+    private static @NonNull Violations unreadable(@NonNull ProxyPlace place,
+                                                  TomlTables.@NonNull FormatException unreadable,
+                                                  @Nullable String field) {
+        var words = HohenheimMicrocopy.VIOLATIONS.of("game_file_unreadable")
+            .withArg("path", place.path())
+            .withArg("line", unreadable.line())
+            .withArg("column", unreadable.column());
+        return field == null ? Violations.ofForm(words) : Violations.ofField(field, null, words);
+    }
+
+    private static @Nullable Row proxyFile(int proxyId, @NonNull ProxyPlace place) {
+        return fileAt(proxyId, place.path());
+    }
+
+    private static @Nullable Row fileAt(int instanceId, @NonNull String path) {
         return Models.get(InstanceFileModel.class).find()
-            .where(InstanceFileModel.INSTANCE_ID.eq(proxyId))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.FILE.path()))
+            .where(InstanceFileModel.INSTANCE_ID.eq(instanceId))
+            .and(InstanceFileModel.CONTAINER_PATH.eq(path))
             .first();
     }
 
@@ -628,47 +687,118 @@ public final class GameDomains {
      */
     public static void adoptGeneratedProxyFiles() {
         for (Row file : Models.get(InstanceFileModel.class).find()
-                .where(InstanceFileModel.CONTAINER_PATH.eq(VelocityConfigs.FILE.path()))
-                .and(InstanceFileModel.GENERATED_BY.eq(SOURCE)).all()) {
+                .where(InstanceFileModel.GENERATED_BY.eq(SOURCE)).all()) {
             Integer proxyId = file.get(InstanceFileModel.INSTANCE_ID);
-            if (proxyId != null) {
-                adopt(file, proxyId);
+            ProxyPlace place = proxyId == null ? null : placeOf(proxyId, false);
+            if (place != null && place.path().equals(file.get(InstanceFileModel.CONTAINER_PATH))) {
+                adopt(file, place, proxyId);
             }
         }
     }
 
     /**
-     * Replace a wholly generated proxy file with the operator's: the starting document with the current routes.
+     * Replace a wholly generated proxy file with the operator's: its own lines with the current routes.
      *
      * AIDEV-NOTE: an attributed row's columns can be neither cleared nor edited outside its scope
      * (GeneratedRows.installGuards), so the old row is swept and a new one made. Nothing is lost: an earlier version
-     * wrote every line of it, the same server and forced-host lines it gets again here; only its "manual edits are
-     * overwritten" header goes. The proxy's history shows the file removed and added.
+     * wrote every line of it, and the operator's row keeps them all, its tables written again. The proxy's history
+     * shows the file removed and added.
      *
      * @return the new row
      */
-    private static @NonNull Row adopt(@NonNull Row generated, int proxyId) {
+    private static @NonNull Row adopt(@NonNull Row generated, @NonNull ProxyPlace place, int proxyId) {
         Model files = Models.get(InstanceFileModel.class);
+        String own = contentOf(generated);
         GeneratedRows.sweeping(() -> files.delete(generated));
         Row adopted = files.createEmptyRow();
         adopted.set(InstanceFileModel.INSTANCE_ID, proxyId);
-        adopted.set(InstanceFileModel.CONTAINER_PATH, VelocityConfigs.FILE.path());
+        adopted.set(InstanceFileModel.CONTAINER_PATH, place.path());
         String mode = generated.get(InstanceFileModel.MODE);
         adopted.set(InstanceFileModel.MODE, mode == null || mode.isBlank() ? "0644" : mode);
-        adopted.set(InstanceFileModel.CONTENT, spliced(partsOf(proxyId),
-            VelocityConfigs.FILE.starting(proxyBindPort(proxyId)), null));
+        adopted.set(InstanceFileModel.CONTENT, spliced(place, partsOf(proxyId), own, null));
         files.save(adopted);
         return adopted;
     }
 
     /**
-     * Push the proxy's (or backend's) config files into its container when one is
-     * present, and ask a live Velocity console to reload. ABSENT defers to deploy;
-     * UNREACHABLE defers loudly (deploy re-stages unconditionally).
+     * The proxy's own file, read from its volume, becomes its config-file row with Hohenheim's tables written into it,
+     * every other byte as the proxy had it; from then on the row is the file, staged at every deploy.
+     *
+     * @throws Violations {@code game_proxy_file_missing} when the volume holds no such file; the file manager's
+     *         refusal when it cannot be read now
      */
-    private static void pushFiles(int instanceId, boolean tolerateDaemonFailure) {
+    private static void adoptFromVolume(int proxyId, @NonNull ProxyPlace place, @NonNull ProxyParts parts) {
+        InstanceFiles volume = new InstanceFiles();
+        FileRoot root = FileRoot.app(proxyId);
+        InstanceFiles.Entry found = volume.stat(root, place.path());
+        if (found == null || !"FILE".equals(found.kind())) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("game_proxy_file_missing")
+                .withArg("proxy", place.name()).withArg("path", place.path()));
+        }
+        String real = volume.readText(root, place.path());
+        Model files = Models.get(InstanceFileModel.class);
+        Row adopted = files.createEmptyRow();
+        adopted.set(InstanceFileModel.INSTANCE_ID, proxyId);
+        adopted.set(InstanceFileModel.CONTAINER_PATH, place.path());
+        adopted.set(InstanceFileModel.MODE, found.mode().matches("0?[0-7]{3}") ? found.mode() : "0644");
+        adopted.set(InstanceFileModel.CONTENT, spliced(place, parts, real, null));
+        files.save(adopted);
+    }
+
+    /**
+     * Push the proxy's config files into its container when one is present, and ask a running proxy to read them
+     * again when its package declares how; what happened is told to the write's caller ({@link #toldAround}).
+     * ABSENT defers to deploy; UNREACHABLE defers loudly (deploy re-stages unconditionally).
+     */
+    private static void pushFiles(int proxyId, @NonNull ProxyPlace place, boolean tolerateDaemonFailure) {
+        if (!restage(proxyId, tolerateDaemonFailure)) {
+            tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_written_later").withArg("proxy", place.name())
+                .withArg("path", place.path()));
+            return;
+        }
+        String reload = place.config().reload();
+        boolean running = InstanceConsoles.peek(proxyId) != null;
+        if (!running) {
+            tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_written_at_start").withArg("proxy", place.name())
+                .withArg("path", place.path()));
+            return;
+        }
+        if (reload == null) {
+            tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_written_no_reload").withArg("proxy", place.name())
+                .withArg("path", place.path()));
+            return;
+        }
         try {
-            new InstanceService().restageConfigFiles(instanceId);
+            InstanceConsoles.sendCommand(proxyId, reload);
+            tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_written_reloaded").withArg("proxy", place.name())
+                .withArg("path", place.path()).withArg("command", reload));
+        } catch (RuntimeException e) {
+            // The file is in place; a failed reload only delays pickup to the next start.
+            Blast.log("GAME: reload of proxy", proxyId, "failed:", e.getMessage());
+            tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_written_reload_failed")
+                .withArg("proxy", place.name()).withArg("path", place.path()).withArg("command", reload)
+                .withArg("reason", HohenheimViolations.reasonOf(e)));
+        }
+    }
+
+    /**
+     * Re-stage an app's config files into its present container.
+     *
+     * @return whether a container took them now; false when it gets them at its next deploy
+     */
+    private static boolean restage(int instanceId, boolean tolerateDaemonFailure) {
+        InstanceService service = new InstanceService();
+        try {
+            ContainerState state = service.resolve(instanceId).liveStatus().state();
+            if (state == ContainerState.ABSENT || state == ContainerState.UNREACHABLE) {
+                // Deploy stages every config file again, so nothing is lost; an unreachable daemon says so in the log.
+                if (state == ContainerState.UNREACHABLE) {
+                    Blast.log("GAME: daemon unreachable; config files of", instanceId, "land at the next deploy");
+                }
+                return false;
+            }
+            service.restageConfigFiles(instanceId);
+            return true;
         } catch (IOException | RuntimeException e) {
             if (!tolerateDaemonFailure) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("game_push_failed")
@@ -676,48 +806,147 @@ public final class GameDomains {
             }
             Blast.log("GAME: could not push config files into instance", instanceId,
                 "-- they will land at the next deploy:", e.getMessage());
-            return;
-        }
-        try {
-            if (InstanceConsoles.peek(instanceId) != null) {
-                InstanceConsoles.sendCommand(instanceId, "velocity reload");
-            }
-        } catch (RuntimeException e) {
-            // The file is in place; a failed reload only delays pickup to the next start.
-            Blast.log("GAME: velocity reload on instance", instanceId, "failed:",
-                e.getMessage());
+            return false;
         }
     }
 
     /**
-     * Hand the proxy's forwarding secret to the backend as an ENCRYPTED instance
-     * variable, so the backend's config renders it at stage time and it is never
-     * persisted plaintext.
+     * Hand the proxy's forwarding secret, the one its own file names, to the backend as an ENCRYPTED variable: the
+     * variable the backend's game package names for how it runs now, which its template's file or environment reads.
+     * A backend whose package declares no way gets nothing, and its caller is told what its server must add; a proxy
+     * whose file names no secret, or names one that is not there, hands nothing and says so.
      */
     static void syncBackendSecret(int proxyId, int backendId) {
-        InstanceVariables variables = new InstanceVariables();
-        String secret = variables.valuesFor(proxyId).get(PROXY_SECRET_KEY);
-        if (secret == null || secret.isBlank()) {
-            return;   // the proxy declares no forwarding secret; nothing to hand off
+        ProxyPlace place = placeOf(proxyId, false);
+        Row file = place == null ? null : proxyFile(proxyId, place);
+        if (place == null || file == null) {
+            return;
         }
-        if (secret.equals(variables.valuesFor(backendId).get(BACKEND_SECRET_KEY))) {
+        Row backend = Models.get(InstanceModel.class).findById(backendId);
+        if (backend == null) {
+            return;
+        }
+        String backendName = String.valueOf((Object) backend.get(InstanceModel.NAME));
+        String secretPath;
+        try {
+            secretPath = place.config().secretPathIn(contentOf(file), place.path());
+        } catch (TomlTables.FormatException spelled) {
+            throw unreadable(place, spelled, null);
+        }
+        if (secretPath == null) {
+            // A package naming no secret key hands no secret: nothing to tell. One naming a key the file lacks says so.
+            if (place.config().secretKey() != null) {
+                tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_secret_unnamed").withArg("proxy", place.name())
+                    .withArg("path", place.path()).withArg("key", place.config().secretKey()));
+            }
+            return;
+        }
+        String secret = secretIn(proxyId, secretPath);
+        if (secret == null || secret.isBlank()) {
+            tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_secret_missing").withArg("proxy", place.name())
+                .withArg("path", place.path()).withArg("file", secretPath));
+            return;
+        }
+        InstanceVariables variables = new InstanceVariables();
+        GamePackage declared = GamePackages.of(backend);
+        GamePackage.SecretWay way = declared == null ? null : declared.secretWayFor(environmentOf(backend));
+        if (way == null) {
+            tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_secret_no_way").withArg("backend", backendName)
+                .withArg("proxy", place.name()).withArg("file", secretPath));
+            return;
+        }
+        tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_secret_handed").withArg("backend", backendName)
+            .withArg("proxy", place.name()).withArg("file", secretPath).withArg("variable", way.variable())
+            .withArg("way", way.label()));
+        if (secret.equals(variables.valuesFor(backendId).get(way.variable()))) {
             return;
         }
         Model model = Models.get(InstanceVariableModel.class);
         Row existing = model.find()
             .where(InstanceVariableModel.INSTANCE_ID.eq(backendId))
-            .and(InstanceVariableModel.KEY.eq(BACKEND_SECRET_KEY))
+            .and(InstanceVariableModel.KEY.eq(way.variable()))
             .first();
         Row row = existing != null ? existing : model.createEmptyRow();
         if (existing == null) {
             row.set(InstanceVariableModel.INSTANCE_ID, backendId);
-            row.set(InstanceVariableModel.KEY, BACKEND_SECRET_KEY);
+            row.set(InstanceVariableModel.KEY, way.variable());
         }
         row.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
         row.set(InstanceVariableModel.PLAIN_VALUE, null);
         row.set(InstanceVariableModel.SECRET_VALUE, secret);
         model.save(row);
-        pushFiles(backendId, true);
+        InstanceVariables.recordSet(backendId, way.variable());
+        restage(backendId, true);
+    }
+
+    /**
+     * @return the proxy's secret file as the proxy reads it: its config-file row rendered with its variables, else
+     *         the file in its volume; null when neither is there or the volume cannot be read now
+     */
+    private static @Nullable String secretIn(int proxyId, @NonNull String path) {
+        Row row = fileAt(proxyId, path);
+        if (row != null) {
+            String rendered = InstanceVariables.substitute(contentOf(row), new InstanceVariables().valuesFor(proxyId));
+            return rendered.contains("{{") ? null : rendered.strip();
+        }
+        try {
+            InstanceFiles volume = new InstanceFiles();
+            FileRoot root = FileRoot.app(proxyId);
+            InstanceFiles.Entry found = volume.stat(root, path);
+            return found == null || !"FILE".equals(found.kind()) ? null : volume.readText(root, path).strip();
+        } catch (Violations unreachable) {
+            Blast.log("GAME: the forwarding secret of proxy", proxyId, "could not be read:",
+                unreachable.getMessage());
+            return null;
+        }
+    }
+
+    /** @return the environment the app starts with: its settings' environment under its variables */
+    private static @NonNull Map<String, String> environmentOf(@NonNull Row app) {
+        InstanceVariables variables = new InstanceVariables();
+        Map<String, String> environment = new LinkedHashMap<>();
+        RawValues.map(variables.applyToSettings(InstanceModel.settingsOf(app),
+                variables.valuesFor(app.get(InstanceModel.ID)), Map.of()).get(InstanceKindFields.ENVIRONMENT_VARIABLES))
+            .forEach((key, value) -> environment.put(String.valueOf(key), value == null ? null : String.valueOf(value)));
+        return environment;
+    }
+
+    /** What the writes the running call makes tell its caller, gathered while {@link #toldAround} runs it. */
+    private static final ThreadLocal<List<Microcopy>> TOLD = new ThreadLocal<>();
+
+    /**
+     * Runs a write of a proxy's backend and adds what it told to its answer: where the proxy's file was written, when
+     * the proxy reads it, and how the backend takes the forwarding secret.
+     *
+     * @return the write's answer, then each told line in the caller's words, each once
+     */
+    public static @NonNull String toldAround(@NonNull Supplier<String> write, @NonNull AccessContext caller) {
+        List<Microcopy> outer = TOLD.get();
+        List<Microcopy> told = new ArrayList<>();
+        TOLD.set(told);
+        String answer;
+        try {
+            answer = write.get();
+        } finally {
+            if (outer == null) {
+                TOLD.remove();
+            } else {
+                TOLD.set(outer);
+                outer.addAll(told);
+            }
+        }
+        Set<String> lines = new LinkedHashSet<>();
+        for (Microcopy line : told) {
+            lines.add(caller.text(line));
+        }
+        return lines.isEmpty() ? answer : answer + "\n" + String.join("\n", lines);
+    }
+
+    private static void tell(@NonNull Microcopy words) {
+        List<Microcopy> told = TOLD.get();
+        if (told != null) {
+            told.add(words);
+        }
     }
 
     /** One desired generated row: type + owner name + the type-specific payload. */
@@ -1080,26 +1309,6 @@ public final class GameDomains {
         } catch (IllegalArgumentException unknown) {
             return null;
         }
-    }
-
-    /**
-     * The port Velocity listens on inside its container: its published game port, else (a proxy made before the
-     * Velocity template published one) the routing tier's single port, else Velocity's default.
-     */
-    private static int proxyBindPort(int proxyId) {
-        // Trashed included: destroy re-renders a dying proxy's config while it deletes the
-        // proxy's mappings, and its own setting is still the port that config binds.
-        Row proxy = StoredRows.byId(Models.get(InstanceModel.class), proxyId);
-        Map<String, Object> settings = proxy == null ? Map.of() : InstanceModel.settingsOf(proxy);
-        for (PublishedPort port : PublishedPort.of(settings)) {
-            if (port.purpose().carriesSrv()) {
-                return port.containerPort();
-            }
-        }
-        if (settings.get("container_port") instanceof Number port && port.intValue() > 0) {
-            return port.intValue();
-        }
-        return VelocityConfigs.DEFAULT_BIND_PORT;
     }
 
     private static @NonNull Row requireDomain(int siteDomainId) {
