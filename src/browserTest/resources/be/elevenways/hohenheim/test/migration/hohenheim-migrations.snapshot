@@ -291,3 +291,8 @@ table migration:be.elevenways.hohenheim@2026_11_29_000001
   op data:birth hohenheim:game_proxy_backend generation@1
   op data:give every proxy the backends its file names, under the names it gives them@1
   op drop_column:game_domains:backend_port
+table migration:be.elevenways.hohenheim@2026_11_29_000002
+  checksum 88f4c67b41ebaa92104081fb9affd846d6a1c509ad52db52026ca2b307f77410
+  class be.elevenways.hohenheim.migration.M011_SharedRowsRetakenWithoutSecrets
+  name shared_rows_retaken_without_secrets
+  op data:take every kept model in step again: a shared row leaves its owner without its secrets@1

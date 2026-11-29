@@ -49,8 +49,9 @@ import java.util.UUID;
  * otherwise. The code is the gate of a join, so its write is system work; a leave runs as the linked server its key
  * names, which holds no permission.
  *
- * AIDEV-NOTE: generations and rows hand out every secret of the shared kinds, so they answer the linked server whose
- * row says it is THIS server's master and nobody else: no key, an API key or any other bearer that is no link key,
+ * AIDEV-NOTE: generations and rows hand out the shared kinds' records and the state kinds (without a secret: core's
+ * one rule keeps each home), so they answer the linked server whose row says it is THIS server's master and nobody
+ * else: no key, an API key or any other bearer that is no link key,
  * and a wrong key are 401 (only a link key's digest is ever looked up); a server this one manages, presenting its own
  * valid key, is 403. The answer is read as that master (a LinkedInstallPrincipal of the one SharedRowsReader declared
  * here), and core refuses every other principal again. "changed" and "codes" are the opposite way: only a server
@@ -79,6 +80,17 @@ public final class ClusterHandlers {
     }
 
     /**
+     * Offers this server's master the state of its apps, sites, addresses, certificates and database servers, once
+     * however often it is called: every state kind of this module, declared here alone.
+     */
+    public static void offerStates() {
+        AppStates.declare();
+        SiteStates.declare();
+        CertificateStates.declare();
+        DatabaseEngineStates.declare();
+    }
+
+    /**
      * Installs the handlers of the cluster calls, the nudge that tells this server's master of a change, the
      * numbering that takes code numbers from it, the carrier of tool calls about its managed servers' things and the
      * state of this server's apps, sites, addresses and certificates it offers its master.
@@ -87,10 +99,7 @@ public final class ClusterHandlers {
         ClusterNudge.install();
         ClusterCodes.install();
         ClusterCalls.install();
-        AppStates.declare();
-        SiteStates.declare();
-        CertificateStates.declare();
-        DatabaseEngineStates.declare();
+        offerStates();
         ClusterEndpoints.GENERATIONS.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> generations = new LinkedHashMap<>();
             SharedRows.generations(caller)

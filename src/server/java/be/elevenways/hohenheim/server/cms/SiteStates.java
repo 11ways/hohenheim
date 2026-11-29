@@ -35,7 +35,8 @@ import java.util.function.Supplier;
  * process facts are told here: a site's TLS line and verdict (the working certificates, the proxy's dispatcher), an
  * address's "points here" line (the name lookup's cached answer, never a wait) and HTTPS line. Each entry is keyed as
  * its shared record, so the master joins them by key, and computed without a viewer: no certificate's name or link,
- * which are the reader's (ToldFacts). Two reads per kind whatever the server holds.
+ * which are the reader's (ToldFacts). Two reads per kind whatever the server holds. Declared without a schema: they
+ * tell computed facts alone, as SharedKindsDriftTest names them.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

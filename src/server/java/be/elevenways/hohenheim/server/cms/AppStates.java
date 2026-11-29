@@ -24,7 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * ({@link AppDirectory#operatorFacts}). It rides core's shared state (SharedStates): told at once after every commit
  * of a shared kind (an app's status is a column of the shared instances), compared at the master's minute check, kept
  * in the master's peer tables under {@link #KIND}. A master reads it with two statements whatever its servers and their
- * apps: the links and the kept state of every one of them.
+ * apps: the links and the kept state of every one of them. Declared without a schema: an entry holds titles and
+ * computed lines alone, never a stored value, as SharedKindsDriftTest names it.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

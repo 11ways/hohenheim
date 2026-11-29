@@ -25,12 +25,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * shared record (their keys never leave the server), as the facts its own Certificates list draws.
  *
  * AIDEV-NOTE: an entry is the certificate's portable document of the columns its list reads
- * ({@link CertificateParts#toldColumns}: never a chain, key or signing request), keyed by its id, with the facts of
+ * ({@link CertificateParts#toldColumns}), keyed by its id, with the facts of
  * this process beside them: its state line (whether the running proxy loaded it) and its verdict. The master revives
  * it as a certificate row (PeerRecords.rows), so its own list code draws it. A certificate write is no shared-model
  * commit: its committed writes tell the master at once here ({@link SharedStates#changed}), as do the sites' and
  * addresses' state, whose HTTPS lines read the certificates; the proxy loading one later is found at the minute
  * compare.
+ * AIDEV-NOTE: the kind is declared as describing certificates (CertificateModel.SCHEMA), so core tells every entry by
+ * the one rule of what of a row may leave its owner (SharedStates): the key never leaves, whichever columns the list
+ * reads; SharedKindsDriftTest probes each secret of the certificate against it.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -48,7 +51,7 @@ public final class CertificateStates {
     /** Offers this server's certificates' state to its master, once however often the handlers install. */
     public static void declare() {
         if (DECLARED.compareAndSet(false, true)) {
-            SharedStates.declare(KIND, CertificateStates.class, CertificateStates::entries);
+            SharedStates.declare(KIND, CertificateStates.class, CertificateModel.SCHEMA, CertificateStates::entries);
             CertificateModel certificates = Models.get(CertificateModel.class);
             ModelChanges.listenRows(certificates, rows -> {
                 Datasource datasource = certificates.getResolvedDatasource();

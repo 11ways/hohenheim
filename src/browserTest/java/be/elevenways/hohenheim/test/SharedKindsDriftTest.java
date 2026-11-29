@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.ProjectInvitationModel;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
@@ -7,6 +8,7 @@ import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.InstallMediaFetchModel;
@@ -25,10 +27,16 @@ import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.SystemUserModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
+import be.elevenways.hohenheim.server.cluster.ClusterHandlers;
+import be.elevenways.hohenheim.server.cms.AppStates;
+import be.elevenways.hohenheim.server.cms.CertificateStates;
+import be.elevenways.hohenheim.server.cms.DatabaseEngineStates;
+import be.elevenways.hohenheim.server.cms.SiteStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.FieldRedaction;
+import be.elevenways.zenit.common.orm.field.RowDeparture;
 import be.elevenways.zenit.common.orm.field.SchemaField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -36,6 +44,7 @@ import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.orm.migration.Migration;
 import be.elevenways.zenit.server.orm.migration.MigrationChecksum;
 import be.elevenways.zenit.server.orm.migration.MigrationRunner;
+import be.elevenways.zenit.server.peer.SharedStates;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 
@@ -58,12 +67,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Which kinds a linked master keeps a record of: every model of {@code be.elevenways.hohenheim.model} is either
  * declared shared on its schema or named here as not shared, with its reason; a model in neither fails, so a new
- * model is decided on before it lands, and fails closed (unshared) until then.
+ * model is decided on before it lands, and fails closed (unshared) until then. Every state kind this module tells its
+ * master is decided the same way: it describes the record whose values it holds, or it is named here as computed.
  *
  * AIDEV-NOTE: the rule (docs/cluster.md): a kind is shared when a person or an assistant declares it, never when the
  * system produces it or when it belongs to the install itself. A shared model's title is kept in clear on the master,
  * so a shared model may override its title only when that title is reviewed here as reading no secret field. A
- * shared model's secrets never leave its owner: every one its fields declare is probed against the document sent.
+ * shared model's secrets never leave its owner: every one its fields declare is probed against the document sent, and
+ * so is every one of the record a state kind describes against the state document told.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -104,6 +115,17 @@ class SharedKindsDriftTest {
         EnvironmentModel.class, "its own name, and with a reader its project's title: neither is secret",
         DatabaseModel.class, "its stored name without its project's prefix, a digest of the project's group: neither"
             + " is secret");
+
+    /** Every state kind of this module whose documents hold computed facts alone, no stored value, and why. */
+    private static final Map<Identifier, String> COMPUTED_STATES = Map.of(
+        AppStates.KIND, "the Apps list's facts: titles (the app's, its host's, its addresses') and computed lines",
+        SiteStates.SITE_KIND, "a site's TLS line and verdict, from the working certificates and the proxy",
+        SiteStates.ADDRESS_KIND, "an address's points-here and HTTPS lines, from the lookup's cached answer");
+
+    /** The record each state kind of this module built from a record's values describes. */
+    private static final Map<Identifier, Schema> DESCRIBED_STATES = Map.of(
+        DatabaseEngineStates.KIND, DatabaseEngineModel.SCHEMA,
+        CertificateStates.KIND, CertificateModel.SCHEMA);
 
     @Test
     void everyModelIsSharedOrNamedAsNotSharedWithItsReason() throws Exception {
@@ -164,7 +186,8 @@ class SharedKindsDriftTest {
             //    document a linked master is sent, by StoredDocumentValues.withoutSecrets alone, never by a list.
             for (Field<?, ?> field : schema.getFields().values()) {
                 secretProbes(field).forEach((secret, probe) -> {
-                    String sent = String.valueOf(StoredDocumentValues.withoutSecrets(schema, probe));
+                    String sent = String.valueOf(StoredDocumentValues.withoutSecrets(schema, probe,
+                        RowDeparture.KEPT_RECORD));
                     if (sent.contains(PROBE)) {
                         problems.add(type.getSimpleName() + "'s secret " + secret + " would travel: " + sent);
                     }
@@ -186,8 +209,69 @@ class SharedKindsDriftTest {
         assertThat(shared).as("the shared kinds").hasSize(41);
     }
 
+    @Test
+    void everyStateKindDescribesItsRecordOrIsNamedAsComputed() {
+        ClusterHandlers.offerStates();
+        List<String> problems = new ArrayList<>();
+        List<String> secrets = new ArrayList<>();
+        List<Identifier> own = new ArrayList<>();
+        for (Identifier kind : SharedStates.kinds()) {
+            if (kind.getNamespace().equals(HohenheimIds.PRODUCT.namespace())) {
+                own.add(kind);
+            }
+        }
+        for (Identifier kind : own) {
+            Schema describes = SharedStates.describes(kind);
+
+            // 1. Each state kind is decided once: it describes the record it was declared with, or it is named as
+            //    computed, never both and never neither.
+            if (describes == null && !COMPUTED_STATES.containsKey(kind)) {
+                problems.add(kind + " describes no record and is not named as computed");
+            }
+            if (describes != null && COMPUTED_STATES.containsKey(kind)) {
+                problems.add(kind + " describes a record and is named as computed");
+            }
+            if (describes != null && describes != DESCRIBED_STATES.get(kind)) {
+                problems.add(kind + " describes another record than the one named here");
+            }
+            if (describes == null) {
+                continue;
+            }
+
+            // 2. No secret of the record it describes is told: each one its fields declare, whole or nested, is left
+            //    out by the one rule core tells every such document by, whatever its producer picked; a fact of the
+            //    kind's own beside it is told.
+            for (Field<?, ?> field : describes.getFields().values()) {
+                secretProbes(field).forEach((secret, probe) -> {
+                    Map<String, Object> told = new LinkedHashMap<>(probe);
+                    told.put("health", TOLD_FACT);
+                    String sent = String.valueOf(StoredDocumentValues.withoutSecrets(describes, told,
+                        RowDeparture.TOLD_STATE));
+                    if (sent.contains(PROBE) || !sent.contains(TOLD_FACT)) {
+                        problems.add(kind + " would tell its record's secret " + secret + ": " + sent);
+                    }
+                    secrets.add(kind + "." + secret);
+                });
+            }
+        }
+
+        // 3. Nothing named here is gone.
+        for (Identifier kind : COMPUTED_STATES.keySet()) {
+            if (!own.contains(kind)) {
+                problems.add(kind + " is named as computed but is no state kind this module tells");
+            }
+        }
+        assertThat(secrets).as("the probe reaches the described records' secrets").contains(
+            DatabaseEngineStates.KIND + ".root_password", CertificateStates.KIND + ".private_key_pem");
+        assertThat(problems).as("the split of described and computed state kinds").isEmpty();
+        assertThat(own).as("the state kinds").hasSize(COMPUTED_STATES.size() + DESCRIBED_STATES.size());
+    }
+
     /** What a probe document carries in place of a secret value. */
     private static final String PROBE = "travel-probe";
+
+    /** What a probe document carries as a state kind's own fact. */
+    private static final String TOLD_FACT = "told-fact";
 
     /**
      * @return per secret the field holds (itself, or a secret sub-field of one of its schemas), a document holding
