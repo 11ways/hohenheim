@@ -87,7 +87,11 @@ class HohenheimBaselineSnapshotTest {
         SchemaSnapshot baseline = SchemaSnapshot.of(datasource, table -> !table.startsWith("zenit_")
             && !core.contains(table));
         assertThat(chain.tables()).as("the pin holds the whole stream").hasSize(59);
-        SchemaSnapshot.assertSame(chain, baseline, "baseline schema == squashed 001..019 chain schema");
+        SchemaSnapshot.assertSame(chain, baseline, "baseline schema == squashed 001..019 chain schema",
+            SchemaSnapshot.Intended.of("- game_domains: column backend_port integer(2000000000,0) null default=null",
+                "the published M010's down puts the port back with the default every proxy's file used"),
+            SchemaSnapshot.Intended.of("+ game_domains: column backend_port integer(2000000000,0) null default=25565",
+                "the published M010's down puts the port back with the default every proxy's file used"));
         datasource.close();
     }
 

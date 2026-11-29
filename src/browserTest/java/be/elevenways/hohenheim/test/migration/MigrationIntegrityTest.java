@@ -393,7 +393,8 @@ class MigrationIntegrityTest {
         //    A runner admits no chain short of the published M010 (with the core and zenit-auth baselines M006,
         //    M009 and M010 depend on), so the database before M004 is the whole chain with M010 down to M004 rolled
         //    back; M005 to M010 only add linked_servers tables, columns, generation rows, stream settings, storage
-        //    columns and the round's game and project tables of their own, which apply again with M004.
+        //    columns and the round's game and project tables and columns of their own (M010 gives an instance its
+        //    description and card layout), which apply again with M004.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess())
             .as("step 1: the published chain builds").isTrue();
         assertThat(new MigrationRunner(datasource, chain).rollback(throughM004).isSuccess())
@@ -410,8 +411,9 @@ class MigrationIntegrityTest {
             .contains("id", "site_id", "up_seen_at", "down_since", "down_alerted_at");
         assertThat(columnsOf(datasource, sites)).as("step 1: the site itself gains no column")
             .containsExactlyElementsOf(siteColumns);
-        assertThat(columnsOf(datasource, instances)).as("step 1: an instance gains the app its image comes from")
-            .contains("image_app_id").hasSize(instanceColumns.size() + 1);
+        assertThat(columnsOf(datasource, instances)).as("step 1: an instance gains the app its image comes from,"
+                + " and M010's description and card layout")
+            .contains("image_app_id", "description", "card_layout").hasSize(instanceColumns.size() + 3);
 
         // 2. The site stored before holds no outage: nothing to alert about.
         assertThat(scalar(datasource, "SELECT COUNT(*) AS c FROM site_outages"))
