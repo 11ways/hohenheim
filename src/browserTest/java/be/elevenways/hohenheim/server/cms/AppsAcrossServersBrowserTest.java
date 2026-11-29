@@ -8,8 +8,11 @@ import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -311,6 +314,35 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                     .as("step 9: %s joined the open %s list under Kuifje", told[at][1], told[at][0])
                     .isEqualTo("Kuifje");
             }
+
+            // 10. The creates ask where first (board FO136): Put something online and New database, each drawn for
+            //     this server and for Kuifje (Kuifje's templates; Kuifje's hosts), and the Database servers and
+            //     Databases lists holding Kuifje's; each at 1280 and 390 wide, the evidence beside the board's
+            //     Put-Online, Put-Online-Phone, New-Database, New-Database-Other and Database-Engines.
+            heldCreates(kuifje);
+            String peer = peerOf(kuifje);
+            String[][] creates = {{"/admin/" + HohenheimSlugs.PUT_ONLINE, "put-online"},
+                {"/admin/" + HohenheimSlugs.PUT_ONLINE + "?server=" + peer, "put-online-kuifje"},
+                {"/admin/" + HohenheimSlugs.DATABASES + "/new", "new-database"},
+                {"/admin/" + HohenheimSlugs.DATABASES + "/new?server=" + peer, "new-database-kuifje"},
+                {"/admin/" + HohenheimSlugs.DATABASE_ENGINES, "database-servers"},
+                {"/admin/" + HohenheimSlugs.DATABASES + "?filter.server=kuifje", "databases-kuifje"}};
+            for (int width : new int[] {1280, 390}) {
+                page.setViewportSize(width, 900);
+                for (String[] create : creates) {
+                    navigateToApp(create[0]);
+                    waitForHydration();
+                    if (create[1].startsWith("put-online") || create[1].startsWith("new-database")) {
+                        BoundedAssertions.assertThat(page.locator("[data-cms-place='" + peer + "']")).isVisible();
+                    } else if (width == 1280) {
+                        BoundedAssertions.assertThat(page.locator("pl-table-body pl-table-row").filter(
+                            new Locator.FilterOptions().setHasText(create[1].startsWith("databases") ? "kuifje-shop-db"
+                                : "kuifje-pg"))).isVisible();
+                    }
+                    page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve(create[1] + "-" + width
+                        + ".png")).setFullPage(true));
+                }
+            }
         } finally {
             Models.get(PeerRecordModel.class).find().where(PeerRecordModel.PEER.in(servers.stream()
                 .map(String::valueOf).toList())).delete();
@@ -319,6 +351,40 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(ownApp.get(InstanceModel.ID))).delete();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, nameBefore);
         }
+    }
+
+    /**
+     * Keeps what Kuifje's creates are drawn from, as its sync keeps it: a template, a host, a database server with its
+     * told state, and a database on it.
+     */
+    private static void heldCreates(UUID server) {
+        InstanceTemplateModel templates = Models.get(InstanceTemplateModel.class);
+        Row template = templates.createEmptyRow();
+        template.set(InstanceTemplateModel.ID, 501);
+        template.set(InstanceTemplateModel.NAME, "Ghost");
+        template.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
+        template.set(InstanceTemplateModel.DESCRIPTION, "A Ghost blog with its own database.");
+        keep(server, InstanceTemplateModel.MODEL_ID, "501", "Ghost", portable(templates, template));
+        HostModel hosts = Models.get(HostModel.class);
+        Row host = hosts.createEmptyRow();
+        host.set(HostModel.ID, 502);
+        host.set(HostModel.NAME, "kuifje-host");
+        keep(server, HostModel.MODEL_ID, "502", "kuifje-host", portable(hosts, host));
+        Map<String, Object> engine = new LinkedHashMap<>(Map.of("id", 503, "name", "kuifje-pg", "engine", "postgres",
+            "host_id", 502, "memory_limit_mb", 512, "status", DatabaseModel.STATUS_ACTIVE));
+        DatabaseVerdict running = new DatabaseVerdict(DatabaseVerdict.State.RUNNING, null);
+        engine.put("state", ToldFacts.line(running.cell()));
+        engine.put("health", ToldFacts.health(running.health()));
+        keep(server, DatabaseEngineStates.KIND, "503", "kuifje-pg", Zenit.DRY.toJson(engine));
+        DatabaseModel databases = Models.get(DatabaseModel.class);
+        Row database = databases.createEmptyRow();
+        database.set(DatabaseModel.ID, 504);
+        database.set(DatabaseModel.NAME, "kuifje-shop-db");
+        database.set(DatabaseModel.ENGINE, "postgres");
+        database.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED);
+        database.set(DatabaseModel.HOST_ID, 502);
+        database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        keep(server, DatabaseModel.MODEL_ID, "504", "kuifje-shop-db", portable(databases, database));
     }
 
     /** @return a site of this server's own, made for the journey */

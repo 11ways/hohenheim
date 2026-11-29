@@ -127,8 +127,8 @@ import java.util.function.BooleanSupplier;
 
 /**
  * A second, real Hohenheim in a child JVM on this JVM's classpath, for the journeys of two linked servers: its own
- * SQLite file and keyring, HTTP on a free port, every role off, and its outbound calls to the other server's host
- * name routed to that server's port through a TLS relay of its own.
+ * SQLite file and keyring, HTTP on a free port, every role off but the databases, and its outbound calls to the other
+ * server's host name routed to that server's port through a TLS relay of its own.
  *
  * AIDEV-NOTE: the child stays up until {@link #close()}, says when it is ready and on which port, and reads its
  * commands from stdin: stdin ending (this JVM gone, or closing it) stops its runtime and ends it, so a child never
@@ -316,8 +316,10 @@ final class ForkedHohenheim implements AutoCloseable {
             boolean freshIdentity = Boolean.parseBoolean(args[4]);
 
             HohenheimSettingsBoot.forceDefinitions();
+            // Every role off but the databases: the journey makes databases on this server from its master, and a
+            // server serves the Databases list only with that role.
             for (HohenheimRoles.Role role : HohenheimRoles.Role.values()) {
-                Zenit.SETTINGS_VALUES.setValue(role.setting(), false);
+                Zenit.SETTINGS_VALUES.setValue(role.setting(), role == HohenheimRoles.Role.DATABASES);
             }
             MigratedDatabase file = MigratedDatabase.existingSqliteFile(() -> database);
             file.beforeAll(null);
