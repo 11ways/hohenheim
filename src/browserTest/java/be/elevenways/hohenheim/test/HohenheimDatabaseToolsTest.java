@@ -177,7 +177,13 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             // 2d. A project whose own engine lives on another host: the administrator's database for it, given no
             //     host, runs on that engine's host; a host named beside it that is not that one is refused.
             int farHost = HostFixtures.admittedDockerHost(PREFIX + "far-host-" + tag, 16384);
-            cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), farHost));
+            cleanUp.push(() -> {
+                // The engine's container is a workload on the host, which no host is removed under.
+                for (Row workload : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(farHost)).all()) {
+                    HardDeletes.row(Models.get(InstanceModel.class), workload);
+                }
+                HardDeletes.byId(Models.get(HostModel.class), farHost);
+            });
             String farHostCode = HohenheimMcpTest.code(HostModel.MODEL_ID, farHost, TenantConduits.operator());
             String farName = PREFIX + "far-project-" + tag;
             String farCode = HohenheimMcpTest.code(ProjectModel.MODEL_ID, ApiSupport.project(farName),

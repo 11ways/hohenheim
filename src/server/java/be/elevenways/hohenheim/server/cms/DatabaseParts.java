@@ -716,10 +716,6 @@ public final class DatabaseParts {
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.HOST_ID.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.PLACEMENT.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.ENGINE_ID.getName()),
-            // The project it is made for and the app it is used by are a create's alone: no column holds them, so a
-            // record's form shows neither.
-            madeWithCreate(DatabaseRecordWrites.PROJECT),
-            madeWithCreate(DatabaseRecordWrites.USED_BY),
             // A shared record has no ceilings of its own: the container is the ENGINE's and is booked once, at the
             // engine's cap. Hiding them is the honest shape; the form notice names where they live.
             hiddenWhenShared(DatabaseModel.MEMORY_LIMIT_MB),
@@ -736,12 +732,6 @@ public final class DatabaseParts {
                     ? FieldAccess.Decision.HIDDEN : FieldAccess.Decision.EDITABLE)
                 .readableWhere(ctx -> Criteria.or(DatabaseModel.PLACEMENT.isNull(),
                     DatabaseModel.PLACEMENT.notIn(DatabaseModel.PLACEMENT_SHARED))));
-    }
-
-    /** Editable on the CREATE form, hidden on a record: an entry no column holds, which only the create acts on. */
-    private static @NonNull ResourceFieldBinding madeWithCreate(@NonNull Field<?, ?> entry) {
-        return ResourceFieldBinding.of(entry.getName(), FieldAccess.customRecordAware(
-            (access, record) -> record == null ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN));
     }
 
     /**

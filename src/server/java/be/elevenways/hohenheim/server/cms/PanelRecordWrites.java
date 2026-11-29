@@ -89,7 +89,7 @@ import java.util.function.Function;
  * 2026-11-29 a database_engine named without placement shared landed the database on the host's general server.
  * An argument written to an entry the caller's form withholds from him (a pick its bindings hide, a column the
  * resource withholds) is dropped by the same lane, so it is refused by name alike (requireTaken); until that day a
- * tenant's database_engine, where the project has one server of the kind, landed the database on that one unsaid.
+ * tenant's placement dedicated, where the project gives no database a server of its own, made it on a shared one unsaid.
  *
  * @author Jelle De Loecker
  * @since  0.1.0

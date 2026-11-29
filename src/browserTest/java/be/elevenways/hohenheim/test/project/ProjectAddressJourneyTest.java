@@ -1492,13 +1492,21 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .as("step 3: nor by tool").isTrue();
         assertThat(ProjectAllowances.of(mine).databases().servers()).as("step 3: nothing changed")
             .containsExactly(id(general));
-        // The one server is no question by tool either: naming it anyway is refused by name, never taken unsaid.
+        // The one server is no question by tool either: its code names nothing a tenant reads. Nor is where it lives,
+        // which Mine does not let its people choose: a server of its own asked anyway is refused by name, never made
+        // on the shared one unsaid.
         McpHttpSession.Answer named = creatorTools.call("database_set", Map.of("name", PREFIX + "named", "engine",
             "mysql", "project", mineCode, DatabaseRecordWrites.ENGINE, serverCode(general),
             "request", UUID.randomUUID().toString()));
         assertThat(named.error()).as("step 3: " + named.text()).isTrue();
-        assertThat(named.text()).as("step 3: THE ASSERTION -- the server Mine's form never asks is refused by name")
-            .contains(DatabaseRecordWrites.ENGINE + " cannot be set here");
+        assertThat(named.text()).as("step 3: the server is no record its people can name")
+            .contains("Nothing here is named " + serverCode(general));
+        McpHttpSession.Answer own = creatorTools.call("database_set", Map.of("name", PREFIX + "named", "engine",
+            "mysql", "project", mineCode, "placement", DatabaseModel.PLACEMENT_DEDICATED,
+            "request", UUID.randomUUID().toString()));
+        assertThat(own.error()).as("step 3: " + own.text()).isTrue();
+        assertThat(own.text()).as("step 3: THE ASSERTION -- a choice Mine's form never asks is refused by name")
+            .contains("placement cannot be set here");
         assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains(PREFIX + "named"))
             .count()).as("step 3: nothing was made").isZero();
         screens(port, MINE, newDatabase, creatorSession, "db2-new-database-one");

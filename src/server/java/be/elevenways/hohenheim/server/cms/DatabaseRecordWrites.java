@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
@@ -79,10 +80,14 @@ public final class DatabaseRecordWrites {
         .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(ProjectModel.MODEL_ID))
         .build();
 
-    /** The app a new database is attached to as it is made: no column, the attachment it makes. */
+    /**
+     * The app a new database is attached to as it is made: no column, the attachment it makes, so only a create's form
+     * takes it. A binding hiding it on a record would hide the list's cell of the same name, whose app links it is.
+     */
     public static final IntegerField USED_BY = IntegerField.builder().name("used_by")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("database_used_by"))
         .help(HohenheimMicrocopy.HELP.of("database_used_by"))
+        .attribute(FieldAttributes.VISIBLE_IN, Set.of(EditView.CREATE))
         .build();
 
     /**
@@ -94,10 +99,11 @@ public final class DatabaseRecordWrites {
         .help(HohenheimMicrocopy.HELP.of("database_server_pick"))
         .build();
 
-    /** The project a new database is made into: no column, its owner (TenantDatabases.allocate). */
+    /** The project a new database is made into: no column, its owner (TenantDatabases.allocate), so a create's alone. */
     public static final IntegerField PROJECT = IntegerField.builder().name(TenantDatabases.PROJECT_FIELD)
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("project"))
         .help(HohenheimMicrocopy.HELP.of("database_project"))
+        .attribute(FieldAttributes.VISIBLE_IN, Set.of(EditView.CREATE))
         .build();
 
     /** A managed database's create and change. */
