@@ -396,7 +396,7 @@ public final class Projects {
     }
 
     /** @return the projects as choices in their order, each keyed by {@code key} of its id and said by its name */
-    public static <K> @NonNull List<FieldOption<K>> optionsOf(@NonNull List<Row> projects,
+    public static <K> @NonNull List<FieldOption<K>> optionsOf(@NonNull List<? extends Row> projects,
                                                              @NonNull Function<Integer, K> key) {
         List<FieldOption<K>> options = new ArrayList<>();
         for (Row project : projects) {

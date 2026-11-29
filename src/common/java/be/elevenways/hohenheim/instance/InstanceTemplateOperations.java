@@ -125,7 +125,7 @@ public final class InstanceTemplateOperations {
             // The new app is answered by its code (AP12), whatever surface asked.
             .createdRecord(InstanceModel.MODEL_ID, id -> id)
             .rateLimit(HohenheimEndpoints.INSTANCE_CREATE_LIMIT)
-            .facts(OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
             .register();
 

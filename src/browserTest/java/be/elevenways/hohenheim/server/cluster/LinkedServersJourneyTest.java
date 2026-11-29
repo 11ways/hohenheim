@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
@@ -18,6 +20,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.ClusterAttention;
+import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.cms.SiteParts;
 import be.elevenways.hohenheim.server.cms.StackOperations;
@@ -47,6 +50,10 @@ import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormEntry;
+import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationResult;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -123,6 +130,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -1009,13 +1017,126 @@ class LinkedServersJourneyTest {
             assertThat(doomedPage.contains("from Kuifje but keeps its data") || doomedPage.contains(
                 "delete_confirm_held")).as("step 11h: the dialog names the app and its server").isTrue();
 
+            // 11i. A template Kuifje holds is listed in the master's template catalog beside the master's own, under
+            //      Kuifje's name, and its row offers the create as Kuifje tells it offers it. The form the master draws
+            //      for it asks Kuifje's own choices, from what the master keeps of Kuifje: Kuifje's host, by its name,
+            //      and none of the master's hosts.
+            String[] template = after("template ", kuifje.ask("template carried-template")).split(" ");
+            String templateKey = peer + "-" + template[0];
+            String templateCode = template[1];
+            int kuifjeHost = Integer.parseInt(template[2]);
+            settle(kuifje);
+            awaitSyncs();
+            String catalog = "/admin/" + HohenheimSlugs.INSTANCE_TEMPLATES;
+            String listed = asAdministrator(catalog).body();
+            assertThat(listed).as("step 11i: the catalog lists Kuifje's template under Kuifje")
+                .contains("carried-template").contains("Kuifje")
+                .contains(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE.id().getPath());
+            FormEntry hostPick = OperationPipeline.inputForm(OperationRequest.of(
+                    InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjectKeys(List.of(templateKey)))
+                .findEntry(InstanceTemplateOperations.HOST_ID.getName());
+            assertThat(hostPick).as("step 11i: a host pick").isInstanceOf(Select.class);
+            //      Each choice is one of Kuifje's hosts by Kuifje's id, drawn with no fact of the master's (a host
+            //      pick of the master's own hosts words each one's state and memory).
+            Map<String, Object> hostChoices = new LinkedHashMap<>();
+            for (FieldOption<?> option : ((OptionSource.Static<?>) ((Select<?>) Objects.requireNonNull(hostPick))
+                    .options()).options()) {
+                hostChoices.put(english(option.label()), option.value());
+                assertThat(option.description()).as("step 11i: no fact of the master's on %s", option.label())
+                    .isNull();
+            }
+            Map<String, Object> keptHosts = new LinkedHashMap<>();
+            for (Row host : PeerRecords.rowsOf(peer, Models.get(HostModel.class))) {
+                keptHosts.put(String.valueOf((Object) host.get(HostModel.NAME)), host.get(HostModel.ID));
+            }
+            assertThat(hostChoices).as("step 11i: Kuifje's hosts by Kuifje's ids").isEqualTo(keptHosts)
+                .containsEntry(ForkedHohenheim.FAKE_HOST, kuifjeHost);
+            //      The catalog reads as often for three linked servers as for one.
+            DatasourceProbe catalogProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
+                .getResolvedDatasource());
+            DatasourceProbe.Statements catalogOne = catalogProbe.statementsOf(() -> asAdministrator(catalog));
+            List<UUID> more = new ArrayList<>();
+            DatasourceProbe.Statements catalogThree;
+            try {
+                more.add(plant("gaston", "https://gaston.cluster.test"));
+                more.add(plant("lagaffe", "https://lagaffe.cluster.test"));
+                catalogThree = catalogProbe.statementsOf(() -> asAdministrator(catalog));
+            } finally {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(more)).delete();
+            }
+            for (String table : List.of(PeerRecordModel.TABLE, "linked_servers")) {
+                assertThat(catalogThree.executedNaming(table)).as("step 11i: the catalog reads %s as often for three"
+                    + " servers", table).isEqualTo(catalogOne.executedNaming(table)).isPositive();
+            }
+
+            // 11j. A name left empty is refused BY KUIFJE on the dialog's name field, and Kuifje makes nothing.
+            Violations unnamed = assertThrows(Violations.class, () -> OperationPipeline.invoke(OperationRequest
+                .of(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjectKeys(List.of(templateKey))
+                .form(Map.of(InstanceTemplateOperations.NAME.getName(), "",
+                    InstanceTemplateOperations.HOST_ID.getName(), String.valueOf(kuifjeHost)))));
+            assertThat(unnamed.all()).as("step 11j: on the name field").extracting(Violation::path)
+                .containsExactly(InstanceTemplateOperations.NAME.getName());
+            assertThat(PanelResourceCalls.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCE_TEMPLATES,
+                    InstanceTemplateParts.CREATE_ON_SERVER.id(), templateKey,
+                    Map.of(InstanceTemplateOperations.NAME.getName(), "",
+                        InstanceTemplateOperations.HOST_ID.getName(), String.valueOf(kuifjeHost)),
+                    CmsConfirmation.PLAIN_PROOF, TenantConduits.operator()).status())
+                .as("step 11j: the row's dialog shows it again, refused").isEqualTo(422);
+
+            // 11k. Created from the catalog row on Kuifje: Kuifje makes the app with its own operation on its own
+            //      host, numbered from the master's blocks, names the person through the master, and the master's
+            //      Apps list draws it at once (the carried write brought the master's record in step).
+            ActionResult<?> made = PanelResourceCalls.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCE_TEMPLATES,
+                InstanceTemplateParts.CREATE_ON_SERVER.id(), templateKey,
+                Map.of(InstanceTemplateOperations.NAME.getName(), "made-on-kuifje",
+                    InstanceTemplateOperations.HOST_ID.getName(), String.valueOf(kuifjeHost)),
+                CmsConfirmation.PLAIN_PROOF, TenantConduits.operator()).result();
+            assertThat(made).as("step 11k: the row's create answered").isNotNull();
+            String[] madeThere = after("named ", kuifje.ask("named made-on-kuifje")).split(" ");
+            assertThat(madeThere[1]).as("step 11k: on Kuifje's own host").isEqualTo(String.valueOf(kuifjeHost));
+            assertThat(CodeHomes.peerOf(madeThere[2])).as("step 11k: its code lives on Kuifje").isEqualTo(peer);
+            assertThat(kuifje.ask("last-action")).as("step 11k: Kuifje names the person through the master")
+                .isEqualTo("action " + ZenitPrincipalKind.SPOKEN_FOR.id() + " " + ZenitPrincipalKind.LINKED_INSTALL.id()
+                    + " " + person);
+            settle(kuifje);
+            awaitSyncs();
+            assertThat(rowOf(masterApps("made-on-kuifje"), "made-on-kuifje")).as("step 11k: the master lists it")
+                .contains(peer + "-" + madeThere[0]);
+            settle(kuifje);
+
+            // 11l. The master's assistant creates from the same template by its code: the call is carried to Kuifje,
+            //      which makes the app there.
+            McpHttpSession.Answer tooled = master.call("app_create_from_template", Map.of("code", templateCode,
+                "name", "tooled-on-kuifje", InstanceTemplateOperations.HOST_ID.getName(), kuifjeHost));
+            assertThat(tooled.error()).as("step 11l: " + tooled.text()).isFalse();
+            assertThat(kuifje.ask("named tooled-on-kuifje")).as("step 11l: made on Kuifje").startsWith("named ");
+            settle(kuifje);
+
             // 12. Kuifje does not answer: its app's page says so once, since when, offers Try again (the Servers list's
             //     re-check of Kuifje's link) and none of Kuifje's verbs, and shows what the master remembers of it.
             relay.retarget(closedPort());
             LinkedServers.sweep();
             awaitSyncs();
             String silentPage = asAdministrator(appPage).body();
+            //     Its template stays in the catalog and offers no create; a create asked anyway is answered in words
+            //     naming Kuifje, and nothing is made there.
+            String silentCatalog = asAdministrator("/admin/" + HohenheimSlugs.INSTANCE_TEMPLATES).body();
+            DomainRefusal silentCreate = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(
+                OperationRequest.of(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                    .subjectKeys(List.of(templateKey)).form(Map.of(InstanceTemplateOperations.NAME.getName(),
+                        "silent-on-kuifje", InstanceTemplateOperations.HOST_ID.getName(),
+                        String.valueOf(kuifjeHost)))));
             relay.retarget(kuifje.port());
+            assertThat(silentCatalog).as("step 12: the catalog keeps Kuifje's template").contains("carried-template")
+                .doesNotContain(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE.id().getPath());
+            //     A create is a write sent without an answer, so its words say it may or may not have been made.
+            assertThat(english(silentCreate.shown())).as("step 12: a create says Kuifje did not answer")
+                .isEqualTo("Kuifje did not answer in time. The change may or may not have been made there: read it"
+                    + " again before you try again.");
+            assertThat(kuifje.ask("named silent-on-kuifje")).as("step 12: nothing made there").isEqualTo("none");
             assertThat(silentPage).as("step 12: the page says Kuifje does not answer")
                 .contains("Kuifje does not answer since")
                 .contains("Nothing can be changed until Kuifje answers.").contains("What Robbedoes remembers")

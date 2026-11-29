@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.HohenheimFlash;
@@ -43,11 +45,14 @@ import be.elevenways.zenit.server.http.body.FormSubmissionRawValues;
 import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.peer.KeptRow;
+import be.elevenways.zenit.server.peer.PeerRecords;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,7 +91,7 @@ public final class InstanceTemplateHandlers {
     static {
         OperationHandlers.attach(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE)
             .source(SELECTABLE_TEMPLATES)
-            .inputScope(InstanceTemplateHandlers::inputScope)
+            .inputScopeKeepingHeld(InstanceTemplateHandlers::inputScope)
             .handle(InstanceTemplateHandlers::createFromTemplate);
         OperationHandlers.attach(InstanceTemplateOperations.APPROVE_TEMPLATE)
             .applies(template -> template.get(InstanceTemplateModel.APPROVED_AT) == null)
@@ -182,6 +187,9 @@ public final class InstanceTemplateHandlers {
         if (template == null) {
             return InputScope.of(declared);
         }
+        if (template instanceof KeptRow held) {
+            return heldScope(held, declared, access);
+        }
         int templateId = template.get(InstanceTemplateModel.ID);
         InstanceTemplates templates = new InstanceTemplates();
         Map<String, FormEntry> replaced = new LinkedHashMap<>();
@@ -226,6 +234,41 @@ public final class InstanceTemplateHandlers {
      * @param memoryMb the answered memory, null for a template asking none or a question left blank
      */
     private record HostSubject(@NonNull String bucket, @Nullable Integer memoryMb) {
+    }
+
+    /**
+     * The input a linked server's template asks, drawn from what this server keeps of that server: the template's
+     * variables, its hosts (named only: no fact of this server is read under another server's id) and its projects.
+     * No server default: a blank secret falls back to its default on the template's own server, which resolves its
+     * own scope again and judges every posted value.
+     */
+    private static @NonNull InputScope heldScope(@NonNull KeptRow template, @NonNull FormSpec declared,
+                                                 @Nullable AccessContext access) {
+        List<Row> variables = new ArrayList<>();
+        for (KeptRow variable : PeerRecords.rowsOf(template.peer(), Models.get(InstanceTemplateVariableModel.class))) {
+            Object owner = variable.get(InstanceTemplateVariableModel.TEMPLATE_ID);
+            if (template.key().equals(String.valueOf(owner))) {
+                variables.add(variable);
+            }
+        }
+        variables.sort(Comparator.comparing(variable -> String.valueOf(
+            (Object) variable.get(InstanceTemplateVariableModel.KEY))));
+        List<FieldOption<Integer>> hosts = new ArrayList<>();
+        if (access != null && HohenheimAccess.isAdmin(access)) {
+            for (KeptRow host : PeerRecords.rowsOf(template.peer(), Models.get(HostModel.class))) {
+                hosts.add(HostParts.heldHostOption(host));
+            }
+        }
+        List<FieldOption<Integer>> projects =
+            Projects.optionsOf(PeerRecords.rowsOf(template.peer(), Models.get(ProjectModel.class)), id -> id);
+        Map<String, FormEntry> replaced = new LinkedHashMap<>();
+        replaced.put(InstanceTemplateOperations.VARIABLES, Nested.of(InstanceTemplateOperations.VARIABLES)
+            .subSpec(new InstanceTemplates().variableFormSpec(variables)).build());
+        replaced.put(InstanceTemplateOperations.HOST_ID.getName(), Select.of(InstanceTemplateOperations.HOST_ID)
+            .options(OptionSource.of(hosts)).build());
+        replaced.put(InstanceTemplateOperations.PROJECT_ID.getName(), Select.of(InstanceTemplateOperations.PROJECT_ID)
+            .options(OptionSource.of(projects)).build());
+        return InputScope.of(replacing(declared, replaced));
     }
 
     /**

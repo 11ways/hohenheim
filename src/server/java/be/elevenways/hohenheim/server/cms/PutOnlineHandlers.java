@@ -112,7 +112,7 @@ final class PutOnlineHandlers {
             .handle(PutOnlineHandlers::putOnline);
         OperationHandlers.attach(PutOnline.PUT_SERVICE_ONLINE)
             .source(InstanceTemplateHandlers.selectableTemplates())
-            .inputScope(PutOnlineHandlers::serviceScope)
+            .inputScopeKeepingHeld(PutOnlineHandlers::serviceScope)
             .authorize(PutOnlineHandlers::serviceAuthority)
             .handle(PutOnlineHandlers::putServiceOnline);
         OperationHandlers.attach(PutOnline.PUT_ADDRESS_ONLINE)

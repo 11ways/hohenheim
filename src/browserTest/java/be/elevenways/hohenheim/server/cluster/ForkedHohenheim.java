@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.ProjectModel;
@@ -514,6 +515,31 @@ final class ForkedHohenheim implements AutoCloseable {
                     int id = app.get(InstanceModel.ID);
                     new InstanceService().deploy(id);
                     yield "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
+                }
+                // "template NAME" makes an approved template of the fake runtime's kind, beside the fake host it runs
+                // on: "template <id> <code> <host id>".
+                case "template" -> {
+                    FakeNativeDaemons.register();
+                    Row host = Models.get(HostModel.class).findByName(FAKE_HOST);
+                    int hostId = host != null ? host.get(HostModel.ID) : HostFixtures.admittedIncusHost(FAKE_HOST);
+                    Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
+                    template.set(InstanceTemplateModel.NAME, words[1]);
+                    template.set(InstanceTemplateModel.KIND, FakeNativeDaemons.nativeKind().toString());
+                    template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/image")));
+                    template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
+                    Models.get(InstanceTemplateModel.class).save(template);
+                    int id = template.get(InstanceTemplateModel.ID);
+                    yield "template " + id + " " + RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
+                        String.valueOf(id)) + " " + hostId;
+                }
+                // "named NAME": "named <id> <host id> <code>" of the app of that name here, "none" without one.
+                case "named" -> {
+                    Row app = Models.get(InstanceModel.class).find().noCache()
+                        .where(InstanceModel.NAME.eq(words[1])).first();
+                    yield app == null ? "none" : "named " + app.get(InstanceModel.ID) + " "
+                        + app.get(InstanceModel.HOST_ID) + " "
+                        + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(
+                            InstanceModel.ID)));
                 }
                 // "started ID": "started <status> <when what runs last started>" of the app's record here.
                 case "started" -> {

@@ -90,8 +90,13 @@ public final class InstanceTemplates {
      * variable, name = the variable KEY.
      */
     public @NonNull FormSpec variableFormSpec(int templateId) {
+        return variableFormSpec(declaredVariables(templateId));
+    }
+
+    /** The typed variable form of declared variable rows, in their order (a held template's, kept here). */
+    public @NonNull FormSpec variableFormSpec(@NonNull List<Row> variables) {
         FormSpec.Builder builder = FormSpec.builder();
-        for (Row declared : declaredVariables(templateId)) {
+        for (Row declared : variables) {
             VariableTypeHandler handler = InstanceVariables.handlerOf(declared);
             String key = declared.get(InstanceTemplateVariableModel.KEY);
             String label = labelOf(declared);

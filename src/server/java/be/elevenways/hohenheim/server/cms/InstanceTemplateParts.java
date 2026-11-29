@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.protoblast.common.http.Uri;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -22,8 +23,10 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.ChildList;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RelatedPage;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
@@ -44,14 +47,18 @@ import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.RowDeleteOperations;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 /**
@@ -78,6 +85,40 @@ public final class InstanceTemplateParts {
 
     private InstanceTemplateParts() {}
 
+    /**
+     * The templates of every server this one manages, beside its own: a linked server's template is a choice of
+     * where to create, its row offering {@link #CREATE_ON_SERVER} as that server tells it offers it.
+     */
+    private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("instance_template"),
+            access -> List.copyOf(ClusterLists.rows(Models.get(InstanceTemplateModel.class),
+                InstanceTemplateModel.MODEL_ID)),
+            "held_band_templates", "list_template_count")
+        // A held template's cells are its kept values, never a read of this server's: every column is a field.
+        .cells((row, column) -> row instanceof KeptRow kept && !kept.readable()
+            ? InstanceTemplateModel.NAME.getName().equals(column.name()) ? kept.title() : null
+            : column.source() == null ? null : row.get(column.source().getName()))
+        .actsOnHeld()
+        .build();
+
+    /**
+     * Creates an app from a linked server's template ON that server: the operation runs where its template lives,
+     * its form drawn from what this server keeps of that server, and it opens the new app's page here once this
+     * server's record of that server is in step. A template of this server keeps its link to Put something online.
+     */
+    public static final PanelAction<Row> CREATE_ON_SERVER = PanelAction.<Row, Integer>places(
+            InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE, ActionPlacement.ROW,
+            (request, instanceId) -> CmsActionResult.redirect(new Uri(CmsRoutes.subpage(request.request().panelSlug(),
+                HohenheimSlugs.INSTANCES, ((HeldRow) request.subject()).peer() + "-" + instanceId,
+                RecordOverview.SLUG).toUrl())))
+        .confirmation(ConfirmationSpec.generic(HohenheimMicrocopy.INSTANCE_FROM_TEMPLATE.of("create"), false))
+        .hiddenWhen(template -> !(template instanceof HeldRow))
+        .fixed((template, request) -> {
+            Map<String, @Nullable Object> fixed = new LinkedHashMap<>();
+            fixed.put(InstanceTemplateOperations.ENVIRONMENT_ID.getName(), null);
+            return fixed;
+        })
+        .build();
+
     /** The operator's catalog: every template, its recipe, approval and export. */
     public static @NonNull PanelResource<Row> admin() {
         return base(HohenheimIds.id("instance_template"))
@@ -94,10 +135,12 @@ public final class InstanceTemplateParts {
             .list(ResourceList.rows(adminTable()).chrome(ListChrome.MINIMAL)
                 .search(InstanceTemplateModel.NAME, InstanceTemplateModel.DESCRIPTION,
                     InstanceTemplateModel.INSTALL_IMAGE, InstanceTemplateModel.SOURCE)
+                .held(HELD)
+                .notice(HELD::notice)
                 .build())
             .writes(ResourceMutations.rows().create().update().delete(DELETE).build())
-            .actions(List.of(createInstance(HohenheimIds.id("template_create_instance"), null), export(),
-                approve(), unapprove()))
+            .actions(List.of(createInstance(HohenheimIds.id("template_create_instance"), null), CREATE_ON_SERVER,
+                export(), approve(), unapprove()))
             .tabs(ResourceTabs.<Row>of(List.of(contentsTab(), new TemplateGamePage())).withHistory()
                 .withContributions())
             .relatedPages(RelatedPage.toPeer(HohenheimSlugs.INSTANCE_TEMPLATES_IMPORT))
@@ -208,6 +251,7 @@ public final class InstanceTemplateParts {
             // Its description under its name, as the manage list words it; the version a column of its own, named,
             // never a bare number under the name.
             .column(ColumnSpec.fromField(InstanceTemplateModel.NAME).filterable().subtext("description").build())
+            .column(HELD.column())
             .column(ColumnSpec.fromField(InstanceTemplateModel.DESCRIPTION).hidden().build())
             .column(ColumnSpec.fromField(InstanceTemplateModel.VERSION).build())
             .column(ColumnSpec.fromField(InstanceTemplateModel.KIND).filterable().build())
@@ -219,6 +263,7 @@ public final class InstanceTemplateParts {
                 .label(FieldLabels.labelFor(InstanceTemplateModel.NAME)).build())
             .filter(FilterSpec.leaf(InstanceTemplateModel.KIND, CoreTypes.EQUALS)
                 .label(FieldLabels.labelFor(InstanceTemplateModel.KIND)).build())
+            .filter(HELD.filter())
             .build();
     }
 

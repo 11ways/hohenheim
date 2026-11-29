@@ -331,6 +331,16 @@ public final class HostParts {
     }
 
     /**
+     * @return a linked server's host as a choice, named as that server keeps it: none of the facts
+     *         {@link #hostOption} reads (state, capacity, disk) is this server's to read under another server's id
+     */
+    public static @NonNull FieldOption<Integer> heldHostOption(@NonNull Row host) {
+        return FieldOption.of((Integer) host.get(HostModel.ID),
+                Microcopy.literal(String.valueOf((Object) host.get(HostModel.NAME))))
+            .withIcon(HOST_ICON.name());
+    }
+
+    /**
      * A host as a host pick offers it: its name, then the Hosts list's facts, read from the same verdict, capacity
      * ledger and disk reading the list draws: the standing's badge words as its line and, when measured, its booked
      * memory and then its disk as the option's meters (an unmeasured host says so in its line instead, a disk without a
