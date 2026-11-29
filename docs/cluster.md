@@ -258,19 +258,22 @@ A linked server's app opens on the master's SAME record page as a local one: a w
 `/admin/instances/<server key>-<id>/page/overview`, a website at `/admin/sites/<server key>-<id>/...`, the record
 being the master's kept row of it (zenit `KeptRow`, a `HeldRow`). Only the overview opens (`servesHeld`, drawn from
 what that server told); every other tab, the form and every verb that does not declare
-`OperationFact.RUNS_WHERE_SUBJECT_LIVES` are absent. Start, Deploy, Stop, Restart, Roll back and App update declare
-it, so the same buttons a local app shows carry the same operation to that server (`/api/cluster/call`), and a silent
-server's
-app offers none. A linked server's stack opens nothing yet.
+`OperationFact.RUNS_WHERE_SUBJECT_LIVES` are absent. Start, Deploy, Stop, Restart, Roll back, App update and Move host
+declare it, so the same buttons a local app shows carry the same operation to that server (`/api/cluster/call`), and a
+silent server's app offers none. App update is offered on whatever that server tells it applies to (whether the app's
+template has an update script is that server's to judge). Move host is placed on the page itself, its host chosen from
+that server's hosts as the master keeps them (a local app's move stays on its Migrate tab, whose survey reads this
+server's hosts). A linked server's stack opens nothing yet.
 
 A thing is made on a linked server by that server's own create. A create from a template runs where its template
 lives: the master's template catalog lists every linked server's templates beside its own (a Server column and filter
 only while it manages a server), and a linked server's template offers its create as that server tells it offers
 it, none while it is silent. The form the master draws asks that server's own choices from what the master keeps of
-it alone (zenit `KeptRecords`: its hosts by name, its projects, the template's variables, and every record pick of a
-shared kind, such as Put something online's access list); the linked server resolves its own form again and judges
-every value, and its refusal of a field lands on the master's field. A pick of a kind no server shares (install
-media, certificates, ports) offers nothing there and is refused as "cannot be chosen from here". Hosts and projects
+it alone (zenit `KeptRecords`: its hosts by name, its projects, the template's variables, and every record pick or
+record id of a shared kind, such as Put something online's access list); the linked server resolves its own form
+again and judges every value, and its refusal of a field lands on the master's field. A pick of a kind no server
+shares (install media, certificates, ports) offers nothing there and is refused as "cannot be chosen from here". Hosts
+and projects
 are offered to an administrator alone: that is whom the master carries, and the linked server shows an administrator
 every one of them. The new app takes its code from a block the master granted, so it follows the master's numbering,
 and opens on the master once the master's record is in step. The tool `app_create_from_template` with a linked

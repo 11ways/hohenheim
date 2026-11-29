@@ -45,6 +45,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.test.TestSessions;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -79,6 +80,7 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.routing.Endpoint;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.ZenitPrincipalKind;
 import be.elevenways.zenit.common.session.SessionToken;
@@ -93,6 +95,7 @@ import be.elevenways.zenit.server.http.SessionCookies;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.peer.CodeHomes;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
@@ -762,6 +765,21 @@ class LinkedServersJourneyTest {
             assertThat(relay.accepted()).as("step 5: nothing was sent for it").isEqualTo(before);
             assertThat(kuifje.ask("variables " + appKey)).as("step 5: Kuifje wrote nothing")
                 .isEqualTo("variables GREETING=carried");
+            //    By panel too: the same person's Restart, pressed on the master's page of Kuifje's app and asked on the
+            //    panel's own surface, is refused before anything is sent, and Kuifje's app did not start again.
+            AccessContext strangerAccess = AccessContext.of(TenantConduits.stubFor(
+                new UserPrincipal(stranger, "Cluster Stranger")));
+            Instant runningSince = startedOn(kuifje, appKey, "step 5");
+            assertThat(PanelResourceCalls.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES,
+                    InstanceOperations.RESTART.id(), peer + "-" + appKey, Map.of(), CmsConfirmation.PLAIN_PROOF,
+                    strangerAccess).result())
+                .as("step 5: the page's Restart is refused").isNull();
+            assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
+                .of(InstanceOperations.RESTART, CmsPlacementSurface.ADMIN_ACTION).caller(strangerAccess)
+                .subjectKeys(List.of(peer + "-" + appKey))), "step 5: refused on the panel's surface");
+            assertThat(relay.accepted()).as("step 5: nothing was sent for either").isEqualTo(before);
+            assertThat(startedOn(kuifje, appKey, "step 5")).as("step 5: Kuifje's app did not start again")
+                .isEqualTo(runningSince);
 
             // 6. Kuifje, with the key it holds for its master, cannot have the master run anything as a person.
             assertThat(kuifje.ask("tool-master " + ownCode + " " + operatorId))
@@ -1194,6 +1212,109 @@ class LinkedServersJourneyTest {
                 .form(Map.of(listEntry, String.valueOf(kuifjeList))), List.of(listEntry));
             Models.get(AccessListModel.class).delete(masterList);
 
+            // 11o. App update pressed on the master's page of Kuifje's app whose template declares an update script
+            //      runs that script inside the app ON Kuifje, and Kuifje's history names the person through the
+            //      master. Whether the app has a script is Kuifje's to tell: the master's own template of that id is
+            //      never read for it.
+            String updating = after("app ", kuifje.ask("update-app carried-update")).split(" ")[0];
+            settle(kuifje);
+            awaitSyncs();
+            String updateKey = peer + "-" + updating;
+            assertThat(asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + updateKey + "/page/"
+                + RecordOverview.SLUG).body()).as("step 11o: App update is offered")
+                .contains(InstanceOperations.APP_UPDATE.id().getPath());
+            assertThat(kuifje.ask("updates " + updating)).as("step 11o: never updated").isEqualTo("updates 0");
+            assertThat(pressOnPage(HohenheimSlugs.INSTANCES, InstanceOperations.APP_UPDATE, updateKey))
+                .as("step 11o: the page's App update answered").isNotNull();
+            assertThat(kuifje.ask("updates " + updating)).as("step 11o: the script ran inside the app on Kuifje")
+                .isEqualTo("updates 1 " + ForkedHohenheim.Child.UPDATE_SCRIPT);
+            assertThat(kuifje.ask("last-action")).as("step 11o: Kuifje names the person through the master")
+                .isEqualTo("action " + ZenitPrincipalKind.SPOKEN_FOR.id() + " " + ZenitPrincipalKind.LINKED_INSTALL.id()
+                    + " " + person);
+            settle(kuifje);
+
+            // 11p. Move host on the master's page of Kuifje's app: its dialog's host entry offers Kuifje's hosts by
+            //      Kuifje's ids, as the master keeps them, and none of the master's. A move to the host the app runs on
+            //      is refused BY KUIFJE in its own words and nothing moves; a move to Kuifje's other host is made ON
+            //      Kuifje, which names the person through the master.
+            int otherHost = Integer.parseInt(after("host ", kuifje.ask("fake-host kuifje-other-host")));
+            String mover = after("app ", kuifje.ask("fake-app carried-mover")).split(" ")[0];
+            settle(kuifje);
+            awaitSyncs();
+            String moverKey = peer + "-" + mover;
+            assertThat(asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + moverKey + "/page/"
+                + RecordOverview.SLUG).body()).as("step 11p: Move host is offered")
+                .contains(InstanceOperations.MIGRATE.id().getPath());
+            FormEntry destination = OperationPipeline.inputForm(OperationRequest.of(InstanceOperations.MIGRATE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(moverKey)))
+                .findEntry(InstanceOperations.TARGET_HOST.name());
+            assertThat(destination).as("step 11p: a host choice").isInstanceOf(Select.class);
+            Map<String, Object> moveChoices = new LinkedHashMap<>();
+            for (FieldOption<?> option : ((OptionSource.Static<?>) ((Select<?>) Objects.requireNonNull(destination))
+                    .options()).options()) {
+                moveChoices.put(english(option.label()), option.value());
+            }
+            Map<String, Object> keptDestinations = new LinkedHashMap<>();
+            for (KeptRow host : PeerRecords.rowsOf(peer, Models.get(HostModel.class))) {
+                keptDestinations.put(host.title(), String.valueOf((Object) host.get(HostModel.ID)));
+            }
+            assertThat(moveChoices).as("step 11p: Kuifje's hosts by Kuifje's ids").isEqualTo(keptDestinations)
+                .containsValues(String.valueOf(kuifjeHost), String.valueOf(otherHost));
+            int beforeMove = relay.accepted();
+            Violations sameHost = assertThrows(Violations.class, () -> OperationPipeline.invoke(OperationRequest
+                .of(InstanceOperations.MIGRATE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjectKeys(List.of(moverKey))
+                .form(Map.of(InstanceOperations.TARGET_HOST.name(), String.valueOf(kuifjeHost)))));
+            assertThat(relay.accepted()).as("step 11p: asked of Kuifje").isGreaterThan(beforeMove);
+            assertThat(words(sameHost)).as("step 11p: refused in Kuifje's words").isEqualTo(english(
+                HohenheimMicrocopy.VIOLATIONS.of("migrate_same_host").withArg("name", "carried-mover")));
+            assertThat(after("named ", kuifje.ask("named carried-mover")).split(" ")[1])
+                .as("step 11p: nothing moved").isEqualTo(String.valueOf(kuifjeHost));
+            assertThat(PanelResourceCalls.invoke(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES,
+                    InstanceOperations.MIGRATE.id(), moverKey,
+                    Map.of(InstanceOperations.TARGET_HOST.name(), String.valueOf(otherHost)),
+                    CmsConfirmation.PLAIN_PROOF, TenantConduits.operator()).result())
+                .as("step 11p: the page's Move host answered").isNotNull();
+            assertThat(after("named ", kuifje.ask("named carried-mover")).split(" ")[1])
+                .as("step 11p: moved on Kuifje").isEqualTo(String.valueOf(otherHost));
+            assertThat(kuifje.ask("last-action")).as("step 11p: Kuifje names the person through the master")
+                .isEqualTo("action " + ZenitPrincipalKind.SPOKEN_FOR.id() + " " + ZenitPrincipalKind.LINKED_INSTALL.id()
+                    + " " + person);
+            settle(kuifje);
+            awaitSyncs();
+
+            // 11q. The host choice reads what the master keeps of Kuifje ONCE per drawn choice: drawing the move's form
+            //      costs one statement on the kept records more than drawing the snapshot's (a note, no choice) of the
+            //      same app, and not one more with thirty more of Kuifje's hosts kept.
+            DatasourceProbe keptProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
+                .getResolvedDatasource());
+            Runnable moveForm = () -> OperationPipeline.inputForm(OperationRequest.of(InstanceOperations.MIGRATE,
+                CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(moverKey)));
+            Runnable noteForm = () -> OperationPipeline.inputForm(OperationRequest.of(InstanceOperations.SNAPSHOT,
+                CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(moverKey)));
+            List<String> plantedHosts = new ArrayList<>();
+            int noteReads;
+            int fewReads;
+            int manyReads;
+            try (DatasourceProbe.Armed ignored = keptProbe.measuringOnlyThisThread()) {
+                noteReads = keptProbe.statementsOf(noteForm).executedNaming(PeerRecordModel.TABLE);
+                fewReads = keptProbe.statementsOf(moveForm).executedNaming(PeerRecordModel.TABLE);
+                for (int at = 0; at < 30; at++) {
+                    String hostKey = String.valueOf(900_000 + at);
+                    plantedHosts.add(hostKey);
+                    PeerRecords.keep(peer, HostModel.MODEL_ID, hostKey, "planted-host-" + at,
+                        Zenit.DRY.toJson(Map.of("id", 900_000 + at, "name", "planted-host-" + at)));
+                }
+                manyReads = keptProbe.statementsOf(moveForm).executedNaming(PeerRecordModel.TABLE);
+            } finally {
+                Models.get(PeerRecordModel.class).find().where(PeerRecordModel.PEER.eq(peer))
+                    .where(PeerRecordModel.MODEL.eq(HostModel.MODEL_ID.toString()))
+                    .where(PeerRecordModel.RECORD_KEY.in(plantedHosts)).delete();
+            }
+            assertThat(fewReads).as("step 11q: one read of the kept hosts for the one host choice")
+                .isEqualTo(noteReads + 1);
+            assertThat(manyReads).as("step 11q: flat as the kept hosts grow").isEqualTo(fewReads);
+
             // 12. Kuifje does not answer: its app's page says so once, since when, offers Try again (the Servers list's
             //     re-check of Kuifje's link) and none of Kuifje's verbs, and shows what the master remembers of it.
             relay.retarget(closedPort());
@@ -1223,10 +1344,10 @@ class LinkedServersJourneyTest {
             assertThat(silentPage).as("step 12: and offers no verb").doesNotContain("deploy_instance")
                 .doesNotContain("restart_instance").doesNotContain("stop_instance");
             //     An operation that does not run where its subject lives is refused on Kuifje's app, sending nothing.
-            DomainRefusal update = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
-                .of(InstanceOperations.MIGRATE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
-                .subjectKeys(List.of(listKey))));
-            assertThat(update.reason()).as("step 12: a move of Kuifje's app is no record here")
+            DomainRefusal capture = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
+                .of(InstanceOperations.CAPTURE_TEMPLATE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjectKeys(List.of(listKey))));
+            assertThat(capture.reason()).as("step 12: a capture of Kuifje's app is no record here")
                 .isEqualTo(ZenitRefusalReason.NOT_FOUND);
             LinkedServers.sweep();
             awaitSyncs();

@@ -501,11 +501,14 @@ public final class InstanceOperations {
         HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_host_help"), HostModel.MODEL_ID, true);
 
     /**
-     * The cold move of one instance to another host: what the migrate tab places, once per destination row.
+     * The cold move of one instance to another host: what the migrate tab places, once per destination row, and a
+     * linked server's app page places with its own hosts to choose from.
      *
      * AIDEV-NOTE: OPERATOR-ONLY, twice over: its gate refuses anyone else, and InstanceMigrations
      * refuses every tenant-originated call by name. Placement is an operator authority, the same decision
      * InstancePlacement records for creates. The result is the destination, so the toast can name it.
+     * AIDEV-NOTE: it runs where its app lives: asked here of a linked server's app, the host travels as posted, drawn
+     * from the hosts this server keeps of that server (core HeldChoices), and that server judges the move.
      */
     public static final Operation<Row, MigrateInput, Integer> MIGRATE =
         Operation.declare(HohenheimIds.id("migrate_instance"))
@@ -519,7 +522,7 @@ public final class InstanceOperations {
                 values -> new MigrateInput(RawValues.positiveInt(values.get(TARGET_HOST.name())))))
             .result(Integer.class)
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /** The migration's input: the destination host. */

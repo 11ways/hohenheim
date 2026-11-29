@@ -137,8 +137,9 @@ blastGuards {
     // whether an account does: fourteen write gates once refused every change a master carried to its linked server,
     // because a person spoken for is no account here. What needs an account id itself reads accountId().
     rule('person-gates') {
-        consequence 'A gate asking isAccount() refuses a person the master speaks for. Ask actsAsPerson(), the one' +
-                ' fact for a person acting here; an account id itself is accountId().'
+        consequence 'A gate asking isAccount() refuses a person the master speaks for. Ask AccessContext.actsAsPerson(),' +
+                ' the one fact for a person acting here, as TenantWrites and OperationGates do; an account id itself' +
+                ' is accountId().'
         roots 'src/server/java', 'src/common/java'
         extensions 'java'
         commentMode 'STRIP_BLOCK_AWARE'

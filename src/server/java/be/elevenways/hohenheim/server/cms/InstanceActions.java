@@ -8,7 +8,12 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
+import be.elevenways.zenit.common.peer.HeldRow;
+import be.elevenways.zenit.server.peer.KeptRecords;
+import be.elevenways.zenit.server.peer.KeptRow;
+import java.util.Objects;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceAppUpdates;
@@ -77,7 +82,7 @@ final class InstanceActions {
             exposeAction(),
             rollbackAction(),
             dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), migrateAction(),
-            destroyWithDataAction(), checkHostAction());
+            heldMigrateAction(), destroyWithDataAction(), checkHostAction());
     }
 
     /**
@@ -384,7 +389,9 @@ final class InstanceActions {
             .icon(Icon.of("arrow-up-from-bracket"))
             .inlineOnRecord(false)
             .inlineInRow(false)
-            .hiddenWhen(row -> !InstanceAppUpdates.hasUpdateScript(row))
+            // A linked server's app names that server's template by that server's id: whether it has an update script
+            // is that server's to judge when the call arrives, never a read of this server's template of that id.
+            .hiddenWhen(row -> !(row instanceof HeldRow) && !InstanceAppUpdates.hasUpdateScript(row))
             .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, delegated, access))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("app_update"),
                 HohenheimMicrocopy.INSTANCE.of("app_update_confirm"), ActionStyle.DEFAULT))
@@ -481,10 +488,11 @@ final class InstanceActions {
      *
      * Visible whenever the viewer is an operator, INCLUDING while a capture, restore or
      * migration protects the record -- the page then states which status blocks the move
-     * and offers no destination. A hidden control explains nothing.
+     * and offers no destination. A hidden control explains nothing. A linked server's app is offered no link (its
+     * tabs read this server's facts); its page places the move itself ({@link #heldMigrateAction}).
      */
     private static @NonNull PanelAction<Row> migrateAction() {
-        return PanelAction.<Row>link(HohenheimIds.id("migrate_instance"), ActionPlacement.ROW)
+        return PanelAction.<Row>link(HohenheimIds.id("instance_open_migrate"), ActionPlacement.ROW)
             .label(HohenheimMicrocopy.INSTANCE.of("migrate"))
             .icon(Icon.of("truck-fast"))
             .inlineOnRecord(false)
@@ -494,6 +502,43 @@ final class InstanceActions {
             .route((row, request) -> CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.INSTANCES,
                 row.get(InstanceModel.ID), HohenheimSlugs.Tab.MIGRATE))
             .build();
+    }
+
+    /**
+     * Move host on a linked server's app: the migrate operation placed on its page, its destination chosen in the
+     * dialog from the hosts this server keeps of that server (core HeldChoices draws the host entry), and that server
+     * judges and makes the move. This server's own apps keep the migrate tab ({@link #migrateAction}), whose survey
+     * reads this server's hosts and capacity, which are no facts of another server's hosts.
+     *
+     * AIDEV-NOTE: hiddenWhen is presentation only: an invoke posted for one of this server's own apps runs the same
+     * operator-only move the tab runs, so the toast names the host of whichever server the app lives on.
+     */
+    private static @NonNull PanelAction<Row> heldMigrateAction() {
+        return PanelAction.<Row, Integer>places(InstanceOperations.MIGRATE, ActionPlacement.ROW,
+                (request, host) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE.of("migrated_toast")
+                    .withArg("name", request.subject().get(InstanceModel.NAME))
+                    .withArg("host", hostName(request.subject(), host))))
+            .label(HohenheimMicrocopy.INSTANCE.of("migrate"))
+            .icon(Icon.of("truck-fast"))
+            .inlineOnRecord(false)
+            .inlineInRow(false)
+            .hiddenWhen(row -> !(row instanceof HeldRow))
+            .confirmation(InstanceMigratePage.COLD_MOVE)
+            .build();
+    }
+
+    /** @return the name of the host an app moved to, as the server it lives on names it: kept here for a linked one */
+    private static @NonNull String hostName(@NonNull Row app, @Nullable Integer host) {
+        if (!(app instanceof HeldRow held)) {
+            return HostModel.nameOf(host);
+        }
+        HostModel hosts = Models.get(HostModel.class);
+        for (KeptRow kept : KeptRecords.of(held).of(hosts)) {
+            if (Objects.equals(hosts.getPrimaryKeyValue(kept), host)) {
+                return kept.title();
+            }
+        }
+        throw new IllegalStateException("the host " + host + " a linked server's app moved to is not kept here");
     }
 
     /**

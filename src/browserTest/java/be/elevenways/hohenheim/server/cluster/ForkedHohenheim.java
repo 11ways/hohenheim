@@ -91,6 +91,7 @@ import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.OutboundTlsStub;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -299,6 +300,9 @@ final class ForkedHohenheim implements AutoCloseable {
         /** The latch a held start waits on ("hold-start"), null while none is held. */
         private static final AtomicReference<CountDownLatch> HELD_START = new AtomicReference<>();
 
+        /** The update script of an "update-app" app's template: a line the fake runtime records as run. */
+        static final String UPDATE_SCRIPT = "echo updated";
+
         public static void main(String[] args) throws Exception {
             Path database = Path.of(args[0]);
             String name = args[1];
@@ -504,40 +508,24 @@ final class ForkedHohenheim implements AutoCloseable {
                 }
                 // "fake-app NAME" deploys an app on the daemon-free fake runtime of a host of Kuifje's own, so it runs:
                 // "app <id> <code>".
-                case "fake-app" -> {
-                    FakeNativeDaemons.register();
-                    Row host = Models.get(HostModel.class).findByName(FAKE_HOST);
-                    int hostId = host != null ? host.get(HostModel.ID) : HostFixtures.admittedIncusHost(FAKE_HOST);
-                    Row app = Models.get(InstanceModel.class).createEmptyRow();
-                    app.set(InstanceModel.NAME, words[1]);
-                    app.set(InstanceModel.KIND, FakeNativeDaemons.nativeKind().toString());
-                    app.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/image")));
-                    app.set(InstanceModel.HOST_ID, hostId);
-                    Models.get(InstanceModel.class).save(app);
-                    int id = app.get(InstanceModel.ID);
-                    new InstanceService().deploy(id);
-                    yield "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
+                case "fake-app" -> fakeApp(words[1], null);
+                // "update-app NAME" deploys such an app from a template of its own that declares an update script:
+                // "app <id> <code>".
+                case "update-app" -> fakeApp(words[1], fakeTemplate(words[1] + "-template", false, UPDATE_SCRIPT));
+                // "updates ID": "updates <count> <scripts>" of the app updates run inside the app's workload here.
+                case "updates" -> {
+                    List<String> runs = FakeNativeDaemons.updateRunsOf(Integer.parseInt(words[1]));
+                    yield ("updates " + runs.size() + " " + String.join(";", runs)).trim();
                 }
+                // "fake-host NAME" admits another host of the fake runtime here: "host <id>".
+                case "fake-host" -> "host " + HostFixtures.admittedIncusHost(words[1]);
                 // "template NAME" makes an approved template of the fake runtime's kind, beside the fake host it runs
                 // on: "template <id> <code> <host id>". "template NAME game" makes it a service publishing one game
                 // port, which Put something online asks a host port for.
                 case "template" -> {
-                    FakeNativeDaemons.register();
-                    Row host = Models.get(HostModel.class).findByName(FAKE_HOST);
-                    int hostId = host != null ? host.get(HostModel.ID) : HostFixtures.admittedIncusHost(FAKE_HOST);
-                    Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
-                    template.set(InstanceTemplateModel.NAME, words[1]);
-                    template.set(InstanceTemplateModel.KIND, FakeNativeDaemons.nativeKind().toString());
-                    Map<String, Object> settings = new LinkedHashMap<>(Map.of("image", "fake/image"));
-                    if (words.length > 2 && words[2].equals("game")) {
-                        settings.put(PublishedPort.FIELD, new LinkedHashMap<>(Map.of("game", "25565/tcp")));
-                    }
-                    template.set(InstanceTemplateModel.SETTINGS, settings);
-                    template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
-                    Models.get(InstanceTemplateModel.class).save(template);
-                    int id = template.get(InstanceTemplateModel.ID);
+                    int id = fakeTemplate(words[1], words.length > 2 && words[2].equals("game"), null);
                     yield "template " + id + " " + RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
-                        String.valueOf(id)) + " " + hostId;
+                        String.valueOf(id)) + " " + fakeHost();
                 }
                 // "access-list NAME" stores an access list as its admin form does: "access-list <id>".
                 case "access-list" -> {
@@ -815,6 +803,54 @@ final class ForkedHohenheim implements AutoCloseable {
                 }
                 default -> "unknown " + command;
             };
+        }
+
+        /** @return the id of Kuifje's own host of the fake runtime, admitted on first use */
+        private static int fakeHost() {
+            FakeNativeDaemons.register();
+            Row host = Models.get(HostModel.class).findByName(FAKE_HOST);
+            return host != null ? host.get(HostModel.ID) : HostFixtures.admittedIncusHost(FAKE_HOST);
+        }
+
+        /**
+         * @param game         whether it is a service publishing one game port
+         * @param updateScript the update script it declares, null for none
+         * @return the id of a new approved template of the fake runtime's kind
+         */
+        private static int fakeTemplate(@NonNull String name, boolean game, @Nullable String updateScript) {
+            fakeHost();
+            Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
+            template.set(InstanceTemplateModel.NAME, name);
+            template.set(InstanceTemplateModel.KIND, FakeNativeDaemons.nativeKind().toString());
+            Map<String, Object> settings = new LinkedHashMap<>(Map.of("image", "fake/image"));
+            if (game) {
+                settings.put(PublishedPort.FIELD, new LinkedHashMap<>(Map.of("game", "25565/tcp")));
+            }
+            template.set(InstanceTemplateModel.SETTINGS, settings);
+            template.set(InstanceTemplateModel.UPDATE_SCRIPT, updateScript);
+            template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
+            Models.get(InstanceTemplateModel.class).save(template);
+            return template.get(InstanceTemplateModel.ID);
+        }
+
+        /**
+         * Deploys an app on the fake runtime of Kuifje's own host, so it runs.
+         *
+         * @param template the template it was made from, null for none
+         * @return the answer naming the app's id and code, as "fake-app" answers
+         */
+        private static @NonNull String fakeApp(@NonNull String name, @Nullable Integer template) {
+            int hostId = fakeHost();
+            Row app = Models.get(InstanceModel.class).createEmptyRow();
+            app.set(InstanceModel.NAME, name);
+            app.set(InstanceModel.KIND, FakeNativeDaemons.nativeKind().toString());
+            app.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/image")));
+            app.set(InstanceModel.HOST_ID, hostId);
+            app.set(InstanceModel.TEMPLATE_ID, template);
+            Models.get(InstanceModel.class).save(app);
+            int id = app.get(InstanceModel.ID);
+            new InstanceService().deploy(id);
+            return "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
         }
 
         /** @return a stored Let's Encrypt certificate of {@code domains}, expiring in thirty days */

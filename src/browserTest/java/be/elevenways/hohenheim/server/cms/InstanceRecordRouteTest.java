@@ -73,12 +73,13 @@ class InstanceRecordRouteTest {
         assertThat(operator).as("step 2: the operator list holds every delegated verb")
             .containsAll(delegated);
 
-        // 3. Placement, capture and the data-destroying verbs stay operator-only.
+        // 3. Placement, capture and the data-destroying verbs stay operator-only: the migrate tab's link and the move a
+        //    linked server's app page places.
         assertThat(delegated).as("step 3: operator acts never reach the delegated panel")
-            .doesNotContain("migrate_instance", "capture_template", "destroy_instance_data",
+            .doesNotContain("instance_open_migrate", "migrate_instance", "capture_template", "destroy_instance_data",
                 "install_instance", "reinstall_instance", "expose_instance");
         assertThat(operator).as("step 3: the operator list still offers them")
-            .contains("migrate_instance", "capture_template", "destroy_instance_data",
+            .contains("instance_open_migrate", "migrate_instance", "capture_template", "destroy_instance_data",
                 "restart_instance", "rollback_instance", "expose_instance");
     }
 

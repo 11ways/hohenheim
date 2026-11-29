@@ -47,15 +47,18 @@ import java.util.Map;
  */
 public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
 
+    /** The cold move's dialog: what it is and that the app stops while it moves, wherever a move is offered. */
+    static final ConfirmationSpec COLD_MOVE = ConfirmationSpec.of(HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate"),
+        HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_here"), HohenheimMicrocopy.INSTANCE_MIGRATE.of("cold_note"),
+        ActionStyle.DESTRUCTIVE);
+
     /** The migrate operation over this tab's own record, its destination carried hidden per row. */
     private static final PanelAction<Row> MIGRATE = PanelAction.<Row, Integer>places(InstanceOperations.MIGRATE,
             ActionPlacement.PAGE, (request, serverId) -> CmsActionResult.refreshWithToast(
                 HohenheimMicrocopy.INSTANCE.of("migrated_toast")
                     .withArg("name", request.subject().get(InstanceModel.NAME))
                     .withArg("host", HostModel.nameOf(serverId))))
-        .confirmation(ConfirmationSpec.of(HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate"),
-            HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_here"), HohenheimMicrocopy.INSTANCE_MIGRATE.of("cold_note"),
-            ActionStyle.DESTRUCTIVE))
+        .confirmation(COLD_MOVE)
         // The destination is the row's own; the dialog names it beside the source, so a move is confirmed for
         // exactly the two hosts it involves.
         .confirmationBody((instance, input) -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_confirm")

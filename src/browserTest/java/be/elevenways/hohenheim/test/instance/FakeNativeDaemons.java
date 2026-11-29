@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
 import be.elevenways.hohenheim.server.runtime.InstallSupport;
+import be.elevenways.hohenheim.server.runtime.AppUpdateSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -279,10 +280,19 @@ public final class FakeNativeDaemons {
     /** Handles whose install script must EXIT NON-ZERO: a failing install step. */
     static final Set<String> INSTALL_FAILS = ConcurrentHashMap.newKeySet();
 
+    /** handle -> every update script an app update ran inside that running workload, in order. */
+    static final Map<String, List<String>> UPDATE_RUNS = new ConcurrentHashMap<>();
+
+    /** @return the update scripts app updates ran inside the instance's workload, in order */
+    public static List<String> updateRunsOf(int instanceId) {
+        return List.copyOf(UPDATE_RUNS.getOrDefault(handleOf(instanceId), List.of()));
+    }
+
     /** Forget every recorded install run; call between journeys. */
     static void resetInstalls() {
         INSTALL_RUNS.clear();
         INSTALL_ENV.clear();
+        UPDATE_RUNS.clear();
         INSTALL_FAILS.clear();
     }
 
@@ -393,7 +403,7 @@ public final class FakeNativeDaemons {
 
     static final class FakeNativeRuntime
             implements InstanceRuntime, NativeSnapshotSupport, StatsStreamSupport,
-                       ConsoleStreamSupport, InstallSupport, DeviceAttachSupport {
+                       ConsoleStreamSupport, InstallSupport, AppUpdateSupport, DeviceAttachSupport {
 
         private final Map<String, FakeWorkload> daemon;
         /** The host's volume store: data disks live here, beside the Docker-tier named volumes. */
@@ -742,6 +752,18 @@ public final class FakeNativeDaemons {
                 workload.data.put("installed", script);
             }
             return new InstallOutcome(0, "install script ok");
+        }
+
+        // -- AppUpdateSupport -------------------------------------------------
+
+        /** Runs the update script inside the running workload: the run is recorded, a stopped workload refused. */
+        @Override
+        public @NonNull InstallOutcome runAppUpdate(@NonNull InstanceSpec spec, @NonNull String script,
+                                                    @NonNull Map<String, String> env, long timeoutMs)
+                throws IOException {
+            requireRunning(spec.handle());
+            UPDATE_RUNS.computeIfAbsent(spec.handle(), key -> new ArrayList<>()).add(script);
+            return new InstallOutcome(0, "update script ok");
         }
 
         // -- StatsStreamSupport -----------------------------------------------

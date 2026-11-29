@@ -279,7 +279,7 @@ class InstanceMigrateSurfaceTest extends HohenheimTestBase {
      * instance sees the record on /manage and can act on it -- and gets no migrate
      * affordance and no migrate ROUTE at all.
      *
-     * The counterfactual is structural: put {@code migrate_instance} in
+     * The counterfactual is structural: put {@code instance_open_migrate} or {@code migrate_instance} in
      * {@link InstanceParts#manage()}'s actions (or {@code InstanceMigratePage} in its
      * tabs) and assertions 3 and 4 fail immediately.
      */
