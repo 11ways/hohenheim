@@ -712,12 +712,7 @@ public final class Tar {
      */
     public static byte @NonNull [] readSingleFile(@NonNull InputStream archive, long maxBytes)
             throws IOException {
-        Reader reader = new Reader(archive);
-        Entry entry = requireSingleRegular(reader, maxBytes);
-        ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.min(entry.size(), ByteUnit.MEGABYTE.factor()));
-        reader.body().transferTo(out);
-        requireEnd(reader);
-        return out.toByteArray();
+        return readSingleFile(archive, maxBytes, body -> body.readAllBytes());
     }
 
     /**
@@ -728,20 +723,38 @@ public final class Tar {
      */
     public static long readSingleFile(@NonNull InputStream archive, @NonNull Path outFile,
                                       long maxBytes) throws IOException {
-        Reader reader = new Reader(archive);
-        Entry entry = requireSingleRegular(reader, maxBytes);
+        boolean[] opened = {false};
         try {
-            try (OutputStream out = Files.newOutputStream(outFile, StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE,
-                    LinkOption.NOFOLLOW_LINKS)) {
-                reader.body().transferTo(out);
-            }
-            requireEnd(reader);
-            return entry.size();
+            return readSingleFile(archive, maxBytes, body -> {
+                opened[0] = true;
+                try (OutputStream out = Files.newOutputStream(outFile, StandardOpenOption.CREATE,
+                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE,
+                        LinkOption.NOFOLLOW_LINKS)) {
+                    return body.transferTo(out);
+                }
+            });
         } catch (IOException | RuntimeException failure) {
-            Files.deleteIfExists(outFile);
+            // Only a file this read opened goes: a refusal of the entry leaves whatever was there before.
+            if (opened[0]) {
+                Files.deleteIfExists(outFile);
+            }
             throw failure;
         }
+    }
+
+    /**
+     * {@link #readSingleFile} handed to {@code reading} as it streams, only once the entry proved to be a regular file.
+     *
+     * AIDEV-NOTE: the archive is proved to hold no second entry after {@code reading} returns, which reads past what
+     * it left of the file; a reader stopping early on a large file therefore pays for its whole transfer.
+     */
+    public static <T> T readSingleFile(@NonNull InputStream archive, long maxBytes, @NonNull StreamRead<T> reading)
+            throws IOException {
+        Reader reader = new Reader(archive);
+        requireSingleRegular(reader, maxBytes);
+        T read = reading.read(reader.body());
+        requireEnd(reader);
+        return read;
     }
 
     private static Entry requireSingleRegular(Reader reader, long maxBytes) throws IOException {

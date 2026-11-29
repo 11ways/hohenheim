@@ -1,8 +1,15 @@
 package be.elevenways.hohenheim.server.files;
 
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.AccountRows;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.server.http.ExternalUrls;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import be.elevenways.zenit.sftp.server.SftpSessionInfo;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.security.PrincipalRef;
@@ -12,6 +19,7 @@ import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.setting.SettingDefinition;
@@ -21,6 +29,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
@@ -147,6 +156,50 @@ public final class HohenheimSftp {
     /** @return why the enabled server did not start, null when it runs or was never asked to */
     public static synchronized @Nullable String failure() {
         return failure;
+    }
+
+    /**
+     * How files get into an app, as its read tells an assistant: by SFTP when it runs (the address, the port, the
+     * reader's own login, the password an API key of these scopes is), else that it is off and who turns it on; a
+     * tool's text write is the only other way in, and an upload slot ({@code request_upload_path}) is never one.
+     *
+     * AIDEV-NOTE: the SFTP settings are host-only and read once at start (the 2026-10-07 setting-authority rule), so
+     * no tool turns SFTP on; the words say so instead of offering a setting a tool would be refused (found 2026-11-29
+     * on Daystrom: an assistant brought a 2.8 GB archive in by hand, nothing having said SFTP was off).
+     *
+     * @param apps  the apps' keys, every one read in one statement
+     * @param write whether the reader may change files, so the password's scopes include writing
+     * @return per app key, its way in
+     */
+    public static @NonNull Map<String, Microcopy> waysIn(@NonNull Collection<String> apps,
+                                                         @NonNull AccessContext reader, boolean write) {
+        Map<String, Microcopy> ways = new LinkedHashMap<>();
+        SftpServer server = server();
+        if (server == null) {
+            Microcopy off = failure() != null && HohenheimSettings.isOn(HohenheimSettings.Sftp.ENABLED)
+                ? HohenheimMicrocopy.HOHENHEIM.of("app_files_way_sftp_failed")
+                : HohenheimMicrocopy.HOHENHEIM.of("app_files_way_sftp_off")
+                    .withArg("setting", HohenheimSettings.Sftp.ENABLED.getPath());
+            apps.forEach(app -> ways.put(app, off));
+            return ways;
+        }
+        PrincipalRef account = reader.principal().reference();
+        Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
+        String email = user == null ? null : user.get(UserModel.EMAIL);
+        String host = publicHost();
+        if (host == null) {
+            String base = ExternalUrls.configuredBase();
+            host = base == null ? null : URI.create(base).getHost();
+        }
+        Microcopy way = HohenheimMicrocopy.HOHENHEIM
+            .of(host == null ? "app_files_way_sftp_here" : "app_files_way_sftp")
+            .withArg("host", host == null ? "" : host)
+            .withArg("port", String.valueOf(server.port()))
+            .withArg("scopes", String.join(" ", InstanceSftpRealm.passwordScopes(reader, write)))
+            .withArg("max", ByteUnit.MEGABYTE.bytes(valueOf(HohenheimSettings.Sftp.MAX_FILE_MB)));
+        InstanceSftpRealm.mountNames(InstanceModel.MODEL_ID, apps).forEach((app, mount) ->
+            ways.put(app, way.withArg("user", email == null ? "" : InstanceSftpRealm.username(email, mount))));
+        return ways;
     }
 
     private static int valueOf(@NonNull SettingDefinition<Integer> setting) {

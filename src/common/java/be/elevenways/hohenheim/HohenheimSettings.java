@@ -1970,10 +1970,9 @@ public class HohenheimSettings {
             .inputName("backup_max_archive_mb")
             .defaultValue(1024)
             .byteSize(ByteUnit.MEGABYTE)
-            .description("Upper bound for one captured volume archive. Captures are "
-                + "buffered through controller memory (there is no streaming "
-                + "transport), so this cap is what protects the heap -- a volume larger than "
-                + "this refuses to snapshot instead of taking the controller down")
+            .description("Upper bound for one volume archive a snapshot, an export or a move writes. A backup is "
+                + "bounded by the room on its staging disk instead (staging_path), since its capture streams there; "
+                + "a volume larger than this refuses to snapshot instead of filling the snapshot disk")
             .build();
     }
 }

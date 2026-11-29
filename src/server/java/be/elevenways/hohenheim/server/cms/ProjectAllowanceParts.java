@@ -417,7 +417,7 @@ public final class ProjectAllowanceParts {
      * database entries named decide, each kind's servers and default in place of that kind's alone.
      *
      * @param sent the entries the call named, null for a full input
-     * @return the project's name
+     * @return the project's name, then what it may use now as its read says it: a caller sees what the call changed
      */
     private static @NonNull String set(@NonNull Row project, OperationInput.@NonNull Values input,
                                        @Nullable Set<String> sent, @NonNull AccessContext caller) {
@@ -455,7 +455,13 @@ public final class ProjectAllowanceParts {
         if (!caps.isEmpty()) {
             InstanceQuotaParts.setLimits(Projects.ownerSubjectsOf(project), caps, false, caller);
         }
-        return String.valueOf((Object) project.get(ProjectModel.NAME));
+        String key = String.valueOf((Object) project.get(ProjectModel.ID));
+        List<String> said = new ArrayList<>();
+        said.add(String.valueOf((Object) project.get(ProjectModel.NAME)));
+        for (RecordReadLines.Line line : readLines(List.of(key), caller).getOrDefault(key, List.of())) {
+            said.add(line.name() + ": " + line.value());
+        }
+        return String.join("\n", said);
     }
 
     /** @return the record ids a list of texts names, each a number; anything else names nothing */

@@ -801,6 +801,11 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         McpHttpSession.Answer allowed = admin.call("project_allowance_set", Map.of("code", feenyCode,
             "templates", List.of(templateCode), "hosts", List.of(hostCode), "request", UUID.randomUUID().toString()));
         assertThat(allowed.error()).as("step 26: " + allowed.text()).isFalse();
+        assertThat(allowed.text()).as("step 26: the answer says what the project may use now")
+            .contains("may use templates: " + allowedTemplate.get(InstanceTemplateModel.NAME));
+        assertThat(admin.call("describe", Map.of("kind", "project")).text())
+            .as("step 26: describe offers each template by the code the tool takes and its name, never its id")
+            .contains(templateCode + " (" + allowedTemplate.get(InstanceTemplateModel.NAME) + ")");
         assertThat(ProjectAllowances.of(feeny)).as("step 26: stored as the group's grants")
             .isEqualTo(new ProjectAllowances.Allowance(Set.of(allowedTemplate.get(InstanceTemplateModel.ID)),
                 Set.of(allowedHost)));

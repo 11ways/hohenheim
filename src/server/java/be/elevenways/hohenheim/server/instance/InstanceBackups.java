@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
@@ -40,6 +41,7 @@ import be.elevenways.hohenheim.server.backup.BackupManifest.TemplateRef;
 import be.elevenways.hohenheim.server.backup.BackupManifest.VariableEntry;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
+import be.elevenways.hohenheim.server.files.FileFailure;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.project.Projects;
@@ -52,8 +54,10 @@ import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.protoblast.diagnostic.FileTrees;
+import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.text.Texts;
@@ -256,6 +260,8 @@ public final class InstanceBackups {
 
         String stamp = UtcStamp.now();
         Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
+        // Judged BEFORE anything stops: a staging disk without room for a capture must not cost the workload downtime.
+        long cap = captureCap(owner);
         BackupManifest.ApplicationEntry applicationEntry = null;
         ImageIdentity applicationImage = null;
         Map<String, Path> applicationFiles = new LinkedHashMap<>();
@@ -300,21 +306,25 @@ public final class InstanceBackups {
                         imageHolder.add(nativeSupport.imageIdentity(resolved.spec()));
                         Path export = staging.resolve("instance.tar");
                         long size = nativeSupport.exportBackup(resolved.spec(), export,
-                            InstanceSnapshots.maxArchiveBytes(), false);
+                            cap, false);
                         capturedHolder.add(List.of(new VolumeSnapshotSupport.CapturedVolume(
                             "instance", "/", export, size)));
                         disks.addAll(nativeSupport.exportDisks(resolved.spec(), staging,
-                            InstanceSnapshots.maxArchiveBytes()));
+                            cap));
                         hostVolumes.addAll(InstanceVolumes.archiveAll(instanceId, serverName, staging,
-                            InstanceSnapshots.maxArchiveBytes()));
+                            cap));
                     });
             } catch (IOException | RuntimeException error) {
                 FileTrees.deleteQuietly(staging);
-                failedRow(instanceId, targetId, null, HohenheimViolations.reasonOf(error));
+                failedRow(instanceId, targetId, null, stored(captureWords(resolved.row(), error)));
                 if (error instanceof Violations refused) {
                     throw refused;
                 }
-                throw HohenheimViolations.instanceRefusal("instance_backup_failed", resolved.row(), error);
+                Violations failed = Violations.ofForm(HohenheimViolations.instanceRefusalText(
+                    "instance_backup_failed", resolved.row(), null).withArg("reason", captureWords(resolved.row(),
+                    error)));
+                failed.initCause(error);
+                throw failed;
             }
         } else {
             // -- capture phase (volume lane: COLD) ------------------------------
@@ -342,7 +352,7 @@ public final class InstanceBackups {
                             : support.imageIdentity(resolved.spec()));
                         List<VolumeSnapshotSupport.CapturedVolume> volumeTars =
                             support.captureVolumes(resolved.spec(), volumes, staging,
-                                InstanceSnapshots.maxArchiveBytes());
+                                cap);
                         if (application && !volumes.keySet().equals(volumeTars.stream()
                                 .map(VolumeSnapshotSupport.CapturedVolume::name)
                                 .collect(java.util.stream.Collectors.toSet()))) {
@@ -351,13 +361,15 @@ public final class InstanceBackups {
                         capturedHolder.add(volumeTars);
                         if (!application) {
                             hostVolumes.addAll(InstanceVolumes.archiveAll(instanceId, serverName, staging,
-                                InstanceSnapshots.maxArchiveBytes()));
+                                cap));
                         }
                     });
             } catch (IOException | RuntimeException error) {
                 captureFailure = error;
-                throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner,
-                    new IOException("Volume capture failed; no complete backup was stored", error));
+                Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
+                    "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, error)));
+                refused.initCause(error);
+                throw refused;
             } finally {
                 try {
                     if (stopped) {
@@ -395,13 +407,19 @@ public final class InstanceBackups {
                 }
                 if (captureFailure != null) {
                     FileTrees.deleteQuietly(staging);
-                    failedRow(instanceId, targetId, null,
-                        "Volume capture failed: " + HohenheimViolations.reasonOf(captureFailure));
+                    failedRow(instanceId, targetId, null, stored(captureWords(owner, captureFailure)));
                 }
             }
         }
         List<VolumeSnapshotSupport.CapturedVolume> captured = capturedHolder.get(0);
         ImageIdentity image = imageHolder.get(0);
+        try {
+            requireWithinCap(owner, cap, captured, disks, hostVolumes);
+        } catch (Violations outgrown) {
+            FileTrees.deleteQuietly(staging);
+            failedRow(instanceId, targetId, null, stored(pastRoom(owner)));
+            throw outgrown;
+        }
 
         // -- archive + upload phase (workload already back up) ------------------
         // AIDEV-NOTE: the controller token leads the object key because a backup TARGET is
@@ -1733,11 +1751,107 @@ public final class InstanceBackups {
         return Objects.requireNonNull(StoredRefusalWords.line(words), "a backup's words store as words");
     }
 
+    /**
+     * How many copies of a captured volume its backup's staging folder holds at once: the volume's tar, the plain zip
+     * it goes into and that zip encrypted.
+     */
+    private static final int STAGED_COPIES = 3;
+
+    /**
+     * The most one volume capture of a backup may write: the room its staging disk has, the reserve kept free there
+     * aside, shared by the copies the archive is built through.
+     *
+     * AIDEV-NOTE: a capture streams to the staging disk (nothing of it sits in the heap), so it is that disk's room
+     * which bounds a backup, never {@code backup_max_archive_mb}, the ceiling of a snapshot's and a move's archives: a
+     * game world many times that size backs up wherever its staging disk can hold it (found 2026-11-29 on Daystrom, a
+     * 4.6 GB world refused by the 1 GB ceiling with no cause named).
+     *
+     * @throws Violations {@code instance_backup_no_room} before anything stops, when the disk has not even the reserve
+     */
+    private static long captureCap(@NonNull Row owner) {
+        Path root = stagingRoot();
+        try {
+            Files.createDirectories(root);
+            return captureCap(owner, root, freeOn(root));
+        } catch (IOException unreadable) {
+            throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unreadable);
+        }
+    }
+
+    /** @return what the disk holding {@code folder} has free for this process */
+    private static long freeOn(@NonNull Path folder) throws IOException {
+        return Files.getFileStore(folder).getUsableSpace();
+    }
+
+    /**
+     * The DECISION half of {@link #captureCap(Row)}, reachable without a disk to measure.
+     *
+     * @param freeBytes what the staging disk has free
+     * @throws Violations {@code instance_backup_no_room} naming the folder, what is free and the reserve kept
+     */
+    public static long captureCap(@NonNull Row owner, @NonNull Path staging, long freeBytes) {
+        long cap = (freeBytes - DatabaseBackups.DUMP_FREE_RESERVE_BYTES) / STAGED_COPIES;
+        if (cap <= 0) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room")
+                .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
+                .withArg("free", freeBytes).withArg("needed", DatabaseBackups.DUMP_FREE_RESERVE_BYTES)
+                .withArg("folder", staging.toAbsolutePath().toString()));
+        }
+        return cap;
+    }
+
+    /**
+     * Why a capture failed, in words an assistant can act on: the staging disk's room it outgrew, a full disk, else the
+     * file lanes' own cause ({@link FileFailure}).
+     */
+    static @NonNull Microcopy captureWords(@NonNull Row owner, @NonNull Throwable failure) {
+        if (failure instanceof Violations refused && !refused.isEmpty()) {
+            return refused.all().getFirst().message();
+        }
+        if (AsyncFailures.first(failure, Http11.BodyCapExceededException.class) != null) {
+            return pastRoom(owner);
+        }
+        return FileFailure.of(failure).words();
+    }
+
+    /** @return the words of a capture larger than its staging disk can hold while its backup is built */
+    private static @NonNull Microcopy pastRoom(@NonNull Row owner) {
+        Path root = stagingRoot().toAbsolutePath();
+        long free;
+        try {
+            free = freeOn(root);
+        } catch (IOException unreadable) {
+            free = 0;
+        }
+        return HohenheimMicrocopy.VIOLATIONS.of("instance_backup_past_room")
+            .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
+            .withArg("free", free).withArg("folder", root.toString());
+    }
+
+    /**
+     * Refuses a backup whose captures together outgrew their share of the staging disk: each capture alone is bounded
+     * by {@link #captureCap(Row)}, which several volumes may each reach, so their sum is judged before the zip and
+     * its encrypted copy are built beside them.
+     *
+     * @throws Violations {@code instance_backup_failed} in the {@code instance_backup_past_room} words
+     */
+    private static void requireWithinCap(@NonNull Row owner, long cap,
+                                         @NonNull List<VolumeSnapshotSupport.CapturedVolume> captured,
+                                         @NonNull List<NativeSnapshotSupport.ExportedDisk> disks,
+                                         @NonNull List<InstanceVolumes.Archived> hostVolumes) {
+        long bytes = 0;
+        for (VolumeSnapshotSupport.CapturedVolume volume : captured) bytes += volume.size();
+        for (NativeSnapshotSupport.ExportedDisk disk : disks) bytes += disk.size();
+        for (InstanceVolumes.Archived volume : hostVolumes) bytes += volume.size();
+        if (bytes > cap) {
+            throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_backup_failed", owner, null)
+                .withArg("reason", pastRoom(owner)));
+        }
+    }
+
     private static @NonNull EncryptionKeyring keyring() {
         return FieldEncryption.requireKeyring();
     }
-
-
 
     /** @return the configured backup staging root, which migrations stage through too */
     static @NonNull Path stagingRoot() {

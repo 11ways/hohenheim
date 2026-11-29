@@ -168,9 +168,8 @@ public final class ManagePanel extends Panel {
         // The managed-database tier's tenant projection: allocate, read credentials
         // (its own capability, its own tab), back up and destroy your OWN databases.
         HohenheimPanel.addIf(peers, DatabaseParts.manage(), Role.DATABASES);
-        if (InstanceAttachmentParts.databasesServed()) {
-            peers.add(InstanceAttachmentParts.databasesManage());
-        }
+        HohenheimPanel.addIfAll(peers, InstanceAttachmentParts.databasesManage(),
+            InstanceAttachmentParts.databasesServedRoles());
         // The project tier's tenant projection: which projects the principal is in, and, for a project's Managers,
         // its People with the roles they hold, which they add, change and remove (ProjectMembershipParts); at a
         // project's address that People is its Managers' rail entry. Projects span every product tier, so they are

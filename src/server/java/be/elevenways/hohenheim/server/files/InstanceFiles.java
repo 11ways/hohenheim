@@ -14,9 +14,11 @@ import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
+import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.PermissionBits;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.diagnostic.FileTrees;
@@ -30,9 +32,12 @@ import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.FileNotFoundException;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -42,6 +47,7 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -491,9 +497,12 @@ public final class InstanceFiles {
      * Unpacks an archive of the tree into one of its folders, the archive judged whole before a byte is written
      * ({@link ArchiveUnpack}), every entry landing owned as the folder's owner.
      *
-     * AIDEV-NOTE: the archive is read to a host spool file first through the driver's own bounded read, so its
-     * format is told by its bytes, a zip is read by its central directory and both passes read a local file; the
-     * spool goes at the end, whatever happened.
+     * AIDEV-NOTE: a tar or a gzipped tar is read twice as it streams from where it lies (the app's volume, a site's
+     * storage), once to judge it and once to write it, so no second full copy of it exists anywhere: a game world of
+     * many gigabytes never passes through the controller's temporary folder, which may be a small RAM disk. A zip is
+     * named by its central directory at its end, so it alone is spooled to that folder first, and refused before a
+     * byte is spooled when the folder has no room for it (the room it needs and has named). Its format is told by its
+     * first bytes either way.
      *
      * @param progress told the fraction of the archive's bytes written
      * @throws Violations a refusal before anything was written, or {@code files_archive_partial} naming what was
@@ -504,30 +513,56 @@ public final class InstanceFiles {
         InstanceFilePath archive = opened.parse(archivePath);
         InstanceFilePath folder = opened.parse(folderPath);
         long cap = maxArchiveBytes();
-        requireReadableFile(opened.walk(archive), cap);
+        InstanceFileSupport.Entry leaf = opened.walk(archive);
+        requireReadableFile(leaf, cap);
         requireFolder(opened.walk(folder));
         InstanceFileSupport files = opened.files();
-        Path spool = null;
+        // Filled for a zip alone: a tar never passes through the controller's temporary folder.
+        Path[] spool = {null};
         long[] written = {0};
         try {
-            spool = Files.createTempFile("hohenheim-archive", ".part");
-            files.readFileTo(opened.handle(), archive.absolute(), spool, cap);
-            ArchiveFormat format = ArchiveFormat.of(spool);
-            if (format == null) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_unknown"));
-            }
-            ArchiveUnpack unpack = new ArchiveUnpack(spool, format, archiveLimits(), folder.absolute(),
-                files.keepsLinks(), files::takesName, managedPaths(root));
-            ArchiveUnpack.Plan plan = unpack.check(absolute -> {
+            ArchiveUnpack.Probe probe = absolute -> {
                 InstanceFileSupport.Entry there = statOrNull(files, opened.handle(), absolute);
                 return there == null ? null : there.kind();
+            };
+            // The first pass: the format told by the first bytes, then a tar judged as it streams, a zip spooled.
+            Judged judged = files.readFileThrough(opened.handle(), archive.absolute(), cap, body -> {
+                BufferedInputStream in = new BufferedInputStream(body, 64 * 1024);
+                in.mark(ArchiveFormat.HEAD_BYTES);
+                ArchiveFormat told = ArchiveFormat.of(in.readNBytes(ArchiveFormat.HEAD_BYTES));
+                in.reset();
+                if (told == null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_unknown"));
+                }
+                ArchiveUnpack unpack = new ArchiveUnpack(told, archiveLimits(), folder.absolute(),
+                    files.keepsLinks(), files::takesName, managedPaths(root));
+                if (!told.readsFromFileOnly()) {
+                    return new Judged(unpack, told, unpack.check(limits -> told.read(kept(in), limits), probe));
+                }
+                requireSpoolRoom(Path.of(System.getProperty("java.io.tmpdir")), Objects.requireNonNull(leaf).size());
+                spool[0] = Files.createTempFile("hohenheim-archive", ".part");
+                try (OutputStream out = Files.newOutputStream(spool[0])) {
+                    in.transferTo(out);
+                }
+                return new Judged(unpack, told, null);
             });
+            ArchiveFormat format = judged.format();
+            ArchiveUnpack unpack = judged.unpack();
+            ArchiveUnpack.Pass pass = format.readsFromFileOnly()
+                ? limits -> format.read(Objects.requireNonNull(spool[0]), limits) : null;
+            ArchiveUnpack.Plan plan = judged.plan() != null ? judged.plan() : unpack.check(Objects.requireNonNull(pass),
+                probe);
             opened.admit(root, folder, plan.bytes());
-            try (ArchiveTree.Reader entries = unpack.entries(plan)) {
-                files.unpack(opened.handle(), folder.absolute(), entries, opened.ownerLabels(), bytes -> {
-                    written[0] = bytes;
-                    progress.reportProgress(plan.bytes() == 0 ? 1 : (double) bytes / plan.bytes());
-                });
+            try {
+                if (pass != null) {
+                    this.unpackInto(opened, folder, unpack.entries(plan, pass), plan, written, progress);
+                } else {
+                    files.readFileThrough(opened.handle(), archive.absolute(), cap, body -> {
+                        this.unpackInto(opened, folder,
+                            unpack.entries(plan, limits -> format.read(kept(body), limits)), plan, written, progress);
+                        return null;
+                    });
+                }
             } catch (IOException | RuntimeException partWay) {
                 if (partWay instanceof Violations refused) {
                     throw refused;
@@ -535,14 +570,58 @@ public final class InstanceFiles {
                 Blast.log("FILES: an unpack into", folder.absolute(), "stopped part way:",
                     HohenheimViolations.reasonOf(partWay));
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_partial")
-                    .withArg("bytes", written[0]));
+                    .withArg("bytes", written[0]).withArg("cause", FileFailure.of(partWay).words()));
             }
             return new Archived(plan.files(), plan.folders(), plan.links(), plan.leftOut(), plan.bytes());
         } catch (IOException e) {
             throw failure(e);
         } finally {
-            FileTrees.deleteQuietly(spool);
+            FileTrees.deleteQuietly(spool[0]);
             changed(root);
+        }
+    }
+
+    /** The second pass of {@link #extract}: the admitted entries written, {@code written} told as they land. */
+    private void unpackInto(@NonNull Opened opened, @NonNull InstanceFilePath folder,
+                            ArchiveTree.@NonNull Reader entries, ArchiveUnpack.@NonNull Plan plan,
+                            long @NonNull [] written, @NonNull ProgressSink progress) throws IOException {
+        try (entries) {
+            opened.files().unpack(opened.handle(), folder.absolute(), entries, opened.ownerLabels(), bytes -> {
+                written[0] = bytes;
+                progress.reportProgress(plan.bytes() == 0 ? 1 : (double) bytes / plan.bytes());
+            });
+        }
+    }
+
+    /** What the first pass of {@link #extract} found: the judge, the format, a streamed archive's plan. */
+    private record Judged(@NonNull ArchiveUnpack unpack, @NonNull ArchiveFormat format,
+                          ArchiveUnpack.@Nullable Plan plan) {}
+
+    /**
+     * A streamed file's body that a reader closing early leaves open: the envelope it comes in is proved to hold
+     * nothing more after it.
+     */
+    private static @NonNull InputStream kept(@NonNull InputStream body) {
+        return new FilterInputStream(body) {
+            @Override
+            public void close() {
+                // The envelope's reader owns the stream.
+            }
+        };
+    }
+
+    /**
+     * Refuses a spool of {@code bytes} into the controller's temporary folder that has no room for it, before a byte
+     * of it is written.
+     *
+     * @throws Violations {@code files_spool_no_room} naming the room it needs and has, and where the folder is
+     */
+    private static void requireSpoolRoom(@NonNull Path folder, long bytes) throws IOException {
+        long free = Files.getFileStore(folder).getUsableSpace();
+        if (free < bytes) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_spool_no_room")
+                .withArg("needed", bytes).withArg("free", free)
+                .withArg("folder", folder.toAbsolutePath().toString()));
         }
     }
 
@@ -566,44 +645,50 @@ public final class InstanceFiles {
         // The target's own refusals before anything is read: contained, not managed, nothing there.
         fileTarget(opened, root, archivePath, false);
         long cap = maxArchiveBytes();
-        Path spool = null;
         Path packed = null;
-        int files = 0;
-        int folders = 0;
-        int links = 0;
-        int leftOut = 0;
         try {
-            spool = Files.createTempFile("hohenheim-tree", ".part");
-            packed = Files.createTempFile("hohenheim-packed", ".part");
-            try (ArchiveTree.Reader tree = opened.files().readTree(opened.handle(), folder.absolute(), spool, cap);
-                 OutputStream out = new BufferedOutputStream(Files.newOutputStream(packed))) {
-                ArchiveFormat.Writer writer = format.writer(out);
-                ArchiveTree.Entry entry;
-                while ((entry = tree.next()) != null) {
-                    ArchiveTree.Entry kept = new ArchiveTree.Entry(entry.path(), entry.kind(), entry.size(),
-                        entry.mode() & 0777, entry.modified(), entry.linkTarget());
-                    if (!writer.add(kept, entry.kind() == Tar.Kind.FILE ? tree.body() : null)) {
-                        leftOut++;
-                        continue;
+            // The tree streams off the driver into the packed archive: the archive is the one copy spooled here, since
+            // the write into the tree needs its size before its first byte.
+            Path spooled = Files.createTempFile("hohenheim-packed", ".part");
+            packed = spooled;
+            Archived counted = opened.files().readTree(opened.handle(), folder.absolute(), cap, tree -> {
+                int files = 0;
+                int folders = 0;
+                int links = 0;
+                int leftOut = 0;
+                try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(spooled))) {
+                    ArchiveFormat.Writer writer = format.writer(out);
+                    ArchiveTree.Entry entry;
+                    while ((entry = tree.next()) != null) {
+                        ArchiveTree.Entry kept = new ArchiveTree.Entry(entry.path(), entry.kind(), entry.size(),
+                            entry.mode() & 0777, entry.modified(), entry.linkTarget());
+                        if (!writer.add(kept, entry.kind() == Tar.Kind.FILE ? tree.body() : null)) {
+                            leftOut++;
+                            continue;
+                        }
+                        switch (entry.kind()) {
+                            case FILE -> files++;
+                            case DIRECTORY -> folders++;
+                            case SYMLINK -> links++;
+                            case HARDLINK, OTHER -> leftOut++;
+                        }
                     }
-                    switch (entry.kind()) {
-                        case FILE -> files++;
-                        case DIRECTORY -> folders++;
-                        case SYMLINK -> links++;
-                        case HARDLINK, OTHER -> leftOut++;
-                    }
+                    writer.finish();
                 }
-                writer.finish();
-            }
-            requireWithin(packed, cap);
-            long size = Files.size(packed);
-            writeFrom(opened, root, archivePath, packed, false);
+                return new Archived(files, folders, links, leftOut, 0);
+            });
+            requireWithin(spooled, cap);
+            long size = Files.size(spooled);
+            writeFrom(opened, root, archivePath, spooled, false);
             progress.reportProgress(1);
-            return new Archived(files, folders, links, leftOut, size);
+            return new Archived(counted.files(), counted.folders(), counted.links(), counted.leftOut(), size);
         } catch (IOException e) {
+            if (AsyncFailures.first(e, Http11.BodyCapExceededException.class) != null) {
+                // The folder holds more than one archive may: said as the cap it outgrew, never an unnamed failure.
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_too_large").withArg("bytes", cap));
+            }
             throw failure(e);
         } finally {
-            FileTrees.deleteQuietly(spool);
             FileTrees.deleteQuietly(packed);
         }
     }
@@ -974,6 +1059,6 @@ public final class InstanceFiles {
             return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_found"));
         }
         Blast.log("FILES: the operation failed:", HohenheimViolations.reasonOf(error));
-        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_failed"));
+        return Violations.ofForm(FileFailure.of(error).words());
     }
 }

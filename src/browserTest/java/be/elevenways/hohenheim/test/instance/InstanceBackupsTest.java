@@ -110,6 +110,8 @@ class InstanceBackupsTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
+    private static final long GIB = 1024L * 1024 * 1024;
+
     private static SqlDatasource datasource;
     private static int hostId;
     private static Path targetRoot;
@@ -267,6 +269,21 @@ class InstanceBackupsTest {
             assertThat(violationKeys(catchThrowable(() -> backups.backupNow(instanceId))))
                 .as("step 3: the operator's refusal still names the broken target")
                 .isEqualTo("backup_target_invalid ");
+
+            // 4. A staging disk without the reserve refuses the backup in words naming the folder and both sizes,
+            //    judged before anything stops; one with room bounds each capture by a third of what is left past the
+            //    reserve (the tar, the zip and its encrypted copy), never by backup_max_archive_mb (2026-11-29: a
+            //    4.6 GB world failed under its 1 GB default, "Volume capture failed", no cause anywhere).
+            Row app = Models.get(InstanceModel.class).findById(instanceId);
+            Path staging = Path.of("/srv/staging");
+            Throwable noRoom = catchThrowable(() -> InstanceBackups.captureCap(app, staging, GIB));
+            assertThat(violationKeys(noRoom)).as("step 4: refused by name").isEqualTo("instance_backup_no_room ");
+            assertThat(((Violations) noRoom).all().getFirst().message().args().asMap())
+                .as("step 4: the folder, what is free and the reserve")
+                .containsEntry("folder", staging.toAbsolutePath().toString()).containsEntry("free", GIB)
+                .containsEntry("needed", 2 * GIB);
+            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB)).as("step 4: room past the reserve")
+                .isEqualTo(6 * GIB);
 
             service.destroy(instanceId);
         });

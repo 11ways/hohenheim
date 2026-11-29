@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.util;
 
 import be.elevenways.protoblast.common.util.BlastString;
+import be.elevenways.protoblast.server.io.BulkInputStream;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -408,87 +409,124 @@ public final class Http11 {
     public static long copyBody(@NonNull InputStream in, @NonNull Head head,
                                 @NonNull OutputStream out, long maxBytes,
                                 @NonNull String peer) throws IOException {
-        if (head.chunked()) {
-            return copyChunked(in, out, maxBytes, peer);
-        }
-        String declared = head.header("content-length");
-        long limit = maxBytes;
-        boolean toEof = declared == null;
-        long remaining = Long.MAX_VALUE;
-        if (!toEof) {
-            try {
-                remaining = Long.parseLong(declared.trim());
-            } catch (NumberFormatException bad) {
-                throw new IOException("Bad Content-Length from " + peer + ": " + declared);
-            }
-            if (remaining > limit) {
-                throw new BodyCapExceededException("Response body from " + peer + " ("
-                    + remaining + " bytes) exceeds the " + limit + "-byte cap");
-            }
-        }
-        byte[] buffer = new byte[64 * 1024];
-        long written = 0;
-        while (remaining > 0) {
-            int want = (int) Math.min(buffer.length, remaining);
-            int read = in.read(buffer, 0, want);
-            if (read < 0) {
-                if (toEof) {
-                    return written;
-                }
-                throw new IOException("Response body from " + peer + " truncated at "
-                    + written + " of " + declared + " bytes");
-            }
-            written += read;
-            if (written > limit) {
-                throw new BodyCapExceededException("Response body from " + peer
-                    + " exceeds the " + limit + "-byte cap");
-            }
-            out.write(buffer, 0, read);
-            if (!toEof) {
-                remaining -= read;
-            }
-        }
-        return written;
+        return body(in, head, maxBytes, peer).transferTo(out);
     }
 
-    private static long copyChunked(InputStream in, OutputStream out, long maxBytes,
-                                    String peer) throws IOException {
-        byte[] buffer = new byte[64 * 1024];
-        long written = 0;
-        while (true) {
-            String sizeToken = readLine(in, peer);
+    /**
+     * The response body as a stream read off {@code in} as its reader asks, framed and capped as {@link #copyBody}
+     * frames and caps it: the reading half of a body too large for the heap or a spool.
+     *
+     * AIDEV-NOTE: a declared length over the cap refuses before a byte is read; a body that ends early throws at the
+     * read that finds it, never a short end-of-stream that could pass for the payload.
+     *
+     * @param maxBytes hard cap; exceeding it throws {@link BodyCapExceededException}
+     */
+    public static @NonNull InputStream body(@NonNull InputStream in, @NonNull Head head, long maxBytes,
+                                            @NonNull String peer) throws IOException {
+        if (head.chunked()) {
+            return new BodyStream(in, peer, maxBytes, true, -1);
+        }
+        String declared = head.header("content-length");
+        if (declared == null) {
+            return new BodyStream(in, peer, maxBytes, false, -1);
+        }
+        long length;
+        try {
+            length = Long.parseLong(declared.trim());
+        } catch (NumberFormatException bad) {
+            throw new IOException("Bad Content-Length from " + peer + ": " + declared);
+        }
+        if (length > maxBytes) {
+            throw new BodyCapExceededException("Response body from " + peer + " ("
+                + length + " bytes) exceeds the " + maxBytes + "-byte cap");
+        }
+        return new BodyStream(in, peer, maxBytes, false, length);
+    }
+
+    /** One response body off the wire: a declared length, chunks, or everything until the peer closes. */
+    private static final class BodyStream extends BulkInputStream {
+
+        private final InputStream in;
+        private final String peer;
+        private final long maxBytes;
+        private final boolean chunked;
+        private final long declared;
+        /** What the current chunk (or the declared body) still holds; -1 before a chunk's header is read. */
+        private long remaining;
+        private long read;
+        private boolean ended;
+
+        BodyStream(InputStream in, String peer, long maxBytes, boolean chunked, long declared) {
+            this.in = in;
+            this.peer = peer;
+            this.maxBytes = maxBytes;
+            this.chunked = chunked;
+            this.declared = declared;
+            this.remaining = chunked ? -1 : declared >= 0 ? declared : Long.MAX_VALUE;
+        }
+
+        @Override
+        public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+            if (length == 0) {
+                return 0;
+            }
+            if (this.ended || (this.chunked && !this.nextChunk()) || this.remaining == 0) {
+                this.ended = true;
+                return -1;
+            }
+            int got = this.in.read(buffer, offset, (int) Math.min(length, this.remaining));
+            if (got < 0) {
+                if (!this.chunked && this.declared < 0) {
+                    this.ended = true;
+                    return -1;
+                }
+                throw new IOException(this.chunked
+                    ? "Malformed chunked body from " + this.peer + ": chunk exceeds available data"
+                    : "Response body from " + this.peer + " truncated at " + this.read + " of " + this.declared
+                        + " bytes");
+            }
+            this.read += got;
+            if (this.read > this.maxBytes) {
+                throw new BodyCapExceededException("Response body from " + this.peer
+                    + " exceeds the " + this.maxBytes + "-byte cap");
+            }
+            if (this.remaining != Long.MAX_VALUE) {
+                this.remaining -= got;
+            }
+            if (this.chunked && this.remaining == 0) {
+                if (!readLine(this.in, this.peer).isEmpty()) {
+                    throw new IOException("Malformed chunked body from " + this.peer + ": chunk not CRLF-terminated");
+                }
+                this.remaining = -1;
+            }
+            return got;
+        }
+
+        /** @return false at the zero chunk, its trailers read */
+        private boolean nextChunk() throws IOException {
+            if (this.remaining > 0) {
+                return true;
+            }
+            String sizeToken = readLine(this.in, this.peer);
             int semicolon = sizeToken.indexOf(';');
             if (semicolon >= 0) {
                 sizeToken = sizeToken.substring(0, semicolon);
             }
-            long size = chunkSize(sizeToken.trim(), Long.MAX_VALUE, peer);
+            long size = chunkSize(sizeToken.trim(), Long.MAX_VALUE, this.peer);
             if (size == 0) {
                 // Trailers (if any) end at the first empty line.
-                while (!readLine(in, peer).isEmpty()) {
+                while (!readLine(this.in, this.peer).isEmpty()) {
                     // discard trailer
                 }
-                return written;
+                return false;
             }
-            long remaining = size;
-            while (remaining > 0) {
-                int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
-                if (read < 0) {
-                    throw new IOException("Malformed chunked body from " + peer
-                        + ": chunk exceeds available data");
-                }
-                written += read;
-                if (written > maxBytes) {
-                    throw new BodyCapExceededException("Response body from " + peer
-                        + " exceeds the " + maxBytes + "-byte cap");
-                }
-                out.write(buffer, 0, read);
-                remaining -= read;
-            }
-            String terminator = readLine(in, peer);
-            if (!terminator.isEmpty()) {
-                throw new IOException("Malformed chunked body from " + peer
-                    + ": chunk not CRLF-terminated");
-            }
+            this.remaining = size;
+            return true;
+        }
+
+        @Override
+        public void close() throws IOException {
+            this.in.close();
         }
     }
 

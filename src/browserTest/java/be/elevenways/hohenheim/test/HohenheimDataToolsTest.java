@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
@@ -163,6 +164,14 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(notInPlace.text()).as("step 5c: naming the choice").contains("in_place");
             assertThat(RUN_CODE.matcher(notInPlace.text()).find()).as("step 5c: no run started").isFalse();
 
+            // 5d. An app without a backup target is told the tool and argument that set one, and the tool making a
+            //     storage, never the panel's "Configuration, under Backups".
+            McpHttpSession.Answer noTarget = admin.call("back_up", Map.of("code", appCode));
+            assertThat(noTarget.error()).as("step 5d: refused: " + noTarget.text()).isTrue();
+            assertThat(noTarget.text()).as("step 5d: in the tool's words")
+                .contains("app_docker_container_set backup_target").contains("backup_target_set")
+                .doesNotContain("Configuration");
+
             // 6. A backup target on a folder of this machine is tested by its code.
             Path folder = Files.createTempDirectory("hh-data-tools");
             cleanUp.push(() -> folder.toFile().delete());
@@ -224,6 +233,10 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(folderText.text()).as("step 8: the refusal names it").contains("content");
             assertThat(admin.call("file_read", Map.of("code", appCode)).error())
                 .as("step 8: no volume to read").isTrue();
+            McpHttpSession.Answer appRead = admin.call("read", Map.of("codes", List.of(appCode)));
+            assertThat(appRead.text()).as("step 8: the app's read says how files get in, here that SFTP is off")
+                .contains("files: SFTP is off on this server")
+                .contains(HohenheimSettings.Sftp.ENABLED.getPath());
 
             // 9. The backup target is deleted by its code.
             McpHttpSession.Answer targetGone = admin.call("delete",

@@ -7000,10 +7000,10 @@
     "text": "De daemon voor app {$name} is onbereikbaar",
     "scope": "violations"
   },
-  "instance_backup_target_none": {
-    "text": "{$name} heeft nog geen back-updoel. Kies waar de back-ups heen gaan in de Configuratie, onder Back-ups.",
-    "scope": "violations"
-  },
+  "instance_backup_target_none": [
+    {"text": "{$name} heeft nog geen back-updoel. Kies waar de back-ups heen gaan in de Configuratie, onder Back-ups.", "scope": "violations"},
+    {"text": "{$name} heeft nog geen back-updoel. Stel er een in met app_docker_container_set backup_target (de code van een opslag); bestaat er nog geen opslag, dan maakt backup_target_set er een.", "scope": "violations", "target": "tool"}
+  ],
   "instance_backup_source_unreproducible": {
     "text": "{$name} wordt gebouwd uit zijn git-repository of een build-context, die een back-up niet kan herstellen. Maak een back-up van de data waar die staat, of deploy het vanuit een geuploade artifact.",
     "scope": "violations"
@@ -8729,7 +8729,7 @@
     "scope": "violations"
   },
   "files_failed": {
-    "text": "De bestandsbewerking is mislukt; het logboek van Hohenheim noemt de oorzaak",
+    "text": "De bestandsbewerking is mislukt om een reden die Hohenheim niet herkent; een beheerder vindt ze in het serverlogboek onder FILES.",
     "scope": "violations"
   },
   "git_connection_in_use": {
@@ -22130,7 +22130,7 @@
   "files_archive_entry_too_large": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} bevat meer dan {$bytes :bytes}.", "scope": "violations"},
   "files_archive_broken": {"text": "Het archief wordt geweigerd en er is niets van geschreven: het kan niet tot het einde gelezen worden, dus het is afgebroken of beschadigd.", "scope": "violations"},
   "files_archive_broken_entry": {"text": "Het archief wordt geweigerd en er is niets van geschreven: {$entry} bevat andere bytes dan de kop zegt.", "scope": "violations"},
-  "files_archive_partial": {"text": "Het uitpakken is halverwege gestopt: {$bytes :bytes} van het archief is geschreven en blijft waar het terechtkwam. Het logboek van Hohenheim noemt de oorzaak.", "scope": "violations"},
+  "files_archive_partial": {"text": "Het uitpakken is halverwege gestopt: {$bytes :bytes} van het archief is geschreven en blijft waar het terechtkwam. {$cause}", "scope": "violations"},
   "files_extract": [{"text": "Archief uitgepakt", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} pakte een archief uit in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{1 archief uitgepakt}}\n* {{{$count :integer} archieven uitgepakt}}", "scope": "hohenheim", "target": "activity_batch"}],
   "files_archive": [{"text": "Archief gemaakt", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} maakte een archief in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{1 archief gemaakt}}\n* {{{$count :integer} archieven gemaakt}}", "scope": "hohenheim", "target": "activity_batch"}],
   "extract_app_archive": {"text": "{$actor} pakte een archief uit in {$subject}", "scope": "hohenheim", "target": "happened"},
@@ -22296,5 +22296,16 @@
   "new_title": {"text": "Nieuwe databank", "scope": "database"},
   "name_help": {"text": "Letters, cijfers, punten, streepjes en liggende streepjes.", "scope": "database"},
   "kind_fixed": {"text": "Kan achteraf niet gewijzigd worden.", "scope": "database"},
-  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"}
+  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
+  "files_failed_volume_full": {"text": "Het volume van de app heeft geen ruimte meer: de schijf waarop het staat is vol. Verwijder bestanden die de app niet meer nodig heeft, of verplaats ze naar een host met meer ruimte.", "scope": "violations"},
+  "files_failed_controller_full": {"text": "De tijdelijke map van Hohenheim ({$folder}) heeft geen ruimte meer voor deze bewerking. Een tar of .tar.gz wordt uitgepakt zonder erdoor te gaan; pak een grote .zip opnieuw in als .tar.gz, of maak daar ruimte vrij.", "scope": "violations"},
+  "files_failed_stalled": {"text": "De bestandsbewerking is gestopt: de containerdienst van de server antwoordde niet meer. Probeer het opnieuw; loopt het weer vast, dan moet de host nagekeken worden.", "scope": "violations"},
+  "files_spool_no_room": {"text": "Dit archief wordt geweigerd, er is niets van geschreven: een .zip wordt eerst in de tijdelijke map van Hohenheim ({$folder}) gezet, die {$free :bytes} vrij heeft terwijl deze {$needed :bytes} nodig heeft. Pak het opnieuw in als .tar.gz, dat wordt uitgepakt waar het staat, of maak daar ruimte vrij.", "scope": "violations"},
+  "instance_backup_no_room": {"text": "{$name} wordt niet geback-upt en blijft draaien: de werkmap {$folder} heeft {$free :bytes} vrij, en een back-up houdt daar {$needed :bytes} vrij voor ze iets vastlegt. Maak daar ruimte vrij, of laat staging_path (instellingen, back-ups) naar een grotere schijf wijzen.", "scope": "violations"},
+  "instance_backup_past_room": {"text": "De gegevens van {$name} zijn groter dan de werkmap {$folder} kan houden terwijl een back-up gemaakt wordt (ongeveer driemaal de gegevens, met nu {$free :bytes} vrij). Maak daar ruimte vrij, of laat staging_path (instellingen, back-ups) naar een grotere schijf wijzen.", "scope": "violations"},
+  "role_off": {"text": "Deze server bedient dat niet: zijn rol staat hier uit ({$settings}). Een beheerder zet ze aan in de instellingen, onder Rollen; dat werkt na een herstart.", "scope": "violations"},
+  "app_files_way_sftp": {"text": "Grote bestanden gaan erin via SFTP: {$host}, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.", "scope": "hohenheim"},
+  "app_files_way_sftp_here": {"text": "Grote bestanden gaan erin via SFTP: het eigen adres van deze server, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.", "scope": "hohenheim"},
+  "app_files_way_sftp_failed": {"text": "SFTP staat hier aan maar is niet gestart; de beheerder van de server ziet waarom op het dashboard. Tot het draait gaat er per tool alleen tekst in (file_write), en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.", "scope": "hohenheim"},
+  "app_files_way_sftp_off": {"text": "SFTP staat uit op deze server, dus per tool gaat er alleen tekst in (file_write), en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app. Alleen de beheerder van de host zet SFTP aan (de host-instelling {$setting}); dat werkt na een herstart van Hohenheim.", "scope": "hohenheim"}
 }

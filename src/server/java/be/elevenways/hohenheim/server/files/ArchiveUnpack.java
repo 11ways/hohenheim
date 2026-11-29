@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -55,7 +54,6 @@ final class ArchiveUnpack {
         @Nullable FilesystemNodeKind kindAt(@NonNull String absolute);
     }
 
-    private final @NonNull Path archive;
     private final @NonNull ArchiveFormat format;
     private final BoundedZip.@NonNull Limits limits;
     private final @NonNull String folder;
@@ -68,10 +66,9 @@ final class ArchiveUnpack {
      * @param takesName whether the tree holds a file or folder of that name
      * @param managed   the absolute paths of the app's managed configuration files
      */
-    ArchiveUnpack(@NonNull Path archive, @NonNull ArchiveFormat format, BoundedZip.@NonNull Limits limits,
+    ArchiveUnpack(@NonNull ArchiveFormat format, BoundedZip.@NonNull Limits limits,
                   @NonNull String folder, boolean keepsLinks, @NonNull Predicate<String> takesName,
                   @NonNull Set<String> managed) {
-        this.archive = archive;
         this.format = format;
         this.limits = limits;
         this.folder = folder;
@@ -80,12 +77,18 @@ final class ArchiveUnpack {
         this.managed = managed;
     }
 
+    /** @return the archive's entries read once more, under the limits the unpack judges them by */
+    @FunctionalInterface
+    interface Pass {
+        ArchiveTree.@NonNull Reader open(BoundedZip.@NonNull Limits limits) throws IOException;
+    }
+
     /**
      * The first pass.
      *
      * @throws Violations naming the first entry refused, or the limit passed
      */
-    @NonNull Plan check(@NonNull Probe probe) {
+    @NonNull Plan check(@NonNull Pass pass, @NonNull Probe probe) {
         Set<String> links = new HashSet<>();
         Map<String, String> targets = new TreeMap<>();
         Set<String> folders = new LinkedHashSet<>();
@@ -95,7 +98,7 @@ final class ArchiveUnpack {
         int leftOut = 0;
         int entries = 0;
         long bytes = 0;
-        try (ArchiveTree.Reader reader = this.format.read(this.archive, this.limits)) {
+        try (ArchiveTree.Reader reader = pass.open(this.limits)) {
             ArchiveTree.Entry entry;
             while ((entry = reader.next()) != null) {
                 if (++entries > this.limits.maxEntries()) {
@@ -211,8 +214,8 @@ final class ArchiveUnpack {
      * The second pass: the admitted entries named below the folder, every folder the archive makes given before what
      * it holds and once, and the folders already there given not at all.
      */
-    ArchiveTree.@NonNull Reader entries(@NonNull Plan plan) throws IOException {
-        ArchiveTree.Reader reader = this.format.read(this.archive, this.limits);
+    ArchiveTree.@NonNull Reader entries(@NonNull Plan plan, @NonNull Pass pass) throws IOException {
+        ArchiveTree.Reader reader = pass.open(this.limits);
         Set<String> given = new HashSet<>();
         List<ArchiveTree.Entry> pending = new ArrayList<>();
         return new ArchiveTree.Reader() {

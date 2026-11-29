@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.server.util.ArchiveTree;
+import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -100,6 +101,16 @@ public interface InstanceFileSupport {
         throws IOException;
 
     /**
+     * {@link #readFile} handed to {@code reading} as it streams from where the file lies: no host spool and no heap
+     * copy, so a file of any size the tree holds is read without a second full copy of it anywhere.
+     *
+     * @param maxBytes cap enforced DURING the transfer; over-size THROWS
+     * @return what {@code reading} returned
+     */
+    <T> T readFileThrough(@NonNull String handle, @NonNull String path, long maxBytes,
+                          @NonNull StreamRead<T> reading) throws IOException;
+
+    /**
      * Create or replace one file. The workload must carry {@code ownerLabels} -- a
      * same-named FOREIGN container is a loud refusal, never a write.
      */
@@ -179,13 +190,19 @@ public interface InstanceFileSupport {
                 @NonNull Map<String, String> ownerLabels, @NonNull LongConsumer progress)
         throws IOException;
 
+    /** Reads a tree as it streams; it must not keep the tree past its return. */
+    @FunctionalInterface
+    interface TreeRead<T> {
+        T read(ArchiveTree.@NonNull Reader tree) throws IOException;
+    }
+
     /**
-     * The tree below {@code directory}, its entries named from the directory's own name down ({@code world/level.dat}),
-     * never through a link.
+     * The tree below {@code directory} handed to {@code reading} as it streams, its entries named from the directory's
+     * own name down ({@code world/level.dat}), never through a link: no host spool of it.
      *
-     * @param spool    a host file this implementation may fill with the tree first, which the caller deletes
      * @param maxBytes the most the tree may hold; more THROWS
+     * @return what {@code reading} returned
      */
-    ArchiveTree.@NonNull Reader readTree(@NonNull String handle, @NonNull String directory, @NonNull Path spool,
-                                         long maxBytes) throws IOException;
+    <T> T readTree(@NonNull String handle, @NonNull String directory, long maxBytes, @NonNull TreeRead<T> reading)
+        throws IOException;
 }

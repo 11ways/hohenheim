@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.ManagePanel;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.CapabilityScopes;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Permission;
@@ -18,7 +19,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * What an SFTP login's mount name means here: an app's code (AP26) or id, reached exactly as the automation API
@@ -102,8 +107,24 @@ public final class InstanceSftpRealm implements SftpRealm {
 
     /** @return the mount name a login names the tree by: its code */
     public static @NonNull String mountNameOf(@NonNull FileRoot root) {
-        String code = RecordCodes.codeUnjudged(root.model().getModelId(), String.valueOf(root.recordId()));
-        return code != null ? code : String.valueOf(root.recordId());
+        String key = String.valueOf(root.recordId());
+        return Objects.requireNonNull(mountNames(root.model().getModelId(), List.of(key)).get(key));
+    }
+
+    /**
+     * {@link #mountNameOf} for many trees of one model at once, their codes read in one statement: a record's code,
+     * its key where it has none.
+     *
+     * @return per key as given, in that order, its mount name
+     */
+    public static @NonNull Map<String, String> mountNames(@NonNull Identifier model,
+                                                          @NonNull Collection<String> keys) {
+        Map<String, String> codes = RecordCodes.codesUnjudged(model, keys);
+        Map<String, String> names = new LinkedHashMap<>();
+        for (String key : keys) {
+            names.put(key, codes.getOrDefault(key, key));
+        }
+        return names;
     }
 
     /**

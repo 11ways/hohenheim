@@ -424,8 +424,28 @@ class SftpJourneyTest {
                 .isEqualTo("files_archive_escapes");
         }
 
+        // 4d. The files sibling the stopped app's unpack ran through sleeps with no healthcheck of the app's image and
+        //     in a small memory of its own, never the app's (2026-11-29: an itzg sibling held the game's 1.5 GB and
+        //     read "unhealthy" for the hour it slept).
+        Map<?, ?> sibling = docker.inspectContainer(handle + "-files");
+        assertThat(((Map<?, ?>) ((Map<?, ?>) sibling.get("Config")).get("Healthcheck")).get("Test"))
+            .as("step 4d: the sibling has no healthcheck").isEqualTo(List.of("NONE"));
+        Map<?, ?> siblingHost = (Map<?, ?>) sibling.get("HostConfig");
+        assertThat(((Number) siblingHost.get("Memory")).longValue()).as("step 4d: its own small memory")
+            .isBetween(1L, 256L * 1024 * 1024);
+        assertThat(((Number) siblingHost.get("MemoryReservation")).longValue())
+            .as("step 4d: and none of the app's reservation").isZero();
+
+        // 4e. The app's read says how files get in: here SFTP runs, so where, as whom and with what password.
+        assertThat(holder(manager).text(Objects.requireNonNull(HohenheimSftp.waysIn(List.of(String.valueOf(id)),
+            holder(manager), true).get(String.valueOf(id)))))
+            .as("step 4e: the way in by SFTP").contains("port " + port)
+            .contains(InstanceSftpRealm.username(email, code));
+
         // 5. The app starts and runs on what was put there, as the container user, who owns every entry.
         new InstanceService().deploy(id);
+        assertThat(catchThrowable(() -> docker.inspectContainer(handle + "-files")))
+            .as("step 5: the app's start ended its files sibling").isInstanceOf(DockerClient.ApiException.class);
         assertThat(docker.inspectContainer(handle).get("State")).as("step 5: it runs on the imported server.jar")
             .satisfies(state -> assertThat(((Map<?, ?>) state).get("Running")).isEqualTo(true));
         String identity = inContainer(docker, handle, "echo \"$(id -u):$(id -g)\"").trim();

@@ -69,10 +69,16 @@ public enum ArchiveFormat {
 
     /** @return the format the file's first bytes are, null for a file that is none of them */
     public static @Nullable ArchiveFormat of(@NonNull Path file) throws IOException {
-        byte[] head;
         try (InputStream in = Files.newInputStream(file)) {
-            head = in.readNBytes(512);
+            return of(in.readNBytes(HEAD_BYTES));
         }
+    }
+
+    /** How many first bytes {@link #of(byte[])} needs to tell every format apart. */
+    static final int HEAD_BYTES = 512;
+
+    /** @return the format these first bytes of a file are ({@link #HEAD_BYTES} of them), null for none */
+    static @Nullable ArchiveFormat of(byte @NonNull [] head) {
         if (head.length >= 2 && (head[0] & 0xFF) == 0x1F && (head[1] & 0xFF) == 0x8B) {
             return TAR_GZIP;
         }
@@ -80,10 +86,18 @@ public enum ArchiveFormat {
                 && (head[3] == 4 || head[3] == 6)) {
             return ZIP;
         }
-        if (head.length == 512 && "ustar".equals(new String(head, 257, 5, StandardCharsets.US_ASCII))) {
+        if (head.length == HEAD_BYTES && "ustar".equals(new String(head, 257, 5, StandardCharsets.US_ASCII))) {
             return TAR;
         }
         return null;
+    }
+
+    /**
+     * @return whether an archive of this format is read from a file only: a zip's entries are named by its central
+     *         directory at its end, so it is never read as it streams
+     */
+    boolean readsFromFileOnly() {
+        return this == ZIP;
     }
 
     /**
@@ -91,11 +105,21 @@ public enum ArchiveFormat {
      * as their headers say, which reading them proves.
      */
     ArchiveTree.@NonNull Reader read(@NonNull Path file, BoundedZip.@NonNull Limits limits) throws IOException {
+        return this.readsFromFileOnly() ? zipEntries(BoundedZip.open(file, limits))
+            : this.read(Files.newInputStream(file), limits);
+    }
+
+    /**
+     * {@link #read} of a tar or a gzipped tar as it streams, the stream closed with the reader.
+     *
+     * @throws IllegalStateException for a format {@link #readsFromFileOnly}
+     */
+    ArchiveTree.@NonNull Reader read(@NonNull InputStream in, BoundedZip.@NonNull Limits limits) throws IOException {
         return switch (this) {
-            case TAR -> ArchiveTree.ofTar(bounded(new BufferedInputStream(Files.newInputStream(file)), limits));
-            case TAR_GZIP -> ArchiveTree.ofTar(bounded(new BufferedInputStream(new GZIPInputStream(
-                Files.newInputStream(file), 64 * 1024)), limits));
-            case ZIP -> zipEntries(BoundedZip.open(file, limits));
+            case TAR -> ArchiveTree.ofTar(bounded(new BufferedInputStream(in), limits));
+            case TAR_GZIP -> ArchiveTree.ofTar(bounded(new BufferedInputStream(new GZIPInputStream(in, 64 * 1024)),
+                limits));
+            case ZIP -> throw new IllegalStateException("A zip is read from a file, never as it streams");
         };
     }
 

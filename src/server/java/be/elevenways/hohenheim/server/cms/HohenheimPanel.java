@@ -15,6 +15,8 @@ import be.elevenways.zenit.cms.common.render.settings.SettingsNavShape;
 import be.elevenways.zenit.cms.server.page.BuildInfoPage;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
 import be.elevenways.zenit.cms.server.task.TaskAdmin;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.Permission;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.delivery.server.cms.DeliveryAdmin;
@@ -23,6 +25,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * CMS panel served at /admin. Constructed by the discovered
@@ -122,9 +126,7 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, DatabaseParts.admin(), Role.DATABASES);
         addIf(peers, DatabaseParts.engines(), Role.DATABASES);
         addIf(peers, DatabaseDumpParts.admin(), Role.DATABASES);
-        if (InstanceAttachmentParts.databasesServed()) {
-            peers.add(InstanceAttachmentParts.databasesAdmin());
-        }
+        addIfAll(peers, InstanceAttachmentParts.databasesAdmin(), InstanceAttachmentParts.databasesServedRoles());
         addIf(peers, InstanceParts.admin(), Role.INSTANCES);
         addIf(peers, InstanceTemplateParts.admin(), Role.INSTANCES);
         addIf(peers, TemplateChildParts.variables(), Role.INSTANCES);
@@ -132,9 +134,7 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, TemplateChildParts.volumes(), Role.INSTANCES);
         // A declared database is created through the managed-database tier at
         // instance create, so the declaration form needs both tiers like the attachment.
-        if (InstanceAttachmentParts.databasesServed()) {
-            peers.add(TemplateChildParts.databases());
-        }
+        addIfAll(peers, TemplateChildParts.databases(), InstanceAttachmentParts.databasesServedRoles());
         addIf(peers, InstanceFileParts.admin(), Role.INSTANCES);
         addIf(peers, InstanceVariableParts.admin(), Role.INSTANCES);
         addIf(peers, GameListParts.adminMain(), Role.INSTANCES);
@@ -171,10 +171,8 @@ public final class HohenheimPanel extends Panel {
         // tier: instance placement is gated on an ADMITTED host, and admit/
         // preflight/trust live on this resource -- an instances-only node
         // without it cannot place anything.
-        if (HohenheimRoles.hostWorkloadsEnabled()) {
-            peers.add(HostParts.admin());
-            peers.add(ReconcileFindingParts.admin());
-        }
+        addIf(peers, HostParts.admin(), HohenheimRoles.hostWorkloads());
+        addIf(peers, ReconcileFindingParts.admin(), HohenheimRoles.hostWorkloads());
         // The Hohenheims this one is linked to, this server first: installation-wide, on every node.
         peers.add(LinkedServerParts.admin());
         addIf(peers, DnsZoneParts.admin(), Role.DNS);
@@ -303,9 +301,54 @@ public final class HohenheimPanel extends Panel {
      * tier can never outlive the tier's own admin surface.
      */
     static void addIf(List<PanelEntry> peers, PanelEntry peer, Role... roles) {
-        if (HohenheimRoles.anyEnabled(roles)) {
-            peers.add(peer);
+        record(peers, peer, HohenheimRoles.anyEnabled(roles) ? List.of() : List.of(roles));
+    }
+
+    /** {@link #addIf}, the entry needing every one of {@code roles}: a tier that works only beside another. */
+    static void addIfAll(List<PanelEntry> peers, PanelEntry peer, Role... roles) {
+        List<Role> off = new ArrayList<>();
+        for (Role role : roles) {
+            if (!HohenheimRoles.enabled(role)) {
+                off.add(role);
+            }
         }
+        record(peers, peer, off);
+    }
+
+    /** Adds the peer when no role it needs is {@code off}, else remembers the roles that left it out. */
+    private static void record(List<PanelEntry> peers, PanelEntry peer, List<Role> off) {
+        if (off.isEmpty()) {
+            peers.add(peer);
+            LEFT_OUT.remove(peer.slug());
+        } else {
+            LEFT_OUT.put(peer.slug(), List.copyOf(off));
+        }
+    }
+
+    /**
+     * The roles whose being off left each entry out of a panel, by its slug: what a write naming one answers instead of
+     * a bare "not allowed". The roles are captured once at boot, so every panel built finds the same.
+     */
+    private static final Map<String, List<Role>> LEFT_OUT = new ConcurrentHashMap<>();
+
+    /**
+     * The refusal of a call reaching an entry this server's roles left out: the true reason (this server does not
+     * serve that tier) and which setting turns it on, never the access refusal a missing entry reads as otherwise.
+     *
+     * @return the refusal, null for a slug no role left out
+     */
+    public static @Nullable DomainRefusal roleOff(@NonNull String slug) {
+        List<Role> roles = LEFT_OUT.get(slug);
+        if (roles == null) {
+            return null;
+        }
+        List<String> settings = new ArrayList<>();
+        for (Role role : roles) {
+            settings.add(role.setting().getPath());
+        }
+        return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE,
+            "the roles " + roles + " are off on this server",
+            null, HohenheimMicrocopy.VIOLATIONS.of("role_off").withArg("settings", String.join(", ", settings)));
     }
 
     /**

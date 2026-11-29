@@ -430,6 +430,10 @@ public final class PanelRecordWrites {
             .authorize((record, input, caller) -> {
                 Panel panel = panelOf(caller);
                 PanelResource<Row> resource = CmsSupport.declaredRowEntry(panel, slug);
+                DomainRefusal roleOff = resource == null ? HohenheimPanel.roleOff(slug) : null;
+                if (roleOff != null) {
+                    return roleOff;
+                }
                 return resource != null && ResourceVerbs.removableBy(panel, resource, record, caller) ? null
                     : new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "the caller's " + slug + " may not delete it");
             })
@@ -884,11 +888,16 @@ public final class PanelRecordWrites {
 
     /**
      * @return the panel's resource of this slug
-     * @throws DomainRefusal forbidden for a caller whose panel declares none (an operator-only resource on /manage)
+     * @throws DomainRefusal {@link HohenheimPanel#roleOff} for a resource this server's roles left out, else forbidden
+     *                       for a caller whose panel declares none (an operator-only resource on /manage)
      */
     private static @NonNull PanelResource<Row> resourceOf(@NonNull Panel panel, @NonNull String slug) {
         PanelResource<Row> resource = CmsSupport.declaredRowEntry(panel, slug);
         if (resource == null) {
+            DomainRefusal roleOff = HohenheimPanel.roleOff(slug);
+            if (roleOff != null) {
+                throw roleOff;
+            }
             throw new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "the caller's panel declares no " + slug);
         }
         return resource;

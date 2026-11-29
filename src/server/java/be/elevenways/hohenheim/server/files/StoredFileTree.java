@@ -2,7 +2,9 @@ package be.elevenways.hohenheim.server.files;
 
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
+import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.protoblast.server.io.UnpackBudget;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -151,6 +153,16 @@ public final class StoredFileTree implements InstanceFileSupport {
         return copied;
     }
 
+    @Override
+    public <T> T readFileThrough(@NonNull String handle, @NonNull String path, long maxBytes,
+                                 @NonNull StreamRead<T> reading) throws IOException {
+        try (InputStream in = this.open(path, 0, maxBytes + 1)) {
+            return reading.read(new UnpackBudget(maxBytes, cap -> {
+                throw new IOException("The file is larger than " + cap + " bytes");
+            }).count(in));
+        }
+    }
+
     /**
      * The stored bytes of a file from {@code offset}, at most {@code length} of them: what serving a range reads.
      *
@@ -284,8 +296,8 @@ public final class StoredFileTree implements InstanceFileSupport {
 
     /** Every file below the folder, folders before what they hold, each name from the folder's own down. */
     @Override
-    public ArchiveTree.@NonNull Reader readTree(@NonNull String handle, @NonNull String directory,
-                                                @NonNull Path spool, long maxBytes) throws IOException {
+    public <T> T readTree(@NonNull String handle, @NonNull String directory, long maxBytes,
+                          @NonNull TreeRead<T> reading) throws IOException {
         String root = this.keyOf(directory);
         String name = "/".equals(directory) ? "files" : directory.substring(directory.lastIndexOf('/') + 1);
         List<ArchiveTree.Entry> entries = new ArrayList<>();
@@ -294,7 +306,7 @@ public final class StoredFileTree implements InstanceFileSupport {
             this.walk(root, name, entries, total, maxBytes);
             return null;
         });
-        return new ArchiveTree.Reader() {
+        return reading.read(new ArchiveTree.Reader() {
             private int at = -1;
 
             @Override
@@ -317,7 +329,7 @@ public final class StoredFileTree implements InstanceFileSupport {
             @Override
             public void close() {
             }
-        };
+        });
     }
 
     private void walk(@NonNull String folder, @NonNull String name, @NonNull List<ArchiveTree.Entry> entries,

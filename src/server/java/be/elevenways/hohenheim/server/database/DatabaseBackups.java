@@ -315,8 +315,11 @@ public final class DatabaseBackups {
         return EngineHost.serving(database).resolvedImage();
     }
 
-    /** What a dump leaves free on its staging disk at the least: the disk the engines' data lives on, often. */
-    static final long DUMP_FREE_RESERVE_BYTES = 2L * 1024 * 1024 * 1024;
+    /**
+     * What a dump leaves free on its staging disk at the least: the disk the engines' data lives on, often; an app's
+     * backup keeps the same reserve free on its own staging disk.
+     */
+    public static final long DUMP_FREE_RESERVE_BYTES = 2L * 1024 * 1024 * 1024;
 
     /**
      * Refuses a dump step its staging disk has no room for: {@code bytes} plus {@link #DUMP_FREE_RESERVE_BYTES} must

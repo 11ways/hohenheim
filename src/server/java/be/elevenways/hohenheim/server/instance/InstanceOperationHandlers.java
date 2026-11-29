@@ -23,6 +23,8 @@ import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.files.InstanceFileOperations;
 import be.elevenways.hohenheim.server.game.GameActions;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -90,6 +92,9 @@ import java.util.function.BiPredicate;
  * @since  0.9.0
  */
 public final class InstanceOperationHandlers {
+
+    /** The read line saying how files get into an app. */
+    static final String FILES_LINE = "files";
 
     /**
      * The deploy trigger per surface: the trigger decides {@link DeployStartPolicy}, so a surface missing here fails
@@ -283,6 +288,12 @@ public final class InstanceOperationHandlers {
                         + AssistantNoun.of(InstanceVariableModel.MODEL_ID) + " of="
                         + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, key)))));
                 }
+            }
+            // How files get in (SFTP, or that it is off and who turns it on), to whoever may read the app's files.
+            if (InstanceFileOperations.READ.gate().admits(access)) {
+                HohenheimSftp.waysIn(keys, access, InstanceFileOperations.WRITE.gate().admits(access))
+                    .forEach((key, way) -> lines.computeIfAbsent(key, nothing -> new ArrayList<>())
+                        .add(new RecordReadLines.Line(FILES_LINE, access.text(way))));
             }
             GameReads.lines(keys).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));

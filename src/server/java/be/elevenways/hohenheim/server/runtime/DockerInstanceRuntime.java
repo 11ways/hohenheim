@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.util.PermissionBits;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 
 import be.elevenways.hohenheim.server.util.PosixPaths;
+import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
@@ -206,6 +207,11 @@ public final class DockerInstanceRuntime
         if (this.posture == NetworkPosture.PRIVATE) {
             WorkloadNetworks.ensureForStart(this.docker, this.policy, handle, this.egress);
         }
+        // A files sibling a stopped app's file verbs started would sleep on beside the app for up to an hour, on the
+        // same volumes: the app's own start ends it, as the app's own handle serves the file verbs from now on.
+        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(OneShot.FILES.beside(handle), name -> new Object())) {
+            removeBeside(handle, OneShot.FILES);
+        }
         this.docker.startContainer(handle);
         // AIDEV-NOTE: a TTY container's pseudo-terminal has NO size until someone resizes
         // it (the daemon only sizes it for an attached CLI client): a TUI that starts
@@ -235,7 +241,7 @@ public final class DockerInstanceRuntime
     public void destroy(@NonNull String handle) throws IOException {
         // A one-shot sibling a controller crash or a lost removal left behind dies with its workload, and first: it
         // sits on the workload's network, which the teardown below could not remove while it is attached.
-        removeOneShotsBeside(handle);
+        removeBeside(handle, OneShot.values());
         try {
             this.docker.stopContainer(handle, 10);
         } catch (IOException ignored) {
@@ -687,6 +693,12 @@ public final class DockerInstanceRuntime
     }
 
     @Override
+    public <T> T readFileThrough(@NonNull String handle, @NonNull String path, long maxBytes,
+                                 @NonNull StreamRead<T> reading) throws IOException {
+        return this.docker.readArchiveFile(handle, path, maxBytes, reading);
+    }
+
+    @Override
     public void writeFile(@NonNull String handle, @NonNull String path, byte @NonNull [] content,
                           @NonNull String mode, @NonNull Map<String, String> ownerLabels)
             throws IOException {
@@ -838,12 +850,15 @@ public final class DockerInstanceRuntime
         }
     }
 
-    /** The daemon's own tar of the directory, which stores a link as a link and never follows it. */
+    /** The daemon's own tar of the directory, which stores a link as a link and never follows it, read as it streams. */
     @Override
-    public ArchiveTree.@NonNull Reader readTree(@NonNull String handle, @NonNull String directory,
-                                                @NonNull Path spool, long maxBytes) throws IOException {
-        this.docker.getArchiveTar(handle, directory, spool, maxBytes);
-        return ArchiveTree.ofTar(new BufferedInputStream(Files.newInputStream(spool)));
+    public <T> T readTree(@NonNull String handle, @NonNull String directory, long maxBytes,
+                          @NonNull TreeRead<T> reading) throws IOException {
+        return this.docker.readArchiveTar(handle, directory, maxBytes, body -> {
+            try (ArchiveTree.Reader tree = ArchiveTree.ofTar(new BufferedInputStream(body))) {
+                return reading.read(tree);
+            }
+        });
     }
 
     /** A workload that cannot be reached by exec right now: stopped, or {@link WorkloadLacksToolsException}. */
@@ -1081,6 +1096,12 @@ public final class DockerInstanceRuntime
     /** How long a files sibling lives at most: it ends by itself, so a controller that dies leaves nothing running. */
     static final int FILES_SIBLING_SECONDS = 3600;
 
+    /**
+     * The most memory a files sibling may use: it only sleeps while the daemon's archive API and short file scripts
+     * reach its volumes, so the workload's own limit (gigabytes for a game) is never its to hold.
+     */
+    static final long FILES_SIBLING_MEMORY_BYTES = 256L * 1024 * 1024;
+
     /** One lock per files sibling name, so its check-then-start is never raced by a second request. */
     private static final Map<String, Object> FILES_SIBLING_LOCKS = new ConcurrentHashMap<>();
 
@@ -1134,6 +1155,14 @@ public final class DockerInstanceRuntime
         @SuppressWarnings("unchecked")
         Map<String, Object> hostConfig = (Map<String, Object>) containerSpec.get("HostConfig");
         hostConfig.put("NetworkMode", "none");
+        // A sleep has nothing to probe: the image's own healthcheck would only report the sibling unhealthy.
+        containerSpec.put("Healthcheck", Map.of("Test", List.of("NONE")));
+        hostConfig.remove("MemoryReservation");
+        // A limit of 0 is the daemon's "unlimited", never a smaller one; the sibling swaps nothing beside it.
+        long memory = hostConfig.get("Memory") instanceof Number limit && limit.longValue() > 0
+            ? Math.min(limit.longValue(), FILES_SIBLING_MEMORY_BYTES) : FILES_SIBLING_MEMORY_BYTES;
+        hostConfig.put("Memory", memory);
+        hostConfig.put("MemorySwap", memory);
         try {
             this.docker.createContainer(sibling, containerSpec, spec.hardening());
         } catch (ContainerHardening.Refused refused) {
@@ -1338,15 +1367,15 @@ public final class DockerInstanceRuntime
     }
 
     /**
-     * Remove every one-shot sibling a destroyed workload left behind, ONLY when the daemon attributes it to the very
-     * record the workload's handle names; a same-named foreign container is left alone and logged.
+     * Remove these one-shot siblings of a workload, ONLY when the daemon attributes each to the very record the
+     * workload's handle names; a same-named foreign container is left alone and logged.
      */
-    private void removeOneShotsBeside(@NonNull String handle) {
+    private void removeBeside(@NonNull String handle, @NonNull OneShot... shots) {
         ControllerScope.Scoped scoped = ControllerScope.parse(handle);
         if (scoped == null || !scoped.isOurs() || !ControllerScope.KIND_INSTANCE.equals(scoped.kind())) {
             return;
         }
-        for (OneShot shot : OneShot.values()) {
+        for (OneShot shot : shots) {
             String sibling = shot.beside(handle);
             try {
                 Map<String, Object> inspect;
@@ -1363,11 +1392,11 @@ public final class DockerInstanceRuntime
                 if (OwnerLabels.matches(owner, InstanceModel.MODEL_ID, scoped.discriminator())) {
                     this.docker.removeContainer(sibling, true);
                 } else {
-                    Blast.log("INSTANCE: left container", sibling, "alone at the destroy of", handle,
+                    Blast.log("INSTANCE: left container", sibling, "alone beside", handle,
                         "- it is not attributably ours");
                 }
             } catch (IOException unremoved) {
-                Blast.log("INSTANCE: could not remove the leftover", sibling, "of", handle, "-",
+                Blast.log("INSTANCE: could not remove the sibling", sibling, "of", handle, "-",
                     unremoved.getMessage());
             }
         }

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.docker;
 
 import be.elevenways.hohenheim.server.util.Http11;
+import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.hohenheim.server.util.Watchdog;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -8,6 +9,7 @@ import be.elevenways.protoblast.server.io.BulkInputStream;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -58,25 +60,67 @@ final class DockerWire {
     static long downloadToFile(@NonNull DockerStreamTransport transport, long connectTimeoutMs,
                                long deadlineMs, @NonNull String path, @NonNull Path outFile,
                                long maxBytes) throws IOException {
+        return download(transport, connectTimeoutMs, path, maxBytes,
+            connection -> Watchdog.schedule(connection::close, deadlineMs), deadlineMs, body -> {
+            try (OutputStream file = Files.newOutputStream(outFile, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                return body.transferTo(file);
+            } catch (IOException e) {
+                Files.deleteIfExists(outFile);
+                throw e;
+            }
+        });
+    }
+
+    /**
+     * Hands one GET response's body to {@code reader} as it arrives, with the cap enforced on the wire: a body read at
+     * its reader's pace, which may outlast any fixed deadline, so only a STALL of {@code idleMs} ends it.
+     *
+     * @return what the reader returned
+     */
+    static <T> T read(@NonNull DockerStreamTransport transport, long connectTimeoutMs, long idleMs,
+                      @NonNull String path, long maxBytes, @NonNull StreamRead<T> reader) throws IOException {
+        Watchdog.Deadline[] armed = new Watchdog.Deadline[1];
+        return download(transport, connectTimeoutMs, path, maxBytes, connection -> {
+            armed[0] = Watchdog.idle(connection::close, idleMs);
+            return armed[0];
+        }, idleMs, body -> reader.read(new FilterInputStream(body) {
+            @Override
+            public int read() throws IOException {
+                armed[0].touch();
+                return super.read();
+            }
+
+            @Override
+            public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+                armed[0].touch();
+                return super.read(buffer, offset, length);
+            }
+        }));
+    }
+
+    /** Arms the bound of one download on its connection. */
+    private interface Bound {
+        Watchdog.@NonNull Deadline arm(@NonNull DockerStreamConnection connection);
+    }
+
+    /** The one GET whose body is streamed: its head judged, its body framed, capped and handed on. */
+    private static <T> T download(@NonNull DockerStreamTransport transport, long connectTimeoutMs,
+                                  @NonNull String path, long maxBytes, @NonNull Bound bound, long boundMs,
+                                  @NonNull StreamRead<T> reader) throws IOException {
         byte[] request = Http11.request("GET", path, "docker", null, null, null);
         DockerStreamConnection connection = transport.openStream(request, connectTimeoutMs);
-        Watchdog.Deadline watchdog = Watchdog.schedule(connection::close, deadlineMs);
+        Watchdog.Deadline watchdog = bound.arm(connection);
         try (InputStream in = new ConnectionInputStream(connection)) {
             Http11.Head head = Http11.readHead(in, PEER);
             if ((head.status() < 200 || head.status() >= 300) && head.status() != 304) {
                 throw apiError(head.status(), errorBody(in, head));
             }
-            try (OutputStream file = Files.newOutputStream(outFile, StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING)) {
-                return Http11.copyBody(in, head, file, maxBytes, PEER);
-            } catch (IOException e) {
-                Files.deleteIfExists(outFile);
-                throw e;
-            }
+            return reader.read(Http11.body(in, head, maxBytes, PEER));
         } catch (IOException e) {
             if (watchdog.expired()) {
                 throw new IOException("Docker archive download timed out after "
-                    + deadlineMs + "ms", e);
+                    + boundMs + "ms", e);
             }
             throw e;
         } finally {

@@ -98,16 +98,23 @@ public final class HohenheimRoles {
     }
 
     /**
-     * True when this node places workloads on enrolled hosts.
+     * The roles that place workloads on enrolled hosts.
      *
      * AIDEV-NOTE: THE declaring home of that role triple. The host inventory, the
      * reconciler findings, the readiness checklist and the host-tier attention items
      * all answer the same question, and a second hand-written list of the three is how
      * the dashboard ended up telling a proxy-only node to enrol a host it has no
      * Servers list for.
+     *
+     * @return a fresh array, the caller's to keep
      */
+    public static @NonNull Role @NonNull [] hostWorkloads() {
+        return new Role[] {Role.STACKS, Role.DATABASES, Role.INSTANCES};
+    }
+
+    /** True when this node places workloads on enrolled hosts ({@link #hostWorkloads}). */
     public static boolean hostWorkloadsEnabled() {
-        return anyEnabled(Role.STACKS, Role.DATABASES, Role.INSTANCES);
+        return anyEnabled(hostWorkloads());
     }
 
     /**

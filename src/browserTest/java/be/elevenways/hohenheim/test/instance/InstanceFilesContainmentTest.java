@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -9,10 +11,12 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.files.FileFailure;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.TestTars;
+import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -23,11 +27,19 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
+import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -175,6 +187,29 @@ class InstanceFilesContainmentTest {
             assertThat(daemon.calls()).as("step 6: and no chown ran after it")
                 .noneMatch(call -> call.startsWith("exec:chown"));
 
+            // 6b. An archive unpacks as it streams from where it lies: a .tar.gz's bytes never land in the
+            //     controller's temporary folder (a 2.9 GB RAM disk on Daystrom refused a 2.8 GB world, 2026-11-29),
+            //     while a .zip, named by its central directory at its end, alone is spooled there first.
+            daemon.file("/data/world.tar.gz", gzipped(new TestTars().directory("world")
+                .file("world/level.dat", "level".getBytes(StandardCharsets.UTF_8)).build()));
+            daemon.file("/data/world.zip", zipped("zipped/region.mca", "region"));
+            SpoolWatch streamed = new SpoolWatch();
+            InstanceFiles.Archived world = files.extract(FileRoot.app(id), "/data/world.tar.gz", "/data", streamed);
+            assertThat(world.files()).as("step 6b: the gzipped tar's file unpacked").isEqualTo(1);
+            assertThat(daemon.text("/data/world/level.dat")).as("step 6b: byte for byte").isEqualTo("level");
+            SpoolWatch spooled = new SpoolWatch();
+            assertThat(files.extract(FileRoot.app(id), "/data/world.zip", "/data", spooled).files())
+                .as("step 6b: the zip's file unpacked").isEqualTo(1);
+            assertThat(spooled.largest).as("step 6b: counterfactual -- the watch sees a zip's spool").isPositive();
+            assertThat(streamed.largest).as("step 6b: THE ASSERTION -- nothing of the .tar.gz was spooled")
+                .isZero();
+
+            // 6c. A failure's cause is said in words an assistant can act on, never "the log names it".
+            assertThat(FileFailure.of(new IOException("write /tmp/x.part: No space left on device")).words().key())
+                .as("step 6c: the controller's own disk filled").isEqualTo("files_failed_controller_full");
+            assertThat(FileFailure.of(new IOException("Docker archive download timed out after 600000ms")).words()
+                .key()).as("step 6c: the daemon stalled").isEqualTo("files_failed_stalled");
+
             // 7. A same-named FOREIGN container refuses EVERY mutating verb, rename and
             //    delete included (they used to carry no owner check at all).
             Map<String, String> foreign = new LinkedHashMap<>(OwnerLabels.of(InstanceModel.MODEL_ID, id));
@@ -226,5 +261,60 @@ class InstanceFilesContainmentTest {
         row.set(InstanceModel.SETTINGS, settings);
         Models.get(InstanceModel.class).save(row);
         return row.get(InstanceModel.ID);
+    }
+
+    /** The largest archive spool in the controller's temporary folder at any progress report of an unpack. */
+    private static final class SpoolWatch implements ProgressSink {
+
+        private long largest;
+
+        @Override
+        public void reportProgress(double fraction) {
+            try (Stream<Path> spools = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+                spools.filter(path -> path.getFileName().toString().startsWith("hohenheim-archive"))
+                    .forEach(path -> this.largest = Math.max(this.largest, path.toFile().length()));
+            } catch (IOException unlisted) {
+                throw new UncheckedIOException(unlisted);
+            }
+        }
+
+        @Override
+        public void reportProgress(double fraction, @Nullable String message) {
+            this.reportProgress(fraction);
+        }
+
+        @Override
+        public void reportProgressMessage(@NonNull String message) {
+        }
+
+        @Override
+        public void reportProgressPart() {
+        }
+
+        @Override
+        public void addProgressParts(int parts) {
+        }
+    }
+
+    private static byte[] gzipped(byte[] tar) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
+            gzip.write(tar);
+        } catch (IOException unwritten) {
+            throw new UncheckedIOException(unwritten);
+        }
+        return bytes.toByteArray();
+    }
+
+    private static byte[] zipped(String name, String text) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry(name));
+            zip.write(text.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        } catch (IOException unwritten) {
+            throw new UncheckedIOException(unwritten);
+        }
+        return bytes.toByteArray();
     }
 }

@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
@@ -10,6 +12,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
@@ -23,17 +26,22 @@ import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.hohenheim.server.task.UpdateSystemUsers;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.task.TaskCatalog;
 import be.elevenways.zenit.common.task.orm.SystemTaskModel;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.http.SessionCookies;
 import be.elevenways.zenit.server.http.ZenitHttpServer;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.MigratedDatabase;
 import org.junit.jupiter.api.AfterAll;
@@ -51,6 +59,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * THE role journey: a DNS-only appliance boots green through the REAL
@@ -208,6 +217,22 @@ class RoleRestrictedBootTest {
                 .isEqualTo(404);
             assertThat(Models.get(InstanceModel.class).find().withTrashed().count())
                 .as("step 6b: the refused template create birthed no instance").isEqualTo(instancesBefore);
+
+            // 6c. An operation reaching a tier the roles left out says the true reason and names the setting that
+            //     turns it on, never "you are not allowed" (2026-11-29: every database tool on Daystrom, whose roles
+            //     are instances and proxy, answered forbidden to an administrator).
+            Throwable roleOff = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                    DatabaseRecordWrites.ENGINES.create(), CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator())
+                .form(Map.of(DatabaseEngineModel.NAME.getInputName(), "role-restricted-engine",
+                    DatabaseEngineModel.ENGINE.getInputName(), DatabaseModel.ENGINE_POSTGRES))));
+            assertThat(roleOff).as("step 6c: refused as a refusal").isInstanceOf(DomainRefusal.class);
+            assertThat(((DomainRefusal) roleOff).is(ZenitRefusalReason.OPERATION_UNAVAILABLE))
+                .as("step 6c: unavailable here, not forbidden: " + roleOff.getMessage()).isTrue();
+            assertThat(((DomainRefusal) roleOff).shown().key()).as("step 6c: in the role's words")
+                .isEqualTo("role_off");
+            assertThat(String.valueOf(((DomainRefusal) roleOff).shown().args().get("settings")))
+                .as("step 6c: naming the setting").isEqualTo(HohenheimRoles.Role.DATABASES.setting().getPath());
         } finally {
             server.stop();
         }

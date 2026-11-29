@@ -105,11 +105,23 @@ public final class InstanceAttachmentParts {
     }
 
     /**
-     * Whether this boot serves database attachments: they join an instance to a managed database, so both tiers must
-     * run; a template's declared databases follow the same answer.
+     * The roles that must both run for this boot to serve database attachments: they join an instance to a managed
+     * database; a template's declared databases follow the same answer.
+     *
+     * @return a fresh array, the caller's to keep
      */
+    public static @NonNull Role @NonNull [] databasesServedRoles() {
+        return new Role[] {Role.DATABASES, Role.INSTANCES};
+    }
+
+    /** Whether this boot serves database attachments ({@link #databasesServedRoles}, every one on). */
     public static boolean databasesServed() {
-        return HohenheimRoles.enabled(Role.DATABASES) && HohenheimRoles.enabled(Role.INSTANCES);
+        for (Role role : databasesServedRoles()) {
+            if (!HohenheimRoles.enabled(role)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // -- devices -----------------------------------------------------------------------------------------------------

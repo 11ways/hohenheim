@@ -2,10 +2,10 @@ package be.elevenways.hohenheim.server.docker;
 
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.RawValues;
-import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.util.PermissionBits;
+import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.server.util.Watchdog;
 import be.elevenways.protoblast.common.dry.Dry;
@@ -1357,6 +1357,18 @@ public class DockerClient {
     }
 
     /**
+     * {@link #getArchiveTar} handed to {@code reading} as it streams off the wire: no spool, no heap copy, its pace the
+     * reader's, so only a stall of {@link #LONG_OP_TIMEOUT_MS} ends it however large the tree.
+     *
+     * @param maxBytes cap enforced DURING the read; breaching it throws {@link Http11.BodyCapExceededException}
+     */
+    public <T> T readArchiveTar(String containerId, String path, long maxBytes, @NonNull StreamRead<T> reading)
+            throws IOException {
+        return DockerWire.read(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, archivePath(containerId, path),
+            maxBytes, reading);
+    }
+
+    /**
      * Upload a raw tar into a container ({@code PUT /containers/{id}/archive}), extracting
      * it at {@code targetDir} (which must exist). Works on stopped containers -- the
      * volume-snapshot mechanism's write primitive. Extraction MERGES into the target; a
@@ -1384,23 +1396,14 @@ public class DockerClient {
      *         or device: see {@link Tar} for why that is a refusal and never a read
      */
     public byte[] getArchiveFile(String containerId, String path, long maxBytes) throws IOException {
-        Path tmpDir = Files.createTempDirectory("hohenheim-getarchive");
-        Path tarFile = tmpDir.resolve("archive.tar");
-        try {
-            streamResponseToFile(archivePath(containerId, path), tarFile,
-                Tar.transferCapForSingleFile(maxBytes));
-            try (InputStream in = Files.newInputStream(tarFile)) {
-                return Tar.readSingleFile(in, maxBytes);
-            }
-        } finally {
-            FileTrees.deleteQuietly(tmpDir);
-        }
+        return readArchiveFile(containerId, path, maxBytes, InputStream::readAllBytes);
     }
 
     /**
      * {@link #getArchiveFile} STREAMED to {@code outFile}: the tar body goes socket-to-disk
-     * and the single file is read out of it on disk, so controller heap never holds the
-     * payload -- the lane database dumps ride ({@code ManagedDatabase.backupToFile}).
+     * and the single file is read out of it as it arrives, so neither controller heap nor a
+     * second spool copy ever holds the payload -- the lane database dumps ride
+     * ({@code ManagedDatabase.backupToFile}).
      *
      * AIDEV-NOTE: the tar is PARSED here, never unpacked with a system tool: its one entry
      * must be a REGULAR file. A container that planted a symlink where the dump or build
@@ -1415,17 +1418,22 @@ public class DockerClient {
      */
     public long getArchiveFileTo(String containerId, String path, Path outFile, long maxBytes)
             throws IOException {
-        Path tmpDir = Files.createTempDirectory("hohenheim-getarchive");
-        Path tarFile = tmpDir.resolve("archive.tar");
-        try {
-            streamResponseToFile(archivePath(containerId, path), tarFile,
-                Tar.transferCapForSingleFile(maxBytes));
-            try (InputStream in = Files.newInputStream(tarFile)) {
-                return Tar.readSingleFile(in, outFile, maxBytes);
-            }
-        } finally {
-            FileTrees.deleteQuietly(tmpDir);
-        }
+        return DockerWire.read(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, archivePath(containerId, path),
+            Tar.transferCapForSingleFile(maxBytes), body -> Tar.readSingleFile(body, outFile, maxBytes));
+    }
+
+    /**
+     * One regular file of a container ({@code GET /containers/{id}/archive}) handed to {@code reading} as it streams
+     * off the wire: no spool, no heap copy, its pace the reader's, so only a stall of {@link #LONG_OP_TIMEOUT_MS} ends
+     * it however large the file.
+     *
+     * @param maxBytes cap on the FILE, enforced during the read
+     * @throws IOException as {@link #getArchiveFile} refuses a link, a directory or anything else
+     */
+    public <T> T readArchiveFile(String containerId, String path, long maxBytes, @NonNull StreamRead<T> reading)
+            throws IOException {
+        return DockerWire.read(streamTransport(), timeoutMillis, LONG_OP_TIMEOUT_MS, archivePath(containerId, path),
+            Tar.transferCapForSingleFile(maxBytes), body -> Tar.readSingleFile(body, maxBytes, reading));
     }
 
     /**

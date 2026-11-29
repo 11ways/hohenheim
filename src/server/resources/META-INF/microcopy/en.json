@@ -7000,10 +7000,10 @@
     "text": "The daemon for app {$name} cannot be reached",
     "scope": "violations"
   },
-  "instance_backup_target_none": {
-    "text": "{$name} has no backup target yet. Choose where its backups go in its Configuration, under Backups.",
-    "scope": "violations"
-  },
+  "instance_backup_target_none": [
+    {"text": "{$name} has no backup target yet. Choose where its backups go in its Configuration, under Backups.", "scope": "violations"},
+    {"text": "{$name} has no backup target yet. Set one with app_docker_container_set backup_target (a storage's code); when no storage exists yet, backup_target_set makes one.", "scope": "violations", "target": "tool"}
+  ],
   "instance_backup_source_unreproducible": {
     "text": "{$name} is built from its git repository or a build context, which a backup cannot restore. Back up its data where it lives, or deploy it from an uploaded artifact.",
     "scope": "violations"
@@ -8729,7 +8729,7 @@
     "scope": "violations"
   },
   "files_failed": {
-    "text": "The file operation failed; Hohenheim's log names the cause",
+    "text": "The file operation failed for a cause Hohenheim does not recognise; an operator finds it in the server log under FILES.",
     "scope": "violations"
   },
   "git_connection_in_use": {
@@ -22130,7 +22130,7 @@
   "files_archive_entry_too_large": {"text": "The archive is refused, nothing of it written: {$entry} holds more than {$bytes :bytes}.", "scope": "violations"},
   "files_archive_broken": {"text": "The archive is refused, nothing of it written: it cannot be read to its end, so it is cut short or damaged.", "scope": "violations"},
   "files_archive_broken_entry": {"text": "The archive is refused, nothing of it written: {$entry} holds other bytes than its header says.", "scope": "violations"},
-  "files_archive_partial": {"text": "Unpacking stopped partway: {$bytes :bytes} of the archive were written and stay where they landed. Hohenheim's log names the cause.", "scope": "violations"},
+  "files_archive_partial": {"text": "Unpacking stopped partway: {$bytes :bytes} of the archive were written and stay where they landed. {$cause}", "scope": "violations"},
   "files_extract": [{"text": "Archive unpacked", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} unpacked an archive in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{Unpacked 1 archive}}\n* {{Unpacked {$count :integer} archives}}", "scope": "hohenheim", "target": "activity_batch"}],
   "files_archive": [{"text": "Archive made", "scope": "hohenheim", "target": "history_fact"}, {"text": "{$actor} made an archive in {$subject}", "scope": "hohenheim", "target": "happened"}, {"text": ".match {$count :integer}\none {{Made 1 archive}}\n* {{Made {$count :integer} archives}}", "scope": "hohenheim", "target": "activity_batch"}],
   "extract_app_archive": {"text": "{$actor} unpacked an archive in {$subject}", "scope": "hohenheim", "target": "happened"},
@@ -22296,5 +22296,16 @@
   "new_title": {"text": "New database", "scope": "database"},
   "name_help": {"text": "Letters, digits, dots, dashes and underscores.", "scope": "database"},
   "kind_fixed": {"text": "Cannot be changed afterwards.", "scope": "database"},
-  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"}
+  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
+  "files_failed_volume_full": {"text": "The app's volume has no room left: the disk it lives on is full. Delete files the app no longer needs, or move it to a host with more room.", "scope": "violations"},
+  "files_failed_controller_full": {"text": "Hohenheim's temporary folder ({$folder}) has no room left for this operation. A tar or .tar.gz unpacks without passing through it; repack a large .zip as .tar.gz, or free room there.", "scope": "violations"},
+  "files_failed_stalled": {"text": "The file operation stopped: the server's container daemon stopped answering. Try it again; if it stalls again, the host needs a look.", "scope": "violations"},
+  "files_spool_no_room": {"text": "This archive is refused, nothing of it written: a .zip is spooled to Hohenheim's temporary folder ({$folder}) first, which has {$free :bytes} free while this one needs {$needed :bytes}. Repack it as .tar.gz, which unpacks from where it lies, or free room there.", "scope": "violations"},
+  "instance_backup_no_room": {"text": "{$name} is not backed up and keeps running: its staging folder {$folder} has {$free :bytes} free, and a backup keeps {$needed :bytes} free there before it captures anything. Free room there, or point staging_path (settings, backups) at a larger disk.", "scope": "violations"},
+  "instance_backup_past_room": {"text": "{$name}'s data is larger than its staging folder {$folder} can hold while a backup is built (about three times the data, with {$free :bytes} free there now). Free room there, or point staging_path (settings, backups) at a larger disk.", "scope": "violations"},
+  "role_off": {"text": "This server does not serve that: its role is off here ({$settings}). An operator turns it on in the settings, under Roles; it takes effect after a restart.", "scope": "violations"},
+  "app_files_way_sftp": {"text": "Large files go in by SFTP: {$host}, port {$port}, user {$user}; the password is an API key with the scopes {$scopes}, or sign in with an SSH key of the account. One file moves up to {$max :bytes}; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.", "scope": "hohenheim"},
+  "app_files_way_sftp_here": {"text": "Large files go in by SFTP: this server's own address, port {$port}, user {$user}; the password is an API key with the scopes {$scopes}, or sign in with an SSH key of the account. One file moves up to {$max :bytes}; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.", "scope": "hohenheim"},
+  "app_files_way_sftp_failed": {"text": "SFTP is on here but did not start; the server's operator finds why on the dashboard. Until it runs only text goes in by tool (file_write), and an upload reference (request_upload_path) never reaches an app's files.", "scope": "hohenheim"},
+  "app_files_way_sftp_off": {"text": "SFTP is off on this server, so only text goes in by tool (file_write), and an upload reference (request_upload_path) never reaches an app's files. Only the host's operator turns SFTP on (the host-only setting {$setting}); it takes effect after Hohenheim restarts.", "scope": "hohenheim"}
 }
