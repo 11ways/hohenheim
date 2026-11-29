@@ -10,6 +10,8 @@
 # Generated artifacts
 public/cms.js
 public/cms.js.map
+# A chunked bundle's files and manifest beside its base (cms.<chunk>.js, cms.chunks.tsv).
+public/cms.*
 public/hohenheim.css
 public/plumage.css
 public/cms.css
