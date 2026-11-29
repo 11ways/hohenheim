@@ -143,6 +143,7 @@ blastGuards {
         extensions 'java'
         commentMode 'STRIP_BLOCK_AWARE'
         pattern 'account gate', /\.isAccount\(\)/
+        pattern 'account gate reference', /::isAccount\b/
     }
 }
 

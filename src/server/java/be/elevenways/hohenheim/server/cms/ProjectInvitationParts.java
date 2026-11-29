@@ -104,7 +104,7 @@ public final class ProjectInvitationParts {
         .register();
 
     /** The feed the list hears: an invitation written, accepted or declined. */
-    private static final LiveFeed FEED = LiveFeed.of(AccessContext::isAccount, ProjectInvitationModel.MODEL_ID);
+    private static final LiveFeed FEED = LiveFeed.of(AccessContext::actsAsPerson, ProjectInvitationModel.MODEL_ID);
 
     static {
         OperationHandlers.loader(SUBJECT, key -> loadAll(List.of(key), null).get(key));

@@ -253,7 +253,7 @@ public final class LinkedServerParts {
             .navOrder(41)
             .list(ResourceList.store(table, StorePages.inMemory(table, access -> rows(),
                     (row, column) -> values(row).get(column.name())),
-                    LiveFeed.of(AccessContext::isAccount, LinkedServerModel.MODEL_ID))
+                    LiveFeed.of(AccessContext::actsAsPerson, LinkedServerModel.MODEL_ID))
                 // Add a Hohenheim server and the join code's button stand beside the cluster's name, before its tabs
                 // (board FO119 screen 10), the card's tool line left to what works on the rows; a row keeps Check now
                 // and Remove as buttons.

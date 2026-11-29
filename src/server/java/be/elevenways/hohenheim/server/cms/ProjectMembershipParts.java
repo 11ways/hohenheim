@@ -356,7 +356,7 @@ public final class ProjectMembershipParts {
     }
 
     /** The feed the people lists hear: a project, a membership, a right or an invitation written. */
-    private static final LiveFeed MEMBERS_FEED = LiveFeed.of(AccessContext::isAccount, ProjectModel.MODEL_ID,
+    private static final LiveFeed MEMBERS_FEED = LiveFeed.of(AccessContext::actsAsPerson, ProjectModel.MODEL_ID,
         GrantModel.MODEL_ID, RecordGrantModel.MODEL_ID, ProjectInvitationModel.MODEL_ID);
 
     /** The identity, parent, list, reads and operations both twins share. */

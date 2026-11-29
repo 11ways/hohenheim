@@ -133,7 +133,7 @@ public final class SiteAccessLogPage implements RecordTab.Rendered<Row> {
             .heard(part -> {
                 Integer siteId = siteIdOf(part);
                 return siteId == null ? List.of()
-                    : List.of(LiveFeed.keyed(AccessContext::isAccount, siteId, AccessLog.TOPIC));
+                    : List.of(LiveFeed.keyed(AccessContext::actsAsPerson, siteId, AccessLog.TOPIC));
             });
 
     static {

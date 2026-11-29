@@ -86,7 +86,7 @@ public final class GameListParts {
 
     private static final List<Field<?, ?>> FIELDS = List.of(PLAYER, LIST);
 
-    private static final LiveFeed FEED = LiveFeed.of(AccessContext::isAccount, InstanceFigures.LISTS_TOPIC);
+    private static final LiveFeed FEED = LiveFeed.of(AccessContext::actsAsPerson, InstanceFigures.LISTS_TOPIC);
 
     private GameListParts() {
     }

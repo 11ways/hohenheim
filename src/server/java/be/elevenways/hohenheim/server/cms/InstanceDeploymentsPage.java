@@ -146,13 +146,13 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
      */
     static @NonNull List<LiveFeed> heardFor(int instanceId) {
         return List.of(
-            LiveFeed.keyed(AccessContext::isAccount, instanceId, BuildOperationModel.MODEL_ID,
+            LiveFeed.keyed(AccessContext::actsAsPerson, instanceId, BuildOperationModel.MODEL_ID,
                 ReleaseOperationModel.MODEL_ID, PreviewDeploymentModel.MODEL_ID, WebhookDeliveryModel.MODEL_ID,
                 InstanceDatabaseModel.MODEL_ID),
-            LiveFeed.pinned(AccessContext::isAccount, InstanceModel.MODEL_ID, Pin.of(InstanceModel.ID, instanceId)),
-            LiveFeed.pinned(AccessContext::isAccount, InstanceModel.MODEL_ID,
+            LiveFeed.pinned(AccessContext::actsAsPerson, InstanceModel.MODEL_ID, Pin.of(InstanceModel.ID, instanceId)),
+            LiveFeed.pinned(AccessContext::actsAsPerson, InstanceModel.MODEL_ID,
                 Pin.of(InstanceModel.GENERATED_FOR_ID, instanceId)),
-            LiveFeed.of(AccessContext::isAccount, DatabaseModel.MODEL_ID));
+            LiveFeed.of(AccessContext::actsAsPerson, DatabaseModel.MODEL_ID));
     }
 
     /** History rows per page: a release row carries its logs, so one page stays a screen or two. */

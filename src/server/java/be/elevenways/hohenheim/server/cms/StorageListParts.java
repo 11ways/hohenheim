@@ -89,7 +89,7 @@ public final class StorageListParts {
         BackupTargetParts.ROOM_COLUMN);
 
     /** The list hears every storage record and the sites choosing one, so a change there reaches it at once. */
-    private static final LiveFeed FEED = LiveFeed.of(AccessContext::isAccount, BackupTargetModel.MODEL_ID,
+    private static final LiveFeed FEED = LiveFeed.of(AccessContext::actsAsPerson, BackupTargetModel.MODEL_ID,
         SiteModel.MODEL_ID);
 
     private static final TableSpec<Listed> TABLE = table();

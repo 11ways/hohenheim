@@ -241,7 +241,7 @@ public final class ProjectAddressParts {
     }
 
     /** The feed the address lists hear: a site, an address or a grant written. */
-    private static final LiveFeed ADDRESSES_FEED = LiveFeed.of(AccessContext::isAccount, SiteModel.MODEL_ID,
+    private static final LiveFeed ADDRESSES_FEED = LiveFeed.of(AccessContext::actsAsPerson, SiteModel.MODEL_ID,
         SiteDomainModel.MODEL_ID, ProjectModel.MODEL_ID);
 
     /** @return the operator's list of a project's addresses, listed on the project's page and never in the sidebar */

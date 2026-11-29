@@ -468,7 +468,7 @@ public final class ProjectPeople {
     /** @return the account the context acts as, through a group's door too; null for none */
     private static @Nullable UUID accountOf(@NonNull AccessContext ctx) {
         return ctx.principal() instanceof GroupDoorPrincipal door ? door.account().id()
-            : ctx.isAccount() ? ctx.accountId() : null;
+            : ctx.accountId();
     }
 
     /** @return the Manager who sent the invitation, as he holds the project at its address; null when he is gone */

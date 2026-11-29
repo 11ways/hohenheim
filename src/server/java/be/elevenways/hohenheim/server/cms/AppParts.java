@@ -212,7 +212,7 @@ public final class AppParts {
      * The feed the app lists hear: every model an app's row and its health read, so a change there reaches the list at
      * once; what the linked servers tell wakes the operator's list through its declaration ({@link ClusterLists}).
      */
-    private static final LiveFeed APPS_FEED = LiveFeed.of(AccessContext::isAccount, InstanceModel.MODEL_ID,
+    private static final LiveFeed APPS_FEED = LiveFeed.of(AccessContext::actsAsPerson, InstanceModel.MODEL_ID,
         SiteModel.MODEL_ID, SiteDomainModel.MODEL_ID, StackModel.MODEL_ID, StackServiceModel.MODEL_ID,
         HostModel.MODEL_ID, CertificateModel.MODEL_ID, ProtectedPathModel.MODEL_ID,
         BuildOperationModel.MODEL_ID, ReleaseOperationModel.MODEL_ID);
