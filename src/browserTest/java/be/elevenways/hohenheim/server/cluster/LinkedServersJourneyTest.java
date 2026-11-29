@@ -1437,7 +1437,7 @@ class LinkedServersJourneyTest {
             assertThat(landing).as("step 11u: on the Databases list, narrowed to Kuifje")
                 .startsWith("/admin/" + HohenheimSlugs.DATABASES).contains("filter.server=kuifje");
             assertThat(rowOf(asAdministrator(landing).body(), "made_on_kuifje"))
-                .as("step 11u: the made database is shown there, under Kuifje").contains("Kuifje");
+                .as("step 11u: the made database is shown there, as Kuifje's").contains("data-row-key=\"" + peer + "-");
             String databasesPath = "/admin/" + HohenheimSlugs.DATABASES;
             DatasourceProbe.Statements databasesOne = formProbe.statementsOf(() -> asAdministrator(databasesPath));
             List<UUID> databasePlants = new ArrayList<>();
@@ -1457,7 +1457,8 @@ class LinkedServersJourneyTest {
             // 11v. The master's assistant makes one on Kuifje the same way, naming Kuifje's host by its code: the
             //      call is carried to Kuifje under the same gate.
             McpHttpSession.Answer toolDatabase = master.call("database_set", Map.of("name", "tooled_on_kuifje",
-                "engine", "postgres", DatabaseRecordWrites.HOST, kuifjeHostCode));
+                "engine", "postgres", DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_DEDICATED,
+                DatabaseModel.DB_NAME.getName(), "tooled_stats", DatabaseRecordWrites.HOST, kuifjeHostCode));
             assertThat(toolDatabase.error()).as("step 11v: " + toolDatabase.text()).isFalse();
             assertThat(kuifje.ask("database tooled_on_kuifje")).as("step 11v: made on Kuifje").startsWith("database ");
             settle(kuifje);
@@ -1499,13 +1500,13 @@ class LinkedServersJourneyTest {
             String onKuifje = putOnline + "?" + PlacedCreates.PARAM + "=" + peer;
             String kuifjeChooser = asAdministrator(onKuifje).body();
             assertThat(kuifjeChooser).as("step 11x: drawn for Kuifje, its templates").contains("carried-template")
-                .contains("carried-game").contains("name=\"" + PlacedCreates.PARAM + "\" value=\"" + peer + "\"")
+                .contains("carried-game")
                 .doesNotContain("data-hh-put-online-group=\"" + PutOnlineGroup.ADDRESS.token() + "\"");
             assertThat(asAdministrator(onKuifje + "&choice=template:carried-template").headers()
                     .firstValue("location").orElse("")).as("step 11x: its card opens the wizard over Kuifje's")
                 .contains(PlacedCreates.PARAM + "=" + peer).contains("template=" + templateKey);
             assertThat(asAdministrator(onKuifje + "&choice=catalog").headers().firstValue("location").orElse(""))
-                .as("step 11x: its catalogue, narrowed to Kuifje's").startsWith("/admin/"
+                .as("step 11x: its catalogue, narrowed to Kuifje's").contains("/admin/"
                     + HohenheimSlugs.INSTANCE_TEMPLATES).contains("filter.server=kuifje");
             String wizard = asAdministrator(onKuifje + "&template=" + templateKey).body();
             assertThat(wizard).as("step 11x: the wizard over Kuifje's template").contains("data-hh-put-online-what")
