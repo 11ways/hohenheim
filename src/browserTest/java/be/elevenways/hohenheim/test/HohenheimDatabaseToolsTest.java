@@ -8,11 +8,15 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -178,9 +182,20 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             //     host, runs on that engine's host; a host named beside it that is not that one is refused.
             int farHost = HostFixtures.admittedDockerHost(PREFIX + "far-host-" + tag, 16384);
             cleanUp.push(() -> {
-                // The engine's container is a workload on the host, which no host is removed under.
-                for (Row workload : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(farHost)).all()) {
-                    HardDeletes.row(Models.get(InstanceModel.class), workload);
+                // The containers made on the host are workloads its records own, with their variables and volumes,
+                // which no host is removed under; each goes as its owner's own write.
+                InstanceModel workloads = Models.get(InstanceModel.class);
+                for (Row workload : workloads.find().where(InstanceModel.HOST_ID.eq(farHost)).all()) {
+                    Integer id = workload.get(InstanceModel.ID);
+                    OwnedInstances.inScopeUnchecked(workload.get(InstanceModel.GENERATED_BY),
+                        Objects.requireNonNull(Identifier.tryParse(workload.get(InstanceModel.GENERATED_FOR_MODEL))),
+                        workload.get(InstanceModel.GENERATED_FOR_ID), () -> {
+                            HardDeletes.where(Models.get(InstanceVariableModel.class),
+                                InstanceVariableModel.INSTANCE_ID.eq(id));
+                            HardDeletes.where(Models.get(InstanceVolumeModel.class),
+                                InstanceVolumeModel.INSTANCE_ID.eq(id));
+                            HardDeletes.row(workloads, workload);
+                        });
                 }
                 HardDeletes.byId(Models.get(HostModel.class), farHost);
             });
