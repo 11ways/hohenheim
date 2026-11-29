@@ -120,6 +120,7 @@ import be.elevenways.zenit.server.http.SessionCookies;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.RawWebSocketUpgrade;
@@ -157,6 +158,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -1591,6 +1593,35 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(Projects.projectOf(DatabaseModel.MODEL_ID, String.valueOf((Object) onGeneralRow.get(
             DatabaseModel.ID)))).as("step 4: Mine's").extracting(row -> (Object) row.get(ProjectModel.ID))
             .isEqualTo(mine.get(ProjectModel.ID));
+        // Read and listed by the name Mine's person gave, never the stored one Mine's prefix leads; Mine is a fact of
+        // its own beside it for the operator, and implied at Mine's own address.
+        String onGeneralCode = codeOf(DatabaseModel.MODEL_ID, onGeneralRow.get(DatabaseModel.ID));
+        String onGeneralStored = onGeneralRow.get(DatabaseModel.NAME);
+        assertThat(onGeneralStored).as("step 4: stored under Mine's prefix").isNotEqualTo(PREFIX + "on-general")
+            .endsWith("-" + PREFIX + "on-general");
+        assertThat(creatorTools.call("read", Map.of("codes", List.of(onGeneralCode))).text())
+            .as("step 4: THE ASSERTION -- its person reads it by the name given").contains(PREFIX + "on-general")
+            .doesNotContain(onGeneralStored);
+        assertThat(admin.call("read", Map.of("codes", List.of(onGeneralCode))).text())
+            .as("step 4: the operator reads Mine beside it by code and name")
+            .containsPattern("(?m)^project\\b[^\\n]*: " + mineCode + "\\b[^\\n]*" + Pattern.quote(PREFIX + "Mine"))
+            .contains(PREFIX + "on-general").doesNotContain(onGeneralStored);
+        String onGeneralKey = String.valueOf((Object) onGeneralRow.get(DatabaseModel.ID));
+        String operatorList = adminGet("/admin/" + HohenheimSlugs.DATABASES + "?filter.name=" + PREFIX + "on-general")
+            .body();
+        assertThat(operatorList).as("step 4: the operator's list names it as given, Mine in its Project column")
+            .contains(PREFIX + "on-general").doesNotContain(onGeneralStored).contains(">Project<")
+            .contains(">" + PREFIX + "Mine</a>");
+        assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASES + "/" + onGeneralKey + "/page/overview").body())
+            .as("step 4: its page is titled as given and says Mine; the connection keeps the stored identifier")
+            .contains("<title>" + PREFIX + "on-general").doesNotContain(onGeneralStored)
+            .contains(PREFIX + "Mine").contains((String) onGeneralRow.get(DatabaseModel.DB_NAME));
+        assertThat(RecordReadLines.listed(DatabaseModel.MODEL_ID, List.of(onGeneralKey), TenantConduits.operator())
+            .getOrDefault(onGeneralKey, List.of())).extracting(RecordReadLines.Line::name)
+            .as("step 4: away from it the project is a line of its own").contains("project");
+        assertThat(RecordReadLines.listed(DatabaseModel.MODEL_ID, List.of(onGeneralKey), creatorDoor)
+            .getOrDefault(onGeneralKey, List.of())).extracting(RecordReadLines.Line::name)
+            .as("step 4: at Mine's own address its project is implied").doesNotContain("project");
         HardDeletes.row(Models.get(DatabaseModel.class), onGeneralRow);
         assertThat(admin.call("read", Map.of("codes", List.of(mineCode))).text())
             .as("step 4: read of the project says where its databases go").contains(PREFIX + "mysql-second");
@@ -1683,8 +1714,15 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 HardDeletes.row(Models.get(InstanceModel.class), ownEngine);
             });
         HardDeletes.row(Models.get(DatabaseModel.class), ownRedis);
-        // The operator's New database form, with the project it is made for and the app that uses it.
-        screens(null, "", "/admin/" + HohenheimSlugs.DATABASES + "/new", sessionToken, "db6-operator-new-database");
+        // The operator's New database form, without a project and with Mine chosen, which decides what else it asks.
+        String operatorNew = "/admin/" + HohenheimSlugs.DATABASES + "/new";
+        screens(null, "", operatorNew, sessionToken, "db7-operator-new-database");
+        screens(null, "", operatorNew, sessionToken, "db7-operator-new-database-project", page -> {
+            page.locator("pl-field[data-path='project'] .pl-select-field").click();
+            page.locator("he-bottom .pl-select-popup[data-open] [role='option'][data-value='"
+                + mine.get(ProjectModel.ID) + "']").click();
+            page.waitForCondition(() -> page.locator("he-bottom .pl-select-popup[data-open]").count() == 0);
+        });
         Row kept = Models.get(DatabaseModel.class).createEmptyRow();
         Map.<String, Object>of(DatabaseModel.NAME.getName(), PREFIX + "mine_site", DatabaseModel.ENGINE.getName(),
             "mysql", DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED, DatabaseModel.HOST_ID.getName(),
@@ -2062,12 +2100,19 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
      */
     private void screens(@Nullable Integer port, String host, String path, String session, String name)
             throws Exception {
+        screens(port, host, path, session, name, page -> { });
+    }
+
+    /** @param prepare what is done on the page once it loaded, before each shot (a choice made on a form) */
+    private void screens(@Nullable Integer port, String host, String path, String session, String name,
+                         Consumer<Page> prepare) throws Exception {
         if (System.getProperty("hohenheim.screens") == null) {
             return;
         }
         inBrowser(port, host, session, (shown, width) -> {
             shown.navigate(url(port, host, path));
             settled(shown);
+            prepare.accept(shown);
             shot(shown, name);
         });
     }

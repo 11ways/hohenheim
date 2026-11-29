@@ -39,6 +39,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -94,19 +95,62 @@ public final class Projects {
      * is not a project owner.
      */
     public static @Nullable Row projectForSubjects(@Nullable Set<String> subjects) {
+        UUID group = groupOf(subjects);
+        return group == null ? null : projectForGroup(group);
+    }
+
+    /** @return the group a subject set of the one project shape names, null for any other shape */
+    private static @Nullable UUID groupOf(@Nullable Set<String> subjects) {
         if (subjects == null || subjects.size() != 1) {
             return null;
         }
         SubjectTag subject = SubjectTag.parse(subjects.iterator().next());
-        if (subject == null || subject.type() != GrantSubjectType.GROUP) {
-            return null;
-        }
-        return projectForGroup(subject.id());
+        return subject == null || subject.type() != GrantSubjectType.GROUP ? null : subject.id();
     }
 
     /** The project owning a record, derived from its manage-grant subject set. */
     public static @Nullable Row projectOf(@NonNull Identifier model, @NonNull Object recordId) {
         return projectForSubjects(HohenheimAccess.manageSubjectsOf(model, recordId));
+    }
+
+    /**
+     * {@link #projectOf} of many records: one read of their manage grants and one of the projects, whatever their
+     * number.
+     *
+     * @return per record key text, the project owning it; a record no project owns is absent, and so is every one
+     *         while their grants cannot be read
+     */
+    public static @NonNull Map<String, Row> projectsOf(@NonNull Identifier model,
+                                                       @NonNull Collection<?> recordIds) {
+        Map<String, Set<String>> subjects = recordIds.isEmpty() ? Map.of()
+            : HohenheimAccess.manageSubjectsOfAll(model, recordIds);
+        Map<String, UUID> groups = new LinkedHashMap<>();
+        if (subjects != null) {
+            subjects.forEach((key, owner) -> {
+                UUID group = groupOf(owner);
+                if (group != null) groups.put(key, group);
+            });
+        }
+        Map<UUID, Row> byGroup = byGroup(groups.values());
+        Map<String, Row> projects = new LinkedHashMap<>();
+        groups.forEach((key, group) -> {
+            Row project = byGroup.get(group);
+            if (project != null) projects.put(key, project);
+        });
+        return projects;
+    }
+
+    /** @return the projects whose owner groups these are, by group, in one read; a group of no project is absent */
+    public static @NonNull Map<UUID, Row> byGroup(@NonNull Collection<UUID> groups) {
+        Map<UUID, Row> projects = new HashMap<>();
+        if (groups.isEmpty()) {
+            return projects;
+        }
+        for (Row project : Models.get(ProjectModel.class).find()
+                .where(ProjectModel.GROUP_ID.in(new ArrayList<>(new LinkedHashSet<>(groups)))).all()) {
+            projects.put(project.get(ProjectModel.GROUP_ID), project);
+        }
+        return projects;
     }
 
     /**

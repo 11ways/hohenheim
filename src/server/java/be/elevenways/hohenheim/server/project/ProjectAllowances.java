@@ -413,13 +413,7 @@ public final class ProjectAllowances {
                 groupOf.put(server, grant.get(RecordGrantModel.SUBJECT_ID));
             }
         }
-        Map<UUID, Row> projects = new HashMap<>();
-        if (!groupOf.isEmpty()) {
-            for (Row project : Models.get(ProjectModel.class).find()
-                    .where(ProjectModel.GROUP_ID.in(new ArrayList<>(new LinkedHashSet<>(groupOf.values())))).all()) {
-                projects.put(project.get(ProjectModel.GROUP_ID), project);
-            }
-        }
+        Map<UUID, Row> projects = Projects.byGroup(groupOf.values());
         Map<Integer, Row> owners = new LinkedHashMap<>();
         groupOf.forEach((server, group) -> {
             Row project = projects.get(group);

@@ -325,12 +325,7 @@ public final class BanParts {
                 ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN)));
         for (String stored : STORED_STATE) {
             // Hidden only on the CREATE form, never on a record: the list still filters and sorts by these facts.
-            bindings.add(ResourceFieldBinding.of(stored,
-                FieldAccess.customRecordAware((ctx, record) -> record == null
-                    ? FieldAccess.Decision.HIDDEN : FieldAccess.Decision.READONLY)
-                    .acrossRecords(ctx -> FieldAccess.Decision.READONLY)
-                    // Hidden only on the create form: every stored ban reads it.
-                    .readableWhere(ctx -> null)));
+            bindings.add(CmsSupport.storedState(stored));
         }
         return bindings;
     }

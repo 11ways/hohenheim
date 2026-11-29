@@ -28,9 +28,11 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimPickRules;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
+import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
@@ -94,6 +96,8 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordCodeOperations;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
 import be.elevenways.zenit.widget.common.builtin.CardWidget;
@@ -107,9 +111,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -137,8 +143,9 @@ public final class DatabaseParts {
     private static final SubjectType<Row> DATABASE = SubjectType.record(DatabaseModel.REF);
     private static final SubjectType<Row> ENGINE = SubjectType.record(DatabaseEngineModel.REF);
 
-    /** The list's virtual columns: where a database runs, what uses it, and its newest stored dump. */
+    /** The list's virtual columns: where a database runs, the project it is made for, what uses it, its newest dump. */
     private static final String RUNS_ON_COLUMN = "runs_on";
+    private static final String PROJECT_COLUMN = "project";
     private static final String USED_BY_COLUMN = "used_by";
     private static final String LAST_BACKUP_COLUMN = "last_backup";
     /**
@@ -173,18 +180,32 @@ public final class DatabaseParts {
     private static final OptionSource<Integer> PROJECTS = OptionSource.dynamic(context -> Projects.optionsOf(
         Projects.visibleTo(context.accessContext()), id -> id));
 
-    /** The operator's create and resize form. */
+    /**
+     * The operator's create and resize form, in the order of the project's New database (board FO135 New-Database):
+     * the project it is made for first, since it decides what else is asked, the name beside the app that uses it, the
+     * kind and where it goes; the operator's own questions after.
+     */
     private static final FormSpec ADMIN_FORM = FormSpec.builder()
         .createTitle(CREATE_TITLE)
+        // The project it is made for: then made as that project's, through the one allocation funnel, on the server
+        // named or the project's default of its kind (DatabaseCreateChoices.createAsOperator).
+        .add(Select.of(DatabaseRecordWrites.PROJECT).options(PROJECTS).clearable(true).build())
         .add(DatabaseModel.NAME)
+        // The app it is used by, attached as it is made, as the twin's create attaches it
+        // (DatabaseCreateChoices.made).
+        .add(Select.of(DatabaseRecordWrites.USED_BY).options(OptionSource.dynamic(DatabaseCreateChoices::apps))
+            .clearable(true).build())
         .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseModel.ENGINE))
-        // Where the record lives, and (for a shared one) which database server, of its kind on its host. Blank means
-        // the host's general server of that kind, created on demand.
+        // Where the record lives, and (for a shared one) which database server of its kind. Blank means the project's
+        // default, else the general server of its kind on its host, created on demand. The host follows from the
+        // server named, so the pick waits on the kind alone.
         .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseModel.PLACEMENT))
         .add(RelationPick.of(DatabaseModel.ENGINE_ID, DatabaseEngineModel.MODEL_ID).creatable(false)
-            .rulesFromSiblings(new HohenheimPickRules.DatabaseServerRules(DatabaseModel.ENGINE.getName(),
-                DatabaseModel.HOST_ID.getName()), DatabaseModel.ENGINE.getName(), DatabaseModel.HOST_ID.getName())
+            .rulesFromSiblings(new HohenheimPickRules.DatabaseServerRules(DatabaseModel.ENGINE.getName()),
+                DatabaseModel.ENGINE.getName())
             .build())
+        // See InstanceParts: a host is enrolled deliberately, never inline.
+        .add(RelationPick.of(DatabaseModel.HOST_ID, HostModel.MODEL_ID).creatable(false).build())
         .add(DatabaseModel.DB_NAME)
         .add(DatabaseModel.DB_USER)
         .add(DatabaseModel.DB_PASSWORD)
@@ -192,21 +213,14 @@ public final class DatabaseParts {
         .add(DatabaseModel.EPHEMERAL)
         .add(DatabaseModel.MEMORY_LIMIT_MB)
         .add(DatabaseModel.CPU_LIMIT)
-        // See InstanceParts: a host is enrolled deliberately, never inline.
-        .add(RelationPick.of(DatabaseModel.HOST_ID, HostModel.MODEL_ID).creatable(false).build())
         .add(DatabaseModel.STATUS)
         .add(DatabaseModel.FAILURE_REASON)
         // Where its dumps go and how many it keeps (board FO128 screen 5b); both empty follow the server's settings.
         .add(RelationPick.of(DatabaseModel.BACKUP_TARGET_ID, BackupTargetModel.MODEL_ID).creatable(false)
             .clearable(true).build())
         .add(DatabaseModel.DUMPS_KEPT)
-        // The project it is made for: then made as that project's, through the one allocation funnel, on the server
-        // named or the project's default of its kind (DatabaseCreateChoices.createAsOperator).
-        .add(Select.of(DatabaseRecordWrites.PROJECT).options(PROJECTS).clearable(true).build())
-        // The app it is used by, attached as it is made, as the twin's create attaches it
-        // (DatabaseCreateChoices.made).
-        .add(Select.of(DatabaseRecordWrites.USED_BY).options(OptionSource.dynamic(DatabaseCreateChoices::apps))
-            .clearable(true).build())
+        // The board's line: the name beside the app that uses it.
+        .row(DatabaseModel.NAME.getName(), DatabaseRecordWrites.USED_BY.getName())
         .section(FormSection.of("backups", HohenheimMicrocopy.INSTANCE.of("backups"),
             DatabaseModel.BACKUP_TARGET_ID.getName(), DatabaseModel.DUMPS_KEPT.getName()))
         // A managed database is an engine, a database name and its credentials. The image override, the
@@ -481,6 +495,9 @@ public final class DatabaseParts {
             .column(ColumnSpec.virtual(RUNS_ON_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("runs_on_column")).hidden()
                 .build())
             .column(ColumnSpec.fromField(DatabaseModel.ENGINE).filterable().build())
+            // The project a database is made for, a fact of its own beside the name its project gave it.
+            .column(ColumnSpec.virtual(PROJECT_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("project"))
+                .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
             .column(ColumnSpec.virtual(USED_BY_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("used_by_column"))
                 .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
             .column(ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("last_backup_column"))
@@ -646,14 +663,16 @@ public final class DatabaseParts {
         if (databases.isEmpty()) {
             return WidgetTree.empty();
         }
-        // Each database a row named by its name, a link of its own in the link colour, its kind and the apps using
-        // it as one run of facts under it (board FO135 Home-No-Databases draws them as columns of a register).
+        // Each database a row named by the name it was given, a link of its own in the link colour, its kind and the
+        // apps using it as one run of facts under it (board FO135 Home-No-Databases draws them as columns of a register).
         List<WidgetItem> items = new ArrayList<>();
-        for (Row database : databases) {
+        List<@Nullable String> names = TenantDatabases.shownNames(databases);
+        for (int i = 0; i < databases.size(); i++) {
+            Row database = databases.get(i);
             String kind = CmsSupport.enumValueLabel(DatabaseModel.ENGINE,
                 String.valueOf((Object) database.get(DatabaseModel.ENGINE))).asString(conduit);
             String apps = DeleteImpact.workloadsHolding(database.get(DatabaseModel.ID));
-            items.add(new WidgetItem(String.valueOf((Object) database.get(DatabaseModel.NAME)),
+            items.add(new WidgetItem(String.valueOf(names.get(i)),
                 CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID)).toUrl(),
                 List.of()).withFacts(apps.isEmpty() ? List.of(kind) : List.of(kind, apps)));
         }
@@ -676,21 +695,104 @@ public final class DatabaseParts {
             .navGroup(HohenheimPanel.DEPLOY_GROUP)
             .navOrder(50)
             .reads(ResourceReads.rows().pageBatch((databases, access) -> {
-                // The state cell and the last backup of a page of databases, judged together (their computed cells
-                // are the one-record reads): one read of the newest dumps for the page.
+                // The state cell, the last backup, the name and the project of a page of databases, judged together
+                // (their computed cells are the one-record reads): one read of the newest dumps and one of the
+                // projects for the page.
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
                 Map<Integer, DatabaseBackups.Stored> newest = DatabaseBackups.newestOf(idsOf(databases));
-                return (database, column) -> switch (column.name()) {
-                    case STATE_COLUMN -> verdicts.apply(database).cell();
-                    case LAST_BACKUP_COLUMN -> lastBackupCell(database,
-                        backupOf(database, newest.get(database.get(DatabaseModel.ID))), access.conduit());
-                    default -> null;
+                Map<String, Row> projects = Projects.projectsOf(DatabaseModel.MODEL_ID, idsOf(databases));
+                return (database, column) -> {
+                    Row project = projects.get(String.valueOf((Object) database.get(DatabaseModel.ID)));
+                    if (column.name().equals(DatabaseModel.NAME.getName())) {
+                        return TenantDatabases.shownName(database, project);
+                    }
+                    return switch (column.name()) {
+                        case STATE_COLUMN -> verdicts.apply(database).cell();
+                        case LAST_BACKUP_COLUMN -> lastBackupCell(database,
+                            backupOf(database, newest.get(database.get(DatabaseModel.ID))), access.conduit());
+                        case PROJECT_COLUMN -> projectCell(project, access);
+                        default -> null;
+                    };
                 };
             }).mapValues(asked, (database, values) -> {
+                // The name it is shown by, as its title and list say it; the stored one stays the connection's.
                 Map<String, Object> mapped = new LinkedHashMap<>(values);
+                if (mapped.containsKey(DatabaseModel.NAME.getName())) {
+                    mapped.put(DatabaseModel.NAME.getName(), TenantDatabases.shownNames(List.of(database)).getFirst());
+                }
                 for (String entry : asked) mapped.put(entry, null);
                 return mapped;
             }));
+    }
+
+    /**
+     * The project a database is made for, by name, opening the project; "No project" for the operator's own, and for
+     * one whose project the reader is not told of ({@link #saysProject}).
+     */
+    private static @NonNull RecordLinksCell projectCell(@Nullable Row project, @NonNull AccessContext access) {
+        if (project == null || !saysProject(project, access)) {
+            return RecordLinksCell.none(HohenheimMicrocopy.DATABASE_LIST.of("project_none"));
+        }
+        Integer id = project.get(ProjectModel.ID);
+        return RecordLinksCell.of(new RecordLink(String.valueOf((Object) project.get(ProjectModel.NAME)),
+            CmsRoutes.open(CmsSupport.panelSlug(access.conduit()), HohenheimSlugs.PROJECTS, id).toUrl()));
+    }
+
+    /**
+     * @return whether a surface tells the reader which project a database is made for, as a fact of its own: never at
+     *         a project's own address, where it is implied, and only to a reader who may see that project
+     */
+    static boolean saysProject(@NonNull Row project, @NonNull AccessContext access) {
+        return Projects.doorProjectId(access) == null && HohenheimAccess.reachesRecord(access, ProjectModel.MODEL_ID,
+            project.get(ProjectModel.ID), HohenheimCapabilities.VIEW);
+    }
+
+    /**
+     * What a list or read of databases tells the caller beside each one's name, each fact under the argument that sets
+     * it: the project it is made for (as {@link #saysProject} allows) and the apps that use it, each by code and name,
+     * as far as the caller may name them.
+     *
+     * @return per database key it says something of, those lines
+     */
+    static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                     @NonNull AccessContext access) {
+        Map<String, Row> projects = Projects.projectsOf(DatabaseModel.MODEL_ID, keys);
+        Set<String> told = new LinkedHashSet<>();
+        projects.forEach((key, project) -> {
+            if (saysProject(project, access)) told.add(String.valueOf((Object) project.get(ProjectModel.ID)));
+        });
+        Map<String, String> projectNames = told.isEmpty() ? Map.of()
+            : RecordCodeOperations.referencedNames(ProjectModel.MODEL_ID, told, access);
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) ids.add(id);
+        }
+        Map<Integer, List<Row>> apps = InstanceDatabaseLinks.liveInstancesAmong(ids);
+        Set<String> appIds = new LinkedHashSet<>();
+        apps.values().forEach(rows -> rows.forEach(app -> appIds.add(String.valueOf((Object) app.get(
+            InstanceModel.ID)))));
+        Map<String, String> appNames = appIds.isEmpty() ? Map.of()
+            : RecordCodeOperations.referencedNames(InstanceModel.MODEL_ID, appIds, access);
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        for (String key : keys) {
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            Row project = projects.get(key);
+            String named = project == null ? null : projectNames.get(String.valueOf((Object) project.get(
+                ProjectModel.ID)));
+            if (named != null) said.add(new RecordReadLines.Line(DatabaseRecordWrites.PROJECT.getName(), named));
+            List<String> using = new ArrayList<>();
+            Integer id = RawValues.parsedInt(key);
+            for (Row user : id == null ? List.<Row>of() : apps.getOrDefault(id, List.of())) {
+                String app = appNames.get(String.valueOf((Object) user.get(InstanceModel.ID)));
+                if (app != null) using.add(app);
+            }
+            if (!using.isEmpty()) {
+                said.add(new RecordReadLines.Line(DatabaseRecordWrites.USED_BY.getName(), String.join(", ", using)));
+            }
+            if (!said.isEmpty()) lines.put(key, said);
+        }
+        return lines;
     }
 
     private static @NonNull List<Integer> idsOf(@NonNull List<? extends Row> databases) {
@@ -706,9 +808,9 @@ public final class DatabaseParts {
      * the resource ceilings, the one thing an operator can legitimately get wrong at create.
      */
     private static @NonNull List<ResourceFieldBinding> adminBindings() {
-        // STATUS is service-owned even on create.
+        // STATUS is service-owned: read on a record, never asked on a create.
         return List.of(
-            ResourceFieldBinding.of(DatabaseModel.STATUS.getName(), FieldAccess.alwaysReadonly()),
+            CmsSupport.storedState(DatabaseModel.STATUS.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.NAME.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.ENGINE.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.DB_NAME.getName()),
@@ -1296,7 +1398,7 @@ public final class DatabaseParts {
     /** Every field describing the provisioned container is frozen once it exists, except the ceilings. */
     private static @NonNull List<ResourceFieldBinding> engineBindings() {
         return List.of(
-            ResourceFieldBinding.of(DatabaseEngineModel.STATUS.getName(), FieldAccess.alwaysReadonly()),
+            CmsSupport.storedState(DatabaseEngineModel.STATUS.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseEngineModel.NAME.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseEngineModel.ENGINE.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseEngineModel.IMAGE.getName()),

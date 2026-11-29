@@ -596,7 +596,8 @@ public final class PanelRecordWrites {
      * it does not hold: the form lane drops such an entry unwritten, as the panel's form hides it, so the call would
      * answer done for a value nothing stored.
      *
-     * @param values  what the form judges its conditions on: the posted values, over the record's own on a change
+     * @param values  what the form judges its conditions on, as the write holds them: the posted values over the create
+     *                defaults on a create, over the record's own on a change
      * @param written the arguments the write carries
      * @throws Violations {@code argument_applies_when}, naming the argument, the sibling and the values it needs
      */
@@ -775,7 +776,9 @@ public final class PanelRecordWrites {
         Object parent = parentKey == null ? null
             : postParent(resource, raw, parentKey, Objects.requireNonNull(parentColumn, "a parent has its column"));
         Map<String, Object> posted = this.posted(resource, raw);
-        this.requireApplies(resource, posted, written, onTwin);
+        // Judged as the write will hold them: the create defaults the form lane lays under what the call carries
+        // (PartsForms.withCreateDefaults), so no caller restates a default to name an entry it opens.
+        this.requireApplies(resource, PartsForms.withCreateDefaults(panel, resource, posted, caller), written, onTwin);
         this.requireTaken(resource, written, null, caller, onTwin);
         Object key = KindSettingsWrites.speaking(() -> parent == null
             ? ResourceWrites.create(panel, resource, posted, caller)

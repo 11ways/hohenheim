@@ -15155,7 +15155,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Laat leeg voor de databaseserver van dat soort op deze host, die dan bij het aanmaken wordt gemaakt.",
+      "text": "Laat leeg: een database van een project komt op de standaardserver van het project voor die soort, elke andere op de algemene server van die soort op zijn host, die gemaakt wordt wanneer hij voor het eerst nodig is.",
       "scope": "help"
     },
     {
@@ -17841,6 +17841,8 @@
   "act_finish_old_engine": {"text": "{$name} openen en de oude databaseserver verder verwijderen", "scope": "attention_action"},
   "database_old_engine_failed": {"text": "De oude databaseserver van '{$name}' kon niet worden verwijderd: {$reason}. De database zelf is ongewijzigd; probeer opnieuw zodra de host antwoordt.", "scope": "violations"},
   "runs_on_column": {"text": "Draait op", "scope": "database_list"},
+  "project_none": {"text": "Geen project", "scope": "database_list"},
+  "database_host": {"text": "De host waarop hij draait. Laat leeg voor de host van zijn databaseserver; een database met een eigen server draait dan waar de apps van zijn project draaien, of op deze machine.", "scope": "help"},
   "last_backup_column": {"text": "Laatste backup", "scope": "database_list"},
   "runs_on": {"text": "Draait op", "scope": "database_overview"},
   "connect_with": {"text": "Verbinden met", "scope": "database_overview"},
@@ -22329,6 +22331,5 @@
     {"text": "Proxybackend weggehaald", "scope": "hohenheim", "target": "history_fact"},
     {"text": "{$actor} haalde een backend uit proxy {$subject}", "scope": "hohenheim", "target": "happened"}
   ],
-  "home_line": {"text": "{$kind}, gebruikt door {$apps}", "scope": "database_list"},
   "project_no_hosts": {"text": "{$project} heeft geen host waarop zijn nieuwe dingen mogen draaien: een beheerder laat er eerst een toe", "scope": "violations"}
 }

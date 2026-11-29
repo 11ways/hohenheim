@@ -6,10 +6,12 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -86,6 +88,13 @@ final class DatabaseOverview {
                                                              @NonNull String panelSlug, @NonNull LocaleChain locales,
                                                              @Nullable MessageResolver resolver) {
         List<WidgetFact> facts = new ArrayList<>();
+        // The project it is made for, a fact of its own beside the name its project gave it.
+        Integer recordId = database.get(DatabaseModel.ID);
+        Row project = recordId == null ? null : Projects.projectOf(DatabaseModel.MODEL_ID, recordId);
+        if (project != null && DatabaseParts.saysProject(project, access)) {
+            facts.add(WidgetFact.of(HohenheimMicrocopy.HOHENHEIM_FIELD.of("project").resolve(locales, resolver),
+                String.valueOf((Object) project.get(ProjectModel.NAME))));
+        }
         Object engine = database.get(DatabaseModel.ENGINE);
         if (engine != null) {
             facts.add(WidgetFact.badge(HohenheimMicrocopy.DATABASE_TAB.of("engine").resolve(locales, resolver),

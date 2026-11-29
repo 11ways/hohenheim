@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.InstallMediaFetchModel;
 import be.elevenways.hohenheim.model.InstanceLogModel;
@@ -94,7 +95,9 @@ class SharedKindsDriftTest {
 
     /** The shared models whose own title override was read and reads no secret field. */
     private static final Map<Class<? extends Model>, String> REVIEWED_TITLES = Map.of(
-        EnvironmentModel.class, "its own name, and with a reader its project's title: neither is secret");
+        EnvironmentModel.class, "its own name, and with a reader its project's title: neither is secret",
+        DatabaseModel.class, "its stored name without its project's prefix, a digest of the project's group: neither"
+            + " is secret");
 
     @Test
     void everyModelIsSharedOrNamedAsNotSharedWithItsReason() throws Exception {

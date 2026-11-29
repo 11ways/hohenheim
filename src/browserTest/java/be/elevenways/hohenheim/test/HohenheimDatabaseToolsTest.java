@@ -139,7 +139,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 .as("step 2: a read shows no password").doesNotContain(password);
 
             // 2b. A database made for no project on that project's own engine is refused, saying whose it is and what
-            //     to do; an engine named without placement shared is refused by name, never dropped for another.
+            //     to do; an engine named beside a placement that is not shared is refused by name, never dropped.
             String localCode = HohenheimMcpTest.code(HostModel.MODEL_ID, HostModel.localHostId(),
                 TenantConduits.operator());
             McpHttpSession.Answer outside = admin.call("database_set", Map.of("name", PREFIX + "out" + tag,
@@ -149,8 +149,8 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(outside.text()).as("step 2b: THE ASSERTION, whose server it is and how to use it")
                 .contains("is only for " + projectName).contains(projectCode);
             McpHttpSession.Answer unplaced = admin.call("database_set", Map.of("name", PREFIX + "un" + tag,
-                "engine", DatabaseModel.ENGINE_POSTGRES, DatabaseRecordWrites.ENGINE, engineCode,
-                "project", projectCode));
+                "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_DEDICATED,
+                DatabaseRecordWrites.ENGINE, engineCode, "project", projectCode));
             assertThat(unplaced.error()).as("step 2b: " + unplaced.text()).isTrue();
             assertThat(unplaced.text()).as("step 2b: the engine needs a shared database")
                 .contains("database_engine applies only when placement is shared");
@@ -163,8 +163,10 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
 
             // 2c. A database made for the project by an administrator's tool, given name, engine and project alone,
             //     is that project's and lands on the project's own engine, its default; its read names that engine by
-            //     the argument that sets it.
-            McpHttpSession.Answer forProject = admin.call("database_set", Map.of("name", PREFIX + "p" + tag,
+            //     the argument that sets it and the project as a fact of its own, and a list and a read name it by the
+            //     name given, never the stored one its project's prefix leads.
+            String given = PREFIX + "p" + tag;
+            McpHttpSession.Answer forProject = admin.call("database_set", Map.of("name", given,
                 "engine", DatabaseModel.ENGINE_POSTGRES, "project", projectCode));
             assertThat(forProject.error()).as("step 2c: " + forProject.text()).isFalse();
             String projectDatabase = codeIn(forProject.text(), "DB");
@@ -174,9 +176,20 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             Row owner = Projects.projectOf(DatabaseModel.MODEL_ID, String.valueOf(projectDatabaseId));
             assertThat(owner).as("step 2c: the project's").isNotNull();
             assertThat((Integer) owner.get(ProjectModel.ID)).as("step 2c: that project").isEqualTo(projectId);
+            String storedName = row(DatabaseModel.MODEL_ID, projectDatabaseId).get(DatabaseModel.NAME);
+            assertThat(storedName).as("step 2c: stored under its project's prefix").isNotEqualTo(given)
+                .endsWith("-" + given);
+            assertThat(forProject.text()).as("step 2c: the create answer names it as given").contains(given)
+                .doesNotContain(storedName);
             assertThat(admin.call("read", Map.of("codes", List.of(projectDatabase))).text())
                 .as("step 2c: its engine by the argument")
-                .containsPattern("(?m)^" + DatabaseRecordWrites.ENGINE + "\\b[^\\n]*" + engineCode);
+                .containsPattern("(?m)^" + DatabaseRecordWrites.ENGINE + "\\b[^\\n]*" + engineCode)
+                .as("step 2c: THE ASSERTION, the project by code and name under its argument")
+                .containsPattern("(?m)^project\\b[^\\n]*: " + projectCode + "\\b[^\\n]*" + Pattern.quote(projectName))
+                .as("step 2c: the name given, never the stored one").contains(given).doesNotContain(storedName);
+            assertThat(admin.call("list", Map.of("kind", "database", "search", given)).text())
+                .as("step 2c: listed by the name given beside its project")
+                .contains(projectDatabase + " " + given).contains(projectCode).doesNotContain(storedName);
 
             // 2d. A project whose own engine lives on another host: the administrator's database for it, given no
             //     host, runs on that engine's host; a host named beside it that is not that one is refused.
@@ -232,8 +245,8 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             String farSharedCode = codeIn(farShared.text(), "DE");
             keyOf(DatabaseEngineModel.MODEL_ID, farSharedCode, cleanUp);
             McpHttpSession.Answer ownFar = admin.call("database_set", Map.of("name", PREFIX + "ownfar" + tag,
-                "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_SHARED,
-                DatabaseRecordWrites.ENGINE, farSharedCode));
+                "engine", DatabaseModel.ENGINE_POSTGRES, DatabaseRecordWrites.ENGINE, farSharedCode));
+            // Shared is the default placement: the server is named without restating it (the rehearsal's call).
             assertThat(ownFar.error()).as("step 2e: " + ownFar.text()).isFalse();
             int ownFarId = keyOf(DatabaseModel.MODEL_ID, codeIn(ownFar.text(), "DB"), cleanUp);
             assertThat((Integer) row(DatabaseModel.MODEL_ID, ownFarId).get(DatabaseModel.HOST_ID))
@@ -298,18 +311,24 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(Models.get(InstanceDatabaseModel.class).findById(linkId)).as("step 4: detached").isNull();
 
             // 4b. An administrator's own database made with the app that uses it, by the argument a project's people
-            //     use, is attached to that app as it is made.
+            //     use, is attached to that app as it is made; its read names the app by code and name.
             McpHttpSession.Answer usedBy = admin.call("database_set", Map.of("name", PREFIX + "used" + tag,
                 "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_DEDICATED,
                 "memory_limit_mb", 256, DatabaseRecordWrites.USED_BY.getName(), appCode));
             assertThat(usedBy.error()).as("step 4b: " + usedBy.text()).isFalse();
-            int usedById = keyOf(DatabaseModel.MODEL_ID, codeIn(usedBy.text(), "DB"), cleanUp);
+            String usedByCode = codeIn(usedBy.text(), "DB");
+            int usedById = keyOf(DatabaseModel.MODEL_ID, usedByCode, cleanUp);
             Row usedLink = Models.get(InstanceDatabaseModel.class).find()
                 .where(InstanceDatabaseModel.DATABASE_ID.eq(usedById)).first();
             assertThat(usedLink).as("step 4b: THE ASSERTION, attached as it is made").isNotNull();
             cleanUp.push(() -> HardDeletes.row(Models.get(InstanceDatabaseModel.class), usedLink));
             assertThat((Integer) usedLink.get(InstanceDatabaseModel.INSTANCE_ID)).as("step 4b: to that app")
                 .isEqualTo(appId);
+            assertThat(admin.call("read", Map.of("codes", List.of(usedByCode))).text())
+                .as("step 4b: its read names the app by code and name under its argument")
+                .containsPattern("(?m)^" + DatabaseRecordWrites.USED_BY.getName() + "\\b[^\\n]*: " + appCode
+                    + "\\b[^\\n]*" + Pattern.quote(PREFIX + "app-" + tag))
+                .as("step 4b: no project, being the operator's own").doesNotContainPattern("(?m)^project\\b");
 
             // 5. A storage on a folder of this machine is created by its kind's word and settings, its folder changed,
             //    tested and deleted.

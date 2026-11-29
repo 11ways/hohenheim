@@ -431,9 +431,11 @@ public final class ManagePanel extends Panel {
         // databases panel's own permission, scoped to what each principal was granted.
         // Each offered database names its engine and stored state, and one whose setup failed wears the warning
         // glyph, so an attach picker never offers a failed database as if it worked (stored facts: no per-row read).
-        // The id is projected so a picker's rules (the attach form's "not attached yet") can narrow on it.
+        // The id is projected so a picker's rules (the attach form's "not attached yet") can narrow on it. The name is
+        // not: a database is named by its title, the name it is shown by (DatabaseModel.SHOWN_NAMES), never its stored,
+        // owner-prefixed one; beside it a list or read says its project and the apps using it (DatabaseParts.readLines).
         RecordSourceRegistry.INSTANCE.override(RecordSource.of(DatabaseModel.REF)
-            .project(DatabaseModel.ID, DatabaseModel.NAME)
+            .project(DatabaseModel.ID)
             .search(DatabaseModel.NAME)
             .scopedBy(TenantScopes.DATABASES)
             .subtitle((row, chain) -> databaseFacts(row).resolve(chain == null ? LocaleChain.empty() : chain,
@@ -442,6 +444,7 @@ public final class ManagePanel extends Panel {
                 || DatabaseModel.STATUS_PROVISIONING.equals(row.get(DatabaseModel.STATUS))
                 ? "database" : "triangle-exclamation")
             .build());
+        RecordReadLines.registerListed(DatabaseModel.MODEL_ID, ManagePanel.class, DATABASE_FACTS);
 
         // Instance devices: same two-derived-defaults hazard again, and the widest one
         // would list every tenant's disk names and sizes to whoever a picker rendered for.
@@ -515,6 +518,9 @@ public final class ManagePanel extends Panel {
 
     /** The one reader of a database server's defaults, held so a replayed declaration registers the same one. */
     private static final RecordReadLines.Reader SERVER_DEFAULTS = DatabaseCreateChoices::defaultsSaid;
+
+    /** The one reader of a database's project and apps, held so a replayed declaration registers the same one. */
+    private static final RecordReadLines.Reader DATABASE_FACTS = DatabaseParts::readLines;
 
     /**
      * Inline create through an admin entry's own create form, offered only to whoever holds the admin panel's access:

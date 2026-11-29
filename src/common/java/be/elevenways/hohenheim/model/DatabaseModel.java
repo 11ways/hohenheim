@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.model;
 
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
+import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
@@ -17,11 +19,15 @@ import be.elevenways.zenit.common.orm.field.*;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.orm.model.relation.BelongsTo;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import be.elevenways.zenit.common.ui.ColorHue;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -268,7 +274,7 @@ public class DatabaseModel extends Model {
     /** The host this database's container runs on: a {@code servers.id} FK, never a name. */
     public static final IntegerField HOST_ID = SCHEMA.addField(IntegerField.builder().name("server_id")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("server"))
-        .help(HohenheimMicrocopy.HELP.of("server"))
+        .help(HohenheimMicrocopy.HELP.of("database_host"))
         .build());
     /**
      * The owner database-count bucket this record's reservation was charged to, stamped by
@@ -460,6 +466,36 @@ public class DatabaseModel extends Model {
     /** The database with this unique name, or null if none. */
     public Row findByName(String name) {
         return findFirst(NAME, name);
+    }
+
+    /** The names a page of databases is shown by, in order: a server reading of who owns each. */
+    @FunctionalInterface
+    public interface ShownNames {
+        @NonNull List<@Nullable String> of(@NonNull List<Row> databases);
+    }
+
+    /**
+     * The server's {@code TenantDatabases.shownNames}; without it (the browser) a database is titled by its stored name.
+     */
+    public static final PlatformSeam<ShownNames> SHOWN_NAMES = PlatformSeam.withDefault(ShownNames.class,
+        databases -> new ArrayList<>(Collections.nCopies(databases.size(), null)));
+
+    /**
+     * A database is titled by the name it is shown by ({@link #SHOWN_NAMES}): a project's by the label it gave, never
+     * its stored, owner-prefixed name, so every title surface (its page, a picker, a tool's code and title) says it.
+     *
+     * @return per row, null where nothing names it, so the pk fallback applies
+     */
+    @Override
+    public @NonNull List<@Nullable String> resolveDisplayTitles(@NonNull List<Row> rows, @Nullable LocaleChain chain,
+                                                                @Nullable AccessContext reader) {
+        List<@Nullable String> shown = SHOWN_NAMES.require().of(rows);
+        List<@Nullable String> titles = new ArrayList<>(rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            String name = shown.get(i);
+            titles.add(name != null && !name.isBlank() ? name : super.resolveDisplayTitle(rows.get(i), chain));
+        }
+        return titles;
     }
 
     private static final Noun NOUN = new Noun(Map.of(

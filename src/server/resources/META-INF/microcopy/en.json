@@ -15155,7 +15155,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Leave blank for this host's database server of that kind, which is created on demand.",
+      "text": "Leave blank: a project's database goes on the project's default server of its kind, any other on the general server of its kind on its host, made when first needed.",
       "scope": "help"
     },
     {
@@ -17841,6 +17841,8 @@
   "act_finish_old_engine": {"text": "Open {$name} and finish removing its old database server", "scope": "attention_action"},
   "database_old_engine_failed": {"text": "The old database server of '{$name}' could not be removed: {$reason}. The database itself is untouched; retry once the host answers.", "scope": "violations"},
   "runs_on_column": {"text": "Runs on", "scope": "database_list"},
+  "project_none": {"text": "No project", "scope": "database_list"},
+  "database_host": {"text": "The host it runs on. Leave blank for the host of its database server; a database with a server of its own then runs where its project's apps run, or on this machine.", "scope": "help"},
   "last_backup_column": {"text": "Last backup", "scope": "database_list"},
   "runs_on": {"text": "Runs on", "scope": "database_overview"},
   "connect_with": {"text": "Connect with", "scope": "database_overview"},
@@ -22329,6 +22331,5 @@
     {"text": "Proxy backend taken out", "scope": "hohenheim", "target": "history_fact"},
     {"text": "{$actor} took a backend out of proxy {$subject}", "scope": "hohenheim", "target": "happened"}
   ],
-  "home_line": {"text": "{$kind}, used by {$apps}", "scope": "database_list"},
   "project_no_hosts": {"text": "{$project} has no host its new things may run on: an administrator allows one first", "scope": "violations"}
 }

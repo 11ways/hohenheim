@@ -26,6 +26,8 @@ import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -129,12 +131,47 @@ public final class TenantDatabases {
      */
     public static @NonNull String storedNameFor(@Nullable AccessContext ctx,
                                                 @NonNull String label) {
-        Set<String> owner = HohenheimAccess.creationOwnerSubjects(ctx);
-        if (owner.isEmpty()) {
-            return label;
+        return ownerPrefix(HohenheimAccess.creationOwnerSubjects(ctx)) + label;
+    }
+
+    /** @return what {@link #storedNameFor} puts before an owner's label: nothing for the operator */
+    private static @NonNull String ownerPrefix(@NonNull Set<String> owner) {
+        return owner.isEmpty() ? ""
+            : "o" + SecureTokens.sha256Hex(HohenheimAccess.packSubjects(owner)).substring(0, 8) + "-";
+    }
+
+    /**
+     * THE name a database is shown by on every surface (its title, a list's name cell, a read): the label its project
+     * gave, without the prefix {@link #storedNameFor} put before it, the project being a fact of its own beside it;
+     * every other database's stored name as it is.
+     *
+     * AIDEV-NOTE: the stored name stays the technical handle (container, volume, backup directory) and the connection
+     * facts stay the stored identifiers. A person's own database keeps its prefixed name: no fact beside it says
+     * whose it is, so two people's "blog" would read alike to the operator.
+     *
+     * @param project the project owning it (Projects.projectsOf), null for none
+     * @return null for a database without a name
+     */
+    public static @Nullable String shownName(@NonNull Row database, @Nullable Row project) {
+        String stored = database.get(DatabaseModel.NAME);
+        String prefix = project == null ? "" : ownerPrefix(Projects.ownerSubjectsOf(project));
+        return stored != null && !prefix.isEmpty() && stored.startsWith(prefix) && stored.length() > prefix.length()
+            ? stored.substring(prefix.length()) : stored;
+    }
+
+    /** @return {@link #shownName} of each database, in order: one read of their projects for the page */
+    public static @NonNull List<@Nullable String> shownNames(@NonNull List<Row> databases) {
+        List<Object> ids = new ArrayList<>(databases.size());
+        for (Row database : databases) {
+            Object id = database.get(DatabaseModel.ID);
+            if (id != null) ids.add(id);
         }
-        return "o" + SecureTokens.sha256Hex(HohenheimAccess.packSubjects(owner))
-            .substring(0, 8) + "-" + label;
+        Map<String, Row> projects = Projects.projectsOf(DatabaseModel.MODEL_ID, ids);
+        List<@Nullable String> names = new ArrayList<>(databases.size());
+        for (Row database : databases) {
+            names.add(shownName(database, projects.get(String.valueOf((Object) database.get(DatabaseModel.ID)))));
+        }
+        return names;
     }
 
     /**

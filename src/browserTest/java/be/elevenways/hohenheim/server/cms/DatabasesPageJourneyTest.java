@@ -218,6 +218,23 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 9: its record actions, Back up now among them").contains("Back up now");
             assertThat(selected).as("step 9: the row reads selected").containsPattern(Pattern.compile(
                 "data-row-key=\"" + shop.get(DatabaseModel.ID) + "\"[^>]*data-cms-selected"));
+
+            // 10. The operator's New database asks the project first, since it decides the rest, the name beside the
+            //     app that uses it, then the kind, the server pick waiting on the kind alone; its words say where a
+            //     blank server and a blank host land.
+            String form = adminGet("/admin/" + HohenheimSlugs.DATABASES + "/new").body();
+            int project = form.indexOf("name=\"project\"");
+            int name = form.indexOf("name=\"name\"");
+            int usedBy = form.indexOf("name=\"used_by\"");
+            int kind = form.indexOf("name=\"engine\"");
+            assertThat(project).as("step 10: the project is asked").isPositive();
+            assertThat(List.of(project, name, usedBy, kind)).as("step 10: project, name, used by, kind, in that order")
+                .isSorted();
+            assertThat(form).as("step 10: the server waits on the kind alone, the host following from it")
+                .contains("Choose Kind first").doesNotContain("Choose Kind and Host first")
+                .as("step 10: a blank server's words").contains("made when first needed")
+                .as("step 10: a blank host's words").contains("Leave blank for the host of its database server")
+                .doesNotContain("Host on which the container will run");
         } finally {
             Models.get(DatabaseDumpModel.class).find().delete();
             for (int i = cleanup.size() - 1; i >= 0; i--) {
