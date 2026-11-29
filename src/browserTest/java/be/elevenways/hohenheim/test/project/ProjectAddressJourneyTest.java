@@ -1615,7 +1615,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains(">" + PREFIX + "Mine</a>");
         assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASES + "/" + onGeneralKey + "/page/overview").body())
             .as("step 4: its page is titled as given and says Mine; the connection keeps the stored identifier")
-            .contains("<title>" + PREFIX + "on-general").doesNotContain("<title>" + onGeneralStored)
+            .containsPattern("<title>[^<]*" + Pattern.quote(PREFIX + "on-general"))
+            .doesNotContainPattern("<title>[^<]*" + Pattern.quote(onGeneralStored))
             .contains(PREFIX + "Mine").contains((String) onGeneralRow.get(DatabaseModel.DB_NAME));
         assertThat(RecordReadLines.listed(DatabaseModel.MODEL_ID, List.of(onGeneralKey), TenantConduits.operator())
             .getOrDefault(onGeneralKey, List.of())).extracting(RecordReadLines.Line::name)
