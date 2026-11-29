@@ -344,9 +344,8 @@ public final class GameTemplateSeeder implements Seeder {
                 if (!asks(templateId, KEY_ONLINE_MODE)) {
                     variable(templateId, KEY_ONLINE_MODE, "Online mode",
                         "Behind a proxy that forwards who joins, this template's rule is off: the proxy checks every"
-                            + " player and the server takes the identity it forwards. Left empty, the server keeps the"
-                            + " setting in its own server.properties, so an imported world keeps the player identities"
-                            + " its whitelist and player data are keyed by.",
+                            + " player. Left empty, the server keeps its own server.properties, so an imported world"
+                            + " keeps the player identities its whitelist is keyed by.",
                         SelectVariableType.ID, false, null,
                         Map.of("options", List.of("FALSE", "TRUE"), "labels", Map.of(
                             "FALSE", "Off: the proxy checks who joins",
