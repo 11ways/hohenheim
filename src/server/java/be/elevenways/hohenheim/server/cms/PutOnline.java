@@ -422,9 +422,9 @@ public final class PutOnline {
      * A machine's input: where it runs, then its kind's own settings and, for an empty VM, the ISO it installs from;
      * no address, so no HTTPS either.
      *
-     * AIDEV-NOTE: the ISO entry carries no showWhen on the image origin: the handler's kind-narrowed host pick replaces
-     * entries through InstanceTemplateHandlers.replacing, which carries no conditions. Its help says when it applies
-     * and the handler refuses an ISO for any other origin by name.
+     * AIDEV-NOTE: the ISO entry carries no showWhen on the image origin: the origin is a choice inside the kind's own
+     * settings block, which a condition of this form cannot name. Its help says when it applies and the handler
+     * refuses an ISO for any other origin by name.
      */
     private static final FormSpec MACHINE_INPUT = FormSpec.builder()
         .add(InstanceTemplateOperations.NAME)

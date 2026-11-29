@@ -132,7 +132,7 @@ public final class InstanceBackupOperationHandlers {
             }
         }
         FormEntry host = InstanceBackupOperations.RESTORE_HOST;
-        return InputScope.of(InstanceTemplateHandlers.replacing(declared, Map.of(host.name(),
+        return InputScope.of(declared.replacing(Map.of(host.name(),
             OperationForms.recordChoice(host.name(), HohenheimMicrocopy.INSTANCE_FROM_TEMPLATE.of("host"),
                 InstanceBackupOperations.RESTORE_HOST_HELP, HostModel.MODEL_ID, OptionSource.of(options), false))));
     }

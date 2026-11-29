@@ -29,7 +29,6 @@ import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
-import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.Nested;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
@@ -57,7 +56,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.UnaryOperator;
 
 /**
  * Handlers for the template endpoints beside the zenit-cms panel (the checksummed export download, the paste import)
@@ -221,7 +219,7 @@ public final class InstanceTemplateHandlers {
         replaced.put(InstanceTemplateOperations.PROJECT_ID.getName(), Select.of(InstanceTemplateOperations.PROJECT_ID)
             .options(OptionSource.of(access == null ? List.of() : projects(access))).build());
         Map<String, Object> secrets = templates.secretDefaults(templateId);
-        return InputScope.of(replacing(declared, replaced)).withServerDefaults(secrets.isEmpty() ? Map.of()
+        return InputScope.of(declared.replacing(replaced)).withServerDefaults(secrets.isEmpty() ? Map.of()
             : Map.of(InstanceTemplateOperations.VARIABLES, secrets));
     }
 
@@ -274,28 +272,7 @@ public final class InstanceTemplateHandlers {
             .options(OptionSource.of(hosts)).build());
         replaced.put(InstanceTemplateOperations.PROJECT_ID.getName(), Select.of(InstanceTemplateOperations.PROJECT_ID)
             .options(OptionSource.of(projects)).build());
-        return InputScope.of(replacing(declared, replaced));
-    }
-
-    /**
-     * @return {@code declared} with each entry named in {@code replaced} swapped for its replacement, its sections and
-     *         steps kept (a replacement keeps its entry's name); its tabs, groups and conditions are not carried, so
-     *         only a form declaring none is replaced
-     */
-    public static @NonNull FormSpec replacing(@NonNull FormSpec declared, @NonNull Map<String, FormEntry> replaced) {
-        return replacing(declared, replaced, UnaryOperator.identity());
-    }
-
-    /** {@link #replacing(FormSpec, Map)} with each step as {@code steps} words it. */
-    public static @NonNull FormSpec replacing(@NonNull FormSpec declared, @NonNull Map<String, FormEntry> replaced,
-                                              @NonNull UnaryOperator<FormStep> steps) {
-        FormSpec.Builder form = FormSpec.builder();
-        for (FormEntry entry : declared.entries()) {
-            form.add(replaced.getOrDefault(entry.name(), entry));
-        }
-        declared.sections().forEach(form::section);
-        declared.declaredSteps().forEach(step -> form.step(steps.apply(step)));
-        return form.build();
+        return InputScope.of(declared.replacing(replaced));
     }
 
     /**

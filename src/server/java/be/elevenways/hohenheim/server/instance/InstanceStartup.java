@@ -68,7 +68,7 @@ public final class InstanceStartup {
         Map<String, FormEntry> replaced = Map.of(InstanceTemplateOperations.VARIABLES,
             Nested.of(InstanceTemplateOperations.VARIABLES)
                 .subSpec(new InstanceTemplates().variableFormSpec(templateId)).unheaded().build());
-        return InputScope.of(InstanceTemplateHandlers.replacing(declared, replaced));
+        return InputScope.of(declared.replacing(replaced));
     }
 
     /**

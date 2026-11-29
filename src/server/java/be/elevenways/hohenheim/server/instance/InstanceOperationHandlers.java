@@ -754,7 +754,7 @@ public final class InstanceOperationHandlers {
     private static @NonNull InputScope hostMedia(@Nullable Row instance, @NonNull FormSpec declared,
                                                  @Nullable AccessContext access) {
         Integer serverId = instance == null ? null : instance.get(InstanceModel.HOST_ID);
-        return InputScope.of(InstanceTemplateHandlers.replacing(declared, Map.of(
+        return InputScope.of(declared.replacing(Map.of(
             InstanceOperations.DRIVE_MEDIA.getName(), Select.of(InstanceOperations.DRIVE_MEDIA)
                 .options(OptionSource.of(new InstallMedia().optionsOn(serverId)))
                 .clearable(false)

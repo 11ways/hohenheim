@@ -250,8 +250,7 @@ final class PutOnlineHandlers {
         }
         Microcopy lead = HohenheimMicrocopy.PROJECT.of("new_server_where_lead")
             .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME)));
-        return new InputScope(InstanceTemplateHandlers.replacing(scope.form(), Map.of(),
-            step -> PutOnline.WHERE.equals(step.id()) ? step.describe(lead) : step), scope.serverDefaults());
+        return new InputScope(scope.form().describingStep(PutOnline.WHERE, lead), scope.serverDefaults());
     }
 
     /**
@@ -281,7 +280,7 @@ final class PutOnlineHandlers {
                     .withArg("port", port.containerPort() + "/" + port.protocol()))
                 .build());
         }
-        return new InputScope(InstanceTemplateHandlers.replacing(scope.form(), Map.of(PutOnline.PORTS,
+        return new InputScope(scope.form().replacing(Map.of(PutOnline.PORTS,
             Nested.of(PutOnline.PORTS).subSpec(ports.build()).build())), scope.serverDefaults());
     }
 
@@ -296,7 +295,7 @@ final class PutOnlineHandlers {
                 .contains(PutOnlineReach.PORTS))) {
             owned.addAll(InstanceKinds.getHandler(kind).portSettings());
         }
-        return InputScope.of(InstanceTemplateHandlers.replacing(declared, Map.of(InstanceModel.SETTINGS.getName(),
+        return InputScope.of(declared.replacing(Map.of(InstanceModel.SETTINGS.getName(),
             Nested.of(InstanceModel.SETTINGS).schemaFrom(InstanceModel.KIND.getName())
                 .omitting(owned.toArray(String[]::new)).build())));
     }
