@@ -1514,8 +1514,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             "engine", "mysql", "project", mineCode, DatabaseRecordWrites.GOES_ON, serverCode(rivals),
             "request", UUID.randomUUID().toString()));
         assertThat(rivalByTool.error()).as("step 4: nor by tool, " + rivalByTool.text()).isTrue();
-        assertThat(rivalByTool.text()).as("step 4: refused as a server it does not know")
-            .contains("No database server");
+        assertThat(rivalByTool.text()).as("step 4: Rival's is no record its people can name")
+            .contains("Nothing here is named " + serverCode(rivals));
         assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains(PREFIX + "on-rival"))
             .count()).as("step 4: nothing was made").isZero();
         assertThat(admin.call("read", Map.of("codes", List.of(mineCode))).text())
