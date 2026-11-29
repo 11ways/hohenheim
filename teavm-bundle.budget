@@ -42,5 +42,45 @@
 # ranked by use), plumage +16761 (Phosphor glyphs +7922 of the default Mochi look: Mochi and Y2k are chosenByDefault
 # theme packages and Hohenheim names no theme), TeaVM classlib +14159, domino +3572, elsewhere -22. No java.math, no new
 # server-only class. Standard 5 percent headroom.
-cms.js.raw=12456822 measured=11863640
-cms.js.gzip=2937504 measured=2797622
+# 2026-11-28: a DRY registration lives where its type does (one class per registered type, a chunk's root calling
+# those of the types only it reaches); re-based per file, as the bundle is written as its base, app chunk and
+# module chunks since the bundle split.
+# 2026-11-28 lowered: protoblast's renderer writes compact class metadata and one-type catches and drops elided-cast
+# self-assignments (raw 10496355 -> 9537626, gzip 2999071 -> 2804834).
+# 2026-11-28 lowered: a primitive boolean condition is its own test, never boxed into isValueTruthy.
+# 2026-11-28 lowered: a teardown lambda proven non-waiting runs inline, no disconnectedCallback is async.
+# 2026-11-28 lowered: an element body nobody re-enters has no renderForReactivity arm, so TeaVM inlines its single-caller body.
+# 2026-11-28 lowered: a grouped attribute binding has no dispatch arm of its own.
+# 2026-11-28 lowered: an all-constant call's CallArguments is one factory call.
+# 2026-11-28 lowered: records as ObjectMethods, identical cold functions aliased, constructor factories as closures.
+# 2026-11-29 lowered: a minified bundle leaves template source-line tables out; one-caller element bodies inlined.
+cms.zenitforms.js.raw=549114 measured=522965
+cms.zenitforms.js.gzip=148793 measured=141707
+cms.plumage.js.raw=2397774 measured=2283594
+cms.plumage.js.gzip=649569 measured=618637
+cms.plumage-media.js.raw=56301 measured=53620
+cms.plumage-media.js.gzip=17882 measured=17030
+cms.zenitkvm.js.raw=9819 measured=9351
+cms.zenitkvm.js.gzip=4161 measured=3962
+cms.zenit3d.js.raw=3861 measured=3677
+cms.zenit3d.js.gzip=1967 measured=1873
+cms.zenitauth.js.raw=360607 measured=343435
+cms.zenitauth.js.gzip=102768 measured=97874
+cms.zenitmedia.js.raw=34359 measured=32722
+cms.zenitmedia.js.gzip=12121 measured=11543
+cms.app.js.raw=1556923 measured=1482783
+cms.app.js.gzip=484873 measured=461783
+cms.zenitcms.js.raw=1010591 measured=962467
+cms.zenitcms.js.gzip=271419 measured=258494
+cms.js.raw=2625364 measured=2500346
+cms.js.gzip=893336 measured=850796
+cms.zenitwidget.js.raw=93563 measured=89107
+cms.zenitwidget.js.gzip=29163 measured=27774
+cms.plumage-nav-menu-editor.js.raw=68413 measured=65155
+cms.plumage-nav-menu-editor.js.gzip=19646 measured=18710
+cms.plumage-chart.js.raw=97631 measured=92981
+cms.plumage-chart.js.gzip=32103 measured=30574
+cms.zenitnotifications.js.raw=90541 measured=86229
+cms.zenitnotifications.js.gzip=27528 measured=26217
+cms.hohenheim.js.raw=635698 measured=605426
+cms.hohenheim.js.gzip=182381 measured=173696
