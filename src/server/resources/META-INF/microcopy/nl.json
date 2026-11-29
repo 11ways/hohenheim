@@ -15,10 +15,17 @@
     "text": "Die databank is al aan deze app gekoppeld",
     "scope": "violations"
   },
-  "database_in_use": {
-    "text": "Databank '{$name}' is gekoppeld aan {$workloads}; koppel ze eerst los op het tabblad Databanken van de app",
-    "scope": "violations"
-  },
+  "database_in_use": [
+    {
+      "text": "Databank '{$name}' is gekoppeld aan {$workloads}; koppel ze eerst los op het tabblad Databanken van de app",
+      "scope": "violations"
+    },
+    {
+      "text": "Databank '{$name}' is gekoppeld aan {$workloads}; verwijder eerst haar app-databasekoppelingen: list met kind app_database noemt hun codes, en delete verwijdert er een met zijn code",
+      "scope": "violations",
+      "target": "tool"
+    }
+  ],
   "database_missing": {
     "text": "Die databank bestaat niet",
     "scope": "violations"
@@ -6527,6 +6534,10 @@
   },
   "deploy_failed_unknown_run": {
     "text": "Hohenheim herkent de reden niet; het serverlog vermeldt ze onder {$run}",
+    "scope": "violations"
+  },
+  "deploy_failed_exited": {
+    "text": "haar container stopte zodra hij startte, met afsluitcode {$exit}; zijn laatste regels: {$lines}",
     "scope": "violations"
   },
   "instance_stop_failed": {
@@ -13474,6 +13485,11 @@
       "scope": "database"
     },
     {
+      "text": "Databank '{$name}' is gekoppeld aan {$workloads}. Verwijder eerst haar app-databasekoppelingen: list met kind app_database noemt hun codes, en delete verwijdert er een met zijn code.",
+      "scope": "database",
+      "target": "tool"
+    },
+    {
       "text": "{$instances} actieve apps en {$templates} sjablonen draaien nog in deze image. Wijs ze eerst een andere toe, anders mislukt hun volgende deploy op een image die niet meer bestaat.",
       "scope": "runtime_image"
     },
@@ -15225,6 +15241,10 @@
   },
   "database_engine_in_use": {
     "text": "Databaseserver '{$name}' draagt nog {$databases}; verplaats of verwijder die databases eerst",
+    "scope": "violations"
+  },
+  "database_engine_not_started": {
+    "text": "Haar databaseserver '{$name}' startte niet: {$reason}",
     "scope": "violations"
   },
   "database_shared_limits": {

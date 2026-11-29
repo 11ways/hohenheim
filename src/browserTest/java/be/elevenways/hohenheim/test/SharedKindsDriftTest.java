@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.InstallMediaFetchModel;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceLogModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.LinkedServerCodeModel;
@@ -114,7 +115,9 @@ class SharedKindsDriftTest {
     private static final Map<Class<? extends Model>, String> REVIEWED_TITLES = Map.of(
         EnvironmentModel.class, "its own name, and with a reader its project's title: neither is secret",
         DatabaseModel.class, "its stored name without its project's prefix, a digest of the project's group: neither"
-            + " is secret");
+            + " is secret",
+        InstanceDatabaseModel.class, "its env prefix, and with a reader its database's and its app's titles: none is"
+            + " secret");
 
     /** Every state kind of this module whose documents hold computed facts alone, no stored value, and why. */
     private static final Map<Identifier, String> COMPUTED_STATES = Map.of(

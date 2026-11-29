@@ -1762,6 +1762,9 @@ public class ManagedDatabase {
     /** The bound on one readiness probe: an engine client that cannot answer in this long is "not ready yet". */
     private static final long READY_PROBE_TIMEOUT_MS = 15_000;
 
+    /** How many of its last log lines a container that exited during the wait is failed with. */
+    private static final int EXIT_LINES = 5;
+
     /**
      * Block until the ENGINE reports it can serve queries, probing inside the container.
      *
@@ -1773,9 +1776,13 @@ public class ManagedDatabase {
      * running", never "can this engine serve queries" -- the same split that keeps the site
      * tier's HTTP health probe in SiteReleases rather than in InstanceService. Each probe is
      * bounded by what is left of the wait (at most READY_PROBE_TIMEOUT_MS): a probe wedged in
-     * a starting engine once held a mongo create for the whole of a test run.
+     * a starting engine once held a mongo create for the whole of a test run. A probe that finds the engine not ready
+     * asks whether its container still runs: one that exited ends the wait AT ONCE with its exit code and last log
+     * lines (an image that cannot run on the host's CPU dies in its first second, and waiting out the deadline on it
+     * reported only the daemon's 409 to every exec).
      *
-     * @throws IOException naming the engine when it never became ready
+     * @throws IOException naming the engine when it never became ready;
+     *         {@link DockerClient.ContainerExitedException} when its container stopped running first
      */
     public static void awaitReady(DockerClient docker, String handle, Engine engine, String user,
                                   String password, String database, long timeoutMillis)
@@ -1798,6 +1805,10 @@ public class ManagedDatabase {
             } catch (IOException e) {
                 last = e;   // exec can race container startup; retry until the deadline
             }
+            DockerClient.ContainerExitedException exited = exitOf(docker, handle);
+            if (exited != null) {
+                throw exited;
+            }
             try {
                 Pace.sleep(Duration.ofMillis(500));
             } catch (InterruptedException ie) {
@@ -1809,5 +1820,14 @@ public class ManagedDatabase {
             + (last != null ? " (" + last.getMessage() + ")" : "")
             + (lastOutput != null && !lastOutput.isBlank()
                 ? " [last probe output: " + lastOutput.trim() + "]" : ""));
+    }
+
+    /** @return the container's exit, null while it runs or when the daemon could not be asked (the wait goes on) */
+    private static DockerClient.@Nullable ContainerExitedException exitOf(DockerClient docker, String handle) {
+        try {
+            return docker.exitOf(handle, EXIT_LINES);
+        } catch (IOException unasked) {
+            return null;
+        }
     }
 }

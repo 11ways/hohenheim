@@ -440,9 +440,9 @@ public final class InstanceAttachmentParts {
             .showInNav(false)
             .parent(ResourceParent.of(HohenheimSlugs.INSTANCES, InstanceDatabaseModel.INSTANCE_ID)
                 .tab(HohenheimSlugs.Tab.DATABASES).fixed())
-            // The engine and the state of every listed attachment's database, read for the whole page at once.
-            .reads(ResourceReads.rows().title(InstanceAttachmentParts::linkTitle)
-                .pageBatch((links, access) -> databaseCells(links)))
+            // The engine and the state of every listed attachment's database, read for the whole page at once. Its
+            // title is the model's own, both sides named (InstanceDatabaseModel.resolveDisplayTitles).
+            .reads(ResourceReads.rows().pageBatch((links, access) -> databaseCells(links)))
             .form(ResourceForm.<Row>of(form)
                 .bindings(List.of(ResourceFieldBinding.frozenAfterCreate(
                     InstanceDatabaseModel.DATABASE_ID.getName())))
@@ -581,14 +581,6 @@ public final class InstanceAttachmentParts {
                 default -> null;
             };
         };
-    }
-
-    /**
-     * "{database} on {instance}": the two sides ARE the record; the schema's display field is the env prefix, which
-     * titled every attachment "DB".
-     */
-    private static @Nullable Microcopy linkTitle(@NonNull Row link) {
-        return twoSides(link, "record_title");
     }
 
     /** Reachability is revoked at the daemon on confirm, the injected variable family at the next deploy. */

@@ -15,10 +15,17 @@
     "text": "That database is already attached to this app",
     "scope": "violations"
   },
-  "database_in_use": {
-    "text": "Database '{$name}' is attached to {$workloads}; detach it on the app's Databases tab first",
-    "scope": "violations"
-  },
+  "database_in_use": [
+    {
+      "text": "Database '{$name}' is attached to {$workloads}; detach it on the app's Databases tab first",
+      "scope": "violations"
+    },
+    {
+      "text": "Database '{$name}' is attached to {$workloads}; delete its app database links first: list with kind app_database names their codes, and delete removes one by its code",
+      "scope": "violations",
+      "target": "tool"
+    }
+  ],
   "database_missing": {
     "text": "That database does not exist",
     "scope": "violations"
@@ -6527,6 +6534,10 @@
   },
   "deploy_failed_unknown_run": {
     "text": "Hohenheim does not recognise the reason; the server log names it under {$run}",
+    "scope": "violations"
+  },
+  "deploy_failed_exited": {
+    "text": "its container stopped as it started, with exit code {$exit}; its last lines: {$lines}",
     "scope": "violations"
   },
   "instance_stop_failed": {
@@ -13474,6 +13485,11 @@
       "scope": "database"
     },
     {
+      "text": "Database '{$name}' is attached to {$workloads}. Delete its app database links first: list with kind app_database names their codes, and delete removes one by its code.",
+      "scope": "database",
+      "target": "tool"
+    },
+    {
       "text": "{$instances} live apps and {$templates} templates still run inside this image. Repoint them first, or their next deploy fails on an image that no longer exists.",
       "scope": "runtime_image"
     },
@@ -15225,6 +15241,10 @@
   },
   "database_engine_in_use": {
     "text": "Database server '{$name}' still hosts {$databases}; move or delete those databases first",
+    "scope": "violations"
+  },
+  "database_engine_not_started": {
+    "text": "Its database server '{$name}' did not start: {$reason}",
     "scope": "violations"
   },
   "database_shared_limits": {

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.database;
 
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -167,7 +168,7 @@ public final class DatabaseEngines {
                 DatabaseInstances.deploy(host);
                 setStatus(engineId, DatabaseModel.STATUS_ACTIVE, null);
             } catch (IOException e) {
-                setStatus(engineId, DatabaseModel.STATUS_FAILED, e.getMessage());
+                setStatus(engineId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
                 throw e;
             }
             reconcileIsolationLogged(engineId);
@@ -253,7 +254,7 @@ public final class DatabaseEngines {
                 DatabaseInstances.deploy(EngineHost.ofEngine(row));
                 setStatus(engineId, DatabaseModel.STATUS_ACTIVE, null);
             } catch (IOException e) {
-                setStatus(engineId, DatabaseModel.STATUS_FAILED, e.getMessage());
+                setStatus(engineId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
                 throw e;
             }
             reconcileIsolationLogged(engineId);

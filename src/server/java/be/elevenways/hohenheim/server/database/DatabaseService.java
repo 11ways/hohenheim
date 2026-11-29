@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -240,8 +241,9 @@ public class DatabaseService extends DatasourceScoped {
             ManagedDatabase.Connection connection = provisionRuntime(created);
             setStatus(recordId, DatabaseModel.STATUS_ACTIVE, null);
             return connection;
-        } catch (IOException e) {
-            setStatus(recordId, DatabaseModel.STATUS_FAILED, e.getMessage());
+        } catch (IOException | RuntimeException e) {
+            // A refusal (a server that did not start) fails the record as an IOException does: never left provisioning.
+            setStatus(recordId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
             throw e;
         }
     }
@@ -300,7 +302,16 @@ public class DatabaseService extends DatasourceScoped {
         EngineHost host = EngineHost.serving(row);
         Integer recordId = row.get(DatabaseModel.ID);
         DatabaseEngines.underLock(host.ownerId(), () -> {
-            DatabaseEngines.ensureRunning(host.ownerId());
+            try {
+                DatabaseEngines.ensureRunning(host.ownerId());
+            } catch (IOException serverFailed) {
+                // A database is only as up as its server: one whose server did not start is failed with the server's
+                // own reason (DatabaseEngines.ensureRunning stored it on the server), in words, never a diagnostic.
+                Violations words = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_engine_not_started")
+                    .withArg("name", host.name()).withArg("reason", DeployFailure.storedReason(serverFailed)));
+                words.initCause(serverFailed);
+                throw new IOException(serverFailed.getMessage(), words);
+            }
             String handle = DatabaseInstances.handleOf(host);
             if (handle == null) {
                 throw new IOException("Shared engine '" + host.name() + "' is up but owns no instance");
@@ -1016,7 +1027,7 @@ public class DatabaseService extends DatasourceScoped {
                 });
             } catch (IOException | DomainRefusal refused) {
                 // The lease stayed taken for the whole queue wait: the record must not stay "provisioning" for good.
-                String reason = setStatus(recordId, DatabaseModel.STATUS_FAILED, HohenheimViolations.reasonOf(refused));
+                String reason = setStatus(recordId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(refused));
                 Blast.log("DB: provisioning of database record", recordId, "never got its turn -", reason);
             }
         });
@@ -1046,7 +1057,7 @@ public class DatabaseService extends DatasourceScoped {
             // page and DatabaseAttention.failedDatabases read; the reason rides the
             // record so the operator learns WHY without the journal. An Error marks the record failed too (a record
             // left "provisioning" is wedged for good), then propagates: the pool decides what an Error means.
-            String reason = setStatus(recordId, DatabaseModel.STATUS_FAILED, HohenheimViolations.reasonOf(e));
+            String reason = setStatus(recordId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
             Blast.log("DB: provisioning failed for", name, "-", reason);
             if (e instanceof Error error) {
                 throw error;
@@ -1734,6 +1745,16 @@ public class DatabaseService extends DatasourceScoped {
             // absent". A STOPPED or UNREACHABLE engine still HOLDS the data and refuses.
             Blast.log("DB: shared engine", host.name(), "owns no container; nothing to drop for",
                 row.get(DatabaseModel.NAME));
+            return;
+        }
+        if (!live.running() && DatabaseModel.STATUS_FAILED.equals(row.get(DatabaseModel.STATUS))) {
+            // AIDEV-NOTE: a FAILED record's provisioning never finished, so no app ever deployed with it (an app's
+            // deploy refuses a database that is not ready) and it holds no one's data. Refusing its delete until its
+            // server serves again left a database on a server that cannot start with no way out (found 2026-11-29 on
+            // Starfleet: a MySQL image the CPU cannot run). At most an empty logical database and its user stay on
+            // the server, which a later record of the same name takes over, its provisioning being idempotent.
+            Blast.log("DB: shared engine", host.name(), "is", live.state(), "; failed", row.get(DatabaseModel.NAME),
+                "never served, so nothing of it is dropped");
             return;
         }
         if (!live.running()) {

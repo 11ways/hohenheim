@@ -13,15 +13,19 @@ import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
+import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -36,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
@@ -52,9 +57,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The database tier and backup tools through the real MCP endpoint, as an administrator's key: an engine and a
  * database created and changed, an engine made one project's own and a database made for that project (on the host of
- * the engine it lands on), a password that goes in and never comes out, a database attached to an app and detached, one
- * attached as it is made, a backup target created, changed, tested and deleted, and a backup restore routed by
- * in_place.
+ * the engine it lands on), a password that goes in and never comes out, a database attached to an app (the link titled
+ * by both) and detached, one attached as it is made, a database on a server that failed to start failed with the
+ * server's reason and both deleted, a backup target created, changed, tested and deleted, and a backup restore routed
+ * by in_place.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -304,6 +310,15 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer moved = admin.call("app_database_set", Map.of("code", linkCode, "app", appCode));
             assertThat(moved.error()).as("step 4: an attachment never moves: " + moved.text()).isTrue();
             assertThat(moved.text()).as("step 4: the refusal names it").contains("app");
+            // 4a. The link is titled by its two sides, the database and the app by the names people see, in a list
+            //     and a read, and a read names both by code.
+            String linkTitle = databaseName + " on " + PREFIX + "app-" + tag;
+            assertThat(admin.call("list", Map.of("kind", "app_database")).text())
+                .as("step 4a: THE ASSERTION, listed by both sides, never by its prefix or its class and id")
+                .containsPattern("\\b" + linkCode + "\\b[^\\n]*" + Pattern.quote(linkTitle));
+            assertThat(admin.call("read", Map.of("codes", List.of(linkCode))).text())
+                .as("step 4a: a read names it so, and both sides by code").contains(linkTitle)
+                .containsPattern("\\b" + databaseCode + "\\b").containsPattern("\\b" + appCode + "\\b");
             assertThat(admin.call("describe", Map.of("code", databaseCode)).text())
                 .as("step 4: describe names the change").contains("database_set code=" + databaseCode);
             McpHttpSession.Answer detached = admin.call("delete", Map.of("code", linkCode));
@@ -329,6 +344,30 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 .containsPattern("(?m)^" + DatabaseRecordWrites.USED_BY.getName() + "\\b[^\\n]*: " + appCode
                     + "\\b[^\\n]*" + Pattern.quote(PREFIX + "app-" + tag))
                 .as("step 4b: no project, being the operator's own").doesNotContainPattern("(?m)^project\\b");
+
+            // 4c. A database on a server that failed to start is failed itself, with the server's reason, and both
+            //     can be deleted by tool: the database first, then the server it no longer hosts. The fake daemon's
+            //     server container never publishes a port, so it is made and stopped, never serving.
+            Poll.until("step 4c: the database's provisioning ended", Duration.ofSeconds(20), () -> !DatabaseModel
+                .STATUS_PROVISIONING.equals(row(DatabaseModel.MODEL_ID, projectDatabaseId).get(DatabaseModel.STATUS)));
+            Row failedServer = row(DatabaseEngineModel.MODEL_ID, engineId);
+            assertThat((String) failedServer.get(DatabaseEngineModel.STATUS)).as("step 4c: the server failed")
+                .isEqualTo(DatabaseModel.STATUS_FAILED);
+            Row onFailed = row(DatabaseModel.MODEL_ID, projectDatabaseId);
+            assertThat((String) onFailed.get(DatabaseModel.STATUS))
+                .as("step 4c: THE ASSERTION, the database is failed, never provisioning").isEqualTo(
+                    DatabaseModel.STATUS_FAILED);
+            assertThat((String) onFailed.get(DatabaseModel.FAILURE_REASON)).as("step 4c: with its server's reason")
+                .startsWith("Its database server '" + PREFIX + "engine-" + tag + "' did not start: ")
+                .doesNotContain("1 violation(s)");
+            assertThat(DatabaseInstances.liveStatus(EngineHost.ofEngine(failedServer)).state())
+                .as("step 4c: the server's container exists and does not run").isEqualTo(ContainerState.STOPPED);
+            McpHttpSession.Answer failedGone = admin.call("delete", Map.of("code", projectDatabase));
+            assertThat(failedGone.error()).as("step 4c: a failed database is deleted: " + failedGone.text()).isFalse();
+            assertThat(Models.get(DatabaseModel.class).findById(projectDatabaseId)).as("step 4c: it is gone").isNull();
+            McpHttpSession.Answer serverGone = admin.call("delete", Map.of("code", engineCode));
+            assertThat(serverGone.error()).as("step 4c: then its server: " + serverGone.text()).isFalse();
+            assertThat(Models.get(DatabaseEngineModel.class).findById(engineId)).as("step 4c: gone too").isNull();
 
             // 5. A storage on a folder of this machine is created by its kind's word and settings, its folder changed,
             //    tested and deleted.

@@ -7,7 +7,13 @@ import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.MessageResolver;
+import be.elevenways.protoblast.common.i18n.MessageResolvers;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.data.RecordSource;
+import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -19,10 +25,15 @@ import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.orm.model.relation.BelongsTo;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
+import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Attaches a managed database to an INSTANCE: the workload receives the database's
@@ -130,8 +141,60 @@ public class InstanceDatabaseModel extends Model {
 
     static {
         // The env prefix names the variable family this link injects, which is the only
-        // thing distinguishing two databases attached to one instance.
+        // thing distinguishing two databases attached to one instance. It is the title only where the two sides
+        // cannot be named (resolveDisplayTitles).
         SCHEMA.setDisplayFields(ENV_PREFIX);
+    }
+
+    /** "{database} on {instance}", the words a link is titled by. */
+    private static final Microcopy TITLE = HohenheimMicrocopy.INSTANCE_DATABASE.of("record_title");
+
+    /**
+     * A link is titled by its two sides, its database and its app ("shop-db on shop-web"), in every list, read and
+     * picker; the env prefix alone titled every link "DB", and one without a prefix "InstanceDatabase #3".
+     *
+     * AIDEV-NOTE: the one place a link's title is decided. The sides of a page of links are titled in one read per
+     * side through that side's record source, as the reader may read it (referencedTitles, as EnvironmentModel names
+     * its project); a link whose side the reader may not read, and every title asked without a reader, keeps its
+     * display field.
+     *
+     * @return per row, null when neither the sides nor a display field name it, so the pk fallback applies
+     */
+    @Override
+    public @NonNull List<@Nullable String> resolveDisplayTitles(@NonNull List<Row> rows, @Nullable LocaleChain chain,
+                                                                @Nullable AccessContext reader) {
+        Map<String, String> databases = sideTitles(rows, DATABASE_ID, DatabaseModel.MODEL_ID, chain, reader);
+        Map<String, String> instances = sideTitles(rows, INSTANCE_ID, InstanceModel.MODEL_ID, chain, reader);
+        List<@Nullable String> titles = new ArrayList<>(rows.size());
+        for (Row row : rows) {
+            String database = databases.get(String.valueOf((Object) row.get(DATABASE_ID)));
+            String instance = instances.get(String.valueOf((Object) row.get(INSTANCE_ID)));
+            if (database == null || instance == null || reader == null) {
+                titles.add(super.resolveDisplayTitle(row, chain));
+                continue;
+            }
+            MessageResolver resolver = reader.messageResolver();
+            titles.add(TITLE.withArg("database", database).withArg("instance", instance)
+                .resolve(chain != null ? chain : reader.locales(),
+                    resolver != null ? resolver : MessageResolvers.getDefault()));
+        }
+        return titles;
+    }
+
+    /** @return per key of one side of these links, its title as the reader may read it; none without a reader */
+    private static @NonNull Map<String, String> sideTitles(@NonNull List<Row> rows, @NonNull IntegerField side,
+                                                           @NonNull Identifier model, @Nullable LocaleChain chain,
+                                                           @Nullable AccessContext reader) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        for (Row row : rows) {
+            Integer id = row.get(side);
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        RecordSource<?> source = RecordSourceRegistry.INSTANCE.byId(model);
+        return reader == null || ids.isEmpty() || source == null || !source.authorizes(reader) ? Map.of()
+            : source.referencedTitles(ids, chain, reader);
     }
 
     private static final Noun NOUN = new Noun(Map.of(

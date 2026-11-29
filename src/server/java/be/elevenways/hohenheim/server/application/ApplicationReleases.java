@@ -953,7 +953,7 @@ public final class ApplicationReleases {
             Blast.log("RELEASE: image", ref, "could not be resolved -", unavailable.getMessage());
             throw Violations.ofField("settings.image", ref,
                 HohenheimMicrocopy.VIOLATIONS.of("application_image_unresolvable")
-                    .withArg("reason", DeployFailure.of(unavailable).reason()));
+                    .withArg("reason", DeployFailure.reasonOf(unavailable)));
         }
     }
 

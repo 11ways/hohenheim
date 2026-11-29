@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.test.docker;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.UnixSocketDockerTransport;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import org.junit.jupiter.api.AfterEach;
@@ -28,7 +30,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * An exec whose start the daemon never finishes ends at the exec's own deadline, over a REAL unix socket and the
- * production {@link UnixSocketDockerTransport}, and a readiness wait keeps its own overall deadline around it.
+ * production {@link UnixSocketDockerTransport}, and a readiness wait keeps its own overall deadline around it, but
+ * ends at once on a container that exited, with its exit code and last lines.
  *
  * AIDEV-NOTE: the defect this pins. Every exec read was bounded by the fixed 10-minute LONG_OP deadline, so one
  * mongo readiness probe wedged in a starting engine held BinaryBackupTest's ManagedDatabase create until the run
@@ -41,6 +44,12 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class DockerExecDeadlineTest {
 
     private static final long DEADLINE_MS = 1_500;
+
+    /** The container the fake daemon reports exited, as Starfleet's MySQL did on a CPU it could not run on. */
+    private static final String EXITED = "db-exited";
+
+    /** That container's last log line. */
+    private static final String EXITED_LINE = "Fatal glibc error: CPU does not support x86-64-v2";
 
     /** How the fake daemon answers an exec start. */
     private enum StartAnswer { NORMAL, MUTE, HEAD_THEN_NOTHING }
@@ -115,6 +124,23 @@ class DockerExecDeadlineTest {
         assertThat(took)
             .as("step 3: the wait kept its own %sms deadline (took %sms)", readyBudget, took)
             .isLessThan(readyBudget + 3_000);
+
+        // 4. A readiness wait on a container that exited as it started: the daemon's 409 to each probe is not waited
+        //    out, the wait ends at once with the container's exit code and last line, and the deploy vocabulary says
+        //    that as the reason.
+        long exitedStarted = Now.millis();
+        Throwable exited = catchThrowable(() -> ManagedDatabase.awaitReady(docker, EXITED,
+            ManagedDatabase.Engine.MYSQL, "root", "secret", "mysql", 30_000));
+        long exitedTook = Now.millis() - exitedStarted;
+        assertThat(exited).as("step 4: THE ASSERTION, the exit itself, its code and last line")
+            .isInstanceOfSatisfying(DockerClient.ContainerExitedException.class, gone ->
+                assertThat(List.of(gone.exitCode(), gone.lastLines())).containsExactly(1, EXITED_LINE));
+        assertThat(exitedTook).as("step 4: at once, never at the wait's 30000ms deadline (took %sms)", exitedTook)
+            .isLessThan(5_000);
+        Microcopy reason = DeployFailure.reasonOf(exited);
+        assertThat(List.of(DeployFailure.of(exited), reason.key(), reason.args().get("exit"),
+                reason.args().get("lines"))).as("step 4: in the words of an exited container")
+            .containsExactly(DeployFailure.EXITED, "deploy_failed_exited", 1, EXITED_LINE);
     }
 
     private void acceptForever() {
@@ -135,6 +161,10 @@ class DockerExecDeadlineTest {
         try (channel) {
             String head = readRequest(channel);
             String target = head.substring(0, head.indexOf("\r\n"));
+            if (target.contains("/containers/" + EXITED + "/")) {
+                answerExited(channel, target);
+                return;
+            }
             if (target.contains("/start ")) {
                 StartAnswer answer = this.startAnswer;
                 if (answer == StartAnswer.NORMAL) {
@@ -168,6 +198,26 @@ class DockerExecDeadlineTest {
         } catch (IOException ended) {
             // the client gave up or the test tore the daemon down
         }
+    }
+
+    /** The exited container: an exec refused as the daemon refuses one on a stopped container, its state, its log. */
+    private static void answerExited(SocketChannel channel, String target) throws IOException {
+        if (target.contains("/logs")) {
+            byte[] line = (EXITED_LINE + "\n").getBytes(StandardCharsets.UTF_8);
+            ByteBuffer frame = ByteBuffer.allocate(8 + line.length);
+            frame.put((byte) 2).put(new byte[3]).putInt(line.length).put(line).flip();
+            write(channel, ByteBuffer.wrap(("HTTP/1.1 200 OK\r\nContent-Type: "
+                + "application/vnd.docker.multiplexed-stream\r\nContent-Length: " + frame.remaining()
+                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII)));
+            write(channel, frame);
+            return;
+        }
+        boolean exec = target.contains("/exec ");
+        String body = exec ? "{\"message\":\"Container " + EXITED + " is not running\"}"
+            : "{\"State\":{\"Status\":\"exited\",\"Running\":false,\"Restarting\":false,\"ExitCode\":1}}";
+        write(channel, ByteBuffer.wrap(("HTTP/1.1 " + (exec ? "409 Conflict" : "200 OK")
+            + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length()
+            + "\r\nConnection: close\r\n\r\n" + body).getBytes(StandardCharsets.US_ASCII)));
     }
 
     /** @return the request head; its Content-Length body is read and dropped */

@@ -1743,7 +1743,7 @@ public final class InstanceBackups {
      */
     static @NonNull Microcopy notRestarted(@NonNull Throwable restartFailed) {
         return HohenheimMicrocopy.VIOLATIONS.of("instance_backup_not_restarted")
-            .withArg("reason", DeployFailure.of(restartFailed).reason());
+            .withArg("reason", DeployFailure.reasonOf(restartFailed));
     }
 
     /** @return words as a backup row's error keeps them ({@link StoredRefusalWords}), told in each reader's words */

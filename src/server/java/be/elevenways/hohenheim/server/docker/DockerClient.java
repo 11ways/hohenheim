@@ -97,6 +97,54 @@ public class DockerClient {
         }
     }
 
+    /**
+     * The container a wait was for stopped running before it was ready: it exited, or the daemon is restarting it after
+     * it did. Its exit code and its last log lines are why; its message is diagnostics.
+     */
+    public static final class ContainerExitedException extends IOException {
+
+        private final int exitCode;
+        private final @NonNull String lastLines;
+
+        ContainerExitedException(@NonNull String container, int exitCode, @NonNull String lastLines) {
+            super("Container '" + container + "' exited with code " + exitCode
+                + (lastLines.isEmpty() ? "" : ": " + lastLines));
+            this.exitCode = exitCode;
+            this.lastLines = lastLines;
+        }
+
+        /** @return the exit code the daemon recorded, -1 when it names none */
+        public int exitCode() {
+            return this.exitCode;
+        }
+
+        /** @return the container's last log lines, trimmed; empty when it printed none */
+        public @NonNull String lastLines() {
+            return this.lastLines;
+        }
+    }
+
+    /**
+     * Asks whether a started container stopped running, for a wait that must not sit out its deadline on one that is
+     * gone. A container still created (never started) or running is no exit.
+     *
+     * @param tail how many of its last log lines the exit carries
+     * @return the exit, its code and last lines read from the daemon; null while the container runs
+     * @throws IOException when the daemon cannot be asked
+     */
+    public @Nullable ContainerExitedException exitOf(String id, int tail) throws IOException {
+        if (!(inspectContainer(id).get("State") instanceof Map<?, ?> state)) {
+            return null;
+        }
+        boolean restarting = Boolean.TRUE.equals(state.get("Restarting"));
+        Object status = state.get("Status");
+        if (!restarting && !"exited".equals(status) && !"dead".equals(status)) {
+            return null;
+        }
+        return new ContainerExitedException(id, RawValues.intOr(state.get("ExitCode"), -1),
+            containerLogs(id, true, true, tail).strip());
+    }
+
     /** Default per-request deadline (connect + full read); generous enough for a
      *  container stop grace period, short enough to catch a truly-hung daemon. */
     public static final long DEFAULT_TIMEOUT_MS = 60_000;

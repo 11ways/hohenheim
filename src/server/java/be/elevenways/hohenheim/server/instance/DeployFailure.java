@@ -70,6 +70,9 @@ public enum DeployFailure {
     DAEMON_UNREACHABLE("deploy_failed_unreachable", failure -> failure instanceof SocketException
         || failure instanceof SocketTimeoutException || failure instanceof UnknownHostException),
 
+    /** The container stopped as it started: its exit code and its last lines say why ({@link #reasonOf}). */
+    EXITED("deploy_failed_exited", failure -> failure instanceof DockerClient.ContainerExitedException),
+
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);
 
@@ -86,11 +89,10 @@ public enum DeployFailure {
 
     /** @return the first member recognising the failure or one of its causes, else {@link #UNKNOWN} */
     public static @NonNull DeployFailure of(@NonNull Throwable failure) {
-        List<Throwable> chain = new ArrayList<>();
-        for (Throwable link = failure; link != null && chain.size() < CAUSE_DEPTH && !chain.contains(link);
-                link = link.getCause()) {
-            chain.add(link);
-        }
+        return of(chainOf(failure));
+    }
+
+    private static @NonNull DeployFailure of(@NonNull List<Throwable> chain) {
         for (DeployFailure member : values()) {
             if (chain.stream().anyMatch(member.recognises)) {
                 return member;
@@ -99,14 +101,56 @@ public enum DeployFailure {
         return UNKNOWN;
     }
 
-    /** @return this failure's words, the reason a sentence about the failed deploy names */
-    public @NonNull Microcopy reason() {
-        return HohenheimMicrocopy.VIOLATIONS.of(this.key);
+    /** @return the failure and its causes, cut at {@link #CAUSE_DEPTH} and never looped */
+    private static @NonNull List<Throwable> chainOf(@NonNull Throwable failure) {
+        List<Throwable> chain = new ArrayList<>();
+        for (Throwable link = failure; link != null && chain.size() < CAUSE_DEPTH && !chain.contains(link);
+                link = link.getCause()) {
+            chain.add(link);
+        }
+        return chain;
     }
 
-    /** @return {@code instance_deploy_failed} for {@code name}, its reason this failure's words */
-    public @NonNull Microcopy words(@NonNull Object name) {
-        return failed(name, this.reason());
+    /**
+     * Why a deploy failed, in words: its member's, filled with what the failure itself tells (an exited container's
+     * exit code and last lines). THE reason every sentence about a failed deploy names.
+     *
+     * @return the words, unresolved
+     */
+    public static @NonNull Microcopy reasonOf(@NonNull Throwable failure) {
+        List<Throwable> chain = chainOf(failure);
+        Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(of(chain).key);
+        for (Throwable link : chain) {
+            if (link instanceof DockerClient.ContainerExitedException exited) {
+                return words.withArg("exit", exited.exitCode()).withArg("lines", exited.lastLines());
+            }
+        }
+        return words;
+    }
+
+    /**
+     * Why a deploy failed as a record keeps it (a managed database's or its server's failure reason): the words of a
+     * refusal in its chain, else {@link #reasonOf}, else, for a failure nothing here recognises, its own text.
+     *
+     * AIDEV-NOTE: the last branch keeps what such a record always kept (a readiness timeout of an engine that runs, a
+     * logical command's exit), since a stored reason has no run whose code the server log could be named under.
+     *
+     * @return the reason in the installation's default content locale
+     */
+    public static @NonNull String storedReason(@NonNull Throwable failure) {
+        List<Throwable> chain = chainOf(failure);
+        for (Throwable link : chain) {
+            if (link instanceof Violations refused && !refused.isEmpty()) {
+                return HohenheimViolations.reasonOf(refused);
+            }
+        }
+        return of(chain) == UNKNOWN ? HohenheimViolations.reasonOf(failure)
+            : HohenheimViolations.textOf(reasonOf(failure));
+    }
+
+    /** @return {@code instance_deploy_failed} for {@code name}, its reason the failure's words */
+    private static @NonNull Microcopy words(@NonNull Object name, @NonNull Throwable failure) {
+        return failed(name, reasonOf(failure));
     }
 
     /**
@@ -121,7 +165,7 @@ public enum DeployFailure {
         Object name = instance.get(InstanceModel.NAME);
         Blast.log("INSTANCE: deploy of", name, "(#" + instanceId + ") failed,", kind, "-",
             ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, instanceId, failure));
-        Violations refused = Violations.ofForm(kind.words(name));
+        Violations refused = Violations.ofForm(words(name, failure));
         refused.initCause(failure);
         return refused;
     }
