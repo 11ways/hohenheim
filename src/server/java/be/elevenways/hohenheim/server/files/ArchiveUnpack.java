@@ -271,11 +271,20 @@ final class ArchiveUnpack {
      * @throws Violations {@code files_archive_escapes} for an absolute path, a {@code ..} part or a NUL
      */
     private static @Nullable String relative(@NonNull String name) {
-        List<String> parts = Tar.entryParts(name);
-        if (parts == null) {
-            throw refused("files_archive_escapes", name);
-        }
+        List<String> parts = partsOf(name, name);
         return parts.isEmpty() ? null : String.join("/", parts);
+    }
+
+    /**
+     * @return the parts of an archive name below the folder, as {@link Tar#segmentsOf} reads them
+     * @throws Violations {@code files_archive_escapes} naming {@code path} for a name Tar refuses
+     */
+    private static @NonNull List<String> partsOf(@NonNull String name, @NonNull String path) {
+        try {
+            return Tar.segmentsOf(name);
+        } catch (IOException escapes) {
+            throw refused("files_archive_escapes", path);
+        }
     }
 
     /** Refuses a path below a link the archive made, a name the tree cannot hold, or a managed path. */
@@ -305,13 +314,12 @@ final class ArchiveUnpack {
      * @return the path below the folder the link names
      */
     private static @NonNull String requireLinkInside(@NonNull String path, @NonNull String target) {
-        List<String> parts = target.isEmpty() ? null : Tar.entryParts(target);
-        if (parts == null) {
+        if (target.isEmpty()) {
             throw refused("files_archive_escapes", path);
         }
         List<String> at = new ArrayList<>(List.of(path.split("/")));
         at.removeLast();
-        at.addAll(parts);
+        at.addAll(partsOf(target, path));
         if (at.isEmpty()) {
             throw refused("files_archive_escapes", path);
         }

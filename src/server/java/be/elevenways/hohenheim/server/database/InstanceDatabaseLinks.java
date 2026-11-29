@@ -326,10 +326,8 @@ public final class InstanceDatabaseLinks {
     }
 
     private static @NonNull Map<Integer, List<Row>> liveInstancesOver(@NonNull List<Row> links) {
-        Map<Integer, List<Row>> byDatabase = new LinkedHashMap<>();
-        InstanceModel.eachLive(links, InstanceDatabaseModel.INSTANCE_ID, (link, instance) -> byDatabase
-            .computeIfAbsent(link.get(InstanceDatabaseModel.DATABASE_ID), id -> new ArrayList<>()).add(instance));
-        return byDatabase;
+        return InstanceModel.groupedLive(links, InstanceDatabaseModel.INSTANCE_ID,
+            (link, instance) -> link.get(InstanceDatabaseModel.DATABASE_ID), (link, instance) -> instance);
     }
 
     /** The live (non-deleted) instance ROWS a database is attached to, in link order. */

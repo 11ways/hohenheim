@@ -41,12 +41,13 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.stream.Stream;
 
 /**
@@ -254,11 +255,14 @@ public class InstanceModel extends Model {
     }
 
     /**
-     * Hands each row the live instance its {@code instanceId} names, every instance read in one query; a row whose
-     * instance is gone is skipped.
+     * Groups the rows whose instance, the one {@code instanceId} names, is live, every instance read in one query; a
+     * row whose instance is gone is left out.
+     *
+     * @return each {@code key} of a row and its instance to the {@code value}s of its rows, both in row order
      */
-    public static void eachLive(@NonNull List<Row> rows, @NonNull IntegerField instanceId,
-                                @NonNull BiConsumer<Row, Row> each) {
+    public static <K, V> @NonNull Map<K, List<V>> groupedLive(@NonNull List<Row> rows, @NonNull IntegerField instanceId,
+                                                             @NonNull BiFunction<Row, Row, K> key,
+                                                             @NonNull BiFunction<Row, Row, V> value) {
         Set<Integer> ids = new LinkedHashSet<>();
         for (Row row : rows) {
             ids.add(row.get(instanceId));
@@ -269,12 +273,15 @@ public class InstanceModel extends Model {
                 live.put(instance.get(ID), instance);
             }
         }
+        Map<K, List<V>> grouped = new LinkedHashMap<>();
         for (Row row : rows) {
             Row instance = live.get(row.get(instanceId));
             if (instance != null) {
-                each.accept(row, instance);
+                grouped.computeIfAbsent(key.apply(row, instance), any -> new ArrayList<>())
+                    .add(value.apply(row, instance));
             }
         }
+        return grouped;
     }
 
     // The host FK (servers.id). Every write folds through HostModel.canonicalHostId

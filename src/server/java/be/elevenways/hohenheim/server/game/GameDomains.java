@@ -99,13 +99,11 @@ public final class GameDomains {
      * of game link networks whose kernel chains must exist (a host reboot erases them while the containers restart).
      */
     public static @NonNull Map<Integer, List<String>> liveLinkHandles() {
-        Map<Integer, List<String>> byServer = new LinkedHashMap<>();
-        InstanceModel.eachLive(Models.get(GameProxyBackendModel.class).find().all(),
-            GameProxyBackendModel.PROXY_INSTANCE_ID, (backend, proxy) -> byServer.computeIfAbsent(
-                    HostModel.canonicalHostId(proxy.get(InstanceModel.HOST_ID)), key -> new ArrayList<>())
-                .add(linkHandle(backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID),
-                    backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID))));
-        return byServer;
+        return InstanceModel.groupedLive(Models.get(GameProxyBackendModel.class).find().all(),
+            GameProxyBackendModel.PROXY_INSTANCE_ID,
+            (backend, proxy) -> HostModel.canonicalHostId(proxy.get(InstanceModel.HOST_ID)),
+            (backend, proxy) -> linkHandle(backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID),
+                backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID)));
     }
 
     /**
