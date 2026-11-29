@@ -326,25 +326,9 @@ public final class InstanceDatabaseLinks {
     }
 
     private static @NonNull Map<Integer, List<Row>> liveInstancesOver(@NonNull List<Row> links) {
-        List<Integer> instanceIds = new ArrayList<>();
-        for (Row link : links) {
-            instanceIds.add(link.get(InstanceDatabaseModel.INSTANCE_ID));
-        }
-        Map<Integer, Row> live = new HashMap<>();
-        if (!instanceIds.isEmpty()) {
-            for (Row instance : Models.get(InstanceModel.class).find()
-                    .where(InstanceModel.ID.in(instanceIds)).all()) {
-                live.put(instance.get(InstanceModel.ID), instance);
-            }
-        }
         Map<Integer, List<Row>> byDatabase = new LinkedHashMap<>();
-        for (Row link : links) {
-            Row instance = live.get(link.get(InstanceDatabaseModel.INSTANCE_ID));
-            if (instance != null) {
-                byDatabase.computeIfAbsent(link.get(InstanceDatabaseModel.DATABASE_ID), id -> new ArrayList<>())
-                    .add(instance);
-            }
-        }
+        InstanceModel.eachLive(links, InstanceDatabaseModel.INSTANCE_ID, (link, instance) -> byDatabase
+            .computeIfAbsent(link.get(InstanceDatabaseModel.DATABASE_ID), id -> new ArrayList<>()).add(instance));
         return byDatabase;
     }
 

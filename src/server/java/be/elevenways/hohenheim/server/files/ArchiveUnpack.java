@@ -271,18 +271,9 @@ final class ArchiveUnpack {
      * @throws Violations {@code files_archive_escapes} for an absolute path, a {@code ..} part or a NUL
      */
     private static @Nullable String relative(@NonNull String name) {
-        if (name.startsWith("/") || name.indexOf('\0') >= 0) {
+        List<String> parts = Tar.entryParts(name);
+        if (parts == null) {
             throw refused("files_archive_escapes", name);
-        }
-        List<String> parts = new ArrayList<>();
-        for (String part : name.split("/")) {
-            if (part.isEmpty() || ".".equals(part)) {
-                continue;
-            }
-            if ("..".equals(part)) {
-                throw refused("files_archive_escapes", name);
-            }
-            parts.add(part);
         }
         return parts.isEmpty() ? null : String.join("/", parts);
     }
@@ -314,20 +305,13 @@ final class ArchiveUnpack {
      * @return the path below the folder the link names
      */
     private static @NonNull String requireLinkInside(@NonNull String path, @NonNull String target) {
-        if (target.isEmpty() || target.startsWith("/") || target.indexOf('\0') >= 0) {
+        List<String> parts = target.isEmpty() ? null : Tar.entryParts(target);
+        if (parts == null) {
             throw refused("files_archive_escapes", path);
         }
         List<String> at = new ArrayList<>(List.of(path.split("/")));
         at.removeLast();
-        for (String part : target.split("/")) {
-            if (part.isEmpty() || ".".equals(part)) {
-                continue;
-            }
-            if ("..".equals(part)) {
-                throw refused("files_archive_escapes", path);
-            }
-            at.add(part);
-        }
+        at.addAll(parts);
         if (at.isEmpty()) {
             throw refused("files_archive_escapes", path);
         }

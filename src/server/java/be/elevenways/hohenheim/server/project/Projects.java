@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.routing.RouteLocales;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.edit.FieldOption;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -45,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -331,6 +333,17 @@ public final class Projects {
             return List.of();
         }
         return projectsOf(PermissionResolver.holding(ctx.principal()));
+    }
+
+    /** @return the projects as choices in their order, each keyed by {@code key} of its id and said by its name */
+    public static <K> @NonNull List<FieldOption<K>> optionsOf(@NonNull List<Row> projects,
+                                                             @NonNull Function<Integer, K> key) {
+        List<FieldOption<K>> options = new ArrayList<>();
+        for (Row project : projects) {
+            options.add(FieldOption.of(key.apply(project.get(ProjectModel.ID)),
+                Microcopy.literal(String.valueOf((Object) project.get(ProjectModel.NAME)))));
+        }
+        return options;
     }
 
     /**

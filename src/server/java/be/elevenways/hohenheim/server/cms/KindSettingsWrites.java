@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimOperations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.protoblast.common.dry.MapEntryFields;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -360,9 +361,7 @@ public final class KindSettingsWrites {
             Templates templates = Objects.requireNonNull(this.templates);
             FormSpec.Builder form = FormSpec.builder();
             for (Field<?, ?> field : declared) form.add(entryOf(field));
-            return Operation.declare(HohenheimIds.id("template_" + word))
-                .label(HohenheimMicrocopy.HOHENHEIM.of("template_" + word))
-                .description(HohenheimMicrocopy.HOHENHEIM.of("template_" + word + "_description"))
+            return HohenheimOperations.worded("template_" + word)
                 .happened(ChangeOp.UPDATE.happened())
                 .one(templates.subject())
                 .gate(templates.gate())

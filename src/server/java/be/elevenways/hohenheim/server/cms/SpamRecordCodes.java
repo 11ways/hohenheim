@@ -1,6 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
-import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimOperations;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.activity.OperationSentences;
@@ -152,10 +152,8 @@ public final class SpamRecordCodes {
         FormSpec.Builder form = FormSpec.builder();
         if (naming) form.add(RecordSourceOperations.ofEntry());
         form.add(RecordSourceOperations.pageEntry());
-        return Operation.declare(HohenheimIds.id(id))
+        return HohenheimOperations.worded(id)
             .happened(OperationSentences.of(id))
-            .label(HohenheimMicrocopy.HOHENHEIM.of(id))
-            .description(HohenheimMicrocopy.HOHENHEIM.of(id + "_description"))
             .verb(OperationVerb.LIST)
             .noSubject()
             .gate(HohenheimSources.OPERATOR)

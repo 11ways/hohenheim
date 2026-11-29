@@ -100,28 +100,11 @@ public final class GameDomains {
      */
     public static @NonNull Map<Integer, List<String>> liveLinkHandles() {
         Map<Integer, List<String>> byServer = new LinkedHashMap<>();
-        List<Row> backends = Models.get(GameProxyBackendModel.class).find().all();
-        Set<Integer> proxyIds = new LinkedHashSet<>();
-        for (Row backend : backends) {
-            proxyIds.add(backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID));
-        }
-        Map<Integer, Row> proxies = new HashMap<>();
-        if (!proxyIds.isEmpty()) {
-            for (Row proxy : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(proxyIds)).all()) {
-                proxies.put(proxy.get(InstanceModel.ID), proxy);
-            }
-        }
-        for (Row backend : backends) {
-            Row proxy = proxies.get(backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID));
-            if (proxy == null) {
-                continue;
-            }
-            byServer.computeIfAbsent(
-                    HostModel.canonicalHostId(proxy.get(InstanceModel.HOST_ID)),
-                    key -> new ArrayList<>())
+        InstanceModel.eachLive(Models.get(GameProxyBackendModel.class).find().all(),
+            GameProxyBackendModel.PROXY_INSTANCE_ID, (backend, proxy) -> byServer.computeIfAbsent(
+                    HostModel.canonicalHostId(proxy.get(InstanceModel.HOST_ID)), key -> new ArrayList<>())
                 .add(linkHandle(backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID),
-                    backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID)));
-        }
+                    backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID))));
         return byServer;
     }
 

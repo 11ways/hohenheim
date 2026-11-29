@@ -9,7 +9,6 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
-import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.HohenheimFlash;
@@ -289,12 +288,7 @@ public final class InstanceTemplateHandlers {
 
     /** The projects the caller may create into: THE one visibility policy. */
     private static @NonNull List<FieldOption<Integer>> projects(@NonNull AccessContext access) {
-        List<FieldOption<Integer>> options = new ArrayList<>();
-        for (Row project : Projects.visibleTo(access)) {
-            options.add(FieldOption.of(project.get(ProjectModel.ID),
-                Microcopy.literal(String.valueOf((Object) project.get(ProjectModel.NAME)))));
-        }
-        return options;
+        return Projects.optionsOf(Projects.visibleTo(access), id -> id);
     }
 
     // -- plumbing -------------------------------------------------------------

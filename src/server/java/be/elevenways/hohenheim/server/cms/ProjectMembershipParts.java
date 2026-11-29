@@ -654,12 +654,8 @@ public final class ProjectMembershipParts {
 
     /** @return the projects a set may name: the ones whose people the reader manages, by id and name */
     private static @NonNull List<FieldOption<String>> projectOptions(@NonNull AccessContext access) {
-        List<FieldOption<String>> options = new ArrayList<>();
-        for (Row project : ProjectPeople.peopleManagedAmong(access, peopleProjects(access))) {
-            options.add(FieldOption.of(String.valueOf((Object) project.get(ProjectModel.ID)),
-                Microcopy.literal(String.valueOf((Object) project.get(ProjectModel.NAME)))));
-        }
-        return options;
+        return Projects.optionsOf(ProjectPeople.peopleManagedAmong(access, peopleProjects(access)),
+            id -> String.valueOf((Object) id));
     }
 
     /**

@@ -823,18 +823,34 @@ public final class Tar {
         if (name.startsWith("/")) {
             throw new IOException("Refusing absolute archive entry '" + name + "'");
         }
-        List<String> segments = new ArrayList<>();
-        for (String segment : name.split("/")) {
-            if (segment.isEmpty() || ".".equals(segment)) {
-                continue;
-            }
-            if ("..".equals(segment) || segment.indexOf('\0') >= 0) {
-                throw new IOException("Refusing archive entry '" + name + "': it escapes the"
-                    + " extraction root");
-            }
-            segments.add(segment);
+        List<String> segments = entryParts(name);
+        if (segments == null) {
+            throw new IOException("Refusing archive entry '" + name + "': it escapes the"
+                + " extraction root");
         }
         return segments;
+    }
+
+    /**
+     * THE reading of an archive entry's name below the folder it unpacks into, empty and {@code .} parts dropped.
+     *
+     * @return the parts in order, empty for the folder itself; null for an absolute name, a NUL or a {@code ..} part
+     */
+    public static @Nullable List<String> entryParts(@NonNull String name) {
+        if (name.startsWith("/") || name.indexOf('\0') >= 0) {
+            return null;
+        }
+        List<String> parts = new ArrayList<>();
+        for (String part : name.split("/")) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+            if ("..".equals(part)) {
+                return null;
+            }
+            parts.add(part);
+        }
+        return parts;
     }
 
     /** Walk (creating as needed) a chain of REAL directories under root; never a link. */

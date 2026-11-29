@@ -40,9 +40,13 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
 /**
@@ -247,6 +251,30 @@ public class InstanceModel extends Model {
     /** @return the instance's display name, "null" for a row without one */
     public static @NonNull String nameOf(@NonNull Row instance) {
         return String.valueOf((Object) instance.get(NAME));
+    }
+
+    /**
+     * Hands each row the live instance its {@code instanceId} names, every instance read in one query; a row whose
+     * instance is gone is skipped.
+     */
+    public static void eachLive(@NonNull List<Row> rows, @NonNull IntegerField instanceId,
+                                @NonNull BiConsumer<Row, Row> each) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        for (Row row : rows) {
+            ids.add(row.get(instanceId));
+        }
+        Map<Integer, Row> live = new HashMap<>();
+        if (!ids.isEmpty()) {
+            for (Row instance : Models.get(InstanceModel.class).find().where(ID.in(ids)).all()) {
+                live.put(instance.get(ID), instance);
+            }
+        }
+        for (Row row : rows) {
+            Row instance = live.get(row.get(instanceId));
+            if (instance != null) {
+                each.accept(row, instance);
+            }
+        }
     }
 
     // The host FK (servers.id). Every write folds through HostModel.canonicalHostId
