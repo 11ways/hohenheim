@@ -8,8 +8,12 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -43,8 +47,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The database tier and backup tools through the real MCP endpoint, as an administrator's key: an engine and a
- * database created and changed, a password that goes in and never comes out, a database attached to an app and
- * detached, a backup target created, changed, tested and deleted, and a backup restore routed by in_place.
+ * database created and changed, an engine made one project's own and a database made for that project, a password
+ * that goes in and never comes out, a database attached to an app and detached, a backup target created, changed,
+ * tested and deleted, and a backup restore routed by in_place.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -83,23 +88,90 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(renamed.error()).as("step 1: a name is fixed: " + renamed.text()).isTrue();
             assertThat(renamed.text()).as("step 1: the refusal names it").contains("name");
 
+            // 1b. Made one project's own by tool, the engine's read names that project by code and name, each fact by
+            //     the argument setting it; only_for without for_everyone false is refused by name, never dropped.
+            String projectName = PREFIX + "project-" + tag;
+            int projectId = ApiSupport.project(projectName);
+            String projectCode = HohenheimMcpTest.code(ProjectModel.MODEL_ID, projectId, TenantConduits.operator());
+            McpHttpSession.Answer dropped = admin.call("database_engine_set", Map.of("name",
+                PREFIX + "dropped-" + tag, "engine", DatabaseModel.ENGINE_POSTGRES, "only_for", projectCode));
+            assertThat(dropped.error()).as("step 1b: " + dropped.text()).isTrue();
+            assertThat(dropped.text()).as("step 1b: the refusal says what it needs")
+                .contains("only_for applies only when for_everyone is false");
+            assertThat(Models.get(DatabaseEngineModel.class).find()
+                .where(DatabaseEngineModel.NAME.eq(PREFIX + "dropped-" + tag)).count()).as("step 1b: none made")
+                .isZero();
+            McpHttpSession.Answer reserved = admin.call("database_engine_set", Map.of("code", engineCode,
+                "for_everyone", false, "only_for", projectCode));
+            assertThat(reserved.error()).as("step 1b: " + reserved.text()).isFalse();
+            String engineRead = admin.call("read", Map.of("codes", List.of(engineCode))).text();
+            assertThat(engineRead).as("step 1b: THE ASSERTION, the project by code and name under its argument")
+                .containsPattern("(?m)^only_for\\b[^\\n]*: " + projectCode + "\\b[^\\n]*" + Pattern.quote(projectName))
+                .containsPattern("(?m)^for_everyone\\b")
+                .doesNotContain("(set in the panel): " + projectId);
+
             // 2. A create without its engine says what it needs; a dedicated database is created with a password that
-            //    no answer repeats.
+            //    no answer repeats, its database name and user derived from its name as a project's are.
             McpHttpSession.Answer lacking = admin.call("database_set", Map.of("name", PREFIX + "lacking-" + tag));
             assertThat(lacking.error()).as("step 2: " + lacking.text()).isTrue();
             assertThat(lacking.text()).as("step 2: what a create needs").contains("name and engine");
             String password = "fixture-password-" + tag;
-            McpHttpSession.Answer created = admin.call("database_set", Map.of("name", PREFIX + "db-" + tag,
+            String databaseName = PREFIX + "db-" + tag;
+            McpHttpSession.Answer created = admin.call("database_set", Map.of("name", databaseName,
                 "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_DEDICATED,
-                "db_name", "appdb", "password", password, "memory_limit_mb", 256));
+                "password", password, "memory_limit_mb", 256));
             assertThat(created.error()).as("step 2: " + created.text()).isFalse();
             assertThat(created.text()).as("step 2: the password never comes out").doesNotContain(password);
             String databaseCode = codeIn(created.text(), "DB");
             int databaseId = keyOf(DatabaseModel.MODEL_ID, databaseCode, cleanUp);
             assertThat((String) row(DatabaseModel.MODEL_ID, databaseId).get(DatabaseModel.DB_PASSWORD))
                 .as("step 2: the password given is the one stored").isEqualTo(password);
+            assertThat((String) row(DatabaseModel.MODEL_ID, databaseId).get(DatabaseModel.DB_NAME))
+                .as("step 2: the database name derived").isEqualTo(databaseName.replace('-', '_'));
+            assertThat((String) row(DatabaseModel.MODEL_ID, databaseId).get(DatabaseModel.DB_USER))
+                .as("step 2: and its user").isEqualTo(TenantDatabases.userNameFor(databaseName));
             assertThat(admin.call("read", Map.of("codes", List.of(databaseCode))).text())
                 .as("step 2: a read shows no password").doesNotContain(password);
+
+            // 2b. A database made for no project on that project's own engine is refused, saying whose it is and what
+            //     to do; an engine named without placement shared is refused by name, never dropped for another.
+            String localCode = HohenheimMcpTest.code(HostModel.MODEL_ID, HostModel.localHostId(),
+                TenantConduits.operator());
+            McpHttpSession.Answer outside = admin.call("database_set", Map.of("name", PREFIX + "out" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_SHARED,
+                DatabaseRecordWrites.ENGINE, engineCode, "host", localCode));
+            assertThat(outside.error()).as("step 2b: " + outside.text()).isTrue();
+            assertThat(outside.text()).as("step 2b: THE ASSERTION, whose server it is and how to use it")
+                .contains("is only for " + projectName).contains(projectCode);
+            McpHttpSession.Answer unplaced = admin.call("database_set", Map.of("name", PREFIX + "un" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, DatabaseRecordWrites.ENGINE, engineCode,
+                "project", projectCode));
+            assertThat(unplaced.error()).as("step 2b: " + unplaced.text()).isTrue();
+            assertThat(unplaced.text()).as("step 2b: the engine needs a shared database")
+                .contains("database_engine applies only when placement is shared");
+            McpHttpSession.Answer derives = admin.call("database_set", Map.of("name", PREFIX + "dn" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, "project", projectCode, "db_name", "elsewhere"));
+            assertThat(derives.error()).as("step 2b: " + derives.text()).isTrue();
+            assertThat(derives.text()).as("step 2b: a project's database names its own").contains("db_name");
+            assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains(tag)).count())
+                .as("step 2b: nothing was made").isEqualTo(1L);
+
+            // 2c. A database made for the project by an administrator's tool, given name, engine and project alone,
+            //     is that project's and lands on the project's own engine, its default; its read names that engine by
+            //     the argument that sets it.
+            McpHttpSession.Answer forProject = admin.call("database_set", Map.of("name", PREFIX + "p" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, "project", projectCode));
+            assertThat(forProject.error()).as("step 2c: " + forProject.text()).isFalse();
+            String projectDatabase = codeIn(forProject.text(), "DB");
+            int projectDatabaseId = keyOf(DatabaseModel.MODEL_ID, projectDatabase, cleanUp);
+            assertThat((Integer) row(DatabaseModel.MODEL_ID, projectDatabaseId).get(DatabaseModel.ENGINE_ID))
+                .as("step 2c: THE ASSERTION, on the project's own engine").isEqualTo(engineId);
+            Row owner = Projects.projectOf(DatabaseModel.MODEL_ID, String.valueOf(projectDatabaseId));
+            assertThat(owner).as("step 2c: the project's").isNotNull();
+            assertThat((Integer) owner.get(ProjectModel.ID)).as("step 2c: that project").isEqualTo(projectId);
+            assertThat(admin.call("read", Map.of("codes", List.of(projectDatabase))).text())
+                .as("step 2c: its engine by the argument")
+                .containsPattern("(?m)^" + DatabaseRecordWrites.ENGINE + "\\b[^\\n]*" + engineCode);
 
             // 3. Its ceiling changes; a password and a generated one at once are refused by name, and a password
             //    change runs the Change password button's availability (a database that does not serve yet).

@@ -27,10 +27,6 @@
     "text": "Database '{$name}' runs on {$server} while the app runs on {$instance_server}; a link network only exists on the daemon both share",
     "scope": "violations"
   },
-  "database_name_required": {
-    "text": "Database name is required",
-    "scope": "violations"
-  },
   "database_name_taken": {
     "text": "A database named '{$name}' already exists; destroy it first or pick another name",
     "scope": "violations"
@@ -21131,7 +21127,7 @@
   "database_engine_thing": {"text": "a database server", "scope": "hohenheim"},
   "database_link_thing": {"text": "an attached database", "scope": "hohenheim"},
   "backup_target_thing": {"text": "a backup target", "scope": "hohenheim"},
-  "mcp_tool_database_set": {"text": "Creates a managed database (PostgreSQL, MySQL, Redis or MongoDB) on a host, or changes its memory and CPU ceilings or its password. Its name, engine, placement, host and credentials are fixed once it exists. Someone who is no administrator may create one with name and engine only. It is provisioned in the background: read DB12 shows Provisioning until it serves. An app gets it only once attached (app_database_set) and deployed. A new ceiling recreates the container, so connections drop until it is back. Answers the code (DB12).", "scope": "hohenheim"},
+  "mcp_tool_database_set": {"text": "Creates a managed database (PostgreSQL, MySQL, Redis or MongoDB) on a host, or changes its memory and CPU ceilings or its password. Its name, engine, placement, host and credentials are fixed once it exists. One made for a project is that project's, on the database_engine named or the project's default. It is provisioned in the background: read DB12 shows Provisioning until it serves. An app gets it only once attached (app_database_set) and deployed. A new ceiling recreates the container, so connections drop until it is back. Answers the code (DB12).", "scope": "hohenheim"},
   "mcp_code_database_set": {"text": "The database's code; leave out to create one.", "scope": "hohenheim"},
   "mcp_tool_database_engine_set": {"text": "Creates a shared database engine on a host (one container that many databases live in as logical databases), or changes its memory and CPU ceilings. Its memory is booked on the host at once (a host without room refuses the create) and it comes up in the background (read DE3 shows when it serves). A new ceiling recreates the container, so every database on it loses its connections until it is back. Delete is refused while databases sit on it. Answers the code (DE3).", "scope": "hohenheim"},
   "mcp_code_database_engine_set": {"text": "The engine's code; leave out to create one.", "scope": "hohenheim"},
@@ -21143,7 +21139,7 @@
   "mcp_code_backup_restore": {"text": "The backup to restore (BK7).", "scope": "hohenheim"},
   "mcp_in_place_backup": {"text": "True replaces the source app's data instead of making a new app; a fresh backup is taken first.", "scope": "hohenheim"},
   "database_generate_password": {"text": "True sets a newly generated password that no answer shows; attached apps get it at their next deploy or restart.", "scope": "help"},
-  "database_engine_code": {"text": "The shared engine (DE3) to put a shared database on; left out, the host's engine of its kind, created when missing.", "scope": "help"},
+  "database_engine_code": {"text": "The engine (DE3) a shared database goes on, for everyone; someone who is no administrator names one its project allows. Left out, the project's default of its kind, else the host's engine of its kind, created when missing.", "scope": "help"},
   "database_host_code": {"text": "The host (SR1) the database runs on; left out, this machine. It cannot change later.", "scope": "help"},
   "database_engine_host_code": {"text": "The host (SR1) the engine runs on; left out, this machine. It cannot change later.", "scope": "help"},
   "database_link_app": {"text": "The app (AP12) to attach the database to, on a Docker host.", "scope": "help"},
@@ -22290,7 +22286,9 @@
   "database_own_server_and_server": {"text": "A database on a server of its own goes on no other database server", "scope": "violations"},
   "database_server": {"text": "Database server", "scope": "hohenheim_field"},
   "database_server_pick": {"text": "Leave empty for the project's default of the kind.", "scope": "help"},
-  "database_server_code": {"text": "The database engine (DE3) it goes on, for someone who is no administrator: one its project allows; left out, the project's default of the kind.", "scope": "help"},
+  "argument_applies_when": {"text": "{$name} applies only when {$sibling} is {$values}.", "scope": "violations"},
+  "database_project_derives": {"text": "Not taken for a database made for a project, which gets its own. Leave it out, or leave out the project.", "scope": "violations"},
+  "database_server_for_project": {"text": "Database server {$server} is only for {$project}: make the database for it (project {$code}), or put it on another database server.", "scope": "violations"},
   "new_title": {"text": "New database", "scope": "database"},
   "name_help": {"text": "Letters, digits, dots, dashes and underscores.", "scope": "database"},
   "kind_fixed": {"text": "Cannot be changed afterwards.", "scope": "database"},

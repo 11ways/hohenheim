@@ -7,6 +7,8 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.project.Projects;
@@ -21,7 +23,9 @@ import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -51,6 +55,10 @@ import java.util.UUID;
  *
  * AIDEV-NOTE: the kind's band describes its choice below it (Select.describesChoiceBelow), which takes the help's
  * place, so every kind's description starts with the help's "Cannot be changed afterwards".
+ *
+ * AIDEV-NOTE: the operator's create of a database for a project goes through the same funnel
+ * ({@link #createAsOperator}), so a database an administrator makes for a project is that project's exactly as one its
+ * people make; until 2026-11-29 the operator's form had no project and its tool refused one.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -152,9 +160,56 @@ final class DatabaseCreateChoices {
      * @return the new database's id
      */
     static @NonNull Object create(@NonNull AccessContext access, @NonNull Map<String, Object> values) {
+        return create(access, values, number(values.get(SERVER)), null);
+    }
+
+    /**
+     * The operator's create: made for the project it names as the twin's create is, through the one allocation
+     * funnel, on the database server its pick names (the record's engine column) and the host it names; without a
+     * project, as the operator's own record.
+     *
+     * AIDEV-NOTE: what the funnel derives for a project's database (its database name, user, password and image), and
+     * what it gives a project's database no part of (a tmpfs, a CPU ceiling, a storage of its own and a number of dumps
+     * kept), is refused when given beside a project, never dropped.
+     *
+     * @return the new database's id
+     * @throws Violations {@code database_project_derives} on such an entry, and the funnel's refusals
+     */
+    static @NonNull Object createAsOperator(@NonNull AccessContext access, @NonNull Map<String, Object> values) {
+        if (number(values.get(DatabaseRecordWrites.PROJECT.getName())) == null) {
+            return DatabaseWrites.create(values);
+        }
+        for (Field<?, ?> derived : List.of(DatabaseModel.DB_NAME, DatabaseModel.DB_USER, DatabaseModel.IMAGE,
+                DatabaseModel.CPU_LIMIT, DatabaseModel.BACKUP_TARGET_ID, DatabaseModel.DUMPS_KEPT)) {
+            Object given = values.get(derived.getName());
+            if (given != null && !String.valueOf(given).isBlank()) {
+                throw Violations.ofField(derived.getName(), given,
+                    HohenheimMicrocopy.VIOLATIONS.of("database_project_derives"));
+            }
+        }
+        Object password = new OperationInput.Values(values).get(DatabaseModel.DB_PASSWORD);
+        if (password != null && !String.valueOf(password).isBlank()) {
+            throw Violations.ofField(DatabaseModel.DB_PASSWORD.getInputName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("database_project_derives"));
+        }
+        if (RawValues.isOn(values, DatabaseModel.EPHEMERAL)) {
+            throw Violations.ofField(DatabaseModel.EPHEMERAL.getName(), true,
+                HohenheimMicrocopy.VIOLATIONS.of("database_project_derives"));
+        }
+        return create(access, values, number(values.get(DatabaseModel.ENGINE_ID.getName())),
+            number(values.get(DatabaseModel.HOST_ID.getName())));
+    }
+
+    /**
+     * @param server the database server picked, null for the default
+     * @param host   the host named, null for none
+     * @return the new database's id
+     */
+    private static @NonNull Object create(@NonNull AccessContext access, @NonNull Map<String, Object> values,
+                                          @Nullable Integer server, @Nullable Integer host) {
         Row database = TenantDatabases.allocate(access, new TenantDatabases.Request(values.get(DatabaseModel.NAME.getName()),
-            values.get(KIND), number(values.get(SERVER)), DatabaseModel.PLACEMENT_DEDICATED.equals(values.get(WHERE)),
-            number(values.get(MEMORY)), number(values.get(DatabaseRecordWrites.PROJECT.getName()))));
+            values.get(KIND), server, DatabaseModel.PLACEMENT_DEDICATED.equals(values.get(WHERE)),
+            number(values.get(MEMORY)), number(values.get(DatabaseRecordWrites.PROJECT.getName())), host));
         Integer app = number(values.get(DatabaseRecordWrites.USED_BY.getName()));
         if (app != null) {
             if (!access.hasCapability(InstanceModel.MODEL_ID, app, HohenheimCapabilities.CONFIG)) {

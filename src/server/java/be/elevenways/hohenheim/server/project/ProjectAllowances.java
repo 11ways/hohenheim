@@ -22,6 +22,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Permission;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -476,8 +477,9 @@ public final class ProjectAllowances {
     /**
      * Where a new database of the kind made by the context goes: for a create bound into a project, on the allowed
      * server it picked or the project's default of the kind, or on a server of its own where the project allows one
-     * (always, for a kind that lives on no shared server); unbound, where it asked (null: the host's general server,
-     * as always).
+     * (always, for a kind that lives on no shared server); unbound, on the server it picked (one only a project may use
+     * only for that project's database), else into a project that project's default of the kind, else the host's
+     * general server.
      *
      * @param project the project the create is made into, null for none (a bound create outside one is placed nowhere)
      * @param server  the database server picked, null for the default
@@ -485,13 +487,26 @@ public final class ProjectAllowances {
      * @throws Violations {@code databases_not_allowed}, {@code database_own_server_not_allowed},
      *                    {@code database_server_unknown} for a server the project is not allowed, as for one that does
      *                    not exist, {@code database_kind_not_allowed} for a kind the project cannot make
-     *                    ({@link Offer#kinds})
+     *                    ({@link Offer#kinds}), {@code database_own_server_and_server} for a server picked beside one
+     *                    of its own, {@code database_server_for_project} for another project's server
      */
     public static @NonNull DatabasePlace databasePlace(@Nullable AccessContext ctx, @Nullable Row project,
                                                        @NonNull String kind, @Nullable Integer server,
                                                        boolean ownServer, @NonNull Permission unbound) {
         if (!binds(ctx, unbound)) {
-            return new DatabasePlace(ownServer ? null : server, ownServer);
+            if (ownServer) {
+                if (server != null) {
+                    throw Violations.ofField(DatabaseModel.ENGINE_ID.getName(), server,
+                        HohenheimMicrocopy.VIOLATIONS.of("database_own_server_and_server"));
+                }
+                return new DatabasePlace(null, true);
+            }
+            Row picked = server != null ? Models.get(DatabaseEngineModel.class).findById(server)
+                : project == null ? null : offerOf(project).defaultOf(kind);
+            if (picked != null) requireServerFor(picked, project);
+            // A server that does not exist is the service's refusal, by the id picked.
+            return new DatabasePlace(server != null ? server : picked == null ? null : picked.get(DatabaseEngineModel.ID),
+                false);
         }
         if (project == null) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("databases_not_permitted"));
@@ -556,6 +571,28 @@ public final class ProjectAllowances {
 
     private static @NonNull String nameOf(@NonNull Row project) {
         return String.valueOf((Object) project.get(ProjectModel.NAME));
+    }
+
+    /**
+     * Refuses a database on a database server only one project may use, made for no project or for another: such a
+     * server holds that project's databases alone ({@link #reserve}). A server for everyone, or one no project is
+     * allowed (the administrators' own), takes any.
+     *
+     * @param project the project the database is made for, null for none
+     * @throws Violations {@code database_server_for_project}, naming the server and the project with its code
+     */
+    public static void requireServerFor(@NonNull Row server, @Nullable Row project) {
+        Row owner = ownersOf(List.of(server)).get(server.get(DatabaseEngineModel.ID));
+        if (owner == null
+                || project != null && Objects.equals(owner.get(ProjectModel.ID), project.get(ProjectModel.ID))) {
+            return;
+        }
+        throw Violations.ofField(DatabaseModel.ENGINE_ID.getName(), server.get(DatabaseEngineModel.ID),
+            HohenheimMicrocopy.VIOLATIONS.of("database_server_for_project")
+                .withArg("server", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
+                .withArg("project", nameOf(owner))
+                .withArg("code", String.valueOf(RecordCodes.codeUnjudged(ProjectModel.MODEL_ID,
+                    String.valueOf((Object) owner.get(ProjectModel.ID))))));
     }
 
     private static void write(@NonNull AccessContext actor, @NonNull OwnedGrants writer, @NonNull Identifier model,

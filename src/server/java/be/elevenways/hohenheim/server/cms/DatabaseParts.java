@@ -167,6 +167,10 @@ public final class DatabaseParts {
     /** The twin's list button and form heading (board FO135 New-Database): "New database", created by its submit. */
     private static final Microcopy NEW_TITLE = HohenheimMicrocopy.DATABASE.of("new_title");
 
+    /** Every project the reader sees, by name: the project a database is made for, or a database server is only for. */
+    private static final OptionSource<Integer> PROJECTS = OptionSource.dynamic(context -> Projects.optionsOf(
+        Projects.visibleTo(context.accessContext()), id -> id));
+
     /** The operator's create and resize form. */
     private static final FormSpec ADMIN_FORM = FormSpec.builder()
         .createTitle(CREATE_TITLE)
@@ -194,6 +198,9 @@ public final class DatabaseParts {
         .add(RelationPick.of(DatabaseModel.BACKUP_TARGET_ID, BackupTargetModel.MODEL_ID).creatable(false)
             .clearable(true).build())
         .add(DatabaseModel.DUMPS_KEPT)
+        // The project it is made for: then made as that project's, through the one allocation funnel, on the server
+        // named or the project's default of its kind (DatabaseCreateChoices.createAsOperator).
+        .add(Select.of(DatabaseRecordWrites.PROJECT).options(PROJECTS).clearable(true).build())
         .section(FormSection.of("backups", HohenheimMicrocopy.INSTANCE.of("backups"),
             DatabaseModel.BACKUP_TARGET_ID.getName(), DatabaseModel.DUMPS_KEPT.getName()))
         // A managed database is an engine, a database name and its credentials. The image override, the
@@ -217,10 +224,7 @@ public final class DatabaseParts {
         .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseEngineModel.ENGINE))
         // Who may use it (board FO135 New-Database-Server): every project, or the one it belongs to.
         .add(DatabaseEngineModel.FOR_EVERYONE)
-        .add(Select.of(DatabaseRecordWrites.ONLY_FOR)
-            .options(OptionSource.dynamic(context -> Projects.optionsOf(
-                Projects.visibleTo(context.accessContext()), id -> id)))
-            .clearable(true).build())
+        .add(Select.of(DatabaseRecordWrites.ONLY_FOR).options(PROJECTS).clearable(true).build())
         .showWhen(DatabaseRecordWrites.ONLY_FOR.getName(), DatabaseEngineModel.FOR_EVERYONE.getName(), "false")
         .add(DatabaseEngineModel.ROOT_USER)
         .add(DatabaseEngineModel.ROOT_PASSWORD)
@@ -532,7 +536,7 @@ public final class DatabaseParts {
                 .notice((database, access) -> resizeNotice(database))
                 .build())
             .writes(ResourceMutations.rows()
-                .create(call -> DatabaseWrites.create(call.values()))
+                .create(call -> DatabaseCreateChoices.createAsOperator(call.access(), call.values()))
                 .update(call -> {
                     DatabaseWrites.change(Objects.requireNonNull(call.record()), call.values(), call.merged());
                     return null;
@@ -708,6 +712,10 @@ public final class DatabaseParts {
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.HOST_ID.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.PLACEMENT.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.ENGINE_ID.getName()),
+            // The project it is made for is a create's alone: no column holds it, so a record's form shows none.
+            ResourceFieldBinding.of(DatabaseRecordWrites.PROJECT.getName(), FieldAccess.customRecordAware(
+                (access, record) -> record == null ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN)
+                .readableWhere(access -> null)),
             // A shared record has no ceilings of its own: the container is the ENGINE's and is booked once, at the
             // engine's cap. Hiding them is the honest shape; the form notice names where they live.
             hiddenWhenShared(DatabaseModel.MEMORY_LIMIT_MB),

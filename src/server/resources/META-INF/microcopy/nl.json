@@ -27,10 +27,6 @@
     "text": "Databank '{$name}' loopt op {$server} terwijl de app op {$instance_server} loopt; een linknetwerk bestaat enkel op de daemon die ze delen",
     "scope": "violations"
   },
-  "database_name_required": {
-    "text": "Databanknaam is verplicht",
-    "scope": "violations"
-  },
   "database_name_taken": {
     "text": "Er bestaat al een databank met de naam '{$name}'; verwijder ze eerst of kies een andere naam",
     "scope": "violations"
@@ -21131,7 +21127,7 @@
   "database_engine_thing": {"text": "een databaseserver", "scope": "hohenheim"},
   "database_link_thing": {"text": "een gekoppelde database", "scope": "hohenheim"},
   "backup_target_thing": {"text": "een back-updoel", "scope": "hohenheim"},
-  "mcp_tool_database_set": {"text": "Maakt een beheerde database (PostgreSQL, MySQL, Redis of MongoDB) aan op een host, of wijzigt haar geheugen- en CPU-grenzen of haar wachtwoord. Naam, engine, plaatsing, host en inloggegevens liggen vast zodra ze bestaat. Wie geen beheerder is, kan er een aanmaken met alleen naam en engine. Ze wordt op de achtergrond ingericht: read DB12 toont Provisioning tot ze dient. Een app krijgt ze pas als ze gekoppeld is (app_database_set) en de app opnieuw uitgerold is. Een nieuwe grens maakt de container opnieuw, dus verbindingen vallen weg tot ze terug is. Antwoordt met de code (DB12).", "scope": "hohenheim"},
+  "mcp_tool_database_set": {"text": "Maakt een beheerde database (PostgreSQL, MySQL, Redis of MongoDB) aan op een host, of wijzigt haar geheugen- en CPU-grenzen of haar wachtwoord. Naam, engine, plaatsing, host en inloggegevens liggen vast zodra ze bestaat. Een database voor een project is van dat project, op de genoemde database_engine of de standaard van het project. Ze wordt op de achtergrond ingericht: read DB12 toont Provisioning tot ze dient. Een app krijgt ze pas als ze gekoppeld is (app_database_set) en de app opnieuw uitgerold is. Een nieuwe grens maakt de container opnieuw, dus verbindingen vallen weg tot ze terug is. Antwoordt met de code (DB12).", "scope": "hohenheim"},
   "mcp_code_database_set": {"text": "De code van de database; laat weg om er een aan te maken.", "scope": "hohenheim"},
   "mcp_tool_database_engine_set": {"text": "Maakt een gedeelde database-engine aan op een host (een container waarin veel databases als logische databases wonen), of wijzigt haar geheugen- en CPU-grenzen. Haar geheugen wordt meteen op de host geboekt (een host zonder ruimte weigert het aanmaken) en ze start op de achtergrond (read DE3 toont wanneer ze dient). Een nieuwe grens maakt de container opnieuw, dus elke database erop verliest haar verbindingen tot ze terug is. Verwijderen wordt geweigerd zolang er databases op staan. Antwoordt met de code (DE3).", "scope": "hohenheim"},
   "mcp_code_database_engine_set": {"text": "De code van de engine; laat weg om er een aan te maken.", "scope": "hohenheim"},
@@ -21143,7 +21139,7 @@
   "mcp_code_backup_restore": {"text": "De back-up om terug te zetten (BK7).", "scope": "hohenheim"},
   "mcp_in_place_backup": {"text": "Waar vervangt de gegevens van de bron-app in plaats van een nieuwe app te maken; eerst wordt een verse back-up gemaakt.", "scope": "hohenheim"},
   "database_generate_password": {"text": "Waar zet een nieuw gegenereerd wachtwoord dat geen antwoord toont; gekoppelde apps krijgen het bij hun volgende uitrol of herstart.", "scope": "help"},
-  "database_engine_code": {"text": "De gedeelde engine (DE3) voor een gedeelde database; weggelaten de engine van haar soort op de host, aangemaakt als ze ontbreekt.", "scope": "help"},
+  "database_engine_code": {"text": "De engine (DE3) waarop een gedeelde database komt, voor iedereen; wie geen beheerder is, noemt er een die zijn project toestaat. Weggelaten de standaard van het project voor haar soort, anders de engine van haar soort op de host, aangemaakt als ze ontbreekt.", "scope": "help"},
   "database_host_code": {"text": "De host (SR1) waarop de database draait; weggelaten deze machine. Dit kan later niet veranderen.", "scope": "help"},
   "database_engine_host_code": {"text": "De host (SR1) waarop de engine draait; weggelaten deze machine. Dit kan later niet veranderen.", "scope": "help"},
   "database_link_app": {"text": "De app (AP12) waaraan u de database koppelt, op een Docker-host.", "scope": "help"},
@@ -22290,7 +22286,9 @@
   "database_own_server_and_server": {"text": "Een database op een eigen server komt op geen andere databaseserver", "scope": "violations"},
   "database_server": {"text": "Databaseserver", "scope": "hohenheim_field"},
   "database_server_pick": {"text": "Laat leeg voor de standaard van het project voor die soort.", "scope": "help"},
-  "database_server_code": {"text": "De database-engine (DE3) waarop hij komt, voor wie geen beheerder is: een die zijn project toestaat; weggelaten de standaard van het project voor die soort.", "scope": "help"},
+  "argument_applies_when": {"text": "{$name} geldt alleen wanneer {$sibling} {$values} is.", "scope": "violations"},
+  "database_project_derives": {"text": "Niet voor een database die voor een project gemaakt wordt: die krijgt het zelf. Laat het weg, of laat het project weg.", "scope": "violations"},
+  "database_server_for_project": {"text": "Databaseserver {$server} is alleen voor {$project}: maak de database ervoor (project {$code}), of zet ze op een andere databaseserver.", "scope": "violations"},
   "new_title": {"text": "Nieuwe databank", "scope": "database"},
   "name_help": {"text": "Letters, cijfers, punten, streepjes en liggende streepjes.", "scope": "database"},
   "kind_fixed": {"text": "Kan achteraf niet gewijzigd worden.", "scope": "database"},

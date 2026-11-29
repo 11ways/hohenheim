@@ -15,9 +15,11 @@ import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -46,14 +48,13 @@ public final class DatabaseRecordWrites {
     /** The argument setting a new generated password on a database. */
     public static final String GENERATE_PASSWORD = "generate_password";
 
-    /** The argument naming the shared engine a database goes on. */
-    public static final String ENGINE = "database_engine";
-
     /**
-     * The argument naming the database engine a tenant's new database goes on (the /manage twin's pick of its
-     * project's database server); a tool argument never says "server", which is a host's word there.
+     * THE argument naming the database server a new database goes on, for every caller: an administrator's write
+     * posts it into the record's engine column, the /manage twin's into its own pick ({@link #DATABASE_SERVER}), since
+     * the twin withholds the column (HostFields); which servers a caller may name is the allocation's gate
+     * (ProjectAllowances.databasePlace). A tool argument never says "server", which is a host's word there.
      */
-    public static final String GOES_ON = "goes_on";
+    public static final String ENGINE = "database_engine";
 
     /** The argument naming the host a database or an engine runs on. */
     public static final String HOST = "host";
@@ -69,11 +70,13 @@ public final class DatabaseRecordWrites {
 
     /**
      * The project a database server that is not for everyone belongs to: no column, the one project allowed it
-     * (ProjectAllowances.reserve), set beside the server's own fields.
+     * (ProjectAllowances.reserve), set beside the server's own fields; it names a project, so a read says its code and
+     * name.
      */
     public static final IntegerField ONLY_FOR = IntegerField.builder().name("only_for")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("only_for"))
         .help(HohenheimMicrocopy.HELP.of("database_server_only_for"))
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(ProjectModel.MODEL_ID))
         .build();
 
     /** The app a new database is attached to as it is made: no column, the attachment it makes. */
@@ -82,7 +85,6 @@ public final class DatabaseRecordWrites {
         .help(HohenheimMicrocopy.HELP.of("database_used_by"))
         .build();
 
-    /** The project a new database is made into: no column, its owner (TenantDatabases.allocate). */
     /**
      * The database server a new database of the /manage twin goes on: no column of its form, since a database's server
      * is a host-naming field a tenant never selects by (HostFields); written as the record's engine by the funnel.
@@ -92,6 +94,7 @@ public final class DatabaseRecordWrites {
         .help(HohenheimMicrocopy.HELP.of("database_server_pick"))
         .build();
 
+    /** The project a new database is made into: no column, its owner (TenantDatabases.allocate). */
     public static final IntegerField PROJECT = IntegerField.builder().name(TenantDatabases.PROJECT_FIELD)
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("project"))
         .help(HohenheimMicrocopy.HELP.of("database_project"))
@@ -101,8 +104,8 @@ public final class DatabaseRecordWrites {
     public static final PanelRecordWrites DATABASES = PanelRecordWrites.of("database", DatabaseModel.MODEL_ID,
             SubjectType.record(DatabaseModel.REF), DatabaseModel.ID, HohenheimSlugs.DATABASES)
         .createOnly(List.of(DatabaseModel.NAME, DatabaseModel.ENGINE, DatabaseModel.PLACEMENT))
-        .link(ENGINE, HohenheimMicrocopy.HELP.of("database_engine_code"), DatabaseModel.ENGINE_ID,
-            DatabaseEngineModel.MODEL_ID, true)
+        .linkWithheldOnTwin(ENGINE, HohenheimMicrocopy.HELP.of("database_engine_code"), DatabaseModel.ENGINE_ID,
+            DATABASE_SERVER, DatabaseEngineModel.MODEL_ID)
         .createOnly(List.of(DatabaseModel.DB_NAME, DatabaseModel.DB_USER, DatabaseModel.DB_PASSWORD,
             DatabaseModel.IMAGE, DatabaseModel.EPHEMERAL))
         .settings(List.of(DatabaseModel.MEMORY_LIMIT_MB, DatabaseModel.CPU_LIMIT, DatabaseModel.DUMPS_KEPT))
@@ -110,14 +113,12 @@ public final class DatabaseRecordWrites {
         .link(AppKindWrites.BACKUP_TARGET, HohenheimMicrocopy.HELP.of("database_backup_target_code"),
             DatabaseModel.BACKUP_TARGET_ID, BackupTargetModel.MODEL_ID, false)
         .link(HOST, HohenheimMicrocopy.HELP.of("database_host_code"), DatabaseModel.HOST_ID, HostModel.MODEL_ID, true)
-        // The /manage twin's own: the app it is attached to as it is made, and the project it is made into.
+        // The /manage twin's own: the app it is attached to as it is made; and the project it is made into, which the
+        // operator's form names too.
         .link(USED_BY.getName(), HohenheimMicrocopy.HELP.of("database_used_by_code"), USED_BY,
             InstanceModel.MODEL_ID, true)
         .link(PROJECT.getName(), HohenheimMicrocopy.HELP.of("database_project_code"), PROJECT, ProjectModel.MODEL_ID,
             true)
-        // The twin's pick of its project's database server; the operator's form names the engine itself.
-        .link(GOES_ON, HohenheimMicrocopy.HELP.of("database_server_code"), DATABASE_SERVER,
-            DatabaseEngineModel.MODEL_ID, true)
         .also(List.of(KindSettingsWrites.entryOf(DatabaseModel.DB_PASSWORD), Plain.of(GENERATE)),
             DatabaseRecordWrites::passwordChange)
         // A new password is set inside the engine: a change runs outside the receipt's transaction, as that does.

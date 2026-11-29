@@ -10,10 +10,12 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
+import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.source.GiteaProviderKind;
 import be.elevenways.hohenheim.source.GitProviderOperations;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
@@ -82,6 +84,7 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
     private static String zonePeerId;
     private static String databaseId;
     private static String engineId;
+    private static int projectId;
     private static AccessContext operator;
     private static AccessContext tenantGit;
     private static AccessContext tenantDatabaseView;
@@ -91,8 +94,9 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
     private static UUID gitId;
 
     /**
-     * The git providers leave with the class: their rows are options of every git provider pick, so a later class in
-     * the same JVM (the slice-three capture's template settings) would otherwise capture them as its own.
+     * The git providers and the project leave with the class: their rows are options of every git provider and
+     * project pick, so a later class in the same JVM (the slice-three capture's template settings) would otherwise
+     * capture them as its own.
      */
     @AfterAll
     static void removeProviders() {
@@ -101,6 +105,7 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
             Integer.parseInt(tenantProviderId), HohenheimCapabilities.MANAGE);
         HardDeletes.byId(Models.get(GitProviderModel.class), Integer.parseInt(tenantProviderId));
         HardDeletes.byId(Models.get(GitProviderModel.class), Integer.parseInt(sharedProviderId));
+        HardDeletes.byId(Models.get(ProjectModel.class), projectId);
     }
 
     @BeforeAll
@@ -134,6 +139,9 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
         zonePeerId = String.valueOf(DnsFixtures.linkZonePeer(primary, peer));
 
         engineId = String.valueOf(engine(PREFIX + "engine"));
+        // A project to make a database for, so the operator's create offers one whatever the other classes left; it
+        // leaves with the class, as an option of every project pick.
+        projectId = ApiSupport.project(PREFIX + "project");
         int database = database(PREFIX + "db");
         databaseId = String.valueOf(database);
         RecordGrants.grant(GrantSubjectType.USER, viewId, DatabaseModel.MODEL_ID, database, HohenheimCapabilities.VIEW,
@@ -239,8 +247,8 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
     }
 
     /**
-     * A capture with every generated fixture id declared at the bindings a destination carries it, and the peer
-     * Selects' choices (every stored peer, other classes' included) written as host elements.
+     * A capture with every generated fixture id declared at the bindings a destination carries it, and the peer and
+     * project Selects' choices (every stored peer and project, other classes' included) written as host elements.
      */
     private static PanelSurfaces capture(SurfaceCase fixture) {
         List<String> enabledPeers = new ArrayList<>();
@@ -251,8 +259,13 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
         for (Row peer : Models.get(DnsPeerModel.class).find().all()) {
             allPeers.add(String.valueOf((Object) peer.get(DnsPeerModel.ID)));
         }
+        List<String> projects = new ArrayList<>();
+        for (Row project : Models.get(ProjectModel.class).find().all()) {
+            projects.add(String.valueOf((Object) project.get(ProjectModel.ID)));
+        }
         SurfaceCase keyed = fixture.hostOptions("peer_id", enabledPeers)
             .hostOptions(DnsZoneModel.PRIMARY_PEER_ID.getInputName(), allPeers)
+            .hostOptions(DatabaseRecordWrites.PROJECT.getName(), projects)
             .key(GIT_PROVIDERS, "shared_provider", sharedProviderId)
             .key(GIT_PROVIDERS, "tenant_provider", tenantProviderId)
             .key(GAME_DOMAINS, "mapping", gameDomainId)

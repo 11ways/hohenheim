@@ -97,9 +97,11 @@ public final class TenantDatabases {
      * @param ownServer whether it gets a server of its own
      * @param memoryMb  the memory of a server of its own, null for its kind's
      * @param project   the project it is made into, null for the address's or none
+     * @param host      the host it runs on, null for where it is placed; honoured only for a caller placing by his own
+     *                  authority (InstancePlacement.forActor), and refused when a server named lives on another
      */
     public record Request(@Nullable Object name, @Nullable Object kind, @Nullable Integer server, boolean ownServer,
-                          @Nullable Integer memoryMb, @Nullable Integer project) {
+                          @Nullable Integer memoryMb, @Nullable Integer project, @Nullable Integer host) {
     }
 
     /**
@@ -159,7 +161,7 @@ public final class TenantDatabases {
                     request.server(), request.ownServer(), DATABASES_CREATE);
                 String placement = place.ownServer() ? DatabaseModel.PLACEMENT_DEDICATED
                     : place.server() != null ? DatabaseModel.PLACEMENT_SHARED : null;
-                return create(ctx, request.name(), engine, null, null, placement, place.server(),
+                return create(ctx, request.name(), engine, null, request.host(), placement, place.server(),
                     place.ownServer() ? ResourceLimits.of(request.memoryMb(), null) : ResourceLimits.none());
             });
     }
@@ -219,6 +221,16 @@ public final class TenantDatabases {
         Map<String, Object> placementSettings = Map.of("engine", engine.token(),
             InstanceKindFields.IMAGE, resolvedImage);
         Row server = serverId == null ? null : Models.get(DatabaseEngineModel.class).findById(serverId);
+        if (server != null && requestedServerId != null && HostModel.canonicalHostId(requestedServerId)
+                != HostModel.canonicalHostId(server.get(DatabaseEngineModel.HOST_ID))) {
+            // A database on a named server lives on that server's host: another host named beside it is refused.
+            throw Violations.ofField(DatabaseModel.HOST_ID.getName(), requestedServerId,
+                HohenheimMicrocopy.VIOLATIONS.of("database_engine_host_mismatch")
+                    .withArg("name", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
+                    .withArg("server", HostModel.nameOf(HostModel.canonicalHostId(server.get(
+                        DatabaseEngineModel.HOST_ID))))
+                    .withArg("database_server", HostModel.nameOf(HostModel.canonicalHostId(requestedServerId))));
+        }
         // A database on a named server lives on that server's host; any other is placed as a workload, a database's
         // own permission creating it unbound and a create without it bound by a project's allowance.
         int hostId = server != null ? HostModel.canonicalHostId(server.get(DatabaseEngineModel.HOST_ID))
@@ -320,6 +332,14 @@ public final class TenantDatabases {
         }
         String digest = SecureTokens.sha256Hex(identifier).substring(0, USER_DIGEST_LENGTH);
         return identifier.substring(0, MAX_USER_LENGTH - USER_DIGEST_LENGTH - 1) + "_" + digest;
+    }
+
+    /**
+     * THE in-engine database name of a new database: its stored name as a portable identifier, as {@link #userNameFor}
+     * spells the user from it.
+     */
+    public static @NonNull String logicalNameFor(@NonNull String storedName) {
+        return sqlIdentifier(storedName);
     }
 
     /** The label as an in-engine database name: hyphens are not portable identifiers. */

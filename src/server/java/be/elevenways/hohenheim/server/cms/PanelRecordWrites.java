@@ -13,11 +13,13 @@ import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
 import be.elevenways.zenit.cms.common.resource.ResourceVerb;
 import be.elevenways.zenit.cms.server.page.ResourceWrites;
+import be.elevenways.zenit.cms.server.panel.PartsForms;
 import be.elevenways.zenit.cms.server.panel.PartsReads;
 import be.elevenways.zenit.cms.server.panel.ResourceVerbs;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.FormEntry;
+import be.elevenways.zenit.common.edit.FormCondition;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.operation.Operation;
@@ -81,6 +83,11 @@ import java.util.function.Function;
  * empty, as the panel's form draws the new kind's settings empty: the old kind's settings would be refused as unknown
  * keys of the new one. A keyed record's new key ({@code renamedBy}) is a change's alone, refused by name on a create.
  *
+ * AIDEV-NOTE: an entry the resource's form shows only while a sibling holds a value (a shared database's server, a
+ * database server's "only for") is dropped unwritten by the form lane when the sibling does not hold it, so an argument
+ * written to such an entry is refused by name with the values it needs (requireApplies) instead of answering done; until
+ * 2026-11-29 a database_engine named without placement shared landed the database on the host's general server.
+ *
  * @author Jelle De Loecker
  * @since  0.1.0
  */
@@ -135,11 +142,18 @@ public final class PanelRecordWrites {
      * @param parent    whether the link names the fixed parent the record is created under, never a posted value
      * @param given     the entry a caller gives it by where it is no entry of its field (a key's new value, which
      *                  the record's own form judges), null to derive it
+     * @param twin      the column the /manage twin's form takes it under where its own is one the twin withholds
+     *                  (HostFields), null for the same column on both panels
      */
     private record Part(@NonNull String argument, @NonNull Field<?, ?> field, @Nullable Identifier linked,
                         @Nullable Microcopy help, @NonNull Function<String, Object> stored,
                         @Nullable Field<?, ?> container, @NonNull Takes takes, boolean byWord, boolean parent,
-                        @Nullable FormEntry given) {
+                        @Nullable FormEntry given, @Nullable Field<?, ?> twin) {
+
+        /** @return the column the caller's panel's form takes it under: the twin's own on the twin, where it has one */
+        @NonNull Field<?, ?> column(boolean onTwin) {
+            return onTwin && this.twin != null ? this.twin : this.field;
+        }
 
         /** @return whether only a create takes it */
         boolean createOnly() {
@@ -154,7 +168,9 @@ public final class PanelRecordWrites {
         @NonNull FormEntry entry() {
             if (this.given != null) return this.given;
             if (this.linked != null) {
-                return OperationForms.recordId(this.argument, Objects.requireNonNull(this.help), this.linked, false);
+                // Its column named, so a read of that column names it by this argument.
+                return OperationForms.recordId(this.argument, Objects.requireNonNull(this.help), this.linked,
+                    this.field);
             }
             if (this.byWord) return wordEntry(this.argument, (EnumField) this.field, this.help);
             // A text setting said in words of its own where the field has none, worded as the field is otherwise.
@@ -521,7 +537,8 @@ public final class PanelRecordWrites {
     /**
      * @param sent the arguments the call gave, whose part names a stored path that two parts write (a key and its
      *     new value)
-     * @return each entry's stored path to the argument naming it, those inside a map first
+     * @return each entry's stored path to the argument naming it, those inside a map first; a part a /manage twin
+     *     takes under a column of its own names that column too
      */
     private @NonNull Map<String, String> named(@NonNull Set<String> sent) {
         Map<String, String> named = new LinkedHashMap<>();
@@ -531,12 +548,54 @@ public final class PanelRecordWrites {
         for (Part part : this.parts) {
             if (part.container() == null) name(named, part, sent);
         }
+        for (Part part : this.parts) {
+            if (part.twin() != null) named.putIfAbsent(part.twin().getInputName(), part.argument());
+        }
         return named;
     }
 
     /** Names the part's path by its argument, unless an earlier part names it and the call did not give this one. */
     private static void name(@NonNull Map<String, String> named, @NonNull Part part, @NonNull Set<String> sent) {
         if (!named.containsKey(part.path()) || sent.contains(part.argument())) named.put(part.path(), part.argument());
+    }
+
+    /**
+     * Refuses an argument the call writes whose entry the resource's form takes only while a sibling holds a value
+     * it does not hold: the form lane drops such an entry unwritten, as the panel's form hides it, so the call would
+     * answer done for a value nothing stored.
+     *
+     * @param values  what the form judges its conditions on: the posted values, over the record's own on a change
+     * @param written the arguments the write carries
+     * @throws Violations {@code argument_applies_when}, naming the argument, the sibling and the values it needs
+     */
+    private void requireApplies(@NonNull PanelResource<Row> resource, @NonNull Map<String, Object> values,
+                                @NonNull Set<String> written, boolean onTwin) {
+        FormSpec spec = PartsForms.formSpec(resource);
+        for (Part part : this.parts) {
+            if (!written.contains(part.argument()) || part.container() != null) continue;
+            String entry = part.column(onTwin).getInputName();
+            if (spec.findEntry(entry) == null || spec.matches(entry, values)) continue;
+            for (FormCondition condition : spec.conditionFactsFor(entry)) {
+                if (condition.selector() == null || condition.matches(values)) continue;
+                Part chooser = this.partAt(condition.selector(), onTwin);
+                List<String> words = new ArrayList<>();
+                for (Object token : condition.accepted()) {
+                    words.add(String.valueOf(chooser == null ? token : chooser.shown(token)));
+                }
+                throw Violations.ofField(part.argument(), null, HohenheimMicrocopy.VIOLATIONS
+                    .of("argument_applies_when").withArg("name", part.argument())
+                    .withArg("sibling", chooser == null ? condition.selector() : chooser.argument())
+                    .withArg("values", String.join(" or ", words)));
+            }
+        }
+    }
+
+    /** @return the part the caller's panel's form takes under the top-level entry, null for none */
+    private @Nullable Part partAt(@NonNull String entry, boolean onTwin) {
+        for (Part part : this.parts) {
+            if (part.container() == null && part.column(onTwin).getInputName().equals(entry)) return part;
+        }
+        return null;
     }
 
     /** @return the arguments a call gave a value for */
@@ -558,7 +617,7 @@ public final class PanelRecordWrites {
      * @param shown  the record's values as the resource's form holds them, null for a create
      */
     private static void put(@NonNull Map<String, Object> raw, @NonNull Part part, @Nullable Object value,
-                            @Nullable Row record, @Nullable Map<String, Object> shown) {
+                            @Nullable Row record, @Nullable Map<String, Object> shown, boolean onTwin) {
         if (part.container() == null) {
             if (record != null && part.field() instanceof SchemaField schema && schema.isDynamic()
                     && value instanceof Map<?, ?> sent) {
@@ -575,7 +634,7 @@ public final class PanelRecordWrites {
                     return;
                 }
             }
-            raw.put(part.field().getName(), value);
+            raw.put(part.column(onTwin).getName(), value);
             return;
         }
         @SuppressWarnings("unchecked")
@@ -627,7 +686,9 @@ public final class PanelRecordWrites {
      */
     private @NonNull Integer created(OperationInput.@NonNull Values input, @NonNull AccessContext caller,
                                      @Nullable Object under) {
+        boolean onTwin = onTwin(caller);
         Map<String, Object> raw = new LinkedHashMap<>();
+        Set<String> written = new LinkedHashSet<>();
         Object parentKey = under;
         Field<?, ?> parentColumn = this.keyedColumn;
         for (Part part : this.parts) {
@@ -638,7 +699,8 @@ public final class PanelRecordWrites {
                 parentKey = part.written(value);
                 parentColumn = part.field();
             } else {
-                put(raw, part, part.written(value), null, null);
+                put(raw, part, part.written(value), null, null, onTwin);
+                written.add(part.argument());
             }
         }
         Set<String> handled = new LinkedHashSet<>();
@@ -662,6 +724,7 @@ public final class PanelRecordWrites {
         Object parent = parentKey == null ? null
             : postParent(resource, raw, parentKey, Objects.requireNonNull(parentColumn, "a parent has its column"));
         Map<String, Object> posted = this.posted(resource, raw);
+        this.requireApplies(resource, posted, written, onTwin);
         Object key = KindSettingsWrites.speaking(() -> parent == null
             ? ResourceWrites.create(panel, resource, posted, caller)
             : ResourceWrites.createUnder(panel, resource, parent, posted, caller),
@@ -699,8 +762,10 @@ public final class PanelRecordWrites {
     private @NonNull String changed(@NonNull Row record, OperationInput.@NonNull Values input,
                                     @Nullable Set<String> patched, @NonNull AccessContext caller) {
         Set<String> sent = patched != null ? patched : input.coerced().keySet();
+        boolean onTwin = onTwin(caller);
         Map<String, Object> raw = new LinkedHashMap<>();
         Set<String> handled = new LinkedHashSet<>();
+        Set<String> written = new LinkedHashSet<>();
         Set<String> turned = this.turned(record, input, sent);
         for (String map : turned) raw.put(map, new LinkedHashMap<>());
         // A caller whose panel declares no such resource changes nothing, an entry of its own writer neither.
@@ -715,10 +780,16 @@ public final class PanelRecordWrites {
                 handled.add(name);
             } else {
                 put(raw, part, part.written(value), part.container() != null
-                    && turned.contains(part.container().getName()) ? null : record, shown);
+                    && turned.contains(part.container().getName()) ? null : record, shown, onTwin);
+                written.add(name);
             }
         }
         String code = this.label(record.get(this.idField.getName()));
+        if (!raw.isEmpty()) {
+            Map<String, Object> judged = new LinkedHashMap<>(shown);
+            judged.putAll(this.posted(resource, raw));
+            this.requireApplies(resource, judged, written, onTwin);
+        }
         @Nullable Runnable after = handled.isEmpty() || this.also == null ? null
             : this.also.judge(record, input, handled, caller);
         if (!raw.isEmpty()) {
@@ -774,7 +845,12 @@ public final class PanelRecordWrites {
 
     /** @return the operator's panel for an administrator, the /manage panel for anyone else */
     private static @NonNull Panel panelOf(@NonNull AccessContext caller) {
-        return HohenheimAccess.isAdmin(caller) ? ApiConduits.adminPanel() : ApiConduits.managePanel();
+        return onTwin(caller) ? ApiConduits.managePanel() : ApiConduits.adminPanel();
+    }
+
+    /** @return whether the caller writes through the /manage twin: anyone but an administrator */
+    private static boolean onTwin(@NonNull AccessContext caller) {
+        return !HohenheimAccess.isAdmin(caller);
     }
 
     /** @return the panel's resource, the one whose form the panel posts */
@@ -919,7 +995,7 @@ public final class PanelRecordWrites {
          */
         public @NonNull Builder renamedBy(@NonNull String argument, @NonNull Field<?, ?> key, @NonNull Microcopy help) {
             this.parts.add(new Part(argument, key, null, null, id -> id, this.container, Takes.CHANGE, false, false,
-                Plain.of(StringField.builder(argument).help(help).build())));
+                Plain.of(StringField.builder(argument).help(help).build()), null));
             return this;
         }
 
@@ -962,7 +1038,7 @@ public final class PanelRecordWrites {
             }
             boolean byWord = field instanceof EnumField;
             this.parts.add(new Part(argument, field, null, help, id -> id, this.container, Takes.ALWAYS, byWord, false,
-                null));
+                null, null));
             return this;
         }
 
@@ -972,7 +1048,7 @@ public final class PanelRecordWrites {
          */
         public @NonNull Builder setting(@NonNull FormEntry entry, @NonNull Field<?, ?> field) {
             this.parts.add(new Part(entry.name(), field, null, null, id -> id, this.container, Takes.ALWAYS, false,
-                false, entry));
+                false, entry, null));
             return this;
         }
 
@@ -1021,7 +1097,21 @@ public final class PanelRecordWrites {
                                      @NonNull Identifier linked, boolean createOnly,
                                      @NonNull Function<String, Object> stored) {
             this.parts.add(new Part(argument, column, linked, help, stored, this.container,
-                createOnly ? Takes.CREATE : Takes.ALWAYS, false, false, null));
+                createOnly ? Takes.CREATE : Takes.ALWAYS, false, false, null, null));
+            return this;
+        }
+
+        /**
+         * Declares a linked record a create alone takes, named by its code under {@code argument} for every caller: an
+         * administrator's write posts it into the column, the /manage twin's into {@code twinColumn}, the entry by
+         * which its form names the same choice because the twin withholds the column (HostFields); what a caller may
+         * name there is its writer's gate.
+         */
+        public @NonNull Builder linkWithheldOnTwin(@NonNull String argument, @NonNull Microcopy help,
+                                                   @NonNull Field<?, ?> column, @NonNull Field<?, ?> twinColumn,
+                                                   @NonNull Identifier linked) {
+            this.parts.add(new Part(argument, column, linked, help, id -> id, this.container, Takes.CREATE, false,
+                false, null, twinColumn));
             return this;
         }
 
@@ -1034,13 +1124,13 @@ public final class PanelRecordWrites {
         public @NonNull Builder parent(@NonNull String argument, @NonNull Microcopy help, @NonNull Field<?, ?> column,
                                        @NonNull Identifier linked) {
             this.parts.add(new Part(argument, column, linked, help, id -> id, this.container, Takes.CREATE, false,
-                true, null));
+                true, null, null));
             return this;
         }
 
         private void add(@NonNull String argument, @NonNull Field<?, ?> field, @NonNull Takes takes, boolean byWord) {
             this.parts.add(new Part(argument, field, null, null, id -> id, this.container, takes, byWord, false,
-                null));
+                null, null));
         }
 
         /** Declares entries a change takes that the writer handles, after the record's own settings were written. */

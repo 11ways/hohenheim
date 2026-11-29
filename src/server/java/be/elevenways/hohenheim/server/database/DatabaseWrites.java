@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.Secrets;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.cms.ProvisionedRecords;
 import be.elevenways.hohenheim.server.cms.WithheldFailure;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -55,27 +56,31 @@ public final class DatabaseWrites {
 
     /**
      * The service persists the record itself (status provisioning) and provisions the container in the background;
-     * it REFUSES a name that is already taken ({@code database_name_taken}) rather than converging onto it.
+     * it REFUSES a name that is already taken ({@code database_name_taken}) rather than converging onto it. A database
+     * name or user left out is derived from its name as the allocation funnel derives a tenant's
+     * ({@link TenantDatabases#logicalNameFor}, {@link TenantDatabases#userNameFor}), an operator's name being its own.
      *
      * AIDEV-NOTE: the returned id is the row the service inserted, never the answer to a re-query by name: that is
      * how a colliding create once reported success while it had overwritten someone else's database.
      *
      * @return the new record's id
-     * @throws Violations a refused name, engine or database name, or the service's own refusals
+     * @throws Violations a refused name, engine or database name, {@code database_server_for_project} for a server
+     *         only one project may use, or the service's own refusals
      */
     public static @NonNull Object create(@NonNull Map<String, Object> values) {
         String name = trimmed(values.get(DatabaseModel.NAME.getName()));
         DatabaseModel.requireValidName(DatabaseModel.NAME.getName(), name);
         String engineToken = trimmed(values.get(DatabaseModel.ENGINE.getName())).toLowerCase(Locale.ROOT);
         ManagedDatabase.Engine engine = engineOf(DatabaseModel.ENGINE.getName(), engineToken);
+        // Derived from the name as the funnel derives a tenant's, from the label it lower-cases first.
+        String label = name.toLowerCase(Locale.ROOT);
         String database = trimmed(values.get(DatabaseModel.DB_NAME.getName()));
         if (database.isEmpty()) {
-            throw Violations.ofField(DatabaseModel.DB_NAME.getName(), database,
-                HohenheimMicrocopy.VIOLATIONS.of("database_name_required"));
+            database = TenantDatabases.logicalNameFor(label);
         }
         String user = trimmed(values.get(DatabaseModel.DB_USER.getName()));
         if (user.isEmpty()) {
-            user = "appuser";
+            user = TenantDatabases.userNameFor(label);
         }
         // The form's entry goes by the field's input name (an HTTP caller's stored name is renamed to it before).
         String password = trimmed(new OperationInput.Values(values).get(DatabaseModel.DB_PASSWORD));
@@ -94,6 +99,11 @@ public final class DatabaseWrites {
         // data is persistent), never a third placement here.
         String placement = trimmed(values.get(DatabaseModel.PLACEMENT.getName()));
         Integer engineId = values.get(DatabaseModel.ENGINE_ID.getName()) instanceof Integer id ? id : null;
+        Row named = engineId == null ? null : Models.get(DatabaseEngineModel.class).findById(engineId);
+        if (named != null) {
+            // The operator's own database, made for no project.
+            ProjectAllowances.requireServerFor(named, null);
+        }
         Row created = new DatabaseService().createAsync(name, engine, image.isEmpty() ? null : image, user, password,
             database, ephemeral, server, limits, placement.isEmpty() ? null : placement, engineId);
         return created.get(DatabaseModel.ID);

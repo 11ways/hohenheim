@@ -1454,7 +1454,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(atDoor(port, MINE, "/manage/" + HohenheimSlugs.DATABASES, creatorSession))
             .as("step 2: no way to one on the address").doesNotContain(newDatabase);
         assertThat(keyOf(catchThrowable(() -> TenantDatabases.allocate(creatorDoor,
-                new TenantDatabases.Request(PREFIX + "none", "mysql", null, false, null, null)))))
+                new TenantDatabases.Request(PREFIX + "none", "mysql", null, false, null, null, null)))))
             .as("step 2: THE ASSERTION -- a forged post at the address").isEqualTo("databases_not_allowed");
         assertThat(creatorTools.call("database_set", Map.of("name", PREFIX + "by-tool", "engine", "mysql",
                 "project", mineCode, "request", UUID.randomUUID().toString())).error())
@@ -1510,8 +1510,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(twoForm).as("step 4: the form asks which of the two").contains("name=\"database_server\"")
             .contains(PREFIX + "mysql-second").contains(PREFIX + "mysql-general")
             .doesNotContain(PREFIX + "mysql-rival");
+        // The one argument naming a database's server for every caller, the administrator's as a project's people's.
         McpHttpSession.Answer rivalByTool = creatorTools.call("database_set", Map.of("name", PREFIX + "on-rival",
-            "engine", "mysql", "project", mineCode, DatabaseRecordWrites.GOES_ON, serverCode(rivals),
+            "engine", "mysql", "project", mineCode, DatabaseRecordWrites.ENGINE, serverCode(rivals),
             "request", UUID.randomUUID().toString()));
         assertThat(rivalByTool.error()).as("step 4: nor by tool, " + rivalByTool.text()).isTrue();
         assertThat(rivalByTool.text()).as("step 4: Rival's is no record its people can name")
