@@ -99,6 +99,20 @@ public final class ProjectAllowanceParts {
         .help(HohenheimMicrocopy.PROJECT.of("allowance_databases_may_help"))
         .build();
 
+    /**
+     * The heads over the kinds' rows (board FO135 Project-May-Use): the kind, the servers of it the project on screen
+     * may use, and where its new databases go; the form is drawn on a project's own tab alone.
+     */
+    private static final FormRow.Columns KIND_COLUMNS = new FormRow.Columns(context -> {
+        if (!(context.record() instanceof Row project)) {
+            throw new IllegalStateException("What a project may use is drawn on a project's tab alone");
+        }
+        return List.of(HohenheimMicrocopy.PROJECT.of("allowance_kind_column"),
+            HohenheimMicrocopy.PROJECT.of("allowance_servers_column")
+                .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))),
+            HohenheimMicrocopy.PROJECT.of("allowance_defaults_choose"));
+    });
+
     /** The quota's caps a project's page sets, by the quota tool's names, in the order the board draws them. */
     private static final List<String> QUOTA_CAPS = List.of("max_memory_mb", "max_disk_gb", "max_apps", "max_sites",
         "max_app_memory_mb");
@@ -231,15 +245,15 @@ public final class ProjectAllowanceParts {
                     ? HohenheimMicrocopy.PROJECT.of("allowance_databases_may_screen")
                         .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null));
         for (ManagedDatabase.Engine kind : SHARED_KINDS) {
-            // Per kind a row: its servers as a checklist under the kind's name, each saying whose it is, and beside
-            // them where new databases go, asked only once two of the kind are ticked (one is no choice); what is
-            // not offered is not shown: with the switch off the card says nothing more.
+            // Per kind a table's line under the card's heads: the kind's name, its servers as a checklist, each
+            // saying whose it is, and where new databases go, asked only once two of the kind are ticked (one is no
+            // choice); a kind no server holds draws no line, and with the switch off the card says nothing more.
             Microcopy named = CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind.token());
             form.add(choice(serversOf(kind), DATABASES,
                     HohenheimMicrocopy.PROJECT.of("allowance_servers_help").withArg("kind", named), null,
                     DatabaseEngineModel.MODEL_ID, context -> serverOptions(context, kind)).checklist().build())
                 .add(defaultPick(kind, named))
-                .row(FormRow.of(serversOf(kind), defaultOf(kind)).weights(3, 2))
+                .row(FormRow.of(serversOf(kind), defaultOf(kind)).weights(3, 2).titled(named, 1).under(KIND_COLUMNS))
                 .showWhen(serversOf(kind), DATABASES, "true")
                 .showWhenHolding(defaultOf(kind), serversOf(kind), 2);
         }
@@ -339,14 +353,12 @@ public final class ProjectAllowanceParts {
             : Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.FOR_EVERYONE.eq(true))
                 .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
         Map<Integer, Row> owners = ProjectAllowances.ownersOf(servers);
-        Microcopy named = CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind.token());
         List<FieldOption<String>> options = new ArrayList<>();
         for (Row server : servers) {
             if (!kind.token().equals(server.get(DatabaseEngineModel.ENGINE))) continue;
             Row owner = owners.get(server.get(DatabaseEngineModel.ID));
             options.add(FieldOption.of(String.valueOf((Object) server.get(DatabaseEngineModel.ID)),
                     Microcopy.literal(String.valueOf((Object) server.get(DatabaseEngineModel.NAME))))
-                .inGroup(named)
                 .withDescription(DatabaseParts.audience(server, owner)));
         }
         return options;

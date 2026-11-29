@@ -646,20 +646,19 @@ public final class DatabaseParts {
         if (databases.isEmpty()) {
             return WidgetTree.empty();
         }
-        // Each database a row named by its name, the link to its page, its kind and the apps using it under it
-        // (board FO135 Home-No-Databases: the name is what opens it).
+        // Each database a row named by its name, a link of its own in the link colour, its kind and the apps using
+        // it as one run of facts under it (board FO135 Home-No-Databases draws them as columns of a register).
         List<WidgetItem> items = new ArrayList<>();
         for (Row database : databases) {
-            Microcopy kind = CmsSupport.enumValueLabel(DatabaseModel.ENGINE,
-                String.valueOf((Object) database.get(DatabaseModel.ENGINE)));
+            String kind = CmsSupport.enumValueLabel(DatabaseModel.ENGINE,
+                String.valueOf((Object) database.get(DatabaseModel.ENGINE))).asString(conduit);
             String apps = DeleteImpact.workloadsHolding(database.get(DatabaseModel.ID));
             items.add(new WidgetItem(String.valueOf((Object) database.get(DatabaseModel.NAME)),
                 CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID)).toUrl(),
-                List.of((apps.isEmpty() ? kind : HohenheimMicrocopy.DATABASE_LIST.of("home_line").withArg("kind", kind)
-                    .withArg("apps", apps)).asString(conduit))));
+                List.of()).withFacts(apps.isEmpty() ? List.of(kind) : List.of(kind, apps)));
         }
         WidgetInstance card = CardWidget.of(HohenheimMicrocopy.DATABASE.of("plural"),
-            new WidgetTree(List.of(ItemListWidget.of(items, null))));
+            new WidgetTree(List.of(ItemListWidget.withTitleLinks(items, null))));
         return new WidgetTree(List.of(AdminDashboard.section(card)));
     }
 

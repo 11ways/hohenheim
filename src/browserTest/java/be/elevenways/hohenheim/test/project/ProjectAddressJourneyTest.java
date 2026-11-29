@@ -122,6 +122,7 @@ import be.elevenways.zenit.test.support.RawWebSocketUpgrade;
 import be.elevenways.zenit.test.support.SqliteLockWait;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.Cookie;
@@ -1515,7 +1516,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("placement cannot be set here");
         assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains(PREFIX + "named"))
             .count()).as("step 3: nothing was made").isZero();
-        screens(port, MINE, newDatabase, creatorSession, "db3-new-database-one");
+        screens(port, MINE, newDatabase, creatorSession, "db5-new-database-one");
 
         // 4. Two MySQL servers, the second the default: the pick opens there, the other may be picked, Rival's is
         //    unknown on the form and by tool. Made Mine's own, the second is the default without being picked.
@@ -1552,12 +1553,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .as("step 4: THE ASSERTION -- the tab asks where new MySQL ones go, two being ticked, never PostgreSQL's")
             .containsPattern("data-conditional-entry=\"database_default_mysql\"(?![^>]*hidden)[^>]*>")
             .containsPattern("data-conditional-entry=\"database_default_postgres\"[^>]*hidden");
-        screens(port, MINE, newDatabase, creatorSession, "db3-new-database-two");
+        screens(port, MINE, newDatabase, creatorSession, "db5-new-database-two");
         screens(null, "", "/admin/projects/" + mine.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.USE,
-            sessionToken, "db3-project-may-use");
-        screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES, sessionToken, "db3-database-servers");
+            sessionToken, "db5-project-may-use");
+        screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES, sessionToken, "db5-database-servers");
         screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES + "/new", sessionToken,
-            "db3-new-database-server");
+            "db5-new-database-server");
         assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_default_mysql", "",
             "request", UUID.randomUUID().toString())).error()).as("step 4: no default chosen").isFalse();
         assertThat(admin.call("database_engine_set", Map.of("code", serverCode(second), "for_everyone", false,
@@ -1603,32 +1604,92 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE).forEach(kept::set);
         Models.get(DatabaseModel.class).save(kept);
         Projects.adoptRecord(mine, DatabaseModel.MODEL_ID, kept.get(DatabaseModel.ID));
-        screens(port, MINE, newDatabase, creatorSession, "db3-new-database-own");
-        screens(port, MINE, "/manage/" + HohenheimSlugs.DATABASES, creatorSession, "db3-databases");
-        screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db3-home");
+        screens(port, MINE, newDatabase, creatorSession, "db5-new-database-own");
+        screens(port, MINE, "/manage/" + HohenheimSlugs.DATABASES, creatorSession, "db5-databases");
+        screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db5-home");
 
-        // 6. Switched off, Mine's people make no database again, whatever it allowed before.
+        // 6. In a browser, at each width, the New database form follows its choices as they change: a server of its
+        //    own takes the server pick away, PostgreSQL lives on its one server by name, Redis on a server of its own
+        //    alone; on Mine's tab the kinds stand under the card's heads, and a second MySQL server ticked asks where
+        //    new ones go.
+        String pick = "fieldset[data-conditional-entry='database_server']";
+        String wheres = "pl-choice-group[name='placement'] pl-choice-card";
+        String kinds = "pl-toggle-group[name='engine'] pl-toggle-group-item";
+        inBrowser(port, MINE, creatorSession, (shown, width) -> {
+            shown.navigate(url(port, MINE, newDatabase));
+            settled(shown);
+            assertThat(shown.locator(pick).isVisible()).as("step 6: MySQL's two servers are the pick's, " + width)
+                .isTrue();
+            shown.click(wheres + "[data-value='" + DatabaseModel.PLACEMENT_DEDICATED + "'] button");
+            waitForReactiveIdle(shown, "step 6: a server of its own");
+            assertThat(shown.locator(pick).isVisible())
+                .as("step 6: THE ASSERTION -- a server of its own holds no server pick, " + width).isFalse();
+            shot(shown, "db5-new-database-own-chosen");
+            shown.click(kinds + "[data-value='postgres'] button");
+            waitForReactiveIdle(shown, "step 6: PostgreSQL");
+            assertThat(shown.locator(wheres).allInnerTexts()).as("step 6: where it lives names its one server")
+                .anySatisfy(text -> assertThat(text).contains("On " + PREFIX + "postgres-general"))
+                .anySatisfy(text -> assertThat(text).contains("On a server of its own"));
+            shot(shown, "db5-new-database-postgres");
+            shown.click(kinds + "[data-value='redis'] button");
+            waitForReactiveIdle(shown, "step 6: Redis");
+            List<String> redis = shown.locator(wheres).allInnerTexts();
+            assertThat(redis).as("step 6: Redis lives on a server of its own alone").hasSize(1);
+            assertThat(redis.get(0)).as("step 6: its own server").contains("On a server of its own");
+            shot(shown, "db5-new-database-redis");
+        });
+        String defaultPick = "fieldset[data-conditional-entry='database_default_mysql']";
+        String secondBox = "pl-fieldset[data-path='database_servers_mysql'] pl-field[data-value='" + id(second)
+            + "'] pl-checkbox";
+        inBrowser(null, "", sessionToken, (shown, width) -> {
+            shown.navigate(url(null, "", "/admin/projects/" + mine.get(ProjectModel.ID) + "/page/"
+                + HohenheimSlugs.Tab.USE));
+            settled(shown);
+            assertThat(shown.locator(".zf-row-title").allInnerTexts()).as("step 6: each kind heads its line")
+                .contains("MySQL", "PostgreSQL");
+            Locator heads = shown.locator("pl-field-row[heads] > div");
+            assertThat(heads.allTextContents()).as("step 6: the heads, drawn once over the kinds")
+                .containsExactly("Kind", "Database servers " + PREFIX + "Mine may use", "New databases go to");
+            assertThat(heads.first().isVisible()).as("step 6: shown side by side alone, " + width)
+                .isEqualTo(width > 390);
+            assertThat(shown.locator(defaultPick).isVisible()).as("step 6: two MySQL servers ticked ask where")
+                .isTrue();
+            shown.click(secondBox);
+            waitForReactiveIdle(shown, "step 6: one MySQL server");
+            assertThat(shown.locator(defaultPick).isVisible()).as("step 6: one ticked is no choice, " + width)
+                .isFalse();
+            shot(shown, "db5-may-use-one");
+            shown.click(secondBox);
+            waitForReactiveIdle(shown, "step 6: two MySQL servers");
+            assertThat(shown.locator(defaultPick).isVisible())
+                .as("step 6: THE ASSERTION -- a second ticked asks where new ones go, " + width).isTrue();
+            shot(shown, "db5-may-use-two");
+        });
+
+        // 7. Switched off, Mine's people make no database again, whatever it allowed before.
         assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "databases", false,
-            "request", UUID.randomUUID().toString())).error()).as("step 6: switched off").isFalse();
-        assertThat(ProjectAllowances.of(mine).databases()).as("step 6: nothing left")
+            "request", UUID.randomUUID().toString())).error()).as("step 7: switched off").isFalse();
+        assertThat(ProjectAllowances.of(mine).databases()).as("step 7: nothing left")
             .isEqualTo(ProjectAllowances.Databases.NONE);
-        assertThat(TenantDatabases.canAllocate(doorOf(creatorId, mine, through))).as("step 6: no New database")
+        assertThat(TenantDatabases.canAllocate(doorOf(creatorId, mine, through))).as("step 7: no New database")
             .isFalse();
 
-        // 7. Its people still see the databases made for it: on Home, which the rail now holds, not a Databases row.
+        // 8. Its people still see the databases made for it: on Home, which the rail now holds, not a Databases row.
         AccessContext off = doorOf(creatorId, mine, through);
         Panel manage = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.MANAGE), "the manage panel");
         assertThat(Objects.requireNonNull(manage.entryBySlug(HohenheimSlugs.DATABASES)).hasInScopeRecords(off))
-            .as("step 7: no Databases row in the rail").isFalse();
+            .as("step 8: no Databases row in the rail").isFalse();
         assertThat(Objects.requireNonNull(manage.entryBySlug(HohenheimSlugs.APPS)).hasInScopeRecords(off))
-            .as("step 7: THE ASSERTION -- Home is in the rail, though Mine allows no template").isTrue();
+            .as("step 8: THE ASSERTION -- Home is in the rail, though Mine allows no template").isTrue();
         assertThat(atDoor(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession))
-            .as("step 7: Home lists the database, opening its page").contains(PREFIX + "mine_site")
+            .as("step 8: Home lists the database, opening its page").contains(PREFIX + "mine_site")
             .contains("/manage/" + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID))
-            .as("step 7: THE ASSERTION -- its name is the link").containsPattern("<a [^>]*/manage/"
+            .as("step 8: THE ASSERTION -- its name is the link").containsPattern("<a [^>]*/manage/"
                 + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID) + "[/\"][^>]*>\\s*"
-                + Pattern.quote(PREFIX + "mine_site") + "\\s*</a>");
-        screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db3-home-no-databases");
+                + Pattern.quote(PREFIX + "mine_site") + "\\s*</a>")
+            .as("step 8: a link of its own, drawn as a link: not the row's").doesNotContainPattern("/manage/"
+                + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID) + "\"[^>]*data-row-link");
+        screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db5-home-no-databases");
         HardDeletes.row(Models.get(DatabaseModel.class), kept);
     }
 
@@ -1908,10 +1969,6 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
      * Screenshots of one page at a project's address, at 1280x800 and 390 wide, into {@code build/screens/}: only
      * when the run declares {@code hohenheim.screens}, so a design pass can look at the pages the journey draws.
      *
-     * AIDEV-NOTE: the browser reaches the address through the hermetic proxy as its HTTP proxy, so the request carries
-     * the address as its Host, as a real one would; the session is the address's own cookie. This class is served
-     * without the suite's browser, so the shots launch one of their own.
-     *
      * @param port the proxy's port, null for the main address itself
      */
     private void screens(@Nullable Integer port, String host, String path, String session, String name)
@@ -1919,27 +1976,69 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         if (System.getProperty("hohenheim.screens") == null) {
             return;
         }
-        Path dir = Path.of("build", "screens");
-        Files.createDirectories(dir);
+        inBrowser(port, host, session, (shown, width) -> {
+            shown.navigate(url(port, host, path));
+            settled(shown);
+            shot(shown, name);
+        });
+    }
+
+    /**
+     * Walks steps in a browser of its own signed in with the session, once at 1280x800 and once 390 wide, each width
+     * a page of its own laid out from the start at that width, as a phone would load it.
+     *
+     * AIDEV-NOTE: the browser reaches the address through the hermetic proxy as its HTTP proxy, so the request carries
+     * the address as its Host, as a real one would; the session is the address's own cookie. This class is served
+     * without the suite's browser, so it launches one of its own.
+     *
+     * @param port the proxy's port, null for the main address itself
+     */
+    private void inBrowser(@Nullable Integer port, String host, String session, PageSteps steps) throws Exception {
         Browser.NewContextOptions options = new Browser.NewContextOptions().setViewportSize(1280, 800);
-        String url = port == null ? baseUrl() + path : "http://" + host + path;
         try (Playwright playwright = Playwright.create();
              Browser own = PlaywrightEngine.declared().launch(playwright);
              BrowserContext context = own.newContext(port == null ? options
                  : options.setProxy(new Proxy("http://127.0.0.1:" + port)))) {
             context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
-                ? URI.create(url).getHost() : host).setPath("/")));
-            // Each width a page of its own, laid out from the start at that width, as a phone would load it.
+                ? URI.create(baseUrl()).getHost() : host).setPath("/")));
             for (int width : new int[] {1280, 390}) {
                 Page shown = context.newPage();
-                shown.setViewportSize(width, width == 390 ? 844 : 800);
-                shown.navigate(url);
-                shown.waitForLoadState(LoadState.LOAD);
-                shown.waitForFunction("() => document.fonts.status === 'loaded'");
-                shown.screenshot(new Page.ScreenshotOptions().setPath(dir.resolve(name + "-" + width + ".png"))
-                    .setFullPage(true));
-                shown.close();
+                try {
+                    shown.setViewportSize(width, width == 390 ? 844 : 800);
+                    steps.walk(shown, width);
+                } finally {
+                    shown.close();
+                }
             }
         }
+    }
+
+    /** @return the page's URL at the address, or on the main address itself without a proxy port */
+    private String url(@Nullable Integer port, String host, String path) {
+        return port == null ? baseUrl() + path : "http://" + host + path;
+    }
+
+    /** Waits for the loaded page's fonts and for Hawkeye to settle, so what is asserted or shot is what it draws. */
+    private void settled(Page shown) {
+        shown.waitForLoadState(LoadState.LOAD);
+        shown.waitForFunction("() => document.fonts.status === 'loaded'");
+        waitForReactiveIdle(shown, "the page settles");
+    }
+
+    /** A full-page screenshot as the page stands, at its width, into {@code build/screens/} under hohenheim.screens. */
+    private static void shot(Page shown, String name) throws Exception {
+        if (System.getProperty("hohenheim.screens") == null) {
+            return;
+        }
+        Path dir = Path.of("build", "screens");
+        Files.createDirectories(dir);
+        shown.screenshot(new Page.ScreenshotOptions()
+            .setPath(dir.resolve(name + "-" + shown.viewportSize().width + ".png")).setFullPage(true));
+    }
+
+    /** Steps walked on one page of a browser of its own, at its width. */
+    @FunctionalInterface
+    private interface PageSteps {
+        void walk(Page shown, int width) throws Exception;
     }
 }

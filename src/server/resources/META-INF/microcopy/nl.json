@@ -22256,6 +22256,8 @@
   "allowance_servers_help": {"text": "De {$kind}-databaseservers waarop de nieuwe databases van het project mogen komen, op hun code. De eigen server van een ander project is hier onbekend.", "scope": "project"},
   "allowance_defaults_help": {"text": "Van de toegestane {$kind}-databaseservers die waarop nieuwe {$kind}-databases komen, tenzij er een andere gekozen wordt, op zijn code. Geen: de eigen server van het project ervan, anders de eerste.", "scope": "project"},
   "allowance_defaults_choose": {"text": "Nieuwe databases gaan naar", "scope": "project"},
+  "allowance_kind_column": {"text": "Soort", "scope": "project"},
+  "allowance_servers_column": {"text": "Databaseservers die {$project} mag gebruiken", "scope": "project"},
   "for_everyone": [{"text": "Iedereen mag hem gebruiken", "scope": "hohenheim_field"}, {"text": "Iedereen mag hem gebruiken", "scope": "database_engine"}],
   "only_for": {"text": "Alleen voor", "scope": "hohenheim_field"},
   "database_used_by": [{"text": "Gebruikt door", "scope": "hohenheim_field"}, {"text": "Hij krijgt het adres, de gebruiker en het wachtwoord vanzelf bij zijn volgende herstart. Laat leeg om later te beslissen.", "scope": "help"}],
@@ -22294,6 +22296,5 @@
   "new_title": {"text": "Nieuwe databank", "scope": "database"},
   "name_help": {"text": "Letters, cijfers, punten, streepjes en liggende streepjes.", "scope": "database"},
   "kind_fixed": {"text": "Kan achteraf niet gewijzigd worden.", "scope": "database"},
-  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
-  "home_line": {"text": "{$kind}, gebruikt door {$apps}", "scope": "database_list"}
+  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"}
 }

@@ -22256,6 +22256,8 @@
   "allowance_servers_help": {"text": "The {$kind} database servers the project's new databases may go to, by their codes. Another project's own server is unknown here.", "scope": "project"},
   "allowance_defaults_help": {"text": "Of the allowed {$kind} database servers, the one new {$kind} databases go to unless another is picked, by its code. None: the project's own server of it, else the first.", "scope": "project"},
   "allowance_defaults_choose": {"text": "New databases go to", "scope": "project"},
+  "allowance_kind_column": {"text": "Kind", "scope": "project"},
+  "allowance_servers_column": {"text": "Database servers {$project} may use", "scope": "project"},
   "for_everyone": [{"text": "Everyone may use it", "scope": "hohenheim_field"}, {"text": "Everyone may use it", "scope": "database_engine"}],
   "only_for": {"text": "Only for", "scope": "hohenheim_field"},
   "database_used_by": [{"text": "Used by", "scope": "hohenheim_field"}, {"text": "It gets the address, user and password by itself at its next restart. Leave empty to decide later.", "scope": "help"}],
@@ -22294,6 +22296,5 @@
   "new_title": {"text": "New database", "scope": "database"},
   "name_help": {"text": "Letters, digits, dots, dashes and underscores.", "scope": "database"},
   "kind_fixed": {"text": "Cannot be changed afterwards.", "scope": "database"},
-  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
-  "home_line": {"text": "{$kind}, used by {$apps}", "scope": "database_list"}
+  "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"}
 }

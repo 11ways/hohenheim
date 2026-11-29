@@ -103,6 +103,9 @@ final class DatabaseCreateChoices {
             .row(DatabaseModel.NAME.getName(), DatabaseRecordWrites.USED_BY.getName())
             .row(KIND, SERVER)
             .showWhen(MEMORY, WHERE, DatabaseModel.PLACEMENT_DEDICATED)
+            // A server of its own goes on no shared server: the pick leaves with the shared choice, posting nothing a
+            // dedicated database would be refused for (database_own_server_and_server).
+            .showWhen(SERVER, WHERE, DatabaseModel.PLACEMENT_SHARED)
             .build();
     }
 
