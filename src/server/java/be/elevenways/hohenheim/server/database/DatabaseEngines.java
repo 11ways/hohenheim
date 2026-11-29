@@ -378,15 +378,18 @@ public final class DatabaseEngines {
     /**
      * Stamp an outcome; a reason is stored on failure and cleared otherwise. THE write of an engine's failure reason:
      * daemon or engine text can quote its root password or a hosted database's, so it is stored redacted.
+     *
+     * AIDEV-NOTE: a two-column atomic update, never a load-mutate-save, as a database's own stamp
+     * (DatabaseService.setStatus). A background deploy stamped its failure by saving the whole row it read, so an
+     * operator's change landing meanwhile (for_everyone false, making the server one project's) went back unsaid.
      */
     public static void setStatus(int engineId, @NonNull String status, @Nullable String reason) {
-        Row row = model().findById(engineId);
-        if (row != null) {
-            row.set(DatabaseEngineModel.STATUS, status);
-            row.set(DatabaseEngineModel.FAILURE_REASON,
-                ConsoleRedaction.redactedReason(DatabaseEngineModel.MODEL_ID, engineId, reason));
-            model().save(row);
-        }
+        model().find()
+            .where(DatabaseEngineModel.ID.eq(engineId))
+            .assign(DatabaseEngineModel.STATUS, status)
+            .assign(DatabaseEngineModel.FAILURE_REASON,
+                ConsoleRedaction.redactedReason(DatabaseEngineModel.MODEL_ID, engineId, reason))
+            .updateAll();
     }
 
     /**
