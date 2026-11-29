@@ -592,6 +592,29 @@ public final class PanelRecordWrites {
     }
 
     /**
+     * Posts the create default of each sibling an entry the call writes is shown by, where the call leaves it out, as
+     * the panel's form posts the default it draws: the form lane judges which entries apply on what is posted before it
+     * lays its own defaults (zenit-cms RecordFormWrite.resolveCreate), so a selector left to its default (a database's
+     * shared placement) would drop the entry unwritten, and a caller would have to restate a default to name it.
+     *
+     * @param defaults the resource's create defaults for the caller (PartsForms.createValues)
+     */
+    private void postSelectorDefaults(@NonNull PanelResource<Row> resource, @NonNull Map<String, Object> posted,
+                                      @NonNull Map<String, Object> defaults, @NonNull Set<String> written,
+                                      boolean onTwin) {
+        FormSpec spec = PartsForms.formSpec(resource);
+        for (Part part : this.parts) {
+            if (!written.contains(part.argument()) || part.container() != null) continue;
+            for (FormCondition condition : spec.conditionFactsFor(part.column(onTwin).getInputName())) {
+                String selector = condition.selector();
+                if (selector != null && !posted.containsKey(selector) && defaults.get(selector) != null) {
+                    posted.put(selector, defaults.get(selector));
+                }
+            }
+        }
+    }
+
+    /**
      * Refuses an argument the call writes whose entry the resource's form takes only while a sibling holds a value
      * it does not hold: the form lane drops such an entry unwritten, as the panel's form hides it, so the call would
      * answer done for a value nothing stored.
@@ -776,9 +799,8 @@ public final class PanelRecordWrites {
         Object parent = parentKey == null ? null
             : postParent(resource, raw, parentKey, Objects.requireNonNull(parentColumn, "a parent has its column"));
         Map<String, Object> posted = this.posted(resource, raw);
-        // Judged as the write will hold them: the create defaults the form lane lays under what the call carries
-        // (PartsForms.withCreateDefaults), so no caller restates a default to name an entry it opens.
-        this.requireApplies(resource, PartsForms.withCreateDefaults(panel, resource, posted, caller), written, onTwin);
+        this.postSelectorDefaults(resource, posted, PartsForms.createValues(panel, resource, caller), written, onTwin);
+        this.requireApplies(resource, posted, written, onTwin);
         this.requireTaken(resource, written, null, caller, onTwin);
         Object key = KindSettingsWrites.speaking(() -> parent == null
             ? ResourceWrites.create(panel, resource, posted, caller)

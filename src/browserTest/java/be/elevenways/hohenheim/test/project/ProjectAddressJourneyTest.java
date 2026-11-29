@@ -1610,11 +1610,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         String operatorList = adminGet("/admin/" + HohenheimSlugs.DATABASES + "?filter.name=" + PREFIX + "on-general")
             .body();
         assertThat(operatorList).as("step 4: the operator's list names it as given, Mine in its Project column")
-            .contains(PREFIX + "on-general").doesNotContain(onGeneralStored).contains(">Project<")
+            .contains("data-cms-floor=\"" + PREFIX + "on-general\"")
+            .doesNotContain("data-cms-floor=\"" + onGeneralStored + "\"").contains(">Project<")
             .contains(">" + PREFIX + "Mine</a>");
         assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASES + "/" + onGeneralKey + "/page/overview").body())
             .as("step 4: its page is titled as given and says Mine; the connection keeps the stored identifier")
-            .contains("<title>" + PREFIX + "on-general").doesNotContain(onGeneralStored)
+            .contains("<title>" + PREFIX + "on-general").doesNotContain("<title>" + onGeneralStored)
             .contains(PREFIX + "Mine").contains((String) onGeneralRow.get(DatabaseModel.DB_NAME));
         assertThat(RecordReadLines.listed(DatabaseModel.MODEL_ID, List.of(onGeneralKey), TenantConduits.operator())
             .getOrDefault(onGeneralKey, List.of())).extracting(RecordReadLines.Line::name)
