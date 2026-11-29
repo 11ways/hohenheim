@@ -714,8 +714,7 @@ public final class DatabaseParts {
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.ENGINE_ID.getName()),
             // The project it is made for is a create's alone: no column holds it, so a record's form shows none.
             ResourceFieldBinding.of(DatabaseRecordWrites.PROJECT.getName(), FieldAccess.customRecordAware(
-                (access, record) -> record == null ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN)
-                .readableWhere(access -> null)),
+                (access, record) -> record == null ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN)),
             // A shared record has no ceilings of its own: the container is the ENGINE's and is booked once, at the
             // engine's cap. Hiding them is the honest shape; the form notice names where they live.
             hiddenWhenShared(DatabaseModel.MEMORY_LIMIT_MB),
