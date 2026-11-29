@@ -87,6 +87,9 @@ import java.util.function.Function;
  * database server's "only for") is dropped unwritten by the form lane when the sibling does not hold it, so an argument
  * written to such an entry is refused by name with the values it needs (requireApplies) instead of answering done; until
  * 2026-11-29 a database_engine named without placement shared landed the database on the host's general server.
+ * An argument written to an entry the caller's form withholds from him (a pick its bindings hide, a column the
+ * resource withholds) is dropped by the same lane, so it is refused by name alike (requireTaken); until that day a
+ * tenant's database_engine, where the project has one server of the kind, landed the database on that one unsaid.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -590,6 +593,25 @@ public final class PanelRecordWrites {
         }
     }
 
+    /**
+     * Refuses an argument the call writes into an entry the caller's form withholds from him (a field access that is
+     * not editable for him, a column his panel's resource withholds): the form lane drops such an entry unwritten, as
+     * the panel's form never draws it, so the call would answer done for a value nothing took.
+     *
+     * @param record the record a change writes over, null for a create
+     * @throws Violations {@code argument_not_taken}, naming the argument
+     */
+    private void requireTaken(@NonNull PanelResource<Row> resource, @NonNull Set<String> written,
+                              @Nullable Row record, @NonNull AccessContext caller, boolean onTwin) {
+        for (Part part : this.parts) {
+            if (!written.contains(part.argument())) continue;
+            String path = part.container() == null ? part.column(onTwin).getInputName() : part.path();
+            if (PartsForms.editableAlong(resource, path, caller, record)) continue;
+            throw Violations.ofField(part.argument(), null, HohenheimMicrocopy.VIOLATIONS.of("argument_not_taken")
+                .withArg("name", part.argument()));
+        }
+    }
+
     /** @return the part the caller's panel's form takes under the top-level entry, null for none */
     private @Nullable Part partAt(@NonNull String entry, boolean onTwin) {
         for (Part part : this.parts) {
@@ -725,6 +747,7 @@ public final class PanelRecordWrites {
             : postParent(resource, raw, parentKey, Objects.requireNonNull(parentColumn, "a parent has its column"));
         Map<String, Object> posted = this.posted(resource, raw);
         this.requireApplies(resource, posted, written, onTwin);
+        this.requireTaken(resource, written, null, caller, onTwin);
         Object key = KindSettingsWrites.speaking(() -> parent == null
             ? ResourceWrites.create(panel, resource, posted, caller)
             : ResourceWrites.createUnder(panel, resource, parent, posted, caller),
@@ -789,6 +812,7 @@ public final class PanelRecordWrites {
             Map<String, Object> judged = new LinkedHashMap<>(shown);
             judged.putAll(this.posted(resource, raw));
             this.requireApplies(resource, judged, written, onTwin);
+            this.requireTaken(resource, written, record, caller, onTwin);
         }
         @Nullable Runnable after = handled.isEmpty() || this.also == null ? null
             : this.also.judge(record, input, handled, caller);

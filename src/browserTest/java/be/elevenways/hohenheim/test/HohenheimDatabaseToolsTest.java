@@ -47,9 +47,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The database tier and backup tools through the real MCP endpoint, as an administrator's key: an engine and a
- * database created and changed, an engine made one project's own and a database made for that project, a password
- * that goes in and never comes out, a database attached to an app and detached, a backup target created, changed,
- * tested and deleted, and a backup restore routed by in_place.
+ * database created and changed, an engine made one project's own and a database made for that project (on the host of
+ * the engine it lands on), a password that goes in and never comes out, a database attached to an app and detached, one
+ * attached as it is made, a backup target created, changed, tested and deleted, and a backup restore routed by
+ * in_place.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -173,6 +174,35 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 .as("step 2c: its engine by the argument")
                 .containsPattern("(?m)^" + DatabaseRecordWrites.ENGINE + "\\b[^\\n]*" + engineCode);
 
+            // 2d. A project whose own engine lives on another host: the administrator's database for it, given no
+            //     host, runs on that engine's host; a host named beside it that is not that one is refused.
+            int farHost = HostFixtures.admittedDockerHost(PREFIX + "far-host-" + tag, 16384);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), farHost));
+            String farHostCode = HohenheimMcpTest.code(HostModel.MODEL_ID, farHost, TenantConduits.operator());
+            String farName = PREFIX + "far-project-" + tag;
+            String farCode = HohenheimMcpTest.code(ProjectModel.MODEL_ID, ApiSupport.project(farName),
+                TenantConduits.operator());
+            McpHttpSession.Answer farEngine = admin.call("database_engine_set", Map.of("name",
+                PREFIX + "far-engine-" + tag, "engine", DatabaseModel.ENGINE_POSTGRES, "host", farHostCode,
+                "for_everyone", false, "only_for", farCode));
+            assertThat(farEngine.error()).as("step 2d: " + farEngine.text()).isFalse();
+            int farEngineId = keyOf(DatabaseEngineModel.MODEL_ID, codeIn(farEngine.text(), "DE"), cleanUp);
+            McpHttpSession.Answer far = admin.call("database_set", Map.of("name", PREFIX + "far" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, "project", farCode));
+            assertThat(far.error()).as("step 2d: " + far.text()).isFalse();
+            int farDatabaseId = keyOf(DatabaseModel.MODEL_ID, codeIn(far.text(), "DB"), cleanUp);
+            assertThat((Integer) row(DatabaseModel.MODEL_ID, farDatabaseId).get(DatabaseModel.HOST_ID))
+                .as("step 2d: THE ASSERTION, on the host of the engine it lands on").isEqualTo(farHost);
+            assertThat((Integer) row(DatabaseModel.MODEL_ID, farDatabaseId).get(DatabaseModel.ENGINE_ID))
+                .as("step 2d: that project's engine").isEqualTo(farEngineId);
+            McpHttpSession.Answer near = admin.call("database_set", Map.of("name", PREFIX + "near" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, "project", farCode, "host", localCode));
+            assertThat(near.error()).as("step 2d: " + near.text()).isTrue();
+            assertThat(near.text()).as("step 2d: another host named is refused, saying where the engine runs")
+                .contains("runs on " + PREFIX + "far-host-" + tag);
+            assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains("near" + tag))
+                .count()).as("step 2d: nothing was made").isZero();
+
             // 3. Its ceiling changes; a password and a generated one at once are refused by name, and a password
             //    change runs the Change password button's availability (a database that does not serve yet).
             McpHttpSession.Answer ceiling = admin.call("database_set",
@@ -220,6 +250,20 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer detached = admin.call("delete", Map.of("code", linkCode));
             assertThat(detached.error()).as("step 4: " + detached.text()).isFalse();
             assertThat(Models.get(InstanceDatabaseModel.class).findById(linkId)).as("step 4: detached").isNull();
+
+            // 4b. An administrator's own database made with the app that uses it, by the argument a project's people
+            //     use, is attached to that app as it is made.
+            McpHttpSession.Answer usedBy = admin.call("database_set", Map.of("name", PREFIX + "used" + tag,
+                "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_DEDICATED,
+                "memory_limit_mb", 256, DatabaseRecordWrites.USED_BY.getName(), appCode));
+            assertThat(usedBy.error()).as("step 4b: " + usedBy.text()).isFalse();
+            int usedById = keyOf(DatabaseModel.MODEL_ID, codeIn(usedBy.text(), "DB"), cleanUp);
+            Row usedLink = Models.get(InstanceDatabaseModel.class).find()
+                .where(InstanceDatabaseModel.DATABASE_ID.eq(usedById)).first();
+            assertThat(usedLink).as("step 4b: THE ASSERTION, attached as it is made").isNotNull();
+            cleanUp.push(() -> HardDeletes.row(Models.get(InstanceDatabaseModel.class), usedLink));
+            assertThat((Integer) usedLink.get(InstanceDatabaseModel.INSTANCE_ID)).as("step 4b: to that app")
+                .isEqualTo(appId);
 
             // 5. A storage on a folder of this machine is created by its kind's word and settings, its folder changed,
             //    tested and deleted.

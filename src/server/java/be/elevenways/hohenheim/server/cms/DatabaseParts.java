@@ -201,6 +201,10 @@ public final class DatabaseParts {
         // The project it is made for: then made as that project's, through the one allocation funnel, on the server
         // named or the project's default of its kind (DatabaseCreateChoices.createAsOperator).
         .add(Select.of(DatabaseRecordWrites.PROJECT).options(PROJECTS).clearable(true).build())
+        // The app it is used by, attached as it is made, as the twin's create attaches it
+        // (DatabaseCreateChoices.made).
+        .add(Select.of(DatabaseRecordWrites.USED_BY).options(OptionSource.dynamic(DatabaseCreateChoices::apps))
+            .clearable(true).build())
         .section(FormSection.of("backups", HohenheimMicrocopy.INSTANCE.of("backups"),
             DatabaseModel.BACKUP_TARGET_ID.getName(), DatabaseModel.DUMPS_KEPT.getName()))
         // A managed database is an engine, a database name and its credentials. The image override, the
@@ -712,9 +716,10 @@ public final class DatabaseParts {
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.HOST_ID.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.PLACEMENT.getName()),
             ResourceFieldBinding.frozenAfterCreate(DatabaseModel.ENGINE_ID.getName()),
-            // The project it is made for is a create's alone: no column holds it, so a record's form shows none.
-            ResourceFieldBinding.of(DatabaseRecordWrites.PROJECT.getName(), FieldAccess.customRecordAware(
-                (access, record) -> record == null ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN)),
+            // The project it is made for and the app it is used by are a create's alone: no column holds them, so a
+            // record's form shows neither.
+            madeWithCreate(DatabaseRecordWrites.PROJECT),
+            madeWithCreate(DatabaseRecordWrites.USED_BY),
             // A shared record has no ceilings of its own: the container is the ENGINE's and is booked once, at the
             // engine's cap. Hiding them is the honest shape; the form notice names where they live.
             hiddenWhenShared(DatabaseModel.MEMORY_LIMIT_MB),
@@ -733,17 +738,24 @@ public final class DatabaseParts {
                     DatabaseModel.PLACEMENT.notIn(DatabaseModel.PLACEMENT_SHARED))));
     }
 
+    /** Editable on the CREATE form, hidden on a record: an entry no column holds, which only the create acts on. */
+    private static @NonNull ResourceFieldBinding madeWithCreate(@NonNull Field<?, ?> entry) {
+        return ResourceFieldBinding.of(entry.getName(), FieldAccess.customRecordAware(
+            (access, record) -> record == null ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN));
+    }
+
     /**
-     * The server pick defaults to the local daemon (ensuring its row exists for the picker) and the placement to the
-     * shared tier.
+     * The placement defaults to the shared tier; the host is left to the create, which places a database for a project
+     * on the host of the server it lands on and the operator's own on this machine.
      *
      * AIDEV-NOTE: shared is a DEFAULT, not a resolution. An engine that cannot host logical databases (Redis) and a
      * tmpfs database are dedicated by definition, and leaving the select on shared for one of those is refused BY NAME
      * ({@code database_placement_unsupported} / {@code database_ephemeral_shared}) rather than silently rewritten.
+     * Until 2026-11-29 the host defaulted to this machine, so a database for a project whose default server lives on
+     * another host was refused as on the wrong host.
      */
     private static @NonNull Map<String, Object> createDefaults(@NonNull AccessContext access) {
         Map<String, Object> values = new LinkedHashMap<>(ADMIN_FORM.defaultValues());
-        values.put(DatabaseModel.HOST_ID.getName(), HostModel.localHostId());
         values.put(DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED);
         return values;
     }

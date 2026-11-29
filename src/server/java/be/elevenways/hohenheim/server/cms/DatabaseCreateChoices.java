@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * The /manage twin's "New database" (board FO135 New-Database): its name beside the app that uses it, its kind beside
@@ -155,18 +157,19 @@ final class DatabaseCreateChoices {
 
     /**
      * Makes the database the form asks for through the one allocation funnel, then attaches it to the app picked
-     * through the attachment's own write, in the same transaction.
+     * ({@link #made}).
      *
      * @return the new database's id
      */
     static @NonNull Object create(@NonNull AccessContext access, @NonNull Map<String, Object> values) {
-        return create(access, values, number(values.get(SERVER)), null);
+        return made(access, values, () -> allocated(access, values, number(values.get(SERVER)), null));
     }
 
     /**
      * The operator's create: made for the project it names as the twin's create is, through the one allocation
-     * funnel, on the database server its pick names (the record's engine column) and the host it names; without a
-     * project, as the operator's own record.
+     * funnel, on the database server its pick names (the record's engine column) and the host it names, else the host
+     * of the server it lands on; without a project, as the operator's own record. Either is attached to the app picked
+     * as the twin's is ({@link #made}).
      *
      * AIDEV-NOTE: what the funnel derives for a project's database (its database name, user, password and image), and
      * what it gives a project's database no part of (a tmpfs, a CPU ceiling, a storage of its own and a number of dumps
@@ -177,7 +180,7 @@ final class DatabaseCreateChoices {
      */
     static @NonNull Object createAsOperator(@NonNull AccessContext access, @NonNull Map<String, Object> values) {
         if (number(values.get(DatabaseRecordWrites.PROJECT.getName())) == null) {
-            return DatabaseWrites.create(values);
+            return made(access, values, () -> DatabaseWrites.create(values));
         }
         for (Field<?, ?> derived : List.of(DatabaseModel.DB_NAME, DatabaseModel.DB_USER, DatabaseModel.IMAGE,
                 DatabaseModel.CPU_LIMIT, DatabaseModel.BACKUP_TARGET_ID, DatabaseModel.DUMPS_KEPT)) {
@@ -196,32 +199,46 @@ final class DatabaseCreateChoices {
             throw Violations.ofField(DatabaseModel.EPHEMERAL.getName(), true,
                 HohenheimMicrocopy.VIOLATIONS.of("database_project_derives"));
         }
-        return create(access, values, number(values.get(DatabaseModel.ENGINE_ID.getName())),
-            number(values.get(DatabaseModel.HOST_ID.getName())));
+        return made(access, values, () -> allocated(access, values,
+            number(values.get(DatabaseModel.ENGINE_ID.getName())), number(values.get(DatabaseModel.HOST_ID.getName()))));
     }
 
     /**
      * @param server the database server picked, null for the default
-     * @param host   the host named, null for none
+     * @param host   the host named, null for the one of the server it lands on, else where it is placed
      * @return the new database's id
      */
-    private static @NonNull Object create(@NonNull AccessContext access, @NonNull Map<String, Object> values,
-                                          @Nullable Integer server, @Nullable Integer host) {
-        Row database = TenantDatabases.allocate(access, new TenantDatabases.Request(values.get(DatabaseModel.NAME.getName()),
+    private static @NonNull Object allocated(@NonNull AccessContext access, @NonNull Map<String, Object> values,
+                                             @Nullable Integer server, @Nullable Integer host) {
+        return TenantDatabases.allocate(access, new TenantDatabases.Request(values.get(DatabaseModel.NAME.getName()),
             values.get(KIND), server, DatabaseModel.PLACEMENT_DEDICATED.equals(values.get(WHERE)),
-            number(values.get(MEMORY)), number(values.get(DatabaseRecordWrites.PROJECT.getName())), host));
+            number(values.get(MEMORY)), number(values.get(DatabaseRecordWrites.PROJECT.getName())), host))
+            .get(DatabaseModel.ID);
+    }
+
+    /**
+     * THE create of either panel with the app it is used by: the app is judged before the database is made, then
+     * attached to it through the attachment's own write, in the same transaction.
+     *
+     * @param create makes the database and answers its id
+     * @return the new database's id
+     * @throws Violations {@code database_used_by_unknown} for an app the caller may not configure
+     */
+    private static @NonNull Object made(@NonNull AccessContext access, @NonNull Map<String, Object> values,
+                                        @NonNull Supplier<Object> create) {
         Integer app = number(values.get(DatabaseRecordWrites.USED_BY.getName()));
+        if (app != null && !access.hasCapability(InstanceModel.MODEL_ID, app, HohenheimCapabilities.CONFIG)) {
+            throw Violations.ofField(DatabaseRecordWrites.USED_BY.getName(), app,
+                HohenheimMicrocopy.VIOLATIONS.of("database_used_by_unknown"));
+        }
+        Object database = create.get();
         if (app != null) {
-            if (!access.hasCapability(InstanceModel.MODEL_ID, app, HohenheimCapabilities.CONFIG)) {
-                throw Violations.ofField(DatabaseRecordWrites.USED_BY.getName(), app,
-                    HohenheimMicrocopy.VIOLATIONS.of("database_used_by_unknown"));
-            }
             Row link = Models.get(InstanceDatabaseModel.class).createEmptyRow();
             link.set(InstanceDatabaseModel.INSTANCE_ID, app);
-            link.set(InstanceDatabaseModel.DATABASE_ID, database.get(DatabaseModel.ID));
+            link.set(InstanceDatabaseModel.DATABASE_ID, number(database));
             Models.get(InstanceDatabaseModel.class).save(link);
         }
-        return database.get(DatabaseModel.ID);
+        return database;
     }
 
     /** @return what the caller may make databases in when a project binds him (ProjectAllowances.offersTo) */
@@ -335,28 +352,35 @@ final class DatabaseCreateChoices {
         return offers.size() == 1 ? ProjectAllowanceParts.memoryLead(offers.getFirst().project()) : null;
     }
 
-    /** @return the apps a new database may be attached to: those of the offers' projects the caller may configure */
-    private static @NonNull List<FieldOption<Integer>> apps(@NonNull EditContext context) {
+    /**
+     * @return the apps a new database may be attached to, by name: every app for an administrator, else those of the
+     *         offers' projects the caller may configure
+     */
+    static @NonNull List<FieldOption<Integer>> apps(@NonNull EditContext context) {
         AccessContext access = context.accessContext();
-        List<UUID> groups = new ArrayList<>();
-        for (ProjectAllowances.Offer offer : offersOf(access)) groups.add(offer.project().get(ProjectModel.GROUP_ID));
-        if (groups.isEmpty()) {
-            return List.of();
+        var query = Models.get(InstanceModel.class).find();
+        if (!HohenheimAccess.isAdmin(access)) {
+            List<UUID> groups = new ArrayList<>();
+            for (ProjectAllowances.Offer offer : offersOf(access)) {
+                groups.add(offer.project().get(ProjectModel.GROUP_ID));
+            }
+            List<Object> ids = new ArrayList<>();
+            if (!groups.isEmpty()) {
+                RecordGrants.liveAllowsHeldBy(GrantSubjectType.GROUP, groups).forEach((group, rows) ->
+                    ids.addAll(Projects.managedIds(rows, InstanceModel.MODEL_ID)));
+            }
+            List<Integer> numbers = new ArrayList<>();
+            for (Object id : ids) {
+                Integer number = number(id);
+                if (number != null) numbers.add(number);
+            }
+            if (numbers.isEmpty()) {
+                return List.of();
+            }
+            query.where(InstanceModel.ID.in(numbers));
         }
-        List<Object> ids = new ArrayList<>();
-        RecordGrants.liveAllowsHeldBy(GrantSubjectType.GROUP, groups).forEach((group, rows) ->
-            ids.addAll(Projects.managedIds(rows, InstanceModel.MODEL_ID)));
         List<FieldOption<Integer>> options = new ArrayList<>();
-        if (ids.isEmpty()) {
-            return options;
-        }
-        List<Integer> numbers = new ArrayList<>();
-        for (Object id : ids) {
-            Integer number = number(id);
-            if (number != null) numbers.add(number);
-        }
-        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(numbers))
-                .orderBy(InstanceModel.NAME, SortOrder.ASC).all()) {
+        for (Row app : query.orderBy(InstanceModel.NAME, SortOrder.ASC).all()) {
             Integer id = app.get(InstanceModel.ID);
             if (access.hasCapability(InstanceModel.MODEL_ID, id, HohenheimCapabilities.CONFIG)) {
                 options.add(FieldOption.of(id, Microcopy.literal(String.valueOf((Object) app.get(InstanceModel.NAME)))));
