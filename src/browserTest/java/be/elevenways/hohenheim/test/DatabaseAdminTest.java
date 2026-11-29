@@ -168,7 +168,7 @@ class DatabaseAdminTest extends HohenheimTestBase {
                 .isEqualTo(1);
             // The consequence is stated where the fields cannot state it.
             assertThat(page.locator("body").textContent())
-                .contains("recreates the engine on the same data volume");
+                .contains("recreates the database server on the same data volume");
         } finally {
             model.delete(readonly);
         }

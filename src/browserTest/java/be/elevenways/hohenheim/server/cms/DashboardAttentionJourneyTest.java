@@ -615,9 +615,10 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             assertThat(left.about()).as("step 4: the database is the root")
                     .isEqualTo(AttentionSubject.database(movedId));
             assertThat(say(left.detail())).as("step 4: saying why it does not run")
-                .isEqualTo("It has no engine to run on");
+                .isEqualTo("It has no database server to run on");
             assertThat(say(left.note())).as("step 4: and, under it, the leftover and its host")
-                .isEqualTo("Its old engine " + leftover.get(InstanceModel.NAME) + " on " + HostModel.nameOf(local)
+                .isEqualTo("Its old database server " + leftover.get(InstanceModel.NAME) + " on "
+                    + HostModel.nameOf(local)
                     + " could not be removed and still holds its port, memory and a copy of the data.");
             assertThat(say(left.action())).as("step 4: with the way to the database").isEqualTo("Open the database");
 
@@ -858,10 +859,10 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
         Microcopy inUse = new HostModel.References(1, 0, 0, 2, 1)
             .describe(HohenheimMicrocopy.VIOLATIONS.of("server_in_use").withArg("name", "local"));
         assertThat(say(inUse)).as("step 2: each count in its own plural")
-            .isEqualTo("Host local is still used by 1 stack, 0 databases, 0 shared database engines, 2 apps "
+            .isEqualTo("Host local is still used by 1 stack, 0 databases, 0 shared database servers, 2 apps "
                 + "and 1 port claim; remove or move them (release the claims) first");
         assertThat(inUse.resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
-            .as("step 2: in Dutch too").contains("1 stack, 0 databases, 0 gedeelde database-engines, 2 apps "
+            .as("step 2: in Dutch too").contains("1 stack, 0 databases, 0 gedeelde databaseservers, 2 apps "
                 + "en 1 poortclaim");
         Microcopy template = HohenheimMicrocopy.VIOLATIONS.of("template_in_use").withArg("name", "Blog");
         assertThat(say(template.withArg("count", 1))).as("step 2: one")

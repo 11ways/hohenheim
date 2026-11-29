@@ -7,6 +7,7 @@ import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -73,6 +74,16 @@ public class ProjectModel extends Model {
      */
     public static final UuidField GROUP_ID = SCHEMA.addField(
         UuidField.builder().name("group_id").build());
+
+    /**
+     * Whether the project's people may give a database a server of its own (a dedicated database), which takes memory
+     * of the project's; written by the operator's "What it may use" alone (ProjectAllowances).
+     */
+    public static final BooleanField OWN_DATABASE_SERVERS = SCHEMA.addField(
+        BooleanField.builder("own_database_servers").defaultValue(false)
+            .label(HohenheimMicrocopy.PROJECT.of("allowance_own_servers"))
+            .help(HohenheimMicrocopy.PROJECT.of("allowance_own_servers_help"))
+            .build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());

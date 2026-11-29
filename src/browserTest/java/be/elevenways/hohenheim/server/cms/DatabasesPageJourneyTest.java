@@ -192,7 +192,8 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(engines).as("step 8: under the list, never above it").isGreaterThan(card);
             String below = withEngine.substring(engines);
             assertThat(below).as("step 8: titled and explained")
-                .contains("Engines").contains("Shared engines hold many databases, each with its own user.")
+                .contains("Database servers")
+                .contains("Shared database servers hold many databases, each with its own user.")
                 .as("step 8: the engine by its kind and host").contains("MySQL on " + host)
                 .as("step 8: how many databases it holds and what its engine does, never the stored \"active\"")
                 .contains("1 database, not running")
@@ -351,7 +352,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo("Database " + PREFIX + "shared-shop is not running");
             assertThat(root.title().resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
                 .as("step 2: in Dutch too").isEqualTo("Database " + PREFIX + "shared-shop draait niet");
-            assertThat(say(root.detail())).as("step 2: saying why").isEqualTo("Its engine is not running");
+            assertThat(say(root.detail())).as("step 2: saying why").isEqualTo("Its database server is not running");
             assertThat(say(root.heldBack())).as("step 2: naming the apps it holds back").isEqualTo("2 apps use it");
             assertThat(say(root.action())).as("step 2: with its action").isEqualTo("Open the database");
             assertThat(root.target().toUrl()).as("step 2: opening the database's front door")
@@ -380,7 +381,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .contains("data-cms-health=\"" + DatabaseVerdict.State.NOT_RUNNING.tone().token() + "\" title=\""
                     + say(DatabaseVerdict.State.NOT_RUNNING.label()) + "\"")
                 .as("step 4: the Engines card says the same").contains("1 database, not running");
-            String cannotBackUp = "No backup can be made now. Its engine is not running.";
+            String cannotBackUp = "No backup can be made now. Its database server is not running.";
             assertThat(say(DatabaseParts.backUpUnavailable(shared)))
                     .as("step 4: Back up now is offered dead, saying why")
                 .isEqualTo(cannotBackUp);
@@ -414,7 +415,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             // 6. A dedicated database with no engine to run on cannot move onto a shared engine either (the move dumps
             //    it from the engine it leaves): Move to shared engine is offered dead, in the verdict's words.
             Row dedicated = database(cleanup, "own-db", false);
-            String cannotMove = "It cannot move now. It has no engine to run on.";
+            String cannotMove = "It cannot move now. It has no database server to run on.";
             assertThat(say(DatabaseParts.moveUnavailable(dedicated))).as("step 6: the move says why it is dead")
                 .isEqualTo(cannotMove);
             assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASES + "/" + dedicated.get(DatabaseModel.ID)

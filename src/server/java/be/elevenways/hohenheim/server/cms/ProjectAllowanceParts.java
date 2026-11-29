@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
@@ -31,6 +32,7 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -76,6 +78,16 @@ public final class ProjectAllowanceParts {
     private static final String TEMPLATES = "templates";
     private static final String HOSTS = "hosts";
     private static final String QUOTA = "quota";
+    /** The Databases card, and its switch: whether the project's people may make databases at all. */
+    private static final String DATABASES = "databases";
+    private static final String DATABASE_SERVERS = "database_servers";
+    private static final String DATABASE_DEFAULTS = "database_defaults";
+
+    /** The Databases card's switch, on unless switched off: off, the project's people make no database. */
+    private static final BooleanField MAY_MAKE_DATABASES = BooleanField.builder(DATABASES).defaultValue(true)
+        .label(HohenheimMicrocopy.PROJECT.of("allowance_databases_may"))
+        .help(HohenheimMicrocopy.PROJECT.of("allowance_databases_may_help"))
+        .build();
 
     /** The quota's caps a project's page sets, by the quota tool's names, in the order the board draws them. */
     private static final List<String> QUOTA_CAPS = List.of("max_memory_mb", "max_disk_gb", "max_apps", "max_sites",
@@ -129,6 +141,10 @@ public final class ProjectAllowanceParts {
         ProjectAllowances.Allowance allowance = ProjectAllowances.of(project);
         values.put(TEMPLATES, texts(allowance.templates()));
         values.put(HOSTS, texts(allowance.hosts()));
+        values.put(DATABASES, allowance.databases().mayMake());
+        values.put(DATABASE_SERVERS, texts(allowance.databases().servers()));
+        values.put(DATABASE_DEFAULTS, texts(allowance.databases().defaults()));
+        values.put(ProjectModel.OWN_DATABASE_SERVERS.getName(), allowance.databases().ownServers());
         Row limits = OwnerBudget.INSTANCES.overrideIn(OwnerBudget.INSTANCES.bucketOf(
             HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(project))));
         for (String cap : QUOTA_CAPS) {
@@ -169,16 +185,38 @@ public final class ProjectAllowanceParts {
             // each card's title is its entry's only heading, its help the one line under it.
             .group(FieldGroup.of(TEMPLATES, HohenheimMicrocopy.PROJECT.of("allowance_templates")))
             .group(FieldGroup.of(HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts")).beside())
+            // The Databases card under them: its switch, the database servers by kind, where new ones go and
+            // whether a database may get a server of its own (board FO135 Project-May-Use).
+            .group(FieldGroup.of(DATABASES, HohenheimMicrocopy.PROJECT.of("allowance_databases"))
+                .describe(HohenheimMicrocopy.PROJECT.of("allowance_databases_lead")))
             // The quota in a card of its own under them, each cap with its "in use" gauge (board FO135 May-Use); the
             // card is this form's fact, so the quota tool's other forms keep the caps' own grouping.
             .group(FieldGroup.of(QUOTA, HohenheimMicrocopy.PROJECT.of("allowance_quota"))
                 .describe(HohenheimMicrocopy.PROJECT.of("allowance_quota_help")))
-            .add(choice(TEMPLATES, HohenheimMicrocopy.PROJECT.of("allowance_templates_help"),
+            .add(choice(TEMPLATES, TEMPLATES, HohenheimMicrocopy.PROJECT.of("allowance_templates_help"),
                 HohenheimMicrocopy.PROJECT.of("allowance_templates_choose"), InstanceTemplateModel.MODEL_ID,
                 context -> templateOptions()))
-            .add(choice(HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts_help"),
+            .add(choice(HOSTS, HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts_help"),
                 HohenheimMicrocopy.PROJECT.of("allowance_hosts_choose"), HostModel.MODEL_ID,
-                context -> options(HostModel.class, HostModel.ID, HostModel.NAME, row -> null)));
+                context -> options(HostModel.class, HostModel.ID, HostModel.NAME, row -> null)))
+            .add(Plain.of(MAY_MAKE_DATABASES).inGroup(DATABASES)
+                .withHelp(record -> record instanceof Row project
+                    ? HohenheimMicrocopy.PROJECT.of("allowance_databases_may_screen")
+                        .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null))
+            .add(choice(DATABASE_SERVERS, DATABASES, HohenheimMicrocopy.PROJECT.of("allowance_servers_help"),
+                HohenheimMicrocopy.PROJECT.of("allowance_servers_choose"), DatabaseEngineModel.MODEL_ID,
+                ProjectAllowanceParts::serverOptions))
+            .add(choice(DATABASE_DEFAULTS, DATABASES, HohenheimMicrocopy.PROJECT.of("allowance_defaults_help"),
+                HohenheimMicrocopy.PROJECT.of("allowance_defaults_choose"), DatabaseEngineModel.MODEL_ID,
+                ProjectAllowanceParts::serverOptions))
+            .add(Plain.of(ProjectModel.OWN_DATABASE_SERVERS).inGroup(DATABASES)
+                .withHelp(record -> record instanceof Row project
+                    ? HohenheimMicrocopy.PROJECT.of("allowance_own_servers_screen")
+                        .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null))
+            // What is not offered is not shown: with the switch off the card says nothing more.
+            .showWhen(DATABASE_SERVERS, DATABASES, "true")
+            .showWhen(DATABASE_DEFAULTS, DATABASES, "true")
+            .showWhen(ProjectModel.OWN_DATABASE_SERVERS.getName(), DATABASES, "true");
         for (String cap : QUOTA_CAPS) {
             // On screen a cap shows how much the project's things use of it now; its tool keeps the field's own words.
             OwnerBudget budget = BUDGETS.get(cap);
@@ -208,22 +246,43 @@ public final class ProjectAllowanceParts {
     }
 
     /**
+     * @param group  the card the choice is drawn in
      * @param help   what a tool reads: the records named by their codes
      * @param chosen what a person reads on screen, where the records are choices by their names
-     * @return the records of one model as one closed choice in its own group (named as the entry), each record a
-     *         checkbox
+     * @return the records of one model as one closed choice in the card, each record a checkbox
      */
-    private static @NonNull Array<String> choice(@NonNull String name, @NonNull Microcopy help,
+    private static @NonNull Array<String> choice(@NonNull String name, @NonNull String group, @NonNull Microcopy help,
                                                  @NonNull Microcopy chosen, @NonNull Identifier model,
                                                  @NonNull Function<EditContext, List<FieldOption<String>>> options) {
         StringField item = StringField.builder("text").build();
         return Array.of(ListField.builder(item).name(name).label(Microcopy.literal("")).help(help)
-                .attribute(FieldAttributes.GROUP, name)
+                .attribute(FieldAttributes.GROUP, group)
                 .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(model)).build(), item)
             .options(OptionSource.dynamic(options)).toggles()
             .contextHelp(context -> context.record() instanceof Row project
                 ? chosen.withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null)
             .build();
+    }
+
+    /**
+     * @return the database servers the project on screen may be allowed, by kind, each saying whose it is: "Only for"
+     *         its project, or "Everyone may use it"; without a project (a tool's schema) every one for everyone
+     */
+    private static @NonNull List<FieldOption<String>> serverOptions(@NonNull EditContext context) {
+        List<Row> servers = context.record() instanceof Row project ? ProjectAllowances.offeredTo(project)
+            : Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.FOR_EVERYONE.eq(true))
+                .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
+        Map<Integer, Row> owners = ProjectAllowances.ownersOf(servers);
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (Row server : servers) {
+            Row owner = owners.get(server.get(DatabaseEngineModel.ID));
+            options.add(FieldOption.of(String.valueOf((Object) server.get(DatabaseEngineModel.ID)),
+                    Microcopy.literal(String.valueOf((Object) server.get(DatabaseEngineModel.NAME))))
+                .inGroup(CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
+                    String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE))))
+                .withDescription(DatabaseParts.audience(server, owner)));
+        }
+        return options;
     }
 
     /**
@@ -255,8 +314,9 @@ public final class ProjectAllowanceParts {
     }
 
     /**
-     * Writes the entries the call named: the templates and hosts through ProjectAllowances, the caps as the project
-     * group's own limits.
+     * Writes the entries the call named: the templates, hosts and databases through ProjectAllowances, the caps as the
+     * project group's own limits. The Databases switch off lets the project make no database; left out or on, the
+     * database entries named decide.
      *
      * @param sent the entries the call named, null for a full input
      * @return the project's name
@@ -265,9 +325,17 @@ public final class ProjectAllowanceParts {
                                        @Nullable Set<String> sent, @NonNull AccessContext caller) {
         Set<String> given = sent != null ? sent : input.coerced().keySet();
         ProjectAllowances.Allowance before = ProjectAllowances.of(project);
-        ProjectAllowances.set(caller, project,
+        ProjectAllowances.Databases databases = before.databases();
+        String own = ProjectModel.OWN_DATABASE_SERVERS.getName();
+        ProjectAllowances.Databases after = given.contains(DATABASES) && !Boolean.TRUE.equals(input.get(DATABASES))
+            ? ProjectAllowances.Databases.NONE
+            : new ProjectAllowances.Databases(
+                given.contains(DATABASE_SERVERS) ? ids(input.get(DATABASE_SERVERS)) : databases.servers(),
+                given.contains(DATABASE_DEFAULTS) ? ids(input.get(DATABASE_DEFAULTS)) : databases.defaults(),
+                given.contains(own) ? Boolean.TRUE.equals(input.get(own)) : databases.ownServers());
+        ProjectAllowances.set(caller, project, new ProjectAllowances.Allowance(
             given.contains(TEMPLATES) ? ids(input.get(TEMPLATES)) : before.templates(),
-            given.contains(HOSTS) ? ids(input.get(HOSTS)) : before.hosts());
+            given.contains(HOSTS) ? ids(input.get(HOSTS)) : before.hosts(), after));
         Map<String, Object> caps = new LinkedHashMap<>();
         for (String cap : QUOTA_CAPS) {
             if (given.contains(cap)) {
@@ -330,13 +398,17 @@ public final class ProjectAllowanceParts {
         Map<UUID, ProjectAllowances.Allowance> allowances = ProjectAllowances.ofGroups(groups);
         Set<Integer> templateIds = new LinkedHashSet<>();
         Set<Integer> hostIds = new LinkedHashSet<>();
+        Set<Integer> serverIds = new LinkedHashSet<>();
         allowances.values().forEach(allowance -> {
             templateIds.addAll(allowance.templates());
             hostIds.addAll(allowance.hosts());
+            serverIds.addAll(allowance.databases().servers());
         });
         Map<Integer, String> templateNames = names(InstanceTemplateModel.class, InstanceTemplateModel.ID,
             InstanceTemplateModel.NAME, templateIds);
         Map<Integer, String> hostNames = names(HostModel.class, HostModel.ID, HostModel.NAME, hostIds);
+        Map<Integer, String> serverNames = names(DatabaseEngineModel.class, DatabaseEngineModel.ID,
+            DatabaseEngineModel.NAME, serverIds);
         Map<String, String> buckets = new LinkedHashMap<>();
         for (Row project : projects) {
             if (project.get(ProjectModel.GROUP_ID) != null) {
@@ -357,6 +429,12 @@ public final class ProjectAllowanceParts {
             said.add(new RecordReadLines.Line("may use templates", listed(allowance.templates(), templateNames,
                 access)));
             said.add(new RecordReadLines.Line("places new apps on", listed(allowance.hosts(), hostNames, access)));
+            said.add(new RecordReadLines.Line("makes databases on",
+                listed(allowance.databases().servers(), serverNames, access)));
+            said.add(new RecordReadLines.Line("new databases go to",
+                listed(allowance.databases().defaults(), serverNames, access)));
+            said.add(new RecordReadLines.Line("a database may get a server of its own",
+                allowance.databases().ownServers() ? "yes" : "no"));
             Integer apps = limits.get(buckets.get(key));
             said.add(new RecordReadLines.Line("apps at most", apps == null ? "no limit" : String.valueOf(apps)));
             Row override = overrides.get(buckets.get(key));

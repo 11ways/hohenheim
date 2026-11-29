@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.database;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.Secrets;
@@ -13,6 +14,8 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -71,11 +74,32 @@ public final class TenantDatabases {
     }
 
     /**
-     * Whether the context may allocate databases at all (admins always may; a null
-     * context is in-process operator work, the {@code InstancePlacement.forActor} seam).
+     * Whether the context may allocate databases at all (admins always may; a null context is in-process operator
+     * work, the {@code InstancePlacement.forActor} seam), or make one into a project that lets it (at a project's
+     * address, that project), as far as the project allows ({@link ProjectAllowances#offersTo}).
      */
     public static boolean canAllocate(@Nullable AccessContext ctx) {
+        return allocatesUnbound(ctx)
+            || ctx != null && !ProjectAllowances.offersTo(ctx, DATABASES_CREATE).isEmpty();
+    }
+
+    /** @return whether the context allocates by its own authority, never bound by a project's allowance */
+    private static boolean allocatesUnbound(@Nullable AccessContext ctx) {
         return ctx == null || HohenheimAccess.isAdmin(ctx) || ctx.hasPermission(DATABASES_CREATE);
+    }
+
+    /**
+     * What a person or a tool asks of a new database.
+     *
+     * @param name      the label
+     * @param kind      the engine token
+     * @param server    the database server it goes on, null for the default
+     * @param ownServer whether it gets a server of its own
+     * @param memoryMb  the memory of a server of its own, null for its kind's
+     * @param project   the project it is made into, null for the address's or none
+     */
+    public record Request(@Nullable Object name, @Nullable Object kind, @Nullable Integer server, boolean ownServer,
+                          @Nullable Integer memoryMb, @Nullable Integer project) {
     }
 
     /**
@@ -110,43 +134,80 @@ public final class TenantDatabases {
     }
 
     /**
-     * Allocate a managed database for {@code ctx} and return the persisted record.
+     * THE allocation a person or a tool asks for: into the project it names, or at a project's address that one,
+     * through the one create-into gate (the role in the project, and what the project lets its people make), else as
+     * the caller's own. In a project a create bound by its allowance goes on an allowed database server (the one it
+     * picked, else the project's default of its kind), or on a server of its own where the project allows one, whose
+     * memory is the project's ({@link ProjectAllowances#databasePlace}).
      *
-     * The container work is deliberately NOT part of this call: it is scheduled to run
-     * after the caller's transaction commits, so a refusal anywhere in the funnel leaves
-     * NOTHING behind -- no record, no instance row, no reservation, and no pool thread
-     * racing a row that was rolled back.
-     *
-     * @throws Violations {@code databases_not_permitted}, {@code database_name_invalid},
-     *         {@code unknown_engine}, {@code database_name_taken}, or any placement /
-     *         quota / capacity refusal raised by the engine-row reservation
+     * @throws Violations {@code databases_not_permitted}, {@code database_name_invalid}, {@code unknown_engine},
+     *         {@code database_name_taken}, any placement / quota / capacity refusal raised by the engine-row
+     *         reservation, {@code project_member_required}, {@code databases_not_allowed},
+     *         {@code database_server_unknown}, {@code database_kind_not_allowed}, {@code database_own_server_not_allowed}
      */
-    public static @NonNull Row allocate(@NonNull AccessContext ctx, @Nullable Object rawName,
-                                        @Nullable Object rawEngine) {
-        return allocate(ctx, rawName, rawEngine, null, null);
+    public static @NonNull Row allocate(@NonNull AccessContext ctx, @NonNull Request request) {
+        return Projects.createIntoJudged(request.project(), null, ctx,
+            project -> ProjectAllowances.requireDatabases(ctx, project, DATABASES_CREATE),
+            PROJECT_FIELD, PROJECT_FIELD, () -> {
+                Row project = Projects.projectForSubjects(HohenheimAccess.creationOwnerSubjects(ctx));
+                // Inside a project the create-into gate judged the role; outside one only the caller's own authority.
+                if (project == null && !allocatesUnbound(ctx)) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("databases_not_permitted"));
+                }
+                ManagedDatabase.Engine engine = engineOf(BlastString.lower(trimmed(request.kind())));
+                ProjectAllowances.DatabasePlace place = ProjectAllowances.databasePlace(ctx, project, engine.token(),
+                    request.server(), request.ownServer(), DATABASES_CREATE);
+                String placement = place.ownServer() ? DatabaseModel.PLACEMENT_DEDICATED
+                    : place.server() != null ? DatabaseModel.PLACEMENT_SHARED : null;
+                return create(ctx, request.name(), engine, null, null, placement, place.server(),
+                    place.ownServer() ? ResourceLimits.of(request.memoryMb(), null) : ResourceLimits.none());
+            });
     }
 
+    /** The argument naming the project a database is made into. */
+    public static final String PROJECT_FIELD = "project";
+
     /**
-     * {@link #allocate(AccessContext, Object, Object)} for a TEMPLATE-declared database:
+     * {@link #allocate(AccessContext, Request)} for a TEMPLATE-declared database:
      * the image is the template's operator-authored override (null = the engine's
      * default) and the requested host is the instance's, honoured exactly as
      * {@link InstancePlacement#forActor} honours it -- for an admin or in-process
      * caller; a tenant still walks the chooser and the caller compares the answer.
      *
-     * @throws Violations as the three-argument form
+     * @throws Violations as the request's form
      */
     public static @NonNull Row allocate(@Nullable AccessContext ctx, @Nullable Object rawName,
                                         @Nullable Object rawEngine, @Nullable String image,
                                         @Nullable Integer requestedServerId) {
-        if (!canAllocate(ctx)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("databases_not_permitted"));
+        ManagedDatabase.Engine engine = engineOf(BlastString.lower(trimmed(rawEngine)));
+        Row project = Projects.projectForSubjects(HohenheimAccess.creationOwnerSubjects(ctx));
+        if (allocatesUnbound(ctx) || project == null) {
+            if (!canAllocate(ctx)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("databases_not_permitted"));
+            }
+            return create(ctx, rawName, engine, image, requestedServerId, null, null, ResourceLimits.none());
         }
+        // Made into a project by a role in it (a template's database, inside the create-into gate): only a project
+        // letting its people make databases gets one. It stays on the app's host's general server, as the app's
+        // link network needs; a project's own servers may sit on another host.
+        ProjectAllowances.requireDatabases(ctx, project, DATABASES_CREATE);
+        return create(ctx, rawName, engine, image, requestedServerId, null, null, ResourceLimits.none());
+    }
 
+    /**
+     * The funnel's one body, its authority judged by the caller. The container work is scheduled to run after the
+     * caller's transaction commits, so a refusal anywhere in the funnel leaves nothing behind.
+     *
+     * @param placement a placement token, null for the service's default
+     * @param serverId  the database server it goes on, null for the host's general one; its host is then the record's
+     * @param limits    the ceilings of a server of its own, none for its kind's
+     */
+    private static @NonNull Row create(@Nullable AccessContext ctx, @Nullable Object rawName,
+                                       ManagedDatabase.@NonNull Engine engine, @Nullable String image,
+                                       @Nullable Integer requestedServerId, @Nullable String placement,
+                                       @Nullable Integer serverId, @NonNull ResourceLimits limits) {
         String label = BlastString.lower(trimmed(rawName));
         DatabaseModel.requireValidName(DatabaseModel.NAME.getName(), label, MAX_LABEL_LENGTH);
-        String engineToken = BlastString.lower(
-            trimmed(rawEngine));
-        ManagedDatabase.Engine engine = engineOf(engineToken);
 
         String storedName = storedNameFor(ctx, label);
         // The engine's own default image, never a SUBMITTED one: the managed-database
@@ -157,9 +218,12 @@ public final class TenantDatabases {
         String resolvedImage = image == null || image.isBlank() ? engine.defaultImage : image;
         Map<String, Object> placementSettings = Map.of("engine", engine.token(),
             InstanceKindFields.IMAGE, resolvedImage);
-        // A database's own permission creates it unbound; a create without it is bound by a project's allowance.
-        int serverId = InstancePlacement.forActor(ctx, requestedServerId,
-            InstancePlacement.Workload.of(kind, placementSettings), DATABASES_CREATE);
+        Row server = serverId == null ? null : Models.get(DatabaseEngineModel.class).findById(serverId);
+        // A database on a named server lives on that server's host; any other is placed as a workload, a database's
+        // own permission creating it unbound and a create without it bound by a project's allowance.
+        int hostId = server != null ? HostModel.canonicalHostId(server.get(DatabaseEngineModel.HOST_ID))
+            : InstancePlacement.forActor(ctx, requestedServerId,
+                InstancePlacement.Workload.of(kind, placementSettings), DATABASES_CREATE);
 
         DatabaseService service = new DatabaseService();
         Row[] created = new Row[1];
@@ -173,8 +237,8 @@ public final class TenantDatabases {
             // logical name or user on the engine, so both are unique by construction.
             engine, Texts.blankAsNull(image), userNameFor(storedName),
             Secrets.generatePassword(), sqlIdentifier(storedName), false,
-            HostModel.nameOf(serverId), ResourceLimits.none(),
-            DatabaseModel.STATUS_PROVISIONING));
+            HostModel.nameOf(hostId), limits,
+            DatabaseModel.STATUS_PROVISIONING, placement, serverId));
         Row record = created[0];
         int recordId = record.get(DatabaseModel.ID);
 
@@ -194,7 +258,7 @@ public final class TenantDatabases {
             // already stood) when insertRecord resolved the engine, inside this same
             // transaction, so a full host refused there.
             if (!DatabaseModel.isShared(record)) {
-                DatabaseInstances.reserveEngineRow(record, ResourceLimits.none());
+                DatabaseInstances.reserveEngineRow(record, limits);
             }
         } catch (RuntimeException | Error refused) {
             abandon(recordId, ctx);

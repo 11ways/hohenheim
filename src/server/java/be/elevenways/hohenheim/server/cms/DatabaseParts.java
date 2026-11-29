@@ -25,12 +25,16 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimPickRules;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -66,7 +70,9 @@ import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
 import be.elevenways.zenit.common.edit.FieldLabels;
 import be.elevenways.zenit.common.edit.FormSection;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.RelationPick;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationVerb;
@@ -142,6 +148,13 @@ public final class DatabaseParts {
     /** The virtual column counting the managed databases living on an engine. */
     private static final String DATABASES_COLUMN = "databases";
 
+    /** The virtual column saying who may use a database server: everyone, or the one project it belongs to. */
+    private static final String WHO_COLUMN = "who_may_use";
+
+    /** Request memo of the project each database server belongs to: one read of their grants per rendered list. */
+    private static final IdentifierKey<Map<Integer, Row>> ENGINE_OWNERS =
+        IdentifierKey.of("hohenheim", "database_engine_owners");
+
     /** Request memo of every engine's database count: one grouped aggregate per rendered list. */
     private static final IdentifierKey<Map<Integer, Long>> DATABASE_COUNTS =
         IdentifierKey.of("hohenheim", "database_engine_database_counts");
@@ -154,10 +167,13 @@ public final class DatabaseParts {
         .createTitle(CREATE_TITLE)
         .add(DatabaseModel.NAME)
         .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseModel.ENGINE))
-        // Where the record lives, and (for a shared one) which engine. Blank engine means the host's engine of
-        // that kind, created on demand.
+        // Where the record lives, and (for a shared one) which database server, of its kind on its host. Blank means
+        // the host's general server of that kind, created on demand.
         .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseModel.PLACEMENT))
-        .add(RelationPick.of(DatabaseModel.ENGINE_ID, DatabaseEngineModel.MODEL_ID).creatable(false).build())
+        .add(RelationPick.of(DatabaseModel.ENGINE_ID, DatabaseEngineModel.MODEL_ID).creatable(false)
+            .rulesFromSiblings(new HohenheimPickRules.DatabaseServerRules(DatabaseModel.ENGINE.getName(),
+                DatabaseModel.HOST_ID.getName()), DatabaseModel.ENGINE.getName(), DatabaseModel.HOST_ID.getName())
+            .build())
         .add(DatabaseModel.DB_NAME)
         .add(DatabaseModel.DB_USER)
         .add(DatabaseModel.DB_PASSWORD)
@@ -182,12 +198,25 @@ public final class DatabaseParts {
             DatabaseModel.EPHEMERAL.getName(),
             DatabaseModel.MEMORY_LIMIT_MB.getName(),
             DatabaseModel.CPU_LIMIT.getName()))
+        // The server is a shared record's alone, the ceilings a dedicated one's alone.
+        .showWhen(DatabaseModel.ENGINE_ID.getName(), DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED)
+        .showWhen(DatabaseModel.MEMORY_LIMIT_MB.getName(), DatabaseModel.PLACEMENT.getName(),
+            DatabaseModel.PLACEMENT_DEDICATED)
+        .showWhen(DatabaseModel.CPU_LIMIT.getName(), DatabaseModel.PLACEMENT.getName(),
+            DatabaseModel.PLACEMENT_DEDICATED)
         .build();
 
     /** The engine create and resize form. */
     private static final FormSpec ENGINE_FORM = FormSpec.builder()
         .add(DatabaseEngineModel.NAME)
         .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseEngineModel.ENGINE))
+        // Who may use it (board FO135 New-Database-Server): every project, or the one it belongs to.
+        .add(DatabaseEngineModel.FOR_EVERYONE)
+        .add(Select.of(DatabaseRecordWrites.ONLY_FOR)
+            .options(OptionSource.dynamic(context -> Projects.optionsOf(
+                Projects.visibleTo(context.accessContext()), id -> id)))
+            .clearable(true).build())
+        .showWhen(DatabaseRecordWrites.ONLY_FOR.getName(), DatabaseEngineModel.FOR_EVERYONE.getName(), "false")
         .add(DatabaseEngineModel.ROOT_USER)
         .add(DatabaseEngineModel.ROOT_PASSWORD)
         .add(DatabaseEngineModel.IMAGE)
@@ -463,7 +492,7 @@ public final class DatabaseParts {
             .filter(FilterSpec.leaf(DatabaseModel.STATUS, CoreTypes.EQUALS)
                 .label(FieldLabels.labelFor(DatabaseModel.STATUS)).build())
             .build();
-        return entry(HohenheimIds.id("database"))
+        return entry(HohenheimIds.id("database"), Set.of())
             // The database's state, read for a page at once: the list's glyph and the overview's first band.
             .health(ResourceHealth.batch((databases, access) -> {
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
@@ -518,50 +547,57 @@ public final class DatabaseParts {
 
     /**
      * The /manage twin: the databases the caller may view, allocated through the tenant funnel, backed up by a holder
-     * of {@code backups}, its credentials on their own capability's tab; no edit, move or force delete.
+     * of {@code backups}, its credentials on their own capability's tab; no edit, move or force delete. At a project's
+     * address it is the project's Databases (board FO135 Databases), its New database offered as far as the project
+     * allows ({@link DatabaseCreateChoices}) and not at all where it allows none.
      */
     public static @NonNull PanelResource<Row> manage() {
-        FormSpec form = FormSpec.builder()
-            .createTitle(CREATE_TITLE)
-            .add(DatabaseModel.NAME)
-            .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(DatabaseModel.ENGINE))
-            .build();
+        FormSpec form = DatabaseCreateChoices.form(CREATE_TITLE);
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(DatabaseModel.NAME).build())
             .column(ColumnSpec.fromField(DatabaseModel.ENGINE).build())
-            .column(ColumnSpec.fromField(DatabaseModel.DB_NAME).copyable().build())
-            // The placement TOKEN and nothing else: a tenant may see that their database shares an engine (it
-            // explains why no ceilings are theirs to set), never which engine it is -- an engine name is another
+            .column(ColumnSpec.virtual(USED_BY_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("used_by_column"))
+                .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
+            .column(ColumnSpec.fromField(DatabaseModel.DB_NAME).copyable().hidden().build())
+            // The placement TOKEN and nothing else: a tenant may see that their database shares a server (it
+            // explains why no ceilings are theirs to set), never which server it is -- a server's name is another
             // tenant's neighbour list.
-            .column(ColumnSpec.fromField(DatabaseModel.PLACEMENT).build())
+            .column(ColumnSpec.fromField(DatabaseModel.PLACEMENT).hidden().build())
             .column(stateColumn())
             .column(ColumnSpec.fromField(DatabaseModel.STATUS).filterable().hidden().build())
             .build();
         // A row of the tenant's sidebar, in its place (ManagePanel's sidebar note), shown while the tenant
         // holds a database or may create one (the doors drawn only where they open). reachesAny,
         // because an id set cannot express every-record authority.
-        return ManageTwin.listed(entry(ManageTwin.id("database")), TenantScopes.DATABASES,
+        return ManageTwin.listed(entry(ManageTwin.id("database"), Set.of(DatabaseRecordWrites.USED_BY.getName(),
+                    DatabaseRecordWrites.PROJECT.getName(), DatabaseRecordWrites.DATABASE_SERVER.getName())),
+                TenantScopes.DATABASES,
                 ResourceTabs.<Row>of(List.of(new ManageDatabaseCredentialsPage())),
                 access -> HohenheimAccess.reachesAny(access, DatabaseModel.MODEL_ID, HohenheimCapabilities.VIEW)
                     || TenantDatabases.canAllocate(access))
             .navGroup(NavGroup.DEFAULT)
             .navOrder(30)
+            .shownAtDoors()
             // The host and the engine on it are operator inventory: never a rule, sort, search or value of this list.
             .withholds(HostFields.of(DatabaseModel.MODEL_ID))
             .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST).facets().ruleFilters()
                 .search(DatabaseModel.NAME, DatabaseModel.DB_NAME)
                 .computed(Objects.requireNonNull(table.column(STATE_COLUMN)),
                     (database, request) -> DatabaseVerdict.ofDatabase(database).cell())
+                .computed(Objects.requireNonNull(table.column(USED_BY_COLUMN)),
+                    (database, request) -> usedByCell(database, request))
                 .build())
-            .form(ResourceForm.<Row>of(form).build())
+            .form(ResourceForm.<Row>of(form)
+                .bindings(DatabaseCreateChoices.bindings())
+                .createDefaults((access, panel) -> DatabaseCreateChoices.defaults(form, access))
+                .build())
             // THE tenant allocation funnel, in one call: the namespaced name, the credentials, the placement, the
             // creator's manage grant and the quota charge. Hidden AND enforced without the type-level allocation
-            // permission; the funnel asks it again, because the API and any later caller reach it, not this.
-            .authority(ResourceAuthority.<Row>builder().create(TenantDatabases.DATABASES_CREATE, null).build())
+            // permission or, at a project's address, a role that may create there in a project allowing databases;
+            // the funnel asks it again, because the API and any later caller reach it, not this.
+            .authority(ResourceAuthority.<Row>builder().create(null, TenantDatabases::canAllocate).build())
             .writes(ResourceMutations.rows()
-                .create(call -> TenantDatabases.allocate(call.access(),
-                    call.values().get(DatabaseModel.NAME.getName()),
-                    call.values().get(DatabaseModel.ENGINE.getName())).get(DatabaseModel.ID))
+                .create(call -> DatabaseCreateChoices.create(call.access(), call.values()))
                 .delete(DELETE)
                 .build())
             .deleteConfirmation(deleteConfirmation())
@@ -569,8 +605,12 @@ public final class DatabaseParts {
             .build();
     }
 
-    /** The identity, nav placement and plain row reads both database twins share. */
-    private static PanelResource.@NonNull Builder<Row> entry(@NonNull Identifier id) {
+    /**
+     * The identity, nav placement and plain row reads both database twins share.
+     *
+     * @param asked the twin's form entries no column holds, which a stored database answers with nothing
+     */
+    private static PanelResource.@NonNull Builder<Row> entry(@NonNull Identifier id, @NonNull Set<String> asked) {
         return PanelResource.builder(id, HohenheimSlugs.DATABASES, DATABASE)
             .label(HohenheimMicrocopy.DATABASE.of("plural"))
             .recordLabel(HohenheimMicrocopy.DATABASE.of("singular"))
@@ -589,6 +629,10 @@ public final class DatabaseParts {
                         backupOf(database, newest.get(database.get(DatabaseModel.ID))), access.conduit());
                     default -> null;
                 };
+            }).mapValues(asked, (database, values) -> {
+                Map<String, Object> mapped = new LinkedHashMap<>(values);
+                for (String entry : asked) mapped.put(entry, null);
+                return mapped;
             }));
     }
 
@@ -1064,6 +1108,7 @@ public final class DatabaseParts {
             .column(ColumnSpec.fromField(DatabaseEngineModel.HOST_ID)
                 .relation(RelationPick.of(DatabaseEngineModel.HOST_ID, HostModel.MODEL_ID).build())
                 .build())
+            .column(ColumnSpec.virtual(WHO_COLUMN, HohenheimMicrocopy.DATABASE_ENGINE.of("who_may_use")).build())
             .column(stateColumn())
             .column(ColumnSpec.virtual(DATABASES_COLUMN,
                 HohenheimMicrocopy.DATABASE_ENGINE.of("databases")).build())
@@ -1088,6 +1133,11 @@ public final class DatabaseParts {
             .reads(ResourceReads.rows().pageBatch((engines, access) -> {
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(engines);
                 return (engine, column) -> STATE_COLUMN.equals(column.name()) ? verdicts.apply(engine).cell() : null;
+            }).mapValues(Set.of(DatabaseRecordWrites.ONLY_FOR.getName()), (engine, values) -> {
+                Map<String, Object> mapped = new LinkedHashMap<>(values);
+                Row owner = ProjectAllowances.ownersOf(List.of(engine)).get(engine.get(DatabaseEngineModel.ID));
+                mapped.put(DatabaseRecordWrites.ONLY_FOR.getName(), owner == null ? null : owner.get(ProjectModel.ID));
+                return mapped;
             }))
             .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST).facets().ruleFilters()
                 .search(DatabaseEngineModel.NAME)
@@ -1095,6 +1145,10 @@ public final class DatabaseParts {
                     (engine, request) -> databaseCount(engine, request))
                 .computed(Objects.requireNonNull(table.column(STATE_COLUMN)),
                     (engine, request) -> DatabaseVerdict.ofEngine(engine).cell())
+                .computed(Objects.requireNonNull(table.column(WHO_COLUMN)),
+                    (engine, request) -> audience(engine, request.conduit().memo(ENGINE_OWNERS,
+                        () -> ProjectAllowances.ownersOf(Models.get(DatabaseEngineModel.class).find().all()))
+                        .get(engine.get(DatabaseEngineModel.ID))).asString(request.conduit()))
                 .build())
             .form(ResourceForm.<Row>of(ENGINE_FORM)
                 .bindings(engineBindings())
@@ -1105,9 +1159,34 @@ public final class DatabaseParts {
                     : HohenheimMicrocopy.DATABASE_ENGINE.of("resize_notice"))
                 .build())
             .writes(ResourceMutations.rows()
-                .create(call -> DatabaseWrites.createEngine(call.values()))
+                .create(call -> {
+                    Object id = DatabaseWrites.createEngine(call.values());
+                    reserve(call.access(), (Integer) id, call.values());
+                    return id;
+                })
                 .update(call -> {
-                    DatabaseWrites.resizeEngine(Objects.requireNonNull(call.record()), call.merged());
+                    Row engine = Objects.requireNonNull(call.record());
+                    DatabaseWrites.resizeEngine(engine, call.merged());
+                    Boolean forEveryone = (Boolean) call.merged().get(DatabaseEngineModel.FOR_EVERYONE);
+                    if (forEveryone != null && !forEveryone.equals(engine.get(DatabaseEngineModel.FOR_EVERYONE))) {
+                        Row stored = Objects.requireNonNull(Models.get(DatabaseEngineModel.class)
+                            .findById(engine.get(DatabaseEngineModel.ID)));
+                        stored.set(DatabaseEngineModel.FOR_EVERYONE, forEveryone);
+                        Models.get(DatabaseEngineModel.class).save(stored);
+                    }
+                    // Who may use it changes only when the save names it; a resize alone keeps the owner it has.
+                    Map<String, Object> sent = call.values();
+                    if (sent.containsKey(DatabaseEngineModel.FOR_EVERYONE.getName())
+                            || sent.containsKey(DatabaseRecordWrites.ONLY_FOR.getName())) {
+                        Row owner = ProjectAllowances.ownersOf(List.of(engine)).get(engine.get(DatabaseEngineModel.ID));
+                        Map<String, Object> audience = new LinkedHashMap<>();
+                        audience.put(DatabaseEngineModel.FOR_EVERYONE.getName(), forEveryone);
+                        audience.put(DatabaseRecordWrites.ONLY_FOR.getName(),
+                            sent.containsKey(DatabaseRecordWrites.ONLY_FOR.getName())
+                                ? sent.get(DatabaseRecordWrites.ONLY_FOR.getName())
+                                : owner == null ? null : owner.get(ProjectModel.ID));
+                        reserve(call.access(), engine.get(DatabaseEngineModel.ID), audience);
+                    }
                     return null;
                 })
                 .delete(DELETE_ENGINE)
@@ -1122,6 +1201,28 @@ public final class DatabaseParts {
                 DatabaseEngineModel.NAME)))
             .tabs(ResourceTabs.<Row>none().withHistory().withContributions())
             .build();
+    }
+
+    /**
+     * @param owner  the project it belongs to (ProjectAllowances.ownersOf), null for none
+     * @return who may use a database server: everyone, the one project it belongs to, or the operator alone
+     */
+    static @NonNull Microcopy audience(@NonNull Row server, @Nullable Row owner) {
+        if (Boolean.TRUE.equals(server.get(DatabaseEngineModel.FOR_EVERYONE))) {
+            return HohenheimMicrocopy.DATABASE_ENGINE.of("for_everyone");
+        }
+        return owner == null ? HohenheimMicrocopy.DATABASE_ENGINE.of("for_operator")
+            : HohenheimMicrocopy.DATABASE_ENGINE.of("for_project")
+                .withArg("project", String.valueOf((Object) owner.get(ProjectModel.NAME)));
+    }
+
+    /** Gives the database server the audience its save names: everyone, or the one project its "Only for" names. */
+    private static void reserve(@NonNull AccessContext access, int server, @NonNull Map<String, Object> values) {
+        String onlyForName = DatabaseRecordWrites.ONLY_FOR.getName();
+        Object onlyFor = values.containsKey(onlyForName) ? values.get(onlyForName) : null;
+        Row project = onlyFor instanceof Number id ? Models.get(ProjectModel.class).findById(id.intValue()) : null;
+        Object forEveryone = values.getOrDefault(DatabaseEngineModel.FOR_EVERYONE.getName(), Boolean.TRUE);
+        ProjectAllowances.reserve(access, server, !Boolean.FALSE.equals(forEveryone), project);
     }
 
     /** The host pick defaults to the local daemon, and the superuser to the shipped word. */

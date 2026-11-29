@@ -51,7 +51,11 @@ import java.util.Map;
  * changes until an operator marks one. A person a project's Manager adds is invited first (project_invitations: the
  * project, the account the typed address names, that address, the role and rights picked, who invited): he holds
  * nothing of the project until he accepts; a new table, so nothing stored changes, and down drops it with every
- * invitation still open.
+ * invitation still open. Database servers (lane hh-db): whether a database server is for everyone
+ * (database_engines.for_everyone, true on every existing server, so each stays the general one it was) and whether a
+ * project's databases may get a server of their own (projects.own_database_servers, false on every project, so no
+ * project is offered one until the operator allows it); down drops both, and a server that belonged to one project
+ * is then for everyone again.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -122,10 +126,18 @@ public final class M010_GamePagesAndProjects extends HohenheimMigration {
             table.unique("project_invitations_person", List.of("project_id", "user_id"));
             table.addIndex("project_invitations_user", List.of("user_id"));
         });
+        // Database servers (lane hh-db): a server's audience and a project's own servers.
+        builder.alterTable("database_engines", table -> table.addColumn("for_everyone", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(true)));
+        builder.alterTable("projects", table -> table.addColumn("own_database_servers", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(false)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Database servers (lane hh-db).
+        builder.alterTable("projects", table -> table.dropColumn("own_database_servers"));
+        builder.alterTable("database_engines", table -> table.dropColumn("for_everyone"));
         // Projects (lane hh-all).
         builder.dropTable("project_invitations");
         // Game pages.

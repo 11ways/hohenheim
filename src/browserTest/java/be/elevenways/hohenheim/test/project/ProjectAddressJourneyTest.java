@@ -7,6 +7,8 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
@@ -23,6 +25,7 @@ import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
 import be.elevenways.hohenheim.server.cms.ProjectInvitationParts;
 import be.elevenways.hohenheim.server.cms.ProjectMembershipParts;
 import be.elevenways.hohenheim.server.cms.TenantScopes;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
@@ -50,6 +53,7 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeMinecraftServer;
 import be.elevenways.hohenheim.test.instance.GameServerPutOnlineJourneyTest;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.browser.PlaywrightEngine;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -173,6 +177,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     private static final String ROWAN = "rowan.door.test";
     private static final String LARK = "lark.door.test";
     private static final String QUARRY = "quarry.door.test";
+    private static final String MINE = "mine.door.test";
     /** The provider of the address sign-in journey: a Proteus realm the test plays. */
     private static final String REALM = "door-proteus";
 
@@ -851,8 +856,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         // A Creator of a project that has nothing yet still has its Home, where New server is.
         Row empty = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Empty"));
         ProjectPeople.setRole(TenantConduits.operator(), empty, user(creatorId), ProjectRoles.CREATOR, List.of());
-        ProjectAllowances.set(TenantConduits.operator(), empty, Set.of(allowedTemplate.get(InstanceTemplateModel.ID)),
-            Set.of(allowedHost));
+        ProjectAllowances.set(TenantConduits.operator(), empty, new ProjectAllowances.Allowance(
+            Set.of(allowedTemplate.get(InstanceTemplateModel.ID)), Set.of(allowedHost)));
         AccessContext emptyDoor = doorOf(creatorId, empty, new Door(through.kind(), "empty", PREFIX + "Empty"));
         assertThat(railOf(manage, emptyDoor)).as("step 27: Home for a Creator of a project with nothing yet")
             .contains(HohenheimSlugs.APPS);
@@ -934,7 +939,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(keyOf(catchThrowable(() -> new InstanceTemplates().createFromTemplate(allowedTemplate,
                 PREFIX + "over-quota", null, Map.of(), creatorDoor))))
             .as("step 30: beyond the quota").isEqualTo("quota_reached");
-        ProjectAllowances.set(TenantConduits.operator(), feeny, Set.of(), Set.of());
+        ProjectAllowances.set(TenantConduits.operator(), feeny, new ProjectAllowances.Allowance(Set.of(), Set.of()));
         assertThat(keyOf(catchThrowable(() -> new InstanceTemplates().createFromTemplate(allowedTemplate,
                 PREFIX + "nothing-allowed", null, Map.of(), creatorDoor))))
             .as("step 30: a project allowing nothing").isEqualTo("template_not_allowed");
@@ -1396,6 +1401,190 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .isEqualTo(vault.get(ProjectModel.ID));
         assertThat(HohenheimAccess.creationOwnerSubjects(atDoor)).as("step 4: owned by Vault, never by the person")
             .isEqualTo(Projects.ownerSubjectsOf(vault));
+    }
+
+    /**
+     * A project's people make databases on what the operator lets the project use, and see nothing else (board FO135
+     * Project-May-Use, New-Database, Databases, Database-Servers): a database server for everyone or one project's
+     * own, where a kind's new databases go, and a server of a database's own only where the project allows one.
+     */
+    @Test
+    void aProjectsPeopleMakeDatabasesOnlyOnWhatItMayUse() throws Exception {
+        Row mine = addressed(PREFIX + "Mine", MINE);
+        Row rival = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Rival"));
+        if (proxy != null) {
+            proxy.stop();
+        }
+        proxy = ProxyTestSupport.startProxy();
+        int port = ProxyTestSupport.httpPort(proxy);
+        Door through = Objects.requireNonNull(Doors.resolve(MINE), "the address is Mine's door");
+        UUID creatorId = ApiSupport.user(PREFIX + "mine-creator@door.test", PREFIX + "Mine Creator");
+        ProjectPeople.setRole(TenantConduits.operator(), mine, user(creatorId), ProjectRoles.CREATOR, List.of());
+        AccessContext creatorDoor = doorOf(creatorId, mine, through);
+        String creatorSession = sessionFor(creatorId).token();
+        int host = HostFixtures.admittedDockerHost(PREFIX + "mine-db-host", 16384);
+        Row general = databaseServer(PREFIX + "mysql-general", "mysql", host);
+        Row second = databaseServer(PREFIX + "mysql-second", "mysql", host);
+        Row postgres = databaseServer(PREFIX + "postgres-general", "postgres", host);
+        Row rivals = databaseServer(PREFIX + "mysql-rival", "mysql", host);
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = HohenheimMcpTest.presetSession(mcp, endpoint,
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        McpHttpSession creatorTools = HohenheimMcpTest.presetSession(mcp, endpoint, creatorId, PREFIX + "Mine Creator");
+        String mineCode = codeOf(ProjectModel.MODEL_ID, mine.get(ProjectModel.ID));
+        String newDatabase = "/manage/" + HohenheimSlugs.DATABASES + "/new";
+
+        // 1. The operator makes one server Rival's own by tool; the servers list says who may use each.
+        McpHttpSession.Answer reserved = admin.call("database_engine_set", Map.of("code", serverCode(rivals),
+            "for_everyone", false, "only_for", codeOf(ProjectModel.MODEL_ID, rival.get(ProjectModel.ID)),
+            "request", UUID.randomUUID().toString()));
+        assertThat(reserved.error()).as("step 1: " + reserved.text()).isFalse();
+        Row rivalsOwner = ProjectAllowances.ownersOf(List.of(stored(rivals))).get(rivals.get(DatabaseEngineModel.ID));
+        assertThat(rivalsOwner).as("step 1: it belongs to Rival").isNotNull();
+        assertThat((Object) rivalsOwner.get(ProjectModel.ID)).as("step 1: Rival").isEqualTo(rival.get(ProjectModel.ID));
+        assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASE_ENGINES).body())
+            .as("step 1: the list says who may use each, in its new words").contains("Who may use it")
+            .contains("Only for " + PREFIX + "Rival").contains("Everyone may use it").contains("Database servers");
+
+        // 2. Mine allows no database: nothing is offered at its address, and the gate and the tool refuse.
+        assertThat(TenantDatabases.canAllocate(creatorDoor)).as("step 2: no New database").isFalse();
+        assertThat(atDoor(port, MINE, "/manage/" + HohenheimSlugs.DATABASES, creatorSession))
+            .as("step 2: no way to one on the address").doesNotContain(newDatabase);
+        assertThat(keyOf(catchThrowable(() -> TenantDatabases.allocate(creatorDoor,
+                new TenantDatabases.Request(PREFIX + "none", "mysql", null, false, null, null)))))
+            .as("step 2: THE ASSERTION -- a forged post at the address").isEqualTo("databases_not_allowed");
+        assertThat(creatorTools.call("database_set", Map.of("name", PREFIX + "by-tool", "engine", "mysql",
+                "project", mineCode, "request", UUID.randomUUID().toString())).error())
+            .as("step 2: and by tool naming Mine").isTrue();
+
+        // 3. One MySQL server allowed: the kind says where it goes, no server is asked, PostgreSQL is not offered, and
+        //    Rival's server is no choice on Mine's tab nor by tool.
+        McpHttpSession.Answer one = admin.call("project_allowance_set", Map.of("code", mineCode,
+            "database_servers", List.of(serverCode(general)), "request", UUID.randomUUID().toString()));
+        assertThat(one.error()).as("step 3: " + one.text()).isFalse();
+        assertThat(ProjectAllowances.of(mine).databases()).as("step 3: stored as Mine's grants")
+            .isEqualTo(new ProjectAllowances.Databases(Set.of(id(general)), Set.of(), false));
+        assertThat(TenantDatabases.canAllocate(doorOf(creatorId, mine, through))).as("step 3: New database").isTrue();
+        assertThat(place(creatorDoor, mine, "mysql", null, false)).as("step 3: a MySQL database goes on it")
+            .isEqualTo(new ProjectAllowances.DatabasePlace(id(general), false));
+        assertThat(keyOf(catchThrowable(() -> place(creatorDoor, mine, "postgres", null, false))))
+            .as("step 3: no PostgreSQL").isEqualTo("database_kind_not_allowed");
+        String oneForm = atDoor(port, MINE, newDatabase, creatorSession);
+        assertThat(oneForm).as("step 3: the form says where it goes and asks no server").startsWith("HTTP/1.1 200")
+            .contains("It goes on " + PREFIX + "mysql-general").doesNotContain("name=\"database_server\"")
+            .doesNotContain("name=\"placement\"").doesNotContain(PREFIX + "mysql-rival");
+        assertThat(ProjectAllowances.offeredTo(mine)).as("step 3: THE ASSERTION -- Rival's server is no choice of Mine")
+            .extracting(row -> String.valueOf((Object) row.get(DatabaseEngineModel.NAME)))
+            .contains(PREFIX + "mysql-general", PREFIX + "postgres-general").doesNotContain(PREFIX + "mysql-rival");
+        assertThat(adminGet("/admin/projects/" + mine.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.USE).body())
+            .as("step 3: nor on its tab").contains(PREFIX + "mysql-general").contains("May make databases")
+            .doesNotContain(PREFIX + "mysql-rival");
+        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_servers",
+                List.of(serverCode(general), serverCode(rivals)), "request", UUID.randomUUID().toString())).error())
+            .as("step 3: nor by tool").isTrue();
+        assertThat(ProjectAllowances.of(mine).databases().servers()).as("step 3: nothing changed")
+            .containsExactly(id(general));
+        screens(port, MINE, newDatabase, creatorSession, "db1-new-database-one");
+
+        // 4. Two MySQL servers, the second the default: the pick opens there, the other may be picked, Rival's is
+        //    unknown on the form and by tool. Made Mine's own, the second is the default without being picked.
+        McpHttpSession.Answer two = admin.call("project_allowance_set", Map.of("code", mineCode,
+            "database_servers", List.of(serverCode(general), serverCode(second), serverCode(postgres)),
+            "database_defaults", List.of(serverCode(second)), "request", UUID.randomUUID().toString()));
+        assertThat(two.error()).as("step 4: " + two.text()).isFalse();
+        assertThat(place(creatorDoor, mine, "mysql", null, false)).as("step 4: THE ASSERTION -- the default")
+            .isEqualTo(new ProjectAllowances.DatabasePlace(id(second), false));
+        assertThat(place(creatorDoor, mine, "mysql", id(general), false)).as("step 4: or the one picked")
+            .isEqualTo(new ProjectAllowances.DatabasePlace(id(general), false));
+        assertThat(keyOf(catchThrowable(() -> place(creatorDoor, mine, "mysql", id(rivals), false))))
+            .as("step 4: Rival's, picked by a forged post, is unknown").isEqualTo("database_server_unknown");
+        String twoForm = atDoor(port, MINE, newDatabase, creatorSession);
+        assertThat(twoForm).as("step 4: the form asks which of the two").contains("name=\"database_server\"")
+            .contains(PREFIX + "mysql-second").contains(PREFIX + "mysql-general")
+            .doesNotContain(PREFIX + "mysql-rival");
+        McpHttpSession.Answer rivalByTool = creatorTools.call("database_set", Map.of("name", PREFIX + "on-rival",
+            "engine", "mysql", "project", mineCode, "database_server", serverCode(rivals),
+            "request", UUID.randomUUID().toString()));
+        assertThat(rivalByTool.error()).as("step 4: nor by tool, " + rivalByTool.text()).isTrue();
+        assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains(PREFIX + "on-rival"))
+            .count()).as("step 4: nothing was made").isZero();
+        assertThat(admin.call("read", Map.of("codes", List.of(mineCode))).text())
+            .as("step 4: read of the project says where its databases go").contains(PREFIX + "mysql-second");
+        screens(port, MINE, newDatabase, creatorSession, "db1-new-database-two");
+        screens(null, "", "/admin/projects/" + mine.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.USE,
+            sessionToken, "db1-project-may-use");
+        screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES, sessionToken, "db1-database-servers");
+        screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES + "/new", sessionToken,
+            "db1-new-database-server");
+        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_defaults", List.of(),
+            "request", UUID.randomUUID().toString())).error()).as("step 4: no default chosen").isFalse();
+        assertThat(admin.call("database_engine_set", Map.of("code", serverCode(second), "for_everyone", false,
+            "only_for", mineCode, "request", UUID.randomUUID().toString())).error()).as("step 4: second is Mine's")
+            .isFalse();
+        assertThat(place(creatorDoor, mine, "mysql", null, false)).as("step 4: Mine's own is its default")
+            .isEqualTo(new ProjectAllowances.DatabasePlace(id(second), false));
+        assertThat(ProjectAllowances.offeredTo(rival)).as("step 4: and Rival no longer sees it")
+            .extracting(row -> String.valueOf((Object) row.get(DatabaseEngineModel.NAME)))
+            .doesNotContain(PREFIX + "mysql-second").contains(PREFIX + "mysql-rival");
+
+        // 5. A server of a database's own only where Mine allows one: refused and not shown, then offered with the
+        //    memory it takes of Mine's.
+        assertThat(keyOf(catchThrowable(() -> place(creatorDoor, mine, "redis", null, true))))
+            .as("step 5: no server of its own").isEqualTo("database_own_server_not_allowed");
+        assertThat(atDoor(port, MINE, newDatabase, creatorSession)).as("step 5: nor its question")
+            .doesNotContain("name=\"placement\"").doesNotContain("Redis");
+        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "own_database_servers", true,
+            "request", UUID.randomUUID().toString())).error()).as("step 5: allowed").isFalse();
+        assertThat(place(creatorDoor, mine, "redis", null, true)).as("step 5: THE ASSERTION -- now its own")
+            .isEqualTo(new ProjectAllowances.DatabasePlace(null, true));
+        assertThat(atDoor(port, MINE, newDatabase, creatorSession)).as("step 5: where it lives is asked")
+            .contains("name=\"placement\"").contains("On a server of its own").contains("Redis");
+        screens(port, MINE, newDatabase, creatorSession, "db1-new-database-own");
+        screens(port, MINE, "/manage/" + HohenheimSlugs.DATABASES, creatorSession, "db1-databases");
+
+        // 6. Switched off, Mine's people make no database again, whatever it allowed before.
+        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "databases", false,
+            "request", UUID.randomUUID().toString())).error()).as("step 6: switched off").isFalse();
+        assertThat(ProjectAllowances.of(mine).databases()).as("step 6: nothing left")
+            .isEqualTo(ProjectAllowances.Databases.NONE);
+        assertThat(TenantDatabases.canAllocate(doorOf(creatorId, mine, through))).as("step 6: no New database")
+            .isFalse();
+    }
+
+    /** @return where the funnel puts a database the caller makes into the project (TenantDatabases.allocate's rule) */
+    private static ProjectAllowances.DatabasePlace place(AccessContext caller, Row project, String kind,
+                                                         Integer server, boolean own) {
+        return ProjectAllowances.databasePlace(caller, project, kind, server, own, TenantDatabases.DATABASES_CREATE);
+    }
+
+    /** @return a database server for everyone on the host, as the operator's list holds one, its container never run */
+    private static Row databaseServer(String name, String kind, int host) {
+        Row row = Models.get(DatabaseEngineModel.class).createEmptyRow();
+        row.set(DatabaseEngineModel.NAME, name);
+        row.set(DatabaseEngineModel.ENGINE, kind);
+        row.set(DatabaseEngineModel.HOST_ID, host);
+        row.set(DatabaseEngineModel.ROOT_USER, "root");
+        row.set(DatabaseEngineModel.ROOT_PASSWORD, "a-root-password-long-enough");
+        row.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        Models.get(DatabaseEngineModel.class).save(row);
+        return row;
+    }
+
+    private static int id(Row server) {
+        return server.get(DatabaseEngineModel.ID);
+    }
+
+    private static Row stored(Row server) {
+        return Objects.requireNonNull(Models.get(DatabaseEngineModel.class).findById(id(server)));
+    }
+
+    private static String serverCode(Row server) {
+        return codeOf(DatabaseEngineModel.MODEL_ID, id(server));
+    }
+
+    private static String codeOf(Identifier model, Object id) {
+        return Objects.requireNonNull(RecordCodes.codeUnjudged(model, String.valueOf(id)));
     }
 
     /** @return the key of the refusal of the app's own package building on {@code parent}, written as the caller */

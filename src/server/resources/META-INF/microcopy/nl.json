@@ -1507,7 +1507,7 @@
     "scope": "count"
   },
   "engines": {
-    "text": ".match {$count :integer}\none {{1 gedeelde database-engine}}\n* {{{$count :integer} gedeelde database-engines}}",
+    "text": ".match {$count :integer}\none {{1 gedeelde databaseserver}}\n* {{{$count :integer} gedeelde databaseservers}}",
     "scope": "count"
   },
   "stacks": {
@@ -1640,12 +1640,12 @@
   ],
   "reconcile_engine_isolation": [
     {
-      "text": "Isolatie van database-engines controleren",
+      "text": "Isolatie van databaseservers controleren",
       "scope": "hohenheim",
       "target": "task_label"
     },
     {
-      "text": "Elke database van een app blijft afgeschermd van de andere op gedeelde engines",
+      "text": "Elke database van een app blijft afgeschermd van de andere op gedeelde databaseservers",
       "scope": "hohenheim",
       "target": "task_description"
     }
@@ -3057,11 +3057,11 @@
       "case": "sentence"
     },
     {
-      "text": "Database-engines",
+      "text": "Databaseservers",
       "scope": "database_engine"
     },
     {
-      "text": "database-engines",
+      "text": "databaseservers",
       "scope": "database_engine",
       "case": "sentence"
     },
@@ -3382,7 +3382,7 @@
       "scope": "nav_cluster"
     },
     {
-      "text": "De instellingen van deze installatie, sjablonen, images, git-koppelingen, engines, meldingskanalen, back-updoelen en build.",
+      "text": "De instellingen van deze installatie, sjablonen, images, git-koppelingen, databaseservers, meldingskanalen, back-updoelen en build.",
       "scope": "nav_cluster_hint"
     }
   ],
@@ -3542,7 +3542,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Naam van de initiele database binnen de engine.",
+      "text": "Naam van de initiele database binnen de databaseserver.",
       "scope": "help"
     }
   ],
@@ -4504,7 +4504,7 @@
       "scope": "database"
     },
     {
-      "text": "Engine '{$name}' verwijderen? De container en het datavolume worden vernietigd. Het wordt geweigerd zolang er nog een database op draait.",
+      "text": "Databaseserver '{$name}' verwijderen? De container en het datavolume worden vernietigd. Het wordt geweigerd zolang er nog een database op draait.",
       "scope": "database_engine"
     }
   ],
@@ -6329,7 +6329,7 @@
       "scope": "database"
     },
     {
-      "text": "Dit enginerecord verwijderen ZONDER te bevestigen dat de container weg is? Wat nog op de host draait blijft bestaan en de rootgegevens gaan verloren.",
+      "text": "Dit databaseserverrecord verwijderen ZONDER te bevestigen dat de container weg is? Wat nog op de host draait blijft bestaan en de rootgegevens gaan verloren.",
       "scope": "database_engine"
     }
   ],
@@ -6339,7 +6339,7 @@
       "scope": "database"
     },
     {
-      "text": "Het record van engine '{$name}' verwijderen ZONDER te bevestigen dat de container weg is? Wat nog op de host draait blijft bestaan en de rootgegevens gaan verloren. Typ de enginenaam om te bevestigen.",
+      "text": "Het record van databaseserver '{$name}' verwijderen ZONDER te bevestigen dat de container weg is? Wat nog op de host draait blijft bestaan en de rootgegevens gaan verloren. Typ de enginenaam om te bevestigen.",
       "scope": "database_engine"
     }
   ],
@@ -6349,7 +6349,7 @@
       "scope": "database"
     },
     {
-      "text": "Record van engine '{$name}' verwijderd; de bronnen op de host zijn NIET bevestigd opgeruimd",
+      "text": "Record van databaseserver '{$name}' verwijderd; de bronnen op de host zijn NIET bevestigd opgeruimd",
       "scope": "database_engine"
     }
   ],
@@ -10696,11 +10696,11 @@
       "case": "sentence"
     },
     {
-      "text": "Database-engine",
+      "text": "Databaseserver",
       "scope": "database_engine"
     },
     {
-      "text": "database-engine",
+      "text": "databaseserver",
       "scope": "database_engine",
       "case": "sentence"
     },
@@ -12084,7 +12084,7 @@
       "scope": "admin_inbox"
     },
     {
-      "text": "Gedeelde engineprocessen die op een host meerdere beheerde databases dragen.",
+      "text": "Gedeelde databaseservers die op een host meerdere beheerde databases dragen.",
       "scope": "database_engine"
     },
     {
@@ -13490,7 +13490,7 @@
       "scope": "auth_provider"
     },
     {
-      "text": "Engine '{$name}' draagt nog {$databases}. Verplaats of verwijder die databases eerst.",
+      "text": "Databaseserver '{$name}' draagt nog {$databases}. Verplaats of verwijder die databases eerst.",
       "scope": "database_engine"
     }
   ],
@@ -14235,11 +14235,11 @@
   },
   "resize_notice": [
     {
-      "text": "Alleen de geheugen- en CPU-limieten kunnen hier gewijzigd worden; elk ander veld beschrijft de container die aangemaakt werd. Een nieuwe limiet opslaan hermaakt de engine op hetzelfde datavolume, dus open verbindingen vallen weg tot ze terug is.",
+      "text": "Alleen de geheugen- en CPU-limieten kunnen hier gewijzigd worden; elk ander veld beschrijft de container die aangemaakt werd. Een nieuwe limiet opslaan hermaakt de databaseserver op hetzelfde datavolume, dus open verbindingen vallen weg tot ze terug is.",
       "scope": "database"
     },
     {
-      "text": "Alleen het geheugen- en CPU-plafond zijn hier aanpasbaar; elk ander veld beschrijft de container die aangemaakt is. Een nieuw plafond bewaren maakt de engine opnieuw aan, dus elke database erop verliest haar verbindingen tot ze terug is.",
+      "text": "Alleen het geheugen- en CPU-plafond zijn hier aanpasbaar; elk ander veld beschrijft de container die aangemaakt is. Een nieuw plafond bewaren maakt de databaseserver opnieuw aan, dus elke database erop verliest haar verbindingen tot ze terug is.",
       "scope": "database_engine"
     }
   ],
@@ -15155,15 +15155,15 @@
   },
   "database_engine": [
     {
-      "text": "Gedeelde engine",
+      "text": "Gedeelde databaseserver",
       "scope": "hohenheim_field"
     },
     {
-      "text": "Laat leeg voor de engine van dat soort op deze host, die dan bij het aanmaken wordt gemaakt.",
+      "text": "Laat leeg voor de databaseserver van dat soort op deze host, die dan bij het aanmaken wordt gemaakt.",
       "scope": "help"
     },
     {
-      "text": "Database-engine {$name}",
+      "text": "Databaseserver {$name}",
       "scope": "attention_title"
     }
   ],
@@ -15176,7 +15176,7 @@
     "scope": "hohenheim_field"
   },
   "database_placement": {
-    "text": "Een eigen enginecontainer, of een logische database op een engine die deze host deelt. Redis- en tmpfs-databases zijn altijd toegewijd.",
+    "text": "Een eigen enginecontainer, of een logische database op een databaseserver die deze host deelt. Redis- en tmpfs-databases zijn altijd toegewijd.",
     "scope": "help"
   },
   "database_engine_name": {
@@ -15184,7 +15184,7 @@
     "scope": "help"
   },
   "database_engine_root_user": {
-    "text": "De superuser waarmee de controller deze engine bestuurt. Een app ziet die nooit.",
+    "text": "De superuser waarmee de controller deze databaseserver bestuurt. Een app ziet die nooit.",
     "scope": "help"
   },
   "database_engine_root_password": {
@@ -15196,23 +15196,23 @@
     "scope": "database_placement"
   },
   "database_shared_without_engine": {
-    "text": "Een gedeelde database moet de engine noemen waarop ze draait",
+    "text": "Een gedeelde database moet de databaseserver noemen waarop ze draait",
     "scope": "violations"
   },
   "database_engine_on_dedicated": {
-    "text": "Een toegewijde database heeft een eigen enginecontainer en noemt dus geen gedeelde engine",
+    "text": "Een toegewijde database heeft een eigen enginecontainer en noemt dus geen gedeelde databaseserver",
     "scope": "violations"
   },
   "database_ephemeral_shared": {
-    "text": "Een tmpfs-database is per definitie een eigen container en kan dus niet op een gedeelde engine draaien",
+    "text": "Een tmpfs-database is per definitie een eigen container en kan dus niet op een gedeelde databaseserver draaien",
     "scope": "violations"
   },
   "database_already_shared": {
-    "text": "Database '{$name}' draait al op een gedeelde engine",
+    "text": "Database '{$name}' draait al op een gedeelde databaseserver",
     "scope": "violations"
   },
   "database_not_active": {
-    "text": "Database '{$name}' is {$status}; alleen een actieve database kan naar een gedeelde engine verhuizen",
+    "text": "Database '{$name}' is {$status}; alleen een actieve database kan naar een gedeelde databaseserver verhuizen",
     "scope": "violations"
   },
   "database_placement_unsupported": {
@@ -15224,67 +15224,67 @@
     "scope": "violations"
   },
   "database_image_engine_mismatch": {
-    "text": "Engine '{$engine}' draait {$running} en niet {$image}; laat de image leeg om die van de engine te gebruiken, of kies een andere engine",
+    "text": "Databaseserver '{$engine}' draait {$running} en niet {$image}; laat de image leeg om die van de databaseserver te gebruiken, of kies een andere databaseserver",
     "scope": "violations"
   },
   "database_engine_in_use": {
-    "text": "Engine '{$name}' draagt nog {$databases}; verplaats of verwijder die databases eerst",
+    "text": "Databaseserver '{$name}' draagt nog {$databases}; verplaats of verwijder die databases eerst",
     "scope": "violations"
   },
   "database_shared_limits": {
-    "text": "Een gedeelde database heeft geen eigen limieten: het geheugen- en CPU-plafond horen bij de engine die ze bedient",
+    "text": "Een gedeelde database heeft geen eigen limieten: het geheugen- en CPU-plafond horen bij de databaseserver die ze bedient",
     "scope": "violations"
   },
   "database_engine_kind_mismatch": {
-    "text": "Die engine draait geen {$engine}",
+    "text": "Die databaseserver draait geen {$engine}",
     "scope": "violations"
   },
   "database_engine_host_mismatch": {
-    "text": "Engine '{$name}' draait op {$server} terwijl de database op {$database_server} draait; een koppelnetwerk bestaat alleen op de daemon die ze delen",
+    "text": "Databaseserver '{$name}' draait op {$server} terwijl de database op {$database_server} draait; een koppelnetwerk bestaat alleen op de daemon die ze delen",
     "scope": "violations"
   },
   "database_logical_name_taken": {
-    "text": "Logische database '{$database}' bestaat al op engine '{$engine}' (record '{$record}'); twee records mogen nooit één database delen",
+    "text": "Logische database '{$database}' bestaat al op databaseserver '{$engine}' (record '{$record}'); twee records mogen nooit één database delen",
     "scope": "violations"
   },
   "database_logical_user_taken": {
-    "text": "Gebruiker '{$user}' bestaat al op engine '{$engine}' (record '{$record}'); op een gedeelde engine heeft elke database een eigen gebruiker nodig",
+    "text": "Gebruiker '{$user}' bestaat al op databaseserver '{$engine}' (record '{$record}'); op een gedeelde databaseserver heeft elke database een eigen gebruiker nodig",
     "scope": "violations"
   },
   "database_logical_identifier": {
-    "text": "Gebruik alleen letters, cijfers, punt, liggend streepje en koppelteken, hoogstens {$maximum :integer} tekens: de waarde wordt in de shell van de engine zelf geschreven",
+    "text": "Gebruik alleen letters, cijfers, punt, liggend streepje en koppelteken, hoogstens {$maximum :integer} tekens: de waarde wordt in de shell van de databaseserver zelf geschreven",
     "scope": "violations"
   },
   "database_logical_password": {
-    "text": "Gebruik een wachtwoord van {$minimum :integer} tot {$maximum :integer} tekens, alleen letters, cijfers, punt, liggend streepje en koppelteken: een korter wachtwoord kan niet in logs verborgen worden, en het wordt in de shell van de engine zelf geschreven",
+    "text": "Gebruik een wachtwoord van {$minimum :integer} tot {$maximum :integer} tekens, alleen letters, cijfers, punt, liggend streepje en koppelteken: een korter wachtwoord kan niet in logs verborgen worden, en het wordt in de shell van de databaseserver zelf geschreven",
     "scope": "violations"
   },
   "database_engine_destroy_failed": {
-    "text": "Het opruimen van engine '{$name}' kon niet bevestigd worden: {$reason}. Het record blijft bestaan; forceer de verwijdering zodra de host weer bereikbaar is.",
+    "text": "Het opruimen van databaseserver '{$name}' kon niet bevestigd worden: {$reason}. Het record blijft bestaan; forceer de verwijdering zodra de host weer bereikbaar is.",
     "scope": "violations"
   },
   "move_shared": [
     {
-      "text": "Naar gedeelde engine verplaatsen",
+      "text": "Naar gedeelde databaseserver verplaatsen",
       "scope": "database"
     },
     {
-      "text": "Naar een gedeelde engine verplaatst",
+      "text": "Naar een gedeelde databaseserver verplaatst",
       "scope": "hohenheim",
       "target": "history_fact"
     },
     {
-      "text": "{$actor} verhuisde database {$subject} naar een gedeelde engine",
+      "text": "{$actor} verhuisde database {$subject} naar een gedeelde databaseserver",
       "scope": "hohenheim",
       "target": "happened"
     }
   ],
   "move_shared_hint": {
-    "text": "Verplaats deze database naar de gedeelde engine van de host, als logische database met een eigen gebruiker.",
+    "text": "Verplaats deze database naar de gedeelde databaseserver van de host, als logische database met een eigen gebruiker.",
     "scope": "database"
   },
   "move_shared_confirm": {
-    "text": "'{$name}' naar de gedeelde engine van deze host verplaatsen? Elke gekoppelde app wordt gestopt zolang de dump en de restore lopen, het record staat ondertussen op Wordt aangemaakt, en de dump blijft onder het back-uppad bewaard als terugvalweg.",
+    "text": "'{$name}' naar de gedeelde databaseserver van deze host verplaatsen? Elke gekoppelde app wordt gestopt zolang de dump en de restore lopen, het record staat ondertussen op Wordt aangemaakt, en de dump blijft onder het back-uppad bewaard als terugvalweg.",
     "scope": "database"
   },
   "move_shared_ok": {
@@ -15292,19 +15292,19 @@
     "scope": "database"
   },
   "move_started": {
-    "text": "'{$name}' wordt naar een gedeelde engine verplaatst; het record staat op Wordt aangemaakt tot dat klaar is",
+    "text": "'{$name}' wordt naar een gedeelde databaseserver verplaatst; het record staat op Wordt aangemaakt tot dat klaar is",
     "scope": "database"
   },
   "shared_notice": {
-    "text": "Dit is een logische database op een gedeelde engine en heeft dus geen eigen limieten: pas het formaat van de engine aan in de lijst Database-engines. Elk ander veld beschrijft wat er aangemaakt is.",
+    "text": "Dit is een logische database op een gedeelde databaseserver en heeft dus geen eigen limieten: pas het formaat van de databaseserver aan in de lijst Databaseservers. Elk ander veld beschrijft wat er aangemaakt is.",
     "scope": "database"
   },
   "delete_confirm_shared": {
-    "text": "'{$name}' verwijderen? De logische database en de gebruiker ervan worden op de gedeelde engine verwijderd en de gegevens gaan verloren; de engine zelf blijft draaien voor de andere databases erop.",
+    "text": "'{$name}' verwijderen? De logische database en de gebruiker ervan worden op de gedeelde databaseserver verwijderd en de gegevens gaan verloren; de databaseserver zelf blijft draaien voor de andere databases erop.",
     "scope": "database"
   },
   "engine_provisioning_failed_reason": {
-    "text": "De engine kon niet gestart worden: {$reason}",
+    "text": "De databaseserver kon niet gestart worden: {$reason}",
     "scope": "attention_detail"
   },
   "database_operation_failed": {
@@ -15312,11 +15312,11 @@
     "scope": "attention_detail"
   },
   "tier_database_engine": {
-    "text": "Database-engine",
+    "text": "Databaseserver",
     "scope": "server_overview"
   },
   "move_shared_confirm_generic": {
-    "text": "Deze database naar de gedeelde engine van de host verplaatsen? Elke gekoppelde app wordt gestopt zolang de dump en de restore lopen, het record staat ondertussen op Wordt aangemaakt, en de dump blijft onder het back-uppad bewaard als terugvalweg.",
+    "text": "Deze database naar de gedeelde databaseserver van de host verplaatsen? Elke gekoppelde app wordt gestopt zolang de dump en de restore lopen, het record staat ondertussen op Wordt aangemaakt, en de dump blijft onder het back-uppad bewaard als terugvalweg.",
     "scope": "database"
   },
   "deploy_done": {
@@ -15392,11 +15392,11 @@
     "scope": "violations"
   },
   "database_move_leftover_subject": {
-    "text": "Database {$name} is verhuisd, maar de oude engine draait nog",
+    "text": "Database {$name} is verhuisd, maar de oude databaseserver draait nog",
     "scope": "alert"
   },
   "database_move_leftover_body": {
-    "text": "Database {$name} staat nu op gedeelde engine {$engine}, maar de oude eigen engine kon niet worden verwijderd en houdt nog een poort, geheugen en een kopie van de data vast: {$reason}. Verwijder de oude engine-container met de hand.",
+    "text": "Database {$name} staat nu op gedeelde databaseserver {$engine}, maar de oude eigen databaseserver kon niet worden verwijderd en houdt nog een poort, geheugen en een kopie van de data vast: {$reason}. Verwijder de oude databaseserver-container met de hand.",
     "scope": "alert"
   },
   "control_plane_backup_failed_subject": {
@@ -15469,11 +15469,11 @@
   },
   "database_move_leftover": [
     {
-      "text": "Oude database-engine achtergebleven na een verhuizing",
+      "text": "Oude databaseserver achtergebleven na een verhuizing",
       "scope": "notification_event"
     },
     {
-      "text": "De oude engine {$engine} op {$host} kon niet verwijderd worden en houdt nog zijn poort, geheugen en een kopie van de gegevens vast.",
+      "text": "De oude databaseserver {$engine} op {$host} kon niet verwijderd worden en houdt nog zijn poort, geheugen en een kopie van de gegevens vast.",
       "scope": "attention_detail"
     }
   ],
@@ -16951,7 +16951,7 @@
     "scope": "attention_action"
   },
   "act_open_engine": {
-    "text": "Engine openen",
+    "text": "Databaseserver openen",
     "scope": "attention_action"
   },
   "act_open_databases": {
@@ -17228,10 +17228,10 @@
   "spamservice_stop": { "text": "{$actor} stopte de spamfilter", "scope": "hohenheim", "target": "happened" },
   "spamservice_restart": { "text": "{$actor} herstartte de spamfilter", "scope": "hohenheim", "target": "happened" },
   "delete_database": { "text": "{$actor} verwijderde database {$subject}", "scope": "hohenheim", "target": "happened" },
-  "move_database_shared": { "text": "{$actor} verhuisde database {$subject} naar een gedeelde engine", "scope": "hohenheim", "target": "happened" },
+  "move_database_shared": {"text": "{$actor} verhuisde database {$subject} naar een gedeelde databaseserver", "scope": "hohenheim", "target": "happened"},
   "force_delete_database": { "text": "{$actor} verwijderde database {$subject} geforceerd", "scope": "hohenheim", "target": "happened" },
-  "delete_database_engine": { "text": "{$actor} verwijderde database-engine {$subject}", "scope": "hohenheim", "target": "happened" },
-  "force_delete_database_engine": { "text": "{$actor} verwijderde database-engine {$subject} geforceerd", "scope": "hohenheim", "target": "happened" },
+  "delete_database_engine": {"text": "{$actor} verwijderde databaseserver {$subject}", "scope": "hohenheim", "target": "happened"},
+  "force_delete_database_engine": {"text": "{$actor} verwijderde databaseserver {$subject} geforceerd", "scope": "hohenheim", "target": "happened"},
   "acknowledge_posture": { "text": "{$actor} aanvaardde de beveiligingsstatus van {$subject}", "scope": "hohenheim", "target": "happened" },
   "probe_server": { "text": "{$actor} controleerde of {$subject} antwoordt", "scope": "hohenheim", "target": "happened" },
   "cordon_server": { "text": "{$actor} hield nieuwe apps tegen op {$subject}", "scope": "hohenheim", "target": "happened" },
@@ -17827,13 +17827,13 @@
   "move_not_active": {"text": "Alleen een draaiende database kan verhuizen.", "scope": "database"},
   "move_not_serving": {"text": "Verhuizen kan nu niet. {$reason}.", "scope": "database"},
   "back_up_database": {"text": "{$actor} maakte een backup van database {$subject}", "scope": "hohenheim", "target": "happened"},
-  "finish_database_old_engine": {"text": "{$actor} verwijderde de oude engine van database {$subject}", "scope": "hohenheim", "target": "happened"},
-  "finish_old_engine": {"text": "Oude engine verder verwijderen", "scope": "database"},
-  "finish_old_engine_hint": {"text": "Verwijdert de eigen engine die een verhuizing naar een gedeelde engine niet kon verwijderen; de database zelf blijft.", "scope": "database"},
+  "finish_database_old_engine": {"text": "{$actor} verwijderde de oude databaseserver van database {$subject}", "scope": "hohenheim", "target": "happened"},
+  "finish_old_engine": {"text": "Oude databaseserver verder verwijderen", "scope": "database"},
+  "finish_old_engine_hint": {"text": "Verwijdert de eigen databaseserver die een verhuizing naar een gedeelde databaseserver niet kon verwijderen; de database zelf blijft.", "scope": "database"},
   "change_password": {"text": "Wachtwoord wijzigen", "scope": "database"},
-  "change_password_hint": {"text": "Zet een nieuw wachtwoord in de engine van deze database; apps die hem gebruiken krijgen het bij hun volgende deploy of herstart.", "scope": "database"},
-  "change_password_confirm": {"text": "Het wachtwoord van '{$name}' wijzigen? De engine neemt het nieuwe wachtwoord meteen over. Apps die hem gebruiken houden het oude tot hun volgende deploy of herstart, en verbindingen die ze intussen openen worden geweigerd.", "scope": "database"},
-  "change_password_confirm_generic": {"text": "Het wachtwoord van deze database wijzigen? De engine neemt het nieuwe wachtwoord meteen over. Apps die hem gebruiken houden het oude tot hun volgende deploy of herstart, en verbindingen die ze intussen openen worden geweigerd.", "scope": "database"},
+  "change_password_hint": {"text": "Zet een nieuw wachtwoord in de databaseserver van deze database; apps die hem gebruiken krijgen het bij hun volgende deploy of herstart.", "scope": "database"},
+  "change_password_confirm": {"text": "Het wachtwoord van '{$name}' wijzigen? De databaseserver neemt het nieuwe wachtwoord meteen over. Apps die hem gebruiken houden het oude tot hun volgende deploy of herstart, en verbindingen die ze intussen openen worden geweigerd.", "scope": "database"},
+  "change_password_confirm_generic": {"text": "Het wachtwoord van deze database wijzigen? De databaseserver neemt het nieuwe wachtwoord meteen over. Apps die hem gebruiken houden het oude tot hun volgende deploy of herstart, en verbindingen die ze intussen openen worden geweigerd.", "scope": "database"},
   "new_password": {"text": "Nieuw wachtwoord", "scope": "database"},
   "new_password_help": {"text": "Laat leeg om er een te genereren. Letters, cijfers, punt, liggend streepje en koppelteken, {$minimum :integer} tot {$maximum :integer} tekens.", "scope": "database"},
   "password_changed": {"text": "Het wachtwoord van {$name} is gewijzigd. Apps die hem gebruiken krijgen het nieuwe bij hun volgende deploy of herstart.", "scope": "database"},
@@ -17841,9 +17841,9 @@
   "password_not_serving": {"text": "Het wachtwoord kan nu niet gewijzigd worden. {$reason}.", "scope": "database"},
   "change_database_password": {"text": "{$actor} wijzigde het wachtwoord van database {$subject}", "scope": "hohenheim", "target": "happened"},
   "database_password_failed": {"text": "Het wachtwoord van '{$name}' wijzigen is mislukt: {$reason}", "scope": "violations"},
-  "finish_old_engine_done": {"text": "De oude engine van {$name} is verwijderd", "scope": "database"},
-  "act_finish_old_engine": {"text": "{$name} openen en de oude engine verder verwijderen", "scope": "attention_action"},
-  "database_old_engine_failed": {"text": "De oude engine van '{$name}' kon niet worden verwijderd: {$reason}. De database zelf is ongewijzigd; probeer opnieuw zodra de host antwoordt.", "scope": "violations"},
+  "finish_old_engine_done": {"text": "De oude databaseserver van {$name} is verwijderd", "scope": "database"},
+  "act_finish_old_engine": {"text": "{$name} openen en de oude databaseserver verder verwijderen", "scope": "attention_action"},
+  "database_old_engine_failed": {"text": "De oude databaseserver van '{$name}' kon niet worden verwijderd: {$reason}. De database zelf is ongewijzigd; probeer opnieuw zodra de host antwoordt.", "scope": "violations"},
   "runs_on_column": {"text": "Draait op", "scope": "database_list"},
   "last_backup_column": {"text": "Laatste backup", "scope": "database_list"},
   "runs_on": {"text": "Draait op", "scope": "database_overview"},
@@ -17860,7 +17860,7 @@
   "kept": {"text": "Bewaard", "scope": "database_overview"},
   "kept_value": {"text": ".match {$count :integer}\none {{De nieuwste dump, op {$target}}}\n* {{De nieuwste {$count :integer} dumps, op {$target}}}", "scope": "database_overview"},
   "runs_on_dedicated": {"text": "Eigen container op {$host}", "scope": "database_overview"},
-  "runs_on_shared": {"text": "Gedeelde engine {$engine} op {$host}", "scope": "database_overview"},
+  "runs_on_shared": {"text": "Gedeelde databaseserver {$engine} op {$host}", "scope": "database_overview"},
   "memory_column": {"text": "Geheugen", "scope": "host_list"},
   "disk_column": {"text": "Schijf", "scope": "host_list"},
   "disk_used": {"text": "{$used :bytes} van {$total :bytes} gebruikt", "scope": "host_list"},
@@ -18638,11 +18638,11 @@
     "scope": "dashboard"
   },
   "engines_title": {
-    "text": "Engines",
+    "text": "Databaseservers",
     "scope": "database_list"
   },
   "engines_lead": {
-    "text": "Gedeelde engines bevatten veel databanken, elk met een eigen gebruiker. Hohenheim start er een per host en soort zodra de eerste databank er een nodig heeft.",
+    "text": "Gedeelde databaseservers bevatten veel databanken, elk met een eigen gebruiker. Hohenheim start er een per host en soort zodra de eerste databank er een nodig heeft.",
     "scope": "database_list"
   },
   "engine_on_host": {
@@ -18846,23 +18846,23 @@
     "scope": "attention_title"
   },
   "database_no_engine": {
-    "text": "Er is geen engine waarop het draait",
+    "text": "Er is geen databaseserver waarop het draait",
     "scope": "attention_detail"
   },
   "database_host_unanswering": {
-    "text": "De host antwoordde niet bij de laatste controle, dus niemand weet of de engine draait",
+    "text": "De host antwoordde niet bij de laatste controle, dus niemand weet of de databaseserver draait",
     "scope": "attention_detail"
   },
   "database_engine_stopped": {
-    "text": "De engine draait niet",
+    "text": "De databaseserver draait niet",
     "scope": "attention_detail"
   },
   "database_engine_error": {
-    "text": "De engine is gestopt na een fout",
+    "text": "De databaseserver is gestopt na een fout",
     "scope": "attention_detail"
   },
   "database_engine_killed": {
-    "text": "De engine draait, maar werd gestopt omdat het geheugen op was",
+    "text": "De databaseserver draait, maar werd gestopt omdat het geheugen op was",
     "scope": "attention_detail"
   },
   "out_of_memory": [
@@ -20838,8 +20838,8 @@
   "build_hook_revoke_description": {"text": "Trekt de build-hook in: de URL antwoordt daarna als een onbekende. Dit kan niet ongedaan worden; maak in de plaats een nieuwe hook.", "scope": "hohenheim"},
   "delete_dns_zone_description": {"text": "Verwijdert de DNS-zone en haar records; deze server antwoordt er niet meer voor.", "scope": "hohenheim"},
   "delete_dns_peer_description": {"text": "Verwijdert de DNS-peer, zodat er geen zones meer naar of van die peer overgedragen worden.", "scope": "hohenheim"},
-  "delete_database_description": {"text": "Verwijdert de database met haar gegevens: haar eigen container en volume, of haar database en gebruiker op een gedeelde engine. Geweigerd zolang een app ze nog gebruikt. Dit kan niet ongedaan worden.", "scope": "hohenheim"},
-  "delete_database_engine_description": {"text": "Verwijdert de database-engine: de container en het datavolume van haar databases worden gewist. Geweigerd zolang er nog databases op staan. Dit kan niet ongedaan worden.", "scope": "hohenheim"},
+  "delete_database_description": {"text": "Verwijdert de database met haar gegevens: haar eigen container en volume, of haar database en gebruiker op een gedeelde databaseserver. Geweigerd zolang een app ze nog gebruikt. Dit kan niet ongedaan worden.", "scope": "hohenheim"},
+  "delete_database_engine_description": {"text": "Verwijdert de databaseserver: de container en het datavolume van haar databases worden gewist. Geweigerd zolang er nog databases op staan. Dit kan niet ongedaan worden.", "scope": "hohenheim"},
   "delete_database_dump_description": {"text": "Verwijdert de dump: het bestand wordt van het back-updoel gewist, daarna het record. Geweigerd zolang hij nog uploadt.", "scope": "hohenheim"},
   "stop_stack_description": {"text": "Stopt de containers van de stack, die waarvan andere afhangen als laatste. Volumes en instellingen blijven.", "scope": "hohenheim"},
   "delete_stack_description": {"text": "Verwijdert de stack: de containers en het netwerk verdwijnen; de volumes blijven op de host.", "scope": "hohenheim"},
@@ -21115,10 +21115,10 @@
   "create_database_description": {"text": "Maakt een beheerde database aan via het eigen aanmaken van de pagina Databases; ze wordt op de achtergrond ingericht.", "scope": "hohenheim"},
   "change_database": {"text": "Een database wijzigen", "scope": "hohenheim"},
   "change_database_description": {"text": "Wijzigt de geheugen- en CPU-grenzen van een database via het eigen opslaan van de pagina Databases, of haar wachtwoord zoals de knop Wachtwoord wijzigen dat doet.", "scope": "hohenheim"},
-  "create_database_engine": {"text": "Een database-engine aanmaken", "scope": "hohenheim"},
-  "create_database_engine_description": {"text": "Maakt een gedeelde database-engine aan via het eigen aanmaken van de enginepagina; ze start op de achtergrond.", "scope": "hohenheim"},
-  "change_database_engine": {"text": "Een database-engine wijzigen", "scope": "hohenheim"},
-  "change_database_engine_description": {"text": "Wijzigt de geheugen- en CPU-grenzen van een gedeelde engine via het eigen opslaan van de enginepagina.", "scope": "hohenheim"},
+  "create_database_engine": {"text": "Een databaseserver aanmaken", "scope": "hohenheim"},
+  "create_database_engine_description": {"text": "Maakt een gedeelde databaseserver aan via het eigen aanmaken van de databaseserverpagina; ze start op de achtergrond.", "scope": "hohenheim"},
+  "change_database_engine": {"text": "Een databaseserver wijzigen", "scope": "hohenheim"},
+  "change_database_engine_description": {"text": "Wijzigt de geheugen- en CPU-grenzen van een gedeelde databaseserver via het eigen opslaan van de databaseserverpagina.", "scope": "hohenheim"},
   "create_database_link": {"text": "Een database koppelen", "scope": "hohenheim"},
   "create_database_link_description": {"text": "Koppelt een beheerde database aan een app via het tabblad Gekoppelde databases van de app.", "scope": "hohenheim"},
   "change_database_link": {"text": "Een gekoppelde database wijzigen", "scope": "hohenheim"},
@@ -21128,7 +21128,7 @@
   "change_backup_target": {"text": "Een back-updoel wijzigen", "scope": "hohenheim"},
   "change_backup_target_description": {"text": "Wijzigt wat de aanroep van een back-updoel stuurt via het eigen opslaan van de instellingenpagina; alle andere instellingen blijven zoals ze zijn.", "scope": "hohenheim"},
   "database_thing": {"text": "een database", "scope": "hohenheim"},
-  "database_engine_thing": {"text": "een database-engine", "scope": "hohenheim"},
+  "database_engine_thing": {"text": "een databaseserver", "scope": "hohenheim"},
   "database_link_thing": {"text": "een gekoppelde database", "scope": "hohenheim"},
   "backup_target_thing": {"text": "een back-updoel", "scope": "hohenheim"},
   "mcp_tool_database_set": {"text": "Maakt een beheerde database (PostgreSQL, MySQL, Redis of MongoDB) aan op een host, of wijzigt haar geheugen- en CPU-grenzen of haar wachtwoord. Naam, engine, plaatsing, host en inloggegevens liggen vast zodra ze bestaat. Wie geen beheerder is, kan er een aanmaken met alleen naam en engine. Ze wordt op de achtergrond ingericht: read DB12 toont Provisioning tot ze dient. Een app krijgt ze pas als ze gekoppeld is (app_database_set) en de app opnieuw uitgerold is. Een nieuwe grens maakt de container opnieuw, dus verbindingen vallen weg tot ze terug is. Antwoordt met de code (DB12).", "scope": "hohenheim"},
@@ -22246,5 +22246,51 @@
   "title_running_for": {"text": "{$state} al {$for :duration style=running}", "scope": "app_health"},
   "title_starting_for": {"text": "{$state}, {$for :duration style=running}", "scope": "app_health"},
   "title_stopped_since": {"text": "{$state} sinds {$at :datetime}", "scope": "app_health"},
-  "title_stopped_since_by": {"text": "{$state} sinds {$at :datetime}, door {$actor}", "scope": "app_health"}
+  "title_stopped_since_by": {"text": "{$state} sinds {$at :datetime}, door {$actor}", "scope": "app_health"},
+  "default": {"text": "Standaard", "scope": "capability"},
+  "default_description": {"text": "De nieuwe databases van een project van de soort van deze databaseserver komen hier, tenzij er een andere gekozen wordt.", "scope": "capability"},
+  "allowance_own_servers": {"text": "Een database mag een eigen server krijgen", "scope": "project"},
+  "allowance_own_servers_help": {"text": "Of een database een eigen databaseserver mag krijgen, die geheugen van het project neemt.", "scope": "project"},
+  "allowance_own_servers_screen": {"text": "Aan, dan kiest een maker per database. Zo'n database telt mee voor het geheugen van {$project}. Redis bestaat alleen zo.", "scope": "project"},
+  "allowance_databases": {"text": "Databases", "scope": "project"},
+  "allowance_databases_lead": {"text": "De mensen van het project zien en kiezen alleen wat hier aangevinkt is.", "scope": "project"},
+  "allowance_databases_may": {"text": "Mag databases maken", "scope": "project"},
+  "allowance_databases_may_help": {"text": "Of de mensen van het project databases mogen maken; false laat ze er geen maken, wat er verder ook genoemd wordt.", "scope": "project"},
+  "allowance_databases_may_screen": {"text": "Uit, dan wordt op de adressen van {$project} niets aangeboden om een database te maken. De mensen ervan zien wel de databases die u ervoor maakt.", "scope": "project"},
+  "allowance_servers_help": {"text": "De databaseservers waarop de nieuwe databases van het project mogen komen, op hun code. De eigen server van een ander project is hier onbekend.", "scope": "project"},
+  "allowance_servers_choose": {"text": "Databaseservers die {$project} mag gebruiken", "scope": "project"},
+  "allowance_defaults_help": {"text": "Van de toegestane databaseservers die waarop nieuwe databases van hun soort komen, tenzij er een andere gekozen wordt, hoogstens een per soort, op hun code. Geen voor een soort: de eigen server van het project ervan, anders de eerste.", "scope": "project"},
+  "allowance_defaults_choose": {"text": "Nieuwe databases gaan naar", "scope": "project"},
+  "for_everyone": [{"text": "Iedereen mag hem gebruiken", "scope": "hohenheim_field"}, {"text": "Iedereen mag hem gebruiken", "scope": "database_engine"}],
+  "only_for": {"text": "Alleen voor", "scope": "hohenheim_field"},
+  "database_used_by": [{"text": "Gebruikt door", "scope": "hohenheim_field"}, {"text": "Hij krijgt het adres, de gebruiker en het wachtwoord vanzelf bij zijn volgende herstart. Laat leeg om later te beslissen.", "scope": "help"}],
+  "database_server_for_everyone": {"text": "Aan, dan kan hij voor elk project aangevinkt worden. Uit, dan zien alleen u, de andere beheerders en het project ernaast hem.", "scope": "help"},
+  "database_server_only_for": {"text": "Het project waarvan hij is: de mensen ervan zien hem, en de nieuwe databases ervan van deze soort komen erop. Geen ander project ziet hem.", "scope": "help"},
+  "database_server_only_for_code": {"text": "Het project waarvan hij is, op zijn code (PR3), als hij niet voor iedereen is; weggelaten gebruiken alleen beheerders hem.", "scope": "help"},
+  "database_used_by_code": {"text": "De app waaraan hij bij het maken gekoppeld wordt, op zijn code (AP3); die krijgt het adres, de gebruiker en het wachtwoord bij zijn volgende herstart.", "scope": "help"},
+  "database_project": {"text": "Het project waarin hij gemaakt wordt.", "scope": "help"},
+  "database_project_code": {"text": "Het project waarin hij gemaakt wordt, op zijn code (PR3); op het adres van een project dat project.", "scope": "help"},
+  "database_server_unknown": {"text": "Geen databaseserver {$server}", "scope": "violations"},
+  "database_default_twice": {"text": "{$first} en {$second} zijn van een soort: nieuwe databases van een soort gaan naar een van beide", "scope": "violations"},
+  "databases_not_allowed": {"text": "{$project} laat zijn mensen geen database maken", "scope": "violations"},
+  "database_own_server_not_allowed": {"text": "{$project} geeft geen database een eigen server", "scope": "violations"},
+  "database_kind_not_allowed": {"text": "{$project} heeft geen databaseserver voor {$engine}", "scope": "violations"},
+  "database_used_by_unknown": {"text": "Die app kan geen nieuwe database van u krijgen", "scope": "violations"},
+  "server_other_kind": {"text": "Draait een andere soort", "scope": "database"},
+  "goes_own_server": {"text": "Hij krijgt een eigen server, die geheugen van {$project} neemt.", "scope": "database"},
+  "goes_on": {"text": "Hij komt op {$server}, de databaseserver van {$project} voor {$kind}.", "scope": "database"},
+  "goes_on_default": {"text": "{$project} heeft er {$count :number} voor {$kind}. Nieuwe databases gaan naar {$server}, tenzij u een andere kiest.", "scope": "database"},
+  "server_pick_help": {"text": "Laat leeg voor de standaard van {$project} voor die soort.", "scope": "database"},
+  "lives_shared": {"text": "Op een gedeelde databaseserver", "scope": "database"},
+  "lives_shared_hint": {"text": "Naast de andere databases van {$project}.", "scope": "database"},
+  "lives_own": {"text": "Op een eigen server", "scope": "database"},
+  "lives_own_hint": {"text": "Alleen erop. Neemt geheugen van {$project}.", "scope": "database"},
+  "lives_own_memory": {"text": "{$hint} {$memory}", "scope": "database"},
+  "who_may_use": {"text": "Wie mag hem gebruiken", "scope": "database_engine"},
+  "for_operator": {"text": "Alleen beheerders", "scope": "database_engine"},
+  "for_project": {"text": "Alleen voor {$project}", "scope": "database_engine"},
+  "database_own_server_and_server": {"text": "Een database op een eigen server komt op geen andere databaseserver", "scope": "violations"},
+  "database_server": {"text": "Databaseserver", "scope": "hohenheim_field"},
+  "database_server_pick": {"text": "Laat leeg voor de standaard van het project voor die soort.", "scope": "help"},
+  "database_server_code": {"text": "De database-engine (DE3) waarop hij komt, voor wie geen beheerder is: een die zijn project toestaat; weggelaten de standaard van het project voor die soort.", "scope": "help"}
 }

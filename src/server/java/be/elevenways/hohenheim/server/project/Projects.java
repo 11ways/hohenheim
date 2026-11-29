@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -251,6 +252,21 @@ public final class Projects {
     public static <T> T createInto(@Nullable Integer projectId, @Nullable Integer environmentId,
                                    @Nullable AccessContext ctx, @Nullable Row template, @NonNull String projectField,
                                    @NonNull String environmentField, @NonNull Supplier<T> create) {
+        return createIntoJudged(projectId, environmentId, ctx,
+            project -> ProjectAllowances.requireTemplate(ctx, project, template), projectField, environmentField,
+            create);
+    }
+
+    /**
+     * {@link #createInto(Integer, Integer, AccessContext, Row, String, String, Supplier)} of a thing what the project
+     * may use judges by its own rule: a database's.
+     *
+     * @param allowed refuses the create into the project it is handed when the project does not let it be made
+     */
+    public static <T> T createIntoJudged(@Nullable Integer projectId, @Nullable Integer environmentId,
+                                         @Nullable AccessContext ctx, @NonNull Consumer<Row> allowed,
+                                         @NonNull String projectField, @NonNull String environmentField,
+                                         @NonNull Supplier<T> create) {
         projectId = intoDoor(projectId, environmentId, ctx);
         if (projectId == null && environmentId == null) {
             return create.get();
@@ -262,7 +278,7 @@ public final class Projects {
                 : Violations.ofField(environmentField, environmentId,
                     HohenheimMicrocopy.VIOLATIONS.of("project_member_required"));
         }
-        ProjectAllowances.requireTemplate(ctx, project, template);
+        allowed.accept(project);
         List<T> created = new ArrayList<>(1);
         HohenheimAccess.withCreationOwner(ownerSubjectsOf(project), () -> created.add(create.get()));
         return created.getFirst();

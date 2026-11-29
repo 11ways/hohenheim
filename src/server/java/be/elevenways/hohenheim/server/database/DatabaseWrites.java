@@ -231,7 +231,8 @@ public final class DatabaseWrites {
      * the form) and bring the container up after commit.
      *
      * AIDEV-NOTE: there is deliberately no refusal of a second engine of the same kind on one host: running two major
-     * versions side by side is why an engine can be created by hand at all. The allocation funnel resolves the FIRST.
+     * versions side by side, or one belonging to a project, is why an engine can be created by hand at all. The
+     * allocation funnel resolves the oldest one for everyone (DatabaseEngineModel.findOnHost).
      *
      * @return the new engine's id
      * @throws Violations a refused name or engine, or the host budget's refusal
@@ -273,6 +274,9 @@ public final class DatabaseWrites {
         row.set(DatabaseEngineModel.MEMORY_LIMIT_MB, limits.memoryMb());
         row.set(DatabaseEngineModel.CPU_LIMIT, limits.cpus());
         row.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_PROVISIONING);
+        // Every project may be allowed it unless the save says it belongs to one (ProjectAllowances.reserve).
+        row.set(DatabaseEngineModel.FOR_EVERYONE,
+            !Boolean.FALSE.equals(values.getOrDefault(DatabaseEngineModel.FOR_EVERYONE.getName(), Boolean.TRUE)));
         model.save(row);
 
         // Books the engine against the host budget through the instance write hook, and refuses here (never on a pool

@@ -1507,7 +1507,7 @@
     "scope": "count"
   },
   "engines": {
-    "text": ".match {$count :integer}\none {{1 shared database engine}}\n* {{{$count :integer} shared database engines}}",
+    "text": ".match {$count :integer}\none {{1 shared database server}}\n* {{{$count :integer} shared database servers}}",
     "scope": "count"
   },
   "stacks": {
@@ -1640,12 +1640,12 @@
   ],
   "reconcile_engine_isolation": [
     {
-      "text": "Check database engine isolation",
+      "text": "Check database server isolation",
       "scope": "hohenheim",
       "target": "task_label"
     },
     {
-      "text": "Each app's database stays walled off from the others on shared engines",
+      "text": "Each app's database stays walled off from the others on shared database servers",
       "scope": "hohenheim",
       "target": "task_description"
     }
@@ -3057,11 +3057,11 @@
       "case": "sentence"
     },
     {
-      "text": "Database engines",
+      "text": "Database servers",
       "scope": "database_engine"
     },
     {
-      "text": "database engines",
+      "text": "database servers",
       "scope": "database_engine",
       "case": "sentence"
     },
@@ -3382,7 +3382,7 @@
       "scope": "nav_cluster"
     },
     {
-      "text": "This installation's settings, templates, images, git connections, engines, notification channels, backup targets and build.",
+      "text": "This installation's settings, templates, images, git connections, database servers, notification channels, backup targets and build.",
       "scope": "nav_cluster_hint"
     }
   ],
@@ -3542,7 +3542,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Name of the initial database created inside the engine.",
+      "text": "Name of the initial database created inside the database server.",
       "scope": "help"
     }
   ],
@@ -4504,7 +4504,7 @@
       "scope": "database"
     },
     {
-      "text": "Delete engine '{$name}'? Its container and its data volume are destroyed. It is refused while any database still lives on it.",
+      "text": "Delete database server '{$name}'? Its container and its data volume are destroyed. It is refused while any database still lives on it.",
       "scope": "database_engine"
     }
   ],
@@ -6329,7 +6329,7 @@
       "scope": "database"
     },
     {
-      "text": "Delete this engine record WITHOUT verifying its container was removed? Whatever still runs on the host survives, and the root credentials are lost.",
+      "text": "Delete this database server's record WITHOUT verifying its container was removed? Whatever still runs on the host survives, and the root credentials are lost.",
       "scope": "database_engine"
     }
   ],
@@ -6339,7 +6339,7 @@
       "scope": "database"
     },
     {
-      "text": "Delete the record of engine '{$name}' WITHOUT verifying its container was removed? Whatever still runs on the host survives, and the root credentials are lost. Type the engine name to confirm.",
+      "text": "Delete the record of database server '{$name}' WITHOUT verifying its container was removed? Whatever still runs on the host survives, and the root credentials are lost. Type the database server name to confirm.",
       "scope": "database_engine"
     }
   ],
@@ -6349,7 +6349,7 @@
       "scope": "database"
     },
     {
-      "text": "Record of engine '{$name}' deleted; its host resources were NOT verified removed",
+      "text": "Record of database server '{$name}' deleted; its host resources were NOT verified removed",
       "scope": "database_engine"
     }
   ],
@@ -10696,11 +10696,11 @@
       "case": "sentence"
     },
     {
-      "text": "Database engine",
+      "text": "Database server",
       "scope": "database_engine"
     },
     {
-      "text": "database engine",
+      "text": "database server",
       "scope": "database_engine",
       "case": "sentence"
     },
@@ -12084,7 +12084,7 @@
       "scope": "admin_inbox"
     },
     {
-      "text": "Shared engine processes that host many managed databases on one host.",
+      "text": "Shared database servers that hold many managed databases on one host.",
       "scope": "database_engine"
     },
     {
@@ -13490,7 +13490,7 @@
       "scope": "auth_provider"
     },
     {
-      "text": "Engine '{$name}' still hosts {$databases}. Move or delete those databases first.",
+      "text": "Database server '{$name}' still hosts {$databases}. Move or delete those databases first.",
       "scope": "database_engine"
     }
   ],
@@ -14235,11 +14235,11 @@
   },
   "resize_notice": [
     {
-      "text": "Only the memory and CPU ceilings can be changed here; every other field describes the container that was provisioned. Saving a new ceiling recreates the engine on the same data volume, so open connections drop until it is back.",
+      "text": "Only the memory and CPU ceilings can be changed here; every other field describes the container that was provisioned. Saving a new ceiling recreates the database server on the same data volume, so open connections drop until it is back.",
       "scope": "database"
     },
     {
-      "text": "Only the memory and CPU ceilings can be changed here; every other field describes the container that was provisioned. Saving a new ceiling recreates the engine, so every database on it loses its connections until it is back.",
+      "text": "Only the memory and CPU ceilings can be changed here; every other field describes the container that was provisioned. Saving a new ceiling recreates the database server, so every database on it loses its connections until it is back.",
       "scope": "database_engine"
     }
   ],
@@ -15155,15 +15155,15 @@
   },
   "database_engine": [
     {
-      "text": "Shared engine",
+      "text": "Shared database server",
       "scope": "hohenheim_field"
     },
     {
-      "text": "Leave blank for this host's engine of that kind, which is created on demand.",
+      "text": "Leave blank for this host's database server of that kind, which is created on demand.",
       "scope": "help"
     },
     {
-      "text": "Database engine {$name}",
+      "text": "Database server {$name}",
       "scope": "attention_title"
     }
   ],
@@ -15176,7 +15176,7 @@
     "scope": "hohenheim_field"
   },
   "database_placement": {
-    "text": "Its own engine container, or a logical database on an engine this host shares. Redis and tmpfs databases are always dedicated.",
+    "text": "Its own engine container, or a logical database on a database server this host shares. Redis and tmpfs databases are always dedicated.",
     "scope": "help"
   },
   "database_engine_name": {
@@ -15184,7 +15184,7 @@
     "scope": "help"
   },
   "database_engine_root_user": {
-    "text": "The superuser the controller drives this engine with. An app never sees it.",
+    "text": "The superuser the controller drives this database server with. An app never sees it.",
     "scope": "help"
   },
   "database_engine_root_password": {
@@ -15196,23 +15196,23 @@
     "scope": "database_placement"
   },
   "database_shared_without_engine": {
-    "text": "A shared database must name the engine it lives on",
+    "text": "A shared database must name the database server it lives on",
     "scope": "violations"
   },
   "database_engine_on_dedicated": {
-    "text": "A dedicated database owns its own engine container, so it names no shared engine",
+    "text": "A dedicated database owns its own engine container, so it names no shared database server",
     "scope": "violations"
   },
   "database_ephemeral_shared": {
-    "text": "A tmpfs database is its own container by definition, so it cannot live on a shared engine",
+    "text": "A tmpfs database is its own container by definition, so it cannot live on a shared database server",
     "scope": "violations"
   },
   "database_already_shared": {
-    "text": "Database '{$name}' already lives on a shared engine",
+    "text": "Database '{$name}' already lives on a shared database server",
     "scope": "violations"
   },
   "database_not_active": {
-    "text": "Database '{$name}' is {$status}; only an active database can move onto a shared engine",
+    "text": "Database '{$name}' is {$status}; only an active database can move onto a shared database server",
     "scope": "violations"
   },
   "database_placement_unsupported": {
@@ -15224,67 +15224,67 @@
     "scope": "violations"
   },
   "database_image_engine_mismatch": {
-    "text": "Engine '{$engine}' runs {$running}, not {$image}; leave the image blank to use the engine's, or pick another engine",
+    "text": "Database server '{$engine}' runs {$running}, not {$image}; leave the image blank to use the database server's, or pick another database server",
     "scope": "violations"
   },
   "database_engine_in_use": {
-    "text": "Engine '{$name}' still hosts {$databases}; move or delete those databases first",
+    "text": "Database server '{$name}' still hosts {$databases}; move or delete those databases first",
     "scope": "violations"
   },
   "database_shared_limits": {
-    "text": "A shared database has no ceilings of its own: the memory and CPU limits live on the engine that serves it",
+    "text": "A shared database has no ceilings of its own: the memory and CPU limits live on the database server that serves it",
     "scope": "violations"
   },
   "database_engine_kind_mismatch": {
-    "text": "That engine does not run {$engine}",
+    "text": "That database server does not run {$engine}",
     "scope": "violations"
   },
   "database_engine_host_mismatch": {
-    "text": "Engine '{$name}' runs on {$server} while the database runs on {$database_server}; a link network only exists on the daemon both share",
+    "text": "Database server '{$name}' runs on {$server} while the database runs on {$database_server}; a link network only exists on the daemon both share",
     "scope": "violations"
   },
   "database_logical_name_taken": {
-    "text": "Logical database '{$database}' already exists on engine '{$engine}' (record '{$record}'); two records must never share one database",
+    "text": "Logical database '{$database}' already exists on database server '{$engine}' (record '{$record}'); two records must never share one database",
     "scope": "violations"
   },
   "database_logical_user_taken": {
-    "text": "User '{$user}' already exists on engine '{$engine}' (record '{$record}'); on a shared engine every database needs its own user",
+    "text": "User '{$user}' already exists on database server '{$engine}' (record '{$record}'); on a shared database server every database needs its own user",
     "scope": "violations"
   },
   "database_logical_identifier": {
-    "text": "Use only letters, digits, dot, underscore and dash, at most {$maximum :integer} characters: the value is spelled into the engine's own shell",
+    "text": "Use only letters, digits, dot, underscore and dash, at most {$maximum :integer} characters: the value is spelled into the database server's own shell",
     "scope": "violations"
   },
   "database_logical_password": {
-    "text": "Use a password of {$minimum :integer} to {$maximum :integer} characters, only letters, digits, dot, underscore and dash: a shorter one cannot be hidden in logs, and it is spelled into the engine's own shell",
+    "text": "Use a password of {$minimum :integer} to {$maximum :integer} characters, only letters, digits, dot, underscore and dash: a shorter one cannot be hidden in logs, and it is spelled into the database server's own shell",
     "scope": "violations"
   },
   "database_engine_destroy_failed": {
-    "text": "Destroy of engine '{$name}' could not verify its teardown: {$reason}. The record is kept; force delete it once the host is reachable again.",
+    "text": "Destroy of database server '{$name}' could not verify its teardown: {$reason}. The record is kept; force delete it once the host is reachable again.",
     "scope": "violations"
   },
   "move_shared": [
     {
-      "text": "Move to shared engine",
+      "text": "Move to shared database server",
       "scope": "database"
     },
     {
-      "text": "Moved to a shared engine",
+      "text": "Moved to a shared database server",
       "scope": "hohenheim",
       "target": "history_fact"
     },
     {
-      "text": "{$actor} moved database {$subject} to a shared engine",
+      "text": "{$actor} moved database {$subject} to a shared database server",
       "scope": "hohenheim",
       "target": "happened"
     }
   ],
   "move_shared_hint": {
-    "text": "Move this database onto the host's shared engine, as a logical database with its own user.",
+    "text": "Move this database onto the host's shared database server, as a logical database with its own user.",
     "scope": "database"
   },
   "move_shared_confirm": {
-    "text": "Move '{$name}' onto this host's shared engine? Every attached app is stopped while the dump and the restore run, the record reads Provisioning meanwhile, and the dump is kept under the backup path as a rollback.",
+    "text": "Move '{$name}' onto this host's shared database server? Every attached app is stopped while the dump and the restore run, the record reads Provisioning meanwhile, and the dump is kept under the backup path as a rollback.",
     "scope": "database"
   },
   "move_shared_ok": {
@@ -15292,19 +15292,19 @@
     "scope": "database"
   },
   "move_started": {
-    "text": "Moving '{$name}' onto a shared engine; the record reads Provisioning until it is done",
+    "text": "Moving '{$name}' onto a shared database server; the record reads Provisioning until it is done",
     "scope": "database"
   },
   "shared_notice": {
-    "text": "This is a logical database on a shared engine, so it has no ceilings of its own: resize the engine on the Database engines list. Every other field describes what was provisioned.",
+    "text": "This is a logical database on a shared database server, so it has no ceilings of its own: resize the database server on the Database servers list. Every other field describes what was provisioned.",
     "scope": "database"
   },
   "delete_confirm_shared": {
-    "text": "Delete '{$name}'? Its logical database and its user are dropped on the shared engine and the data is lost; the engine itself stays up, serving the other databases on it.",
+    "text": "Delete '{$name}'? Its logical database and its user are dropped on the shared database server and the data is lost; the database server itself stays up, serving the other databases on it.",
     "scope": "database"
   },
   "engine_provisioning_failed_reason": {
-    "text": "The engine could not be brought up: {$reason}",
+    "text": "The database server could not be brought up: {$reason}",
     "scope": "attention_detail"
   },
   "database_operation_failed": {
@@ -15312,11 +15312,11 @@
     "scope": "attention_detail"
   },
   "tier_database_engine": {
-    "text": "Database engine",
+    "text": "Database server",
     "scope": "server_overview"
   },
   "move_shared_confirm_generic": {
-    "text": "Move this database onto the host's shared engine? Every attached app is stopped while the dump and the restore run, the record reads Provisioning meanwhile, and the dump is kept under the backup path as a rollback.",
+    "text": "Move this database onto the host's shared database server? Every attached app is stopped while the dump and the restore run, the record reads Provisioning meanwhile, and the dump is kept under the backup path as a rollback.",
     "scope": "database"
   },
   "deploy_done": {
@@ -15392,11 +15392,11 @@
     "scope": "violations"
   },
   "database_move_leftover_subject": {
-    "text": "Database {$name} moved, but its old engine is still running",
+    "text": "Database {$name} moved, but its old database server is still running",
     "scope": "alert"
   },
   "database_move_leftover_body": {
-    "text": "Database {$name} now lives on shared engine {$engine}, but its old dedicated engine could not be removed and still holds its port, memory and a copy of the data: {$reason}. Remove the old engine container by hand.",
+    "text": "Database {$name} now lives on shared database server {$engine}, but its old dedicated database server could not be removed and still holds its port, memory and a copy of the data: {$reason}. Remove the old engine container by hand.",
     "scope": "alert"
   },
   "control_plane_backup_failed_subject": {
@@ -15469,11 +15469,11 @@
   },
   "database_move_leftover": [
     {
-      "text": "Old database engine left after a move",
+      "text": "Old database server left after a move",
       "scope": "notification_event"
     },
     {
-      "text": "Its old engine {$engine} on {$host} could not be removed and still holds its port, memory and a copy of the data.",
+      "text": "Its old database server {$engine} on {$host} could not be removed and still holds its port, memory and a copy of the data.",
       "scope": "attention_detail"
     }
   ],
@@ -16951,7 +16951,7 @@
     "scope": "attention_action"
   },
   "act_open_engine": {
-    "text": "Open the engine",
+    "text": "Open the database server",
     "scope": "attention_action"
   },
   "act_open_databases": {
@@ -17228,10 +17228,10 @@
   "spamservice_stop": { "text": "{$actor} stopped the spam filter", "scope": "hohenheim", "target": "happened" },
   "spamservice_restart": { "text": "{$actor} restarted the spam filter", "scope": "hohenheim", "target": "happened" },
   "delete_database": { "text": "{$actor} deleted database {$subject}", "scope": "hohenheim", "target": "happened" },
-  "move_database_shared": { "text": "{$actor} moved database {$subject} to a shared engine", "scope": "hohenheim", "target": "happened" },
+  "move_database_shared": {"text": "{$actor} moved database {$subject} to a shared database server", "scope": "hohenheim", "target": "happened"},
   "force_delete_database": { "text": "{$actor} force-deleted database {$subject}", "scope": "hohenheim", "target": "happened" },
-  "delete_database_engine": { "text": "{$actor} deleted database engine {$subject}", "scope": "hohenheim", "target": "happened" },
-  "force_delete_database_engine": { "text": "{$actor} force-deleted database engine {$subject}", "scope": "hohenheim", "target": "happened" },
+  "delete_database_engine": {"text": "{$actor} deleted database server {$subject}", "scope": "hohenheim", "target": "happened"},
+  "force_delete_database_engine": {"text": "{$actor} force-deleted database server {$subject}", "scope": "hohenheim", "target": "happened"},
   "acknowledge_posture": { "text": "{$actor} accepted the security posture of {$subject}", "scope": "hohenheim", "target": "happened" },
   "probe_server": { "text": "{$actor} checked whether {$subject} answers", "scope": "hohenheim", "target": "happened" },
   "cordon_server": { "text": "{$actor} stopped new apps on {$subject}", "scope": "hohenheim", "target": "happened" },
@@ -17827,13 +17827,13 @@
   "move_not_active": {"text": "Only a running database can move.", "scope": "database"},
   "move_not_serving": {"text": "It cannot move now. {$reason}.", "scope": "database"},
   "back_up_database": {"text": "{$actor} backed up database {$subject}", "scope": "hohenheim", "target": "happened"},
-  "finish_database_old_engine": {"text": "{$actor} finished removing the old engine of database {$subject}", "scope": "hohenheim", "target": "happened"},
-  "finish_old_engine": {"text": "Finish removing the old engine", "scope": "database"},
-  "finish_old_engine_hint": {"text": "Removes the dedicated engine a move onto a shared engine could not remove; the database itself stays.", "scope": "database"},
+  "finish_database_old_engine": {"text": "{$actor} finished removing the old database server of database {$subject}", "scope": "hohenheim", "target": "happened"},
+  "finish_old_engine": {"text": "Finish removing the old database server", "scope": "database"},
+  "finish_old_engine_hint": {"text": "Removes the dedicated database server a move onto a shared database server could not remove; the database itself stays.", "scope": "database"},
   "change_password": {"text": "Change password", "scope": "database"},
-  "change_password_hint": {"text": "Sets a new password inside this database's engine; apps that use it get it at their next deploy or restart.", "scope": "database"},
-  "change_password_confirm": {"text": "Change the password of '{$name}'? The engine takes the new password at once. Apps that use it keep the old one until their next deploy or restart, and connections they open meanwhile are refused.", "scope": "database"},
-  "change_password_confirm_generic": {"text": "Change the password of this database? The engine takes the new password at once. Apps that use it keep the old one until their next deploy or restart, and connections they open meanwhile are refused.", "scope": "database"},
+  "change_password_hint": {"text": "Sets a new password inside this database's database server; apps that use it get it at their next deploy or restart.", "scope": "database"},
+  "change_password_confirm": {"text": "Change the password of '{$name}'? The database server takes the new password at once. Apps that use it keep the old one until their next deploy or restart, and connections they open meanwhile are refused.", "scope": "database"},
+  "change_password_confirm_generic": {"text": "Change the password of this database? The database server takes the new password at once. Apps that use it keep the old one until their next deploy or restart, and connections they open meanwhile are refused.", "scope": "database"},
   "new_password": {"text": "New password", "scope": "database"},
   "new_password_help": {"text": "Leave it empty to generate one. Letters, digits, dot, underscore and dash, {$minimum :integer} to {$maximum :integer} characters.", "scope": "database"},
   "password_changed": {"text": "Changed the password of {$name}. Apps that use it get the new one at their next deploy or restart.", "scope": "database"},
@@ -17841,9 +17841,9 @@
   "password_not_serving": {"text": "Its password cannot be changed now. {$reason}.", "scope": "database"},
   "change_database_password": {"text": "{$actor} changed the password of database {$subject}", "scope": "hohenheim", "target": "happened"},
   "database_password_failed": {"text": "Changing the password of '{$name}' failed: {$reason}", "scope": "violations"},
-  "finish_old_engine_done": {"text": "Removed the old engine of {$name}", "scope": "database"},
-  "act_finish_old_engine": {"text": "Open {$name} and finish removing its old engine", "scope": "attention_action"},
-  "database_old_engine_failed": {"text": "The old engine of '{$name}' could not be removed: {$reason}. The database itself is untouched; retry once the host answers.", "scope": "violations"},
+  "finish_old_engine_done": {"text": "Removed the old database server of {$name}", "scope": "database"},
+  "act_finish_old_engine": {"text": "Open {$name} and finish removing its old database server", "scope": "attention_action"},
+  "database_old_engine_failed": {"text": "The old database server of '{$name}' could not be removed: {$reason}. The database itself is untouched; retry once the host answers.", "scope": "violations"},
   "runs_on_column": {"text": "Runs on", "scope": "database_list"},
   "last_backup_column": {"text": "Last backup", "scope": "database_list"},
   "runs_on": {"text": "Runs on", "scope": "database_overview"},
@@ -17860,7 +17860,7 @@
   "kept": {"text": "Kept", "scope": "database_overview"},
   "kept_value": {"text": ".match {$count :integer}\none {{The newest dump, on {$target}}}\n* {{The newest {$count :integer} dumps, on {$target}}}", "scope": "database_overview"},
   "runs_on_dedicated": {"text": "Own container on {$host}", "scope": "database_overview"},
-  "runs_on_shared": {"text": "Shared engine {$engine} on {$host}", "scope": "database_overview"},
+  "runs_on_shared": {"text": "Shared database server {$engine} on {$host}", "scope": "database_overview"},
   "memory_column": {"text": "Memory", "scope": "host_list"},
   "disk_column": {"text": "Disk", "scope": "host_list"},
   "disk_used": {"text": "{$used :bytes} of {$total :bytes} used", "scope": "host_list"},
@@ -18638,11 +18638,11 @@
     "scope": "dashboard"
   },
   "engines_title": {
-    "text": "Engines",
+    "text": "Database servers",
     "scope": "database_list"
   },
   "engines_lead": {
-    "text": "Shared engines hold many databases, each with its own user. Hohenheim starts one per host and kind when the first database needs it.",
+    "text": "Shared database servers hold many databases, each with its own user. Hohenheim starts one per host and kind when the first database needs it.",
     "scope": "database_list"
   },
   "engine_on_host": {
@@ -18846,23 +18846,23 @@
     "scope": "attention_title"
   },
   "database_no_engine": {
-    "text": "It has no engine to run on",
+    "text": "It has no database server to run on",
     "scope": "attention_detail"
   },
   "database_host_unanswering": {
-    "text": "Its host did not answer its last check, so nobody knows whether its engine runs",
+    "text": "Its host did not answer its last check, so nobody knows whether its database server runs",
     "scope": "attention_detail"
   },
   "database_engine_stopped": {
-    "text": "Its engine is not running",
+    "text": "Its database server is not running",
     "scope": "attention_detail"
   },
   "database_engine_error": {
-    "text": "Its engine stopped after an error",
+    "text": "Its database server stopped after an error",
     "scope": "attention_detail"
   },
   "database_engine_killed": {
-    "text": "Its engine runs, but was killed for running out of memory",
+    "text": "Its database server runs, but was killed for running out of memory",
     "scope": "attention_detail"
   },
   "out_of_memory": [
@@ -20838,8 +20838,8 @@
   "build_hook_revoke_description": {"text": "Revokes the build hook: its URL then answers as an unknown one. This cannot be undone; make a new hook instead.", "scope": "hohenheim"},
   "delete_dns_zone_description": {"text": "Deletes the DNS zone and its records; this server stops answering for it.", "scope": "hohenheim"},
   "delete_dns_peer_description": {"text": "Removes the DNS peer, so zones are no longer transferred to or from it.", "scope": "hohenheim"},
-  "delete_database_description": {"text": "Deletes the database with its data: its own container and volume, or its database and user on a shared engine. Refused while an app still uses it. This cannot be undone.", "scope": "hohenheim"},
-  "delete_database_engine_description": {"text": "Deletes the database engine: its container and the data volume its databases sat on are removed. Refused while databases still sit on it. This cannot be undone.", "scope": "hohenheim"},
+  "delete_database_description": {"text": "Deletes the database with its data: its own container and volume, or its database and user on a shared database server. Refused while an app still uses it. This cannot be undone.", "scope": "hohenheim"},
+  "delete_database_engine_description": {"text": "Deletes the database server: its container and the data volume its databases sat on are removed. Refused while databases still sit on it. This cannot be undone.", "scope": "hohenheim"},
   "delete_database_dump_description": {"text": "Deletes the dump: its file is removed from the backup target, then its record. Refused while it is still uploading.", "scope": "hohenheim"},
   "stop_stack_description": {"text": "Stops the stack's containers, the ones others depend on last. Volumes and settings are kept.", "scope": "hohenheim"},
   "delete_stack_description": {"text": "Deletes the stack: its containers and network are removed; its volumes stay on the host.", "scope": "hohenheim"},
@@ -21115,10 +21115,10 @@
   "create_database_description": {"text": "Creates a managed database through the Databases page's own create; it is provisioned in the background.", "scope": "hohenheim"},
   "change_database": {"text": "Change a database", "scope": "hohenheim"},
   "change_database_description": {"text": "Changes a database's memory and CPU ceilings through the Databases page's own save, or its password as the Change password button does.", "scope": "hohenheim"},
-  "create_database_engine": {"text": "Create a database engine", "scope": "hohenheim"},
-  "create_database_engine_description": {"text": "Creates a shared database engine through the engines page's own create; it comes up in the background.", "scope": "hohenheim"},
-  "change_database_engine": {"text": "Change a database engine", "scope": "hohenheim"},
-  "change_database_engine_description": {"text": "Changes a shared engine's memory and CPU ceilings through the engines page's own save.", "scope": "hohenheim"},
+  "create_database_engine": {"text": "Create a database server", "scope": "hohenheim"},
+  "create_database_engine_description": {"text": "Creates a shared database server through the database servers page's own create; it comes up in the background.", "scope": "hohenheim"},
+  "change_database_engine": {"text": "Change a database server", "scope": "hohenheim"},
+  "change_database_engine_description": {"text": "Changes a shared database server's memory and CPU ceilings through the database servers page's own save.", "scope": "hohenheim"},
   "create_database_link": {"text": "Attach a database", "scope": "hohenheim"},
   "create_database_link_description": {"text": "Attaches a managed database to an app through the app's Attached databases tab.", "scope": "hohenheim"},
   "change_database_link": {"text": "Change an attached database", "scope": "hohenheim"},
@@ -21128,7 +21128,7 @@
   "change_backup_target": {"text": "Change a backup target", "scope": "hohenheim"},
   "change_backup_target_description": {"text": "Changes what the call sends of a backup target through the settings page's own save; every other setting stays as it is.", "scope": "hohenheim"},
   "database_thing": {"text": "a database", "scope": "hohenheim"},
-  "database_engine_thing": {"text": "a database engine", "scope": "hohenheim"},
+  "database_engine_thing": {"text": "a database server", "scope": "hohenheim"},
   "database_link_thing": {"text": "an attached database", "scope": "hohenheim"},
   "backup_target_thing": {"text": "a backup target", "scope": "hohenheim"},
   "mcp_tool_database_set": {"text": "Creates a managed database (PostgreSQL, MySQL, Redis or MongoDB) on a host, or changes its memory and CPU ceilings or its password. Its name, engine, placement, host and credentials are fixed once it exists. Someone who is no administrator may create one with name and engine only. It is provisioned in the background: read DB12 shows Provisioning until it serves. An app gets it only once attached (app_database_set) and deployed. A new ceiling recreates the container, so connections drop until it is back. Answers the code (DB12).", "scope": "hohenheim"},
@@ -22246,5 +22246,51 @@
   "title_running_for": {"text": "{$state} for {$for :duration style=running}", "scope": "app_health"},
   "title_starting_for": {"text": "{$state}, {$for :duration style=running}", "scope": "app_health"},
   "title_stopped_since": {"text": "{$state} since {$at :datetime}", "scope": "app_health"},
-  "title_stopped_since_by": {"text": "{$state} since {$at :datetime}, by {$actor}", "scope": "app_health"}
+  "title_stopped_since_by": {"text": "{$state} since {$at :datetime}, by {$actor}", "scope": "app_health"},
+  "default": {"text": "Default", "scope": "capability"},
+  "default_description": {"text": "A project's new databases of this database server's kind go here unless another is picked.", "scope": "capability"},
+  "allowance_own_servers": {"text": "A database may get a server of its own", "scope": "project"},
+  "allowance_own_servers_help": {"text": "Whether a database may get a database server of its own, which takes memory of the project's.", "scope": "project"},
+  "allowance_own_servers_screen": {"text": "On, a creator chooses per database. Such a database counts toward {$project}'s memory. Redis exists only this way.", "scope": "project"},
+  "allowance_databases": {"text": "Databases", "scope": "project"},
+  "allowance_databases_lead": {"text": "The project's people see and can pick only what is ticked here.", "scope": "project"},
+  "allowance_databases_may": {"text": "May make databases", "scope": "project"},
+  "allowance_databases_may_help": {"text": "Whether the project's people may make databases at all; false lets them make none, whatever else is named.", "scope": "project"},
+  "allowance_databases_may_screen": {"text": "Off, nothing about making a database is offered at {$project}'s addresses. Its people still see the databases you make for it.", "scope": "project"},
+  "allowance_servers_help": {"text": "The database servers the project's new databases may go to, by their codes. Another project's own server is unknown here.", "scope": "project"},
+  "allowance_servers_choose": {"text": "Database servers {$project} may use", "scope": "project"},
+  "allowance_defaults_help": {"text": "Of the allowed database servers, those new databases of their kind go to unless another is picked, at most one per kind, by their codes. None for a kind: the project's own server of it, else the first.", "scope": "project"},
+  "allowance_defaults_choose": {"text": "New databases go to", "scope": "project"},
+  "for_everyone": [{"text": "Everyone may use it", "scope": "hohenheim_field"}, {"text": "Everyone may use it", "scope": "database_engine"}],
+  "only_for": {"text": "Only for", "scope": "hohenheim_field"},
+  "database_used_by": [{"text": "Used by", "scope": "hohenheim_field"}, {"text": "It gets the address, user and password by itself at its next restart. Leave empty to decide later.", "scope": "help"}],
+  "database_server_for_everyone": {"text": "On, it can be ticked for every project. Off, only you and other administrators see it, and the project named beside it.", "scope": "help"},
+  "database_server_only_for": {"text": "The project it belongs to: its people see it, and its new databases of this kind go to it. No other project sees it.", "scope": "help"},
+  "database_server_only_for_code": {"text": "The project it belongs to, by its code (PR3), when it is not for everyone; left out, only administrators use it.", "scope": "help"},
+  "database_used_by_code": {"text": "The app it is attached to as it is made, by its code (AP3); it gets the address, user and password at its next restart.", "scope": "help"},
+  "database_project": {"text": "The project it is made into.", "scope": "help"},
+  "database_project_code": {"text": "The project it is made into, by its code (PR3); at a project's address that project.", "scope": "help"},
+  "database_server_unknown": {"text": "No database server {$server}", "scope": "violations"},
+  "database_default_twice": {"text": "{$first} and {$second} are of one kind: new databases of a kind go to one of them", "scope": "violations"},
+  "databases_not_allowed": {"text": "{$project} lets its people make no database", "scope": "violations"},
+  "database_own_server_not_allowed": {"text": "{$project} gives no database a server of its own", "scope": "violations"},
+  "database_kind_not_allowed": {"text": "{$project} has no database server for {$engine}", "scope": "violations"},
+  "database_used_by_unknown": {"text": "That app cannot be given a new database of yours", "scope": "violations"},
+  "server_other_kind": {"text": "Runs another kind", "scope": "database"},
+  "goes_own_server": {"text": "It gets a server of its own, which takes memory of {$project}'s.", "scope": "database"},
+  "goes_on": {"text": "It goes on {$server}, {$project}'s database server for {$kind}.", "scope": "database"},
+  "goes_on_default": {"text": "{$project} has {$count :number} for {$kind}. New databases go to {$server} unless you pick another.", "scope": "database"},
+  "server_pick_help": {"text": "Leave empty for {$project}'s default of the kind.", "scope": "database"},
+  "lives_shared": {"text": "On a shared database server", "scope": "database"},
+  "lives_shared_hint": {"text": "Beside {$project}'s other databases.", "scope": "database"},
+  "lives_own": {"text": "On a server of its own", "scope": "database"},
+  "lives_own_hint": {"text": "Alone on it. Takes memory of {$project}'s.", "scope": "database"},
+  "lives_own_memory": {"text": "{$hint} {$memory}", "scope": "database"},
+  "who_may_use": {"text": "Who may use it", "scope": "database_engine"},
+  "for_operator": {"text": "Only administrators", "scope": "database_engine"},
+  "for_project": {"text": "Only for {$project}", "scope": "database_engine"},
+  "database_own_server_and_server": {"text": "A database on a server of its own goes on no other database server", "scope": "violations"},
+  "database_server": {"text": "Database server", "scope": "hohenheim_field"},
+  "database_server_pick": {"text": "Leave empty for the project's default of the kind.", "scope": "help"},
+  "database_server_code": {"text": "The database engine (DE3) it goes on, for someone who is no administrator: one its project allows; left out, the project's default of the kind.", "scope": "help"}
 }

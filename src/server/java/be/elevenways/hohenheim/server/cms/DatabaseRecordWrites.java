@@ -8,13 +8,16 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
+import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
+import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -58,6 +61,36 @@ public final class DatabaseRecordWrites {
     private static final BooleanField GENERATE = BooleanField.builder(GENERATE_PASSWORD).defaultValue(false)
         .help(HohenheimMicrocopy.HELP.of("database_generate_password")).build();
 
+    /**
+     * The project a database server that is not for everyone belongs to: no column, the one project allowed it
+     * (ProjectAllowances.reserve), set beside the server's own fields.
+     */
+    public static final IntegerField ONLY_FOR = IntegerField.builder().name("only_for")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("only_for"))
+        .help(HohenheimMicrocopy.HELP.of("database_server_only_for"))
+        .build();
+
+    /** The app a new database is attached to as it is made: no column, the attachment it makes. */
+    public static final IntegerField USED_BY = IntegerField.builder().name("used_by")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("database_used_by"))
+        .help(HohenheimMicrocopy.HELP.of("database_used_by"))
+        .build();
+
+    /** The project a new database is made into: no column, its owner (TenantDatabases.allocate). */
+    /**
+     * The database server a new database of the /manage twin goes on: no column of its form, since a database's server
+     * is a host-naming field a tenant never selects by (HostFields); written as the record's engine by the funnel.
+     */
+    public static final IntegerField DATABASE_SERVER = IntegerField.builder().name("database_server")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("database_server"))
+        .help(HohenheimMicrocopy.HELP.of("database_server_pick"))
+        .build();
+
+    public static final IntegerField PROJECT = IntegerField.builder().name(TenantDatabases.PROJECT_FIELD)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("project"))
+        .help(HohenheimMicrocopy.HELP.of("database_project"))
+        .build();
+
     /** A managed database's create and change. */
     public static final PanelRecordWrites DATABASES = PanelRecordWrites.of("database", DatabaseModel.MODEL_ID,
             SubjectType.record(DatabaseModel.REF), DatabaseModel.ID, HohenheimSlugs.DATABASES)
@@ -71,6 +104,14 @@ public final class DatabaseRecordWrites {
         .link(AppKindWrites.BACKUP_TARGET, HohenheimMicrocopy.HELP.of("database_backup_target_code"),
             DatabaseModel.BACKUP_TARGET_ID, BackupTargetModel.MODEL_ID, false)
         .link(HOST, HohenheimMicrocopy.HELP.of("database_host_code"), DatabaseModel.HOST_ID, HostModel.MODEL_ID, true)
+        // The /manage twin's own: the app it is attached to as it is made, and the project it is made into.
+        .link(USED_BY.getName(), HohenheimMicrocopy.HELP.of("database_used_by_code"), USED_BY,
+            InstanceModel.MODEL_ID, true)
+        .link(PROJECT.getName(), HohenheimMicrocopy.HELP.of("database_project_code"), PROJECT, ProjectModel.MODEL_ID,
+            true)
+        // The twin's pick of its project's database server; the operator's form names the engine itself.
+        .link(DATABASE_SERVER.getName(), HohenheimMicrocopy.HELP.of("database_server_code"), DATABASE_SERVER,
+            DatabaseEngineModel.MODEL_ID, true)
         .also(List.of(KindSettingsWrites.entryOf(DatabaseModel.DB_PASSWORD), Plain.of(GENERATE)),
             DatabaseRecordWrites::passwordChange)
         // A new password is set inside the engine: a change runs outside the receipt's transaction, as that does.
@@ -83,9 +124,12 @@ public final class DatabaseRecordWrites {
             HohenheimSlugs.DATABASE_ENGINES)
         .createOnly(List.of(DatabaseEngineModel.NAME, DatabaseEngineModel.ENGINE, DatabaseEngineModel.ROOT_USER,
             DatabaseEngineModel.ROOT_PASSWORD, DatabaseEngineModel.IMAGE))
-        .settings(List.of(DatabaseEngineModel.MEMORY_LIMIT_MB, DatabaseEngineModel.CPU_LIMIT))
+        .settings(List.of(DatabaseEngineModel.MEMORY_LIMIT_MB, DatabaseEngineModel.CPU_LIMIT,
+            DatabaseEngineModel.FOR_EVERYONE))
         .link(HOST, HohenheimMicrocopy.HELP.of("database_engine_host_code"), DatabaseEngineModel.HOST_ID,
             HostModel.MODEL_ID, true)
+        .link(ONLY_FOR.getName(), HohenheimMicrocopy.HELP.of("database_server_only_for_code"), ONLY_FOR,
+            ProjectModel.MODEL_ID, false)
         .build();
 
     /** An app's attachment of a database: made once, only its variable prefix changing after. */

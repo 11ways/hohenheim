@@ -512,15 +512,19 @@ final class HohenheimGrantPolicy {
                 .sharedBy(MANAGE));
         GroupRights.SEAM.install(ProjectRoles.READING);
 
-        // What a project may use: a use grant its group holds on a template's or a host's row, written by
-        // ProjectAllowances alone and asked by it alone; it grants nothing on the record, and only the operator
-        // (the models' admin) writes one.
+        // What a project may use: a use grant its group holds on a template's, a host's or a database server's row
+        // (and on a database server the default of its kind), written by ProjectAllowances alone and asked by it
+        // alone; it grants nothing on the record, and only the operator (the models' admin) writes one.
         for (GrantableModel used : ProjectAllowances.grantables()) {
             RecordGrants.declareGrantable(used);
-            KnownCapabilities.register(used.model(), KnownCapability.of(USE)
-                .label(HohenheimMicrocopy.CAPABILITY.of("use"))
-                .describe(HohenheimMicrocopy.CAPABILITY.of("use_description"))
-                .admin());
+            List<KnownCapability> capabilities = new ArrayList<>();
+            for (String capability : ProjectAllowances.capabilitiesOf(used.model())) {
+                capabilities.add(KnownCapability.of(capability)
+                    .label(HohenheimMicrocopy.CAPABILITY.of(capability))
+                    .describe(HohenheimMicrocopy.CAPABILITY.of(capability + "_description"))
+                    .admin());
+            }
+            KnownCapabilities.register(used.model(), capabilities.toArray(new KnownCapability[0]));
             RecordCapabilityRules.declare(used.model(), RecordCapabilityRules.create().admin(HohenheimPanel.ACCESS));
         }
 

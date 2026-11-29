@@ -86,6 +86,12 @@ public final class HohenheimCapabilities {
      */
     public static final String USE = "use";
 
+    /**
+     * A project's new databases of this database server's kind go here: held beside {@link #USE} on a database server
+     * by a project group alone, written and asked by ProjectAllowances alone, granting nothing on the record.
+     */
+    public static final String DEFAULT = "default";
+
     private HohenheimCapabilities() {
     }
 }

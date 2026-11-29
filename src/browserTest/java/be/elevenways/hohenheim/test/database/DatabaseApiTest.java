@@ -190,7 +190,7 @@ class DatabaseApiTest extends HohenheimHttpTestBase {
             .contains("database_already_shared");
         // The whole body is the frozen wire's form-level 422, byte for byte: the move runs through the
         // move_database_shared operation now, and an ineligible record still answers exactly this.
-        String reason = "Database '" + PREFIX + "db' already lives on a shared engine";
+        String reason = "Database '" + PREFIX + "db' already lives on a shared database server";
         assertThat(move.body()).as("step 5: the 422 body is unchanged by the operation lane")
             .isEqualTo("{\"status\":422,\"code\":\"database_already_shared\",\"message\":\"" + reason
                 + "\",\"violations\":[{\"code\":\"database_already_shared\",\"message\":\"" + reason + "\"}]}");
