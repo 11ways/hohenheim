@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.CertificateStates;
+import be.elevenways.hohenheim.server.cms.DatabaseEngineStates;
 import be.elevenways.hohenheim.server.cms.SiteStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -89,6 +90,7 @@ public final class ClusterHandlers {
         AppStates.declare();
         SiteStates.declare();
         CertificateStates.declare();
+        DatabaseEngineStates.declare();
         ClusterEndpoints.GENERATIONS.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> generations = new LinkedHashMap<>();
             SharedRows.generations(caller)

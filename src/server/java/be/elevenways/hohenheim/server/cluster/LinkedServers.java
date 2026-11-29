@@ -223,6 +223,17 @@ public final class LinkedServers {
                 .withArg("day", RecentDay.of(reader, lastSeen).name().toLowerCase(Locale.ROOT));
     }
 
+    /**
+     * @param lastSeen when it last answered, null when it never did
+     * @param reader   the viewer, whose calendar says whether that was today
+     * @return since when a server does not answer, said under its name (a server choice's silent card)
+     */
+    public static @NonNull Microcopy silentLine(@Nullable Instant lastSeen, @NonNull Reader reader) {
+        return lastSeen == null ? HohenheimMicrocopy.HELD_APP.of("server_silent_never_line")
+            : HohenheimMicrocopy.HELD_APP.of("server_silent_since_line").withArg("since", lastSeen)
+                .withArg("day", RecentDay.of(reader, lastSeen).name().toLowerCase(Locale.ROOT));
+    }
+
     /** @return every linked server, by name */
     public static @NonNull List<Row> all() {
         return Models.get(LinkedServerModel.class).find().noCache().orderBy(LinkedServerModel.NAME, SortOrder.ASC)

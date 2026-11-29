@@ -15,6 +15,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.HeldRecords.Holder;
+import be.elevenways.zenit.cms.common.resource.PlacedCreates;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -54,6 +55,11 @@ import java.util.function.Supplier;
 final class ClusterLists {
 
     private static final IdentifierKey<Map<String, Holder>> SERVERS = IdentifierKey.of("hohenheim", "cluster_servers");
+
+    /** How a create that may be made on a linked server asks which (board FO136): the server first, then its form. */
+    static final PlacedCreates PLACED = new PlacedCreates(HohenheimMicrocopy.APP_LIST.of("place_label"),
+        HohenheimMicrocopy.APP_LIST.of("place_help"), LinkedServers::ownName,
+        HohenheimMicrocopy.APP_LIST.of("place_own_line"));
 
     private ClusterLists() {
     }

@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
@@ -24,6 +25,7 @@ import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.cms.AppKindWrites;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.ClusterAttention;
+import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.cms.PutOnline;
@@ -54,6 +56,7 @@ import be.elevenways.zenit.auth.test.TestSessions;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
+import be.elevenways.zenit.cms.common.resource.PlacedCreates;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.channel.ChannelHandler;
@@ -1174,6 +1177,9 @@ class LinkedServersJourneyTest {
             assertThat(serviceEnded).as("step 11m: the master's run ended").isNotNull();
             assertThat(serviceEnded.status()).as("step 11m: as Kuifje's did (%s)", serviceEnded.outcome())
                 .isEqualTo(OperationRunStatus.SUCCEEDED);
+            //      Its run says once where it runs (board FO136 Run): the run's own title, then "on Kuifje".
+            assertThat(english(Objects.requireNonNull(serviceEnded.title(), "a titled run"))).as("step 11m: titled")
+                .endsWith(" on Kuifje");
             String[] servedThere = after("named ", kuifje.ask("named served-on-kuifje")).split(" ");
             assertThat(servedThere[1]).as("step 11m: on Kuifje's own host").isEqualTo(String.valueOf(kuifjeHost));
             assertThat(CodeHomes.peerOf(servedThere[2])).as("step 11m: its code lives on Kuifje").isEqualTo(peer);
@@ -1367,6 +1373,95 @@ class LinkedServersJourneyTest {
             assertThat(strangerGauges.getMessage()).as("step 11r: refused in words").isEqualTo("Only an"
                 + " administrator of this server can act on Kuifje from here for now; nothing was changed.");
             assertThat(relay.accepted()).as("step 11r: nothing sent for it").isEqualTo(beforeStranger);
+
+            // 11s. Create database on the master asks the server first (board FO136 New-Database): this server, then
+            //      Kuifje; drawn for Kuifje, its host choice is Kuifje's own hosts by Kuifje's ids, none of the
+            //      master's, and the form submits to the same address naming Kuifje.
+            String newDatabase = "/admin/" + HohenheimSlugs.DATABASES + "/new";
+            String localForm = asAdministrator(newDatabase).body();
+            assertThat(localForm).as("step 11s: the choice is drawn first").contains("data-cms-place-choice")
+                .contains("data-cms-place=\"" + peer + "\"").contains("Kuifje").contains("This server.");
+            String kuifjeForm = asAdministrator(newDatabase + "?" + PlacedCreates.PARAM + "=" + peer).body();
+            assertThat(kuifjeForm).as("step 11s: drawn for Kuifje, its hosts").contains(ForkedHohenheim.FAKE_HOST)
+                .contains(PlacedCreates.PARAM + "=" + peer);
+            //      The form reads what the master keeps of Kuifje as often for three linked servers as for one.
+            DatasourceProbe formProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
+                .getResolvedDatasource());
+            String kuifjeFormPath = newDatabase + "?" + PlacedCreates.PARAM + "=" + peer;
+            DatasourceProbe.Statements formOne = formProbe.statementsOf(() -> asAdministrator(kuifjeFormPath));
+            List<UUID> others = new ArrayList<>();
+            DatasourceProbe.Statements formThree;
+            try {
+                others.add(plant("gaston", "https://gaston.cluster.test"));
+                others.add(plant("lagaffe", "https://lagaffe.cluster.test"));
+                formThree = formProbe.statementsOf(() -> asAdministrator(kuifjeFormPath));
+            } finally {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(others)).delete();
+            }
+            for (String table : List.of(PeerRecordModel.TABLE, "linked_servers")) {
+                assertThat(formThree.executedNaming(table)).as("step 11s: the form reads %s as often for three"
+                    + " servers", table).isEqualTo(formOne.executedNaming(table)).isPositive();
+            }
+
+            // 11t. A name Kuifje refuses comes back on the name field, in Kuifje's words, on the form drawn for
+            //      Kuifje again (board FO136 Refusal); Kuifje makes nothing.
+            Map<String, Object> database = new LinkedHashMap<>();
+            database.put(DatabaseModel.NAME.getName(), "-bad name-");
+            database.put(DatabaseModel.ENGINE.getName(), "postgres");
+            database.put(DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_DEDICATED);
+            database.put(DatabaseModel.DB_NAME.getName(), "shop_stats");
+            database.put(DatabaseModel.HOST_ID.getName(), String.valueOf(kuifjeHost));
+            PanelResourceCalls.Answer refusedDatabase = PanelResourceCalls.submitCreateForm(HohenheimSlugs.ADMIN,
+                HohenheimSlugs.DATABASES, Map.of(PlacedCreates.PARAM, peer), database, TenantConduits.operator());
+            assertThat(refusedDatabase.status()).as("step 11t: refused on the form").isEqualTo(422);
+            assertThat(kuifje.ask("database -bad")).as("step 11t: nothing made on Kuifje").isEqualTo("none");
+
+            // 11u. Created on Kuifje: Kuifje makes the database through its own create, names the person through
+            //      the master, and the master's answer lands on its Databases list.
+            database.put(DatabaseModel.NAME.getName(), "made_on_kuifje");
+            PanelResourceCalls.Answer madeDatabase = PanelResourceCalls.submitCreateForm(HohenheimSlugs.ADMIN,
+                HohenheimSlugs.DATABASES, Map.of(PlacedCreates.PARAM, peer), database, TenantConduits.operator());
+            assertThat(madeDatabase.status()).as("step 11u: made").isLessThan(400);
+            assertThat(kuifje.ask("database made_on_kuifje")).as("step 11u: on Kuifje, as asked")
+                .startsWith("database ").endsWith(" postgres " + DatabaseModel.PLACEMENT_DEDICATED);
+            assertThat(kuifje.ask("last-action")).as("step 11u: Kuifje names the person through the master")
+                .isEqualTo("action " + ZenitPrincipalKind.SPOKEN_FOR.id() + " " + ZenitPrincipalKind.LINKED_INSTALL.id()
+                    + " " + person);
+            assertThat(Models.get(DatabaseModel.class).find().noCache()
+                .where(DatabaseModel.NAME.eq("made_on_kuifje")).first()).as("step 11u: nothing made here").isNull();
+            settle(kuifje);
+
+            // 11v. The master's assistant makes one on Kuifje the same way, naming Kuifje's host by its code: the
+            //      call is carried to Kuifje under the same gate.
+            McpHttpSession.Answer toolDatabase = master.call("database_set", Map.of("name", "tooled_on_kuifje",
+                "engine", "postgres", DatabaseRecordWrites.HOST, kuifjeHostCode));
+            assertThat(toolDatabase.error()).as("step 11v: " + toolDatabase.text()).isFalse();
+            assertThat(kuifje.ask("database tooled_on_kuifje")).as("step 11v: made on Kuifje").startsWith("database ");
+            settle(kuifje);
+
+            // 11w. The master's Database servers list shows Kuifje's beside its own, under Kuifje's name, its state
+            //      as Kuifje told it (board FO136 Database-Engines), read as often for three servers as for one.
+            kuifje.ask("engine kuifje-pg");
+            settle(kuifje);
+            awaitSyncs();
+            String engines = masterList(HohenheimSlugs.DATABASE_ENGINES, "kuifje-pg");
+            assertThat(rowOf(engines, "kuifje-pg")).as("step 11w: Kuifje's database server, under Kuifje")
+                .contains("Kuifje");
+            String enginesPath = "/admin/" + HohenheimSlugs.DATABASE_ENGINES;
+            DatasourceProbe.Statements enginesOne = formProbe.statementsOf(() -> asAdministrator(enginesPath));
+            List<UUID> enginePlants = new ArrayList<>();
+            DatasourceProbe.Statements enginesThree;
+            try {
+                enginePlants.add(plant("gaston", "https://gaston.cluster.test"));
+                enginePlants.add(plant("lagaffe", "https://lagaffe.cluster.test"));
+                enginesThree = formProbe.statementsOf(() -> asAdministrator(enginesPath));
+            } finally {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(enginePlants)).delete();
+            }
+            for (String table : List.of(PeerRecordModel.TABLE, "linked_servers")) {
+                assertThat(enginesThree.executedNaming(table)).as("step 11w: the list reads %s as often for three"
+                    + " servers", table).isEqualTo(enginesOne.executedNaming(table)).isPositive();
+            }
 
             // 12. Kuifje does not answer: its app's page says so once, since when, offers Try again (the Servers list's
             //     re-check of Kuifje's link) and none of Kuifje's verbs, and shows what the master remembers of it.

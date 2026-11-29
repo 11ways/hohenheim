@@ -57,7 +57,9 @@ import be.elevenways.zenit.cms.common.render.table.RecordLink;
 import be.elevenways.zenit.cms.common.render.table.RecordLinksCell;
 import be.elevenways.zenit.cms.common.resource.ListScope;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.cms.common.resource.ResourceAuthority;
 import be.elevenways.zenit.cms.common.resource.ResourceFieldBinding;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
@@ -98,6 +100,7 @@ import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.RecordCodeOperations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
 import be.elevenways.zenit.widget.common.builtin.CardWidget;
@@ -553,6 +556,7 @@ public final class DatabaseParts {
                 .widgetsBelow(DatabaseParts::enginesCard)
                 .build())
             .form(ResourceForm.<Row>of(ADMIN_FORM)
+                .placedCreates(ClusterLists.PLACED)
                 .landingTab(RecordOverview.SLUG)
                 .tabLabel(HohenheimMicrocopy.APP_OVERVIEW.of("configuration"))
                 .bindings(adminBindings())
@@ -1325,8 +1329,11 @@ public final class DatabaseParts {
                     (engine, request) -> audience(engine, request.conduit().memo(ENGINE_OWNERS,
                         () -> ProjectAllowances.ownersOf(Models.get(DatabaseEngineModel.class).find().all()))
                         .get(engine.get(DatabaseEngineModel.ID))).asString(request.conduit()))
+                // Every linked server's database servers beside this one's, drawn from what each told (FO136).
+                .held(HELD_ENGINES)
                 .build())
             .form(ResourceForm.<Row>of(ENGINE_FORM)
+                .placedCreates(ClusterLists.PLACED)
                 .bindings(engineBindings())
                 .createDefaults((access, panel) -> DatabaseParts.engineDefaults(access))
                 // A new ceiling recreates the engine container, and every database on it loses its connections until
@@ -1399,6 +1406,64 @@ public final class DatabaseParts {
         Row project = onlyFor instanceof Number id ? Models.get(ProjectModel.class).findById(id.intValue()) : null;
         Object forEveryone = values.getOrDefault(DatabaseEngineModel.FOR_EVERYONE.getName(), Boolean.TRUE);
         ProjectAllowances.reserve(access, server, !Boolean.FALSE.equals(forEveryone), project);
+    }
+
+    /** The database servers of every server this one manages, as each told them. */
+    private static final HeldRecords<Row> HELD_ENGINES = ClusterLists.declareRows(HohenheimIds.id("database_engine"),
+            access -> List.copyOf(ClusterLists.rows(Models.get(DatabaseEngineModel.class),
+                DatabaseEngineStates.KIND)),
+            "held_band_database_engines", "list_database_engine_count")
+        .cells(DatabaseParts::heldEngineCell)
+        .health(DatabaseParts::heldEngineHealth)
+        .build();
+
+    /**
+     * @return a held database server's cell: its state as its server told it (a silent server's when it last
+     *         answered), its host by the name that server keeps, its databases counted among the databases kept of
+     *         that server, every other column its own told value
+     */
+    private static @Nullable Object heldEngineCell(@NonNull Row row, @NonNull ColumnSpec column) {
+        KeptRow engine = (KeptRow) row;
+        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(engine), "a held engine's server");
+        if (!engine.readable()) {
+            return DatabaseEngineModel.NAME.getName().equals(column.name()) ? engine.title()
+                : STATE_COLUMN.equals(column.name()) ? ClusterLists.unreadableLine(server) : null;
+        }
+        if (STATE_COLUMN.equals(column.name())) {
+            if (server.silent()) {
+                return ClusterLists.lastSeen(server, CmsSupport.currentReader());
+            }
+            try {
+                return ToldFacts.lineOf(engine.told("state"));
+            } catch (ToldFacts.Unreadable unreadable) {
+                return ClusterLists.unreadableLine(server);
+            }
+        }
+        if (DATABASES_COLUMN.equals(column.name())) {
+            List<KeptRow> on = ClusterLists.grouped(Models.get(DatabaseModel.class), DatabaseModel.MODEL_ID,
+                DatabaseModel.ENGINE_ID.getName()).get(ClusterLists.sibling(engine, engine.get(DatabaseEngineModel.ID)));
+            return on == null ? 0L : (long) on.size();
+        }
+        if (DatabaseEngineModel.HOST_ID.getName().equals(column.name())) {
+            KeptRow host = ClusterLists.byKey(Models.get(HostModel.class), HostModel.MODEL_ID)
+                .get(ClusterLists.sibling(engine, engine.get(DatabaseEngineModel.HOST_ID)));
+            return host == null ? null : host.title();
+        }
+        return column.source() == null ? null : engine.get(column.source().getName());
+    }
+
+    /** @return a held database server's verdict as its server told it; a silent or unreadable one says so */
+    private static @Nullable RecordHealth heldEngineHealth(@NonNull Row row) {
+        KeptRow engine = (KeptRow) row;
+        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(engine), "a held engine's server");
+        if (server.silent()) {
+            return ClusterLists.silent(server);
+        }
+        try {
+            return engine.readable() ? ToldFacts.healthOf(engine.told("health")) : ClusterLists.unreadable(server);
+        } catch (ToldFacts.Unreadable unreadable) {
+            return ClusterLists.unreadable(server);
+        }
     }
 
     /** The host pick defaults to the local daemon, and the superuser to the shipped word. */

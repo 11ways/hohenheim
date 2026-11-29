@@ -8,11 +8,13 @@ import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.ai.server.mcp.host.McpCarriedCalls;
 import be.elevenways.zenit.auth.model.ScopedPrincipal;
+import be.elevenways.zenit.cms.server.panel.PlacedCreateWrites;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
@@ -33,6 +35,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -87,6 +90,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
     static void install() {
         PeerCalls.SEAM.installSole(CARRIER);
         CarriedOperations.serve();
+        PlacedCreateWrites.serve();
         McpCarriedCalls.serve();
         RelayedChannels.serveCarried();
     }
@@ -119,6 +123,23 @@ final class ClusterCalls implements PeerCalls.Carrier {
         Row server = id == null ? null : LinkedServers.byId(id);
         return server != null && refusal(server, caller) == null
             && LinkState.of(server, LinkedServers.ownVersion()) != LinkState.NOT_ANSWERING;
+    }
+
+    @Override
+    public @NonNull List<PeerCalls.Install> installs(@NonNull AccessContext caller) {
+        List<PeerCalls.Install> installs = new ArrayList<>();
+        String version = LinkedServers.ownVersion();
+        // One read of the links, whatever their number; a server whose calls this caller is never carried is none.
+        for (Row server : LinkedServers.all()) {
+            if (refusal(server, caller) != null) {
+                continue;
+            }
+            String name = String.valueOf((Object) server.get(LinkedServerModel.NAME));
+            Microcopy silence = LinkState.of(server, version) != LinkState.NOT_ANSWERING ? null
+                : LinkedServers.silentLine(server.get(LinkedServerModel.LAST_SEEN_AT), caller.getReader());
+            installs.add(new PeerCalls.Install(ClusterRecords.peerKey(server), name, null, silence));
+        }
+        return installs;
     }
 
     /**

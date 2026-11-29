@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -545,6 +547,25 @@ final class ForkedHohenheim implements AutoCloseable {
                         + app.get(InstanceModel.HOST_ID) + " "
                         + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(
                             InstanceModel.ID)));
+                }
+                // "engine NAME" stores a running PostgreSQL database server on the fake host: "engine <id>".
+                case "engine" -> {
+                    Row engine = Models.get(DatabaseEngineModel.class).createEmptyRow();
+                    engine.set(DatabaseEngineModel.NAME, words[1]);
+                    engine.set(DatabaseEngineModel.ENGINE, "postgres");
+                    engine.set(DatabaseEngineModel.HOST_ID, fakeHost());
+                    engine.set(DatabaseEngineModel.ROOT_USER, "root");
+                    engine.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+                    Models.get(DatabaseEngineModel.class).save(engine);
+                    yield "engine " + engine.get(DatabaseEngineModel.ID);
+                }
+                // "database NAME": "database <id> <engine> <placement>" of the database of that name here, "none"
+                // without one.
+                case "database" -> {
+                    Row database = Models.get(DatabaseModel.class).find().noCache()
+                        .where(DatabaseModel.NAME.eq(words[1])).first();
+                    yield database == null ? "none" : "database " + database.get(DatabaseModel.ID) + " "
+                        + database.get(DatabaseModel.ENGINE) + " " + database.get(DatabaseModel.PLACEMENT);
                 }
                 // "started ID": "started <status> <when what runs last started>" of the app's record here.
                 case "started" -> {
