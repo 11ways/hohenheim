@@ -532,7 +532,8 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                     + line("gypsum", gypsum, 25565) + "try = [\"heliodor\", \"gypsum\"]\n" + HIS_MIDDLE + HIS_TAIL);
 
             // 10. The forwarding secret is in no stored proxy file, no recorded change and no tool answer.
-            assertThat(proxyFile(proxy) + proxyFile(otherProxy)).as("step 10: not in the files").doesNotContain(secret);
+            assertThat(proxyFile(proxy) + proxyFile(otherProxy, "/data/velocity.toml")).as("step 10: not in the files")
+                .doesNotContain(secret);
             assertThat(String.valueOf(RecordedChanges.of(backends, backends.findPair(proxy, heliodor)
                     .get(GameProxyBackendModel.ID)))
                 + RecordedChanges.of(Models.get(InstanceModel.class), proxy))
