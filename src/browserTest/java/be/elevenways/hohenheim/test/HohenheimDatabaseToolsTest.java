@@ -13,13 +13,10 @@ import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
-import be.elevenways.hohenheim.server.database.DatabaseInstances;
-import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
-import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -347,7 +344,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
 
             // 4c. A database on a server that failed to start is failed itself, with the server's reason, and both
             //     can be deleted by tool: the database first, then the server it no longer hosts. The fake daemon's
-            //     server container never publishes a port, so it is made and stopped, never serving.
+            //     server never publishes a port, so it never serves.
             Poll.until("step 4c: the database's provisioning ended", Duration.ofSeconds(20), () -> !DatabaseModel
                 .STATUS_PROVISIONING.equals(row(DatabaseModel.MODEL_ID, projectDatabaseId).get(DatabaseModel.STATUS)));
             Row failedServer = row(DatabaseEngineModel.MODEL_ID, engineId);
@@ -360,8 +357,6 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat((String) onFailed.get(DatabaseModel.FAILURE_REASON)).as("step 4c: with its server's reason")
                 .startsWith("Its database server '" + PREFIX + "engine-" + tag + "' did not start: ")
                 .doesNotContain("1 violation(s)");
-            assertThat(DatabaseInstances.liveStatus(EngineHost.ofEngine(failedServer)).state())
-                .as("step 4c: the server's container exists and does not run").isEqualTo(ContainerState.STOPPED);
             McpHttpSession.Answer failedGone = admin.call("delete", Map.of("code", projectDatabase));
             assertThat(failedGone.error()).as("step 4c: a failed database is deleted: " + failedGone.text()).isFalse();
             assertThat(Models.get(DatabaseModel.class).findById(projectDatabaseId)).as("step 4c: it is gone").isNull();

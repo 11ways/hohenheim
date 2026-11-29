@@ -153,10 +153,11 @@ public class InstanceDatabaseModel extends Model {
      * A link is titled by its two sides, its database and its app ("shop-db on shop-web"), in every list, read and
      * picker; the env prefix alone titled every link "DB", and one without a prefix "InstanceDatabase #3".
      *
-     * AIDEV-NOTE: the one place a link's title is decided. The sides of a page of links are titled in one read per
-     * side through that side's record source, as the reader may read it (referencedTitles, as EnvironmentModel names
-     * its project); a link whose side the reader may not read, and every title asked without a reader, keeps its
-     * display field.
+     * AIDEV-NOTE: the title of every surface that reads a model's titles (a tool's list and read, a picker). The sides
+     * of a page of links are titled in one read per side through that side's record source, as the reader may read it
+     * (referencedTitles, as EnvironmentModel names its project); a link whose side the reader may not read, and every
+     * title asked without a reader, keeps its display field. The panel's record title names the two sides itself
+     * (InstanceAttachmentParts.linkTitle), since the panel can ask it without a reader.
      *
      * @return per row, null when neither the sides nor a display field name it, so the pk fallback applies
      */
