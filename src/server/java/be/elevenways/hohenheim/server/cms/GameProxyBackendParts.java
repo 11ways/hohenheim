@@ -90,6 +90,8 @@ public final class GameProxyBackendParts {
             .column(ColumnSpec.fromField(GameProxyBackendModel.PORT).build())
             .column(ColumnSpec.fromField(GameProxyBackendModel.TRIED).build())
             .column(ColumnSpec.fromField(GameProxyBackendModel.PROXY_INSTANCE_ID).relation(proxy).build())
+            // The order a proxy tries its backends in: offered in the picker, read by the default sort.
+            .column(ColumnSpec.fromField(GameProxyBackendModel.POSITION).hidden().build())
             .defaultSort(SortSpec.asc(GameProxyBackendModel.POSITION.getName()))
             .build();
         return PanelResource.builder(HohenheimIds.id("game_proxy_backend"), HohenheimSlugs.GAME_PROXY_BACKENDS,
@@ -104,7 +106,9 @@ public final class GameProxyBackendParts {
             .parent(ResourceParent.of(HohenheimSlugs.INSTANCES, GameProxyBackendModel.PROXY_INSTANCE_ID)
                 .tab(HohenheimSlugs.Tab.PROXY_BACKENDS).fixed())
             .reads(ResourceReads.rows())
-            .form(ResourceForm.<Row>of(form).build())
+            // A backend is added on its proxy's Backends tab, the proxy fixed there: no chooser elsewhere creates one,
+            // and a compact create could fill neither its proxy nor the app it forwards to.
+            .form(ResourceForm.<Row>of(form).withoutQuickCreate().build())
             .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL).search(GameProxyBackendModel.NAME)
                 .emptyDescription(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("empty")).build())
             .writes(ResourceMutations.rows().create().update().delete().build())

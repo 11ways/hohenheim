@@ -1032,17 +1032,15 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 .as("step 2: the host's refusal leads, never the older failed start")
                 .containsExactly(HealthTone.ATTENTION, "Cannot start yet", refusal);
 
-            // 3. The app's page: its band and its Details Status read that one verdict; Recent keeps the old failure.
+            // 3. The app's page: its band reads that one verdict, which Details never says again (the state is the
+            //    verdict's headline, said once, AppOverview.identity); Recent keeps the old failure.
             String page = adminGet("/admin/instances/" + heldId + "/page/overview").body();
             assertThat(page).as("step 3: the band reads the verdict in proper sentences")
                 .contains("data-cms-record-health=\"attention\"").contains("Cannot start yet").contains(refusal)
                 .doesNotContain("yet; Check").doesNotContain("Could not start");
             Matcher status = Pattern.compile("class=\"label\"[^>]*>(?:<!--[^>]*-->)*Status(?:<!--[^>]*-->)*</span>")
                 .matcher(page);
-            assertThat(status.find()).as("step 3: Details has a Status").isTrue();
-            assertThat(page.substring(status.start(), page.indexOf("</pl-property>", status.start())))
-                .as("step 3: the Status is the band's verdict in its one word, not the stored error")
-                .contains("Needs attention").doesNotContain("Error");
+            assertThat(status.find()).as("step 3: Details says no Status of its own").isFalse();
             assertThat(page).as("step 3: Recent still lists the old failed start")
                 .contains(PREFIX + "held could not be started");
 
