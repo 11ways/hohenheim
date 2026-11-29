@@ -45,8 +45,8 @@ import be.elevenways.zenit.server.http.body.FormSubmissionRawValues;
 import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.peer.KeptRecords;
 import be.elevenways.zenit.server.peer.KeptRow;
-import be.elevenways.zenit.server.peer.PeerRecords;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -91,7 +91,7 @@ public final class InstanceTemplateHandlers {
     static {
         OperationHandlers.attach(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE)
             .source(SELECTABLE_TEMPLATES)
-            .inputScopeKeepingHeld(InstanceTemplateHandlers::inputScope)
+            .inputScopeKeepingHeld(InstanceTemplateHandlers::inputScope, InstanceTemplateHandlers::heldScope)
             .handle(InstanceTemplateHandlers::createFromTemplate);
         OperationHandlers.attach(InstanceTemplateOperations.APPROVE_TEMPLATE)
             .applies(template -> template.get(InstanceTemplateModel.APPROVED_AT) == null)
@@ -187,9 +187,6 @@ public final class InstanceTemplateHandlers {
         if (template == null) {
             return InputScope.of(declared);
         }
-        if (template instanceof KeptRow held) {
-            return heldScope(held, declared, access);
-        }
         int templateId = template.get(InstanceTemplateModel.ID);
         InstanceTemplates templates = new InstanceTemplates();
         Map<String, FormEntry> replaced = new LinkedHashMap<>();
@@ -237,15 +234,23 @@ public final class InstanceTemplateHandlers {
     }
 
     /**
-     * The input a linked server's template asks, drawn from what this server keeps of that server: the template's
-     * variables, its hosts (named only: no fact of this server is read under another server's id) and its projects.
-     * No server default: a blank secret falls back to its default on the template's own server, which resolves its
-     * own scope again and judges every posted value.
+     * The input a linked server's template asks, drawn from what this server keeps of that server alone: the
+     * template's variables, its hosts (named only: no fact of this server is read under another server's id) and its
+     * projects. No server default: a blank secret falls back to its default on the template's own server, which
+     * resolves its own scope again and judges every posted value.
+     *
+     * AIDEV-NOTE: what that server would show the person: it shows an administrator every host and every project
+     * ({@link Projects#visibleTo}), and only an administrator of this server is carried there (ClusterCalls), speaking
+     * there with this server's word, which holds the administrator's permission. Anyone else is offered no host and no
+     * project here: a project's members are grants of that server, which no shared kind carries (fail closed).
      */
-    private static @NonNull InputScope heldScope(@NonNull KeptRow template, @NonNull FormSpec declared,
-                                                 @Nullable AccessContext access) {
+    public static @NonNull InputScope heldScope(@NonNull KeptRecords kept, @Nullable KeptRow template,
+                                                @NonNull FormSpec declared, @Nullable AccessContext access) {
+        if (template == null) {
+            return InputScope.of(declared);
+        }
         List<Row> variables = new ArrayList<>();
-        for (KeptRow variable : PeerRecords.rowsOf(template.peer(), Models.get(InstanceTemplateVariableModel.class))) {
+        for (KeptRow variable : kept.of(Models.get(InstanceTemplateVariableModel.class))) {
             Object owner = variable.get(InstanceTemplateVariableModel.TEMPLATE_ID);
             if (template.key().equals(String.valueOf(owner))) {
                 variables.add(variable);
@@ -253,14 +258,15 @@ public final class InstanceTemplateHandlers {
         }
         variables.sort(Comparator.comparing(variable -> String.valueOf(
             (Object) variable.get(InstanceTemplateVariableModel.KEY))));
+        boolean administrator = access != null && HohenheimAccess.isAdmin(access);
         List<FieldOption<Integer>> hosts = new ArrayList<>();
-        if (access != null && HohenheimAccess.isAdmin(access)) {
-            for (KeptRow host : PeerRecords.rowsOf(template.peer(), Models.get(HostModel.class))) {
+        List<FieldOption<Integer>> projects = new ArrayList<>();
+        if (administrator) {
+            for (KeptRow host : kept.of(Models.get(HostModel.class))) {
                 hosts.add(HostParts.heldHostOption(host));
             }
+            projects.addAll(Projects.optionsOf(kept.of(Models.get(ProjectModel.class)), id -> id));
         }
-        List<FieldOption<Integer>> projects =
-            Projects.optionsOf(PeerRecords.rowsOf(template.peer(), Models.get(ProjectModel.class)), id -> id);
         Map<String, FormEntry> replaced = new LinkedHashMap<>();
         replaced.put(InstanceTemplateOperations.VARIABLES, Nested.of(InstanceTemplateOperations.VARIABLES)
             .subSpec(new InstanceTemplates().variableFormSpec(variables)).build());

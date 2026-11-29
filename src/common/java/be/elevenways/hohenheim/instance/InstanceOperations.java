@@ -647,7 +647,7 @@ public final class InstanceOperations {
             .gate(gate(HohenheimCapabilities.CONFIG))
             .result(String.class)
             .command(COMMAND_FACET)
-            .facts(OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /**

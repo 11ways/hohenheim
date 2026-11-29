@@ -20561,6 +20561,7 @@
   "linked_server_tool_other_version": {"text": "{$name} draait een andere versie dan deze server en kan deze aanroep niet aannemen; er is niets veranderd.", "scope": "linked_server"},
   "linked_server_tool_gone": {"text": "De server waarop dit staat, is niet meer aan deze server gekoppeld; er is niets veranderd.", "scope": "linked_server"},
   "linked_server_tool_not_administrator": {"text": "Alleen een beheerder van deze server kan vanaf hier voorlopig op {$name} werken; er is niets veranderd.", "scope": "linked_server"},
+  "linked_server_tool_silent": {"text": "{$since} Er kan niets veranderd worden tot {$name} antwoordt.", "scope": "linked_server"},
   "linked_server_state_reachable": {"text": "Bereikbaar", "scope": "linked_server"},
   "linked_server_state_not_checked": {"text": "Nog niet gecontroleerd", "scope": "linked_server"},
   "linked_server_state_not_answering": {"text": "Antwoordt niet sinds {$since :datetime}", "scope": "linked_server"},

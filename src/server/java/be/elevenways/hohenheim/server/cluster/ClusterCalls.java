@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.cluster.CarriedCallRefusal;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
@@ -123,6 +124,13 @@ final class ClusterCalls implements PeerCalls.Carrier {
         }
         if (LinkState.of(server, LinkedServers.ownVersion()) == LinkState.OTHER_VERSION) {
             return refused(CarriedCallRefusal.OTHER_VERSION, name);
+        }
+        // A change asked of a server already known silent is refused before it is sent, in the words its things'
+        // pages say it with: sent, it could only answer "may or may not have been made".
+        if (call.writes() && LinkState.of(server, LinkedServers.ownVersion()) == LinkState.NOT_ANSWERING) {
+            return new PeerCalls.Refused(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_tool_silent")
+                .withArg("name", name).withArg("since", LinkedServers.silentSince(name,
+                    server.get(LinkedServerModel.LAST_SEEN_AT), caller.getReader())));
         }
         // The person, signed in here or through a key of theirs: an account, its scopes the key's (a session
         // declares none), never a principal that is no account.

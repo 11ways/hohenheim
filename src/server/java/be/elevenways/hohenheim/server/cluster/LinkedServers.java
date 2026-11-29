@@ -18,6 +18,8 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.Reader;
+import be.elevenways.protoblast.common.i18n.wording.Wording.RecentDay;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -51,6 +53,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -203,6 +206,21 @@ public final class LinkedServers {
     /** @return this server's version, the one a linked server answering differently is compared with */
     public static @NonNull String ownVersion() {
         return HostPreflight.controllerVersion();
+    }
+
+    /**
+     * @param server   the silent server's name
+     * @param lastSeen when it last answered, null when it never did
+     * @param reader   the viewer, whose calendar says whether that was today
+     * @return since when a server does not answer, as a silent server's thing's page says it (board FO119)
+     */
+    public static @NonNull Microcopy silentSince(@NonNull String server, @Nullable Instant lastSeen,
+                                                 @NonNull Reader reader) {
+        return lastSeen == null
+            ? HohenheimMicrocopy.HELD_APP.of("held_app_silent_never").withArg("server", server)
+            : HohenheimMicrocopy.HELD_APP.of("held_app_silent_since").withArg("server", server)
+                .withArg("since", lastSeen)
+                .withArg("day", RecentDay.of(reader, lastSeen).name().toLowerCase(Locale.ROOT));
     }
 
     /** @return every linked server, by name */

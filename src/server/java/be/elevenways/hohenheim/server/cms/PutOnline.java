@@ -639,7 +639,7 @@ public final class PutOnline {
                 values.get(SiteModel.ACCESS_LIST_ID))))
             .result(Integer.class)
             .rateLimit(HohenheimEndpoints.INSTANCE_CREATE_LIMIT)
-            .facts(OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
             .background(APP_STEPS)
             .register();

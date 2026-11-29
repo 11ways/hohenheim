@@ -62,6 +62,8 @@ import be.elevenways.zenit.server.http.HostPattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.zenit.server.operation.InputScope;
+import be.elevenways.zenit.server.peer.KeptRecords;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.Nested;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -107,12 +109,12 @@ final class PutOnlineHandlers {
     static {
         OperationHandlers.attach(PutOnline.PUT_ONLINE)
             .source(InstanceTemplateHandlers.selectableTemplates())
-            .inputScope(PutOnlineHandlers::templateScope)
+            .inputScopeKeepingHeld(PutOnlineHandlers::templateScope, InstanceTemplateHandlers::heldScope)
             .authorize(PutOnlineHandlers::addressAuthority)
             .handle(PutOnlineHandlers::putOnline);
         OperationHandlers.attach(PutOnline.PUT_SERVICE_ONLINE)
             .source(InstanceTemplateHandlers.selectableTemplates())
-            .inputScopeKeepingHeld(PutOnlineHandlers::serviceScope)
+            .inputScopeKeepingHeld(PutOnlineHandlers::serviceScope, PutOnlineHandlers::heldServiceScope)
             .authorize(PutOnlineHandlers::serviceAuthority)
             .handle(PutOnlineHandlers::putServiceOnline);
         OperationHandlers.attach(PutOnline.PUT_ADDRESS_ONLINE)
@@ -259,9 +261,18 @@ final class PutOnlineHandlers {
     private static @NonNull InputScope serviceScope(@Nullable Row template, @NonNull FormSpec declared,
                                                     @Nullable AccessContext access) {
         InputScope scope = templateScope(template, declared, access);
-        if (template == null) {
-            return scope;
-        }
+        return template == null ? scope : withPorts(scope, template);
+    }
+
+    /** {@link #serviceScope} of a linked server's template, drawn from what this server keeps of that server. */
+    private static @NonNull InputScope heldServiceScope(@NonNull KeptRecords kept, @Nullable KeptRow template,
+                                                        @NonNull FormSpec declared, @Nullable AccessContext access) {
+        InputScope scope = InstanceTemplateHandlers.heldScope(kept, template, declared, access);
+        return template == null ? scope : withPorts(scope, template);
+    }
+
+    /** @return the scope with its Ports step asking one host port per port the template declares */
+    private static @NonNull InputScope withPorts(@NonNull InputScope scope, @NonNull Row template) {
         FormSpec.Builder ports = FormSpec.builder();
         for (PublishedPort port : PutOnline.offeredPorts(template)) {
             ports.add(IntegerField.builder().name(port.name())

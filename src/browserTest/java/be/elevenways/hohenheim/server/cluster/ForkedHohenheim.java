@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
+import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
@@ -21,6 +22,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.StackModel;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.HohenheimRoles;
@@ -517,7 +519,8 @@ final class ForkedHohenheim implements AutoCloseable {
                     yield "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
                 }
                 // "template NAME" makes an approved template of the fake runtime's kind, beside the fake host it runs
-                // on: "template <id> <code> <host id>".
+                // on: "template <id> <code> <host id>". "template NAME game" makes it a service publishing one game
+                // port, which Put something online asks a host port for.
                 case "template" -> {
                     FakeNativeDaemons.register();
                     Row host = Models.get(HostModel.class).findByName(FAKE_HOST);
@@ -525,12 +528,23 @@ final class ForkedHohenheim implements AutoCloseable {
                     Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
                     template.set(InstanceTemplateModel.NAME, words[1]);
                     template.set(InstanceTemplateModel.KIND, FakeNativeDaemons.nativeKind().toString());
-                    template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/image")));
+                    Map<String, Object> settings = new LinkedHashMap<>(Map.of("image", "fake/image"));
+                    if (words.length > 2 && words[2].equals("game")) {
+                        settings.put(PublishedPort.FIELD, new LinkedHashMap<>(Map.of("game", "25565/tcp")));
+                    }
+                    template.set(InstanceTemplateModel.SETTINGS, settings);
                     template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
                     Models.get(InstanceTemplateModel.class).save(template);
                     int id = template.get(InstanceTemplateModel.ID);
                     yield "template " + id + " " + RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
                         String.valueOf(id)) + " " + hostId;
+                }
+                // "access-list NAME" stores an access list as its admin form does: "access-list <id>".
+                case "access-list" -> {
+                    Row list = Models.get(AccessListModel.class).createEmptyRow();
+                    list.set(AccessListModel.NAME, words[1]);
+                    Models.get(AccessListModel.class).save(list);
+                    yield "access-list " + list.get(AccessListModel.ID);
                 }
                 // "named NAME": "named <id> <host id> <code>" of the app of that name here, "none" without one.
                 case "named" -> {

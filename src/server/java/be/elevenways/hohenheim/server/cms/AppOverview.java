@@ -589,12 +589,8 @@ final class AppOverview {
      * list's own re-check of that server's link (LinkedServerParts.CHECK) offered here.
      */
     static @NonNull RecordHealth silentBand(HeldRecords.@NonNull Holder server) {
-        Instant lastSeen = server.lastSeen();
-        Microcopy since = lastSeen == null
-            ? HohenheimMicrocopy.HELD_APP.of("held_app_silent_never").withArg("server", server.name())
-            : HohenheimMicrocopy.HELD_APP.of("held_app_silent_since").withArg("server", server.name())
-                .withArg("since", lastSeen)
-                .withArg("day", AppDirectory.recentDay(AccessContext.anonymous().getReader(), lastSeen));
+        Microcopy since = LinkedServers.silentSince(server.name(), server.lastSeen(),
+            AccessContext.anonymous().getReader());
         return RecordHealth.silent(since)
             .detail(HohenheimMicrocopy.HELD_APP.of("held_app_silent_body").withArg("server", server.name())
                 .withArg("master", LinkedServers.ownName()))

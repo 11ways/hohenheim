@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
+import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
@@ -22,6 +23,7 @@ import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.ClusterAttention;
 import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
+import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.cms.SiteParts;
 import be.elevenways.hohenheim.server.cms.StackOperations;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -1114,14 +1116,87 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("named tooled-on-kuifje")).as("step 11l: made on Kuifje").startsWith("named ");
             settle(kuifje);
 
+            // 11m. Put something online's service create of a game template Kuifje holds runs ON Kuifje: Kuifje judges
+            //      the input before any run starts (a name left empty is refused on its field and nothing runs), then
+            //      the master's run follows Kuifje's to its end and Kuifje holds the app, made on its own host.
+            String[] game = after("template ", kuifje.ask("template carried-game game")).split(" ");
+            String gameKey = peer + "-" + game[0];
+            settle(kuifje);
+            awaitSyncs();
+            Map<String, Object> served = new LinkedHashMap<>();
+            served.put(InstanceTemplateOperations.NAME.getName(), "");
+            served.put(InstanceTemplateOperations.HOST_ID.getName(), String.valueOf(kuifjeHost));
+            served.put(InstanceTemplateOperations.VARIABLES, Map.of());
+            served.put(PutOnline.PORTS, Map.of("game", ""));
+            served.put(PutOnline.GAME_ADDRESS.getName(), "");
+            Violations unnamedService = assertThrows(Violations.class, () -> OperationPipeline.invoke(OperationRequest
+                .of(PutOnline.PUT_SERVICE_ONLINE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjectKeys(List.of(gameKey)).form(served)));
+            assertThat(unnamedService.all()).as("step 11m: refused by Kuifje on the name field")
+                .extracting(Violation::path).containsExactly(InstanceTemplateOperations.NAME.getName());
+            assertThat(kuifje.ask("named served-on-kuifje")).as("step 11m: nothing ran").isEqualTo("none");
+            served.put(InstanceTemplateOperations.NAME.getName(), "served-on-kuifje");
+            Long serviceRun = OperationPipeline.invoke(OperationRequest.of(PutOnline.PUT_SERVICE_ONLINE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(gameKey))
+                .form(served)).run();
+            assertThat(serviceRun).as("step 11m: the master runs it as a run of its own").isNotNull();
+            OperationRun serviceEnded = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(60),
+                () -> {
+                    OperationRun now = OperationRuns.of(serviceRun, TenantConduits.operator());
+                    return now != null && now.status().isTerminal() ? now : null;
+                });
+            assertThat(serviceEnded).as("step 11m: the master's run ended").isNotNull();
+            assertThat(serviceEnded.status()).as("step 11m: as Kuifje's did (%s)", serviceEnded.outcome())
+                .isEqualTo(OperationRunStatus.SUCCEEDED);
+            String[] servedThere = after("named ", kuifje.ask("named served-on-kuifje")).split(" ");
+            assertThat(servedThere[1]).as("step 11m: on Kuifje's own host").isEqualTo(String.valueOf(kuifjeHost));
+            assertThat(CodeHomes.peerOf(servedThere[2])).as("step 11m: its code lives on Kuifje").isEqualTo(peer);
+            settle(kuifje);
+
+            // 11n. Put something online with an access list, on a template Kuifje holds: the master's form offers
+            //      Kuifje's access lists by Kuifje's ids and none of the master's own; Kuifje judges the chosen key
+            //      through its own pick, so a list it does not hold is refused on that field and its own one passes.
+            int kuifjeList = Integer.parseInt(after("access-list ", kuifje.ask("access-list kuifje-staff")));
+            Row masterList = Models.get(AccessListModel.class).createEmptyRow();
+            masterList.set(AccessListModel.NAME, "master-only");
+            Models.get(AccessListModel.class).save(masterList);
+            settle(kuifje);
+            awaitSyncs();
+            String listEntry = SiteModel.ACCESS_LIST_ID.getInputName();
+            FormEntry listPick = OperationPipeline.inputForm(OperationRequest.of(PutOnline.PUT_ONLINE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(templateKey)))
+                .findEntry(listEntry);
+            assertThat(listPick).as("step 11n: an access list choice").isInstanceOf(Select.class);
+            Map<String, Object> listChoices = new LinkedHashMap<>();
+            for (FieldOption<?> option : ((OptionSource.Static<?>) ((Select<?>) Objects.requireNonNull(listPick))
+                    .options()).options()) {
+                listChoices.put(english(option.label()), option.value());
+            }
+            Map<String, Object> keptLists = new LinkedHashMap<>();
+            for (Row list : PeerRecords.rowsOf(peer, Models.get(AccessListModel.class))) {
+                keptLists.put(String.valueOf((Object) list.get(AccessListModel.NAME)), list.get(AccessListModel.ID));
+            }
+            assertThat(listChoices).as("step 11n: Kuifje's lists by Kuifje's ids").isEqualTo(keptLists)
+                .containsEntry("kuifje-staff", kuifjeList).doesNotContainKey("master-only");
+            Violations foreign = assertThrows(Violations.class, () -> OperationPipeline.validate(OperationRequest
+                .of(PutOnline.PUT_ONLINE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjectKeys(List.of(templateKey)).form(Map.of(listEntry, String.valueOf(kuifjeList + 100_000))),
+                List.of(listEntry)));
+            assertThat(foreign.all()).as("step 11n: a list Kuifje does not hold is refused there")
+                .extracting(Violation::path).containsExactly(listEntry);
+            OperationPipeline.validate(OperationRequest.of(PutOnline.PUT_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjectKeys(List.of(templateKey))
+                .form(Map.of(listEntry, String.valueOf(kuifjeList))), List.of(listEntry));
+            Models.get(AccessListModel.class).delete(masterList);
+
             // 12. Kuifje does not answer: its app's page says so once, since when, offers Try again (the Servers list's
             //     re-check of Kuifje's link) and none of Kuifje's verbs, and shows what the master remembers of it.
             relay.retarget(closedPort());
             LinkedServers.sweep();
             awaitSyncs();
             String silentPage = asAdministrator(appPage).body();
-            //     Its template stays in the catalog and offers no create; a create asked anyway is answered in words
-            //     naming Kuifje, and nothing is made there.
+            //     Its template stays in the catalog and offers no create; a create asked anyway is refused before it
+            //     is sent, in the words Kuifje's pages say it with, and nothing is made there.
             String silentCatalog = asAdministrator("/admin/" + HohenheimSlugs.INSTANCE_TEMPLATES).body();
             DomainRefusal silentCreate = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(
                 OperationRequest.of(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE,
@@ -1132,10 +1207,9 @@ class LinkedServersJourneyTest {
             relay.retarget(kuifje.port());
             assertThat(silentCatalog).as("step 12: the catalog keeps Kuifje's template").contains("carried-template")
                 .doesNotContain(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE.id().getPath());
-            //     A create is a write sent without an answer, so its words say it may or may not have been made.
-            assertThat(english(silentCreate.shown())).as("step 12: a create says Kuifje did not answer")
-                .isEqualTo("Kuifje did not answer in time. The change may or may not have been made there: read it"
-                    + " again before you try again.");
+            //     Kuifje is known silent, so the change is refused up front rather than sent unanswered.
+            assertThat(english(silentCreate.shown())).as("step 12: a create says Kuifje does not answer")
+                .startsWith("Kuifje does not answer since ").endsWith(". Nothing can be changed until Kuifje answers.");
             assertThat(kuifje.ask("named silent-on-kuifje")).as("step 12: nothing made there").isEqualTo("none");
             assertThat(silentPage).as("step 12: the page says Kuifje does not answer")
                 .contains("Kuifje does not answer since")
@@ -1145,9 +1219,9 @@ class LinkedServersJourneyTest {
                 .doesNotContain("restart_instance").doesNotContain("stop_instance");
             //     An operation that does not run where its subject lives is refused on Kuifje's app, sending nothing.
             DomainRefusal update = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
-                .of(InstanceOperations.APP_UPDATE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .of(InstanceOperations.MIGRATE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
                 .subjectKeys(List.of(listKey))));
-            assertThat(update.reason()).as("step 12: an app update of Kuifje's app is no record here")
+            assertThat(update.reason()).as("step 12: a move of Kuifje's app is no record here")
                 .isEqualTo(ZenitRefusalReason.NOT_FOUND);
             LinkedServers.sweep();
             awaitSyncs();
