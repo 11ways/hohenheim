@@ -307,6 +307,14 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         this.targets.add(target);
         String path = target.contains("?") ? target.substring(0, target.indexOf('?')) : target;
         String query = target.contains("?") ? target.substring(target.indexOf('?') + 1) : "";
+        if (path.startsWith("/exec/") && path.endsWith("/start")) {
+            // A streamed exec is a while-writing read's cat: the file's bytes as one stdout frame.
+            String id = path.substring("/exec/".length(), path.length() - "/start".length());
+            byte[] content = catOf(this.execs.get(id));
+            this.execs.put(id, List.of("EXIT:" + (content == null ? 1 : 0)));
+            return new Connection(raw(200, Map.of("Content-Type", "application/vnd.docker.raw-stream"),
+                frame(1, content == null ? new byte[0] : content)), null);
+        }
         if (!path.equals("/containers/" + this.handle + "/archive")) {
             throw new IOException("FakeContainerFiles: unhandled stream " + method + " " + path);
         }
@@ -484,11 +492,8 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         return this.nodes.get(current);
     }
 
-    private record ExecOutcome(int exit, @NonNull String stdout) {}
-
-    /** The file manager's constant scripts, interpreted; anything else is exit 127. */
-    private ExecOutcome runScript(List<String> command) {
-        String script = command.size() > 2 ? command.get(2) : "";
+    /** @return the exec's environment, as its command carries it */
+    private static Map<String, String> envOf(List<String> command) {
         Map<String, String> env = new LinkedHashMap<>();
         for (String part : command) {
             if (part.startsWith("ENV:")) {
@@ -497,6 +502,25 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                 env.put(assignment.substring(0, eq), assignment.substring(eq + 1));
             }
         }
+        return env;
+    }
+
+    /** @return the bytes the read script's cat prints: a regular file's, null for anything else */
+    private synchronized byte @Nullable [] catOf(List<String> command) {
+        String script = command.size() > 2 ? command.get(2) : "";
+        if (!script.startsWith("test -f ")) {
+            return null;
+        }
+        Node node = this.lstat(envOf(command).getOrDefault("HH_FM_PATH", ""));
+        return node == null || node.kind != Kind.FILE ? null : node.content;
+    }
+
+    private record ExecOutcome(int exit, @NonNull String stdout) {}
+
+    /** The file manager's constant scripts, interpreted; anything else is exit 127. */
+    private ExecOutcome runScript(List<String> command) {
+        String script = command.size() > 2 ? command.get(2) : "";
+        Map<String, String> env = envOf(command);
         String path = env.getOrDefault("HH_FM_PATH", "");
         if (script.startsWith("find ")) {
             StringBuilder out = new StringBuilder();
@@ -606,7 +630,11 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
      * @param stream 1 for stdout, 2 for stderr
      */
     static byte[] frame(int stream, String text) {
-        byte[] payload = text.getBytes(StandardCharsets.UTF_8);
+        return frame(stream, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** {@link #frame(int, String)} of raw bytes. */
+    static byte[] frame(int stream, byte[] payload) {
         byte[] framed = new byte[8 + payload.length];
         framed[0] = (byte) stream;
         framed[4] = (byte) (payload.length >>> 24);

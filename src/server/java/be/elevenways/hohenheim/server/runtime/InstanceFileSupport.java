@@ -111,6 +111,18 @@ public interface InstanceFileSupport {
                           @NonNull StreamRead<T> reading) throws IOException;
 
     /**
+     * {@link #readFileThrough} for a read the same tree's writes run beside (an unpack writing what it reads): a
+     * driver whose streamed read holds what its writes wait for reads another way.
+     *
+     * @param maxBytes cap enforced DURING the transfer; over-size THROWS
+     * @return what {@code reading} returned
+     */
+    default <T> T readFileWhileWriting(@NonNull String handle, @NonNull String path, long maxBytes,
+                                       @NonNull StreamRead<T> reading) throws IOException {
+        return this.readFileThrough(handle, path, maxBytes, reading);
+    }
+
+    /**
      * Create or replace one file. The workload must carry {@code ownerLabels} -- a
      * same-named FOREIGN container is a loud refusal, never a write.
      */

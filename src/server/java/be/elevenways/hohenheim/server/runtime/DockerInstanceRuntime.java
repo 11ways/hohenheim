@@ -14,12 +14,16 @@ import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import java.time.Duration;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -29,7 +33,9 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.Set;
 import java.util.function.LongConsumer;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -696,6 +702,82 @@ public final class DockerInstanceRuntime
     public <T> T readFileThrough(@NonNull String handle, @NonNull String path, long maxBytes,
                                  @NonNull StreamRead<T> reading) throws IOException {
         return this.docker.readArchiveFile(handle, path, maxBytes, reading);
+    }
+
+    /** The file a while-writing read streams: a regular file only, never through a link at its leaf. */
+    private static final String CAT_SCRIPT = "test -f \"$HH_FM_PATH\" && ! test -L \"$HH_FM_PATH\""
+        + " && exec cat -- \"$HH_FM_PATH\"";
+
+    /** How much of a while-writing read the pipe between its exec and its reader holds. */
+    private static final int READ_PIPE_BYTES = 64 * 1024;
+
+    /** Runs the exec of each while-writing read, its bytes handed through a pipe to the reading thread. */
+    private static final JobRunner FILE_READERS = JobRunner.createProcessGlobal("docker-file-read");
+
+    /**
+     * The file through an exec's {@code cat}, never the archive API: the daemon holds a container's lock for as long
+     * as a {@code GET /archive} streams, so an unpack writing into the same container (its execs, its archive PUTs)
+     * waited on its own read until the request timed out (seen in SftpJourneyTest on the test daemon, 2026-11-29).
+     *
+     * AIDEV-NOTE: the exec writes into a pipe on a thread of its own and this thread reads it; what the reader leaves
+     * of the file is drained so the exec ends, and a reader that fails closes the pipe, which ends the exec's write.
+     */
+    @Override
+    public <T> T readFileWhileWriting(@NonNull String handle, @NonNull String path, long maxBytes,
+                                      @NonNull StreamRead<T> reading) throws IOException {
+        PipedInputStream in = new PipedInputStream(READ_PIPE_BYTES);
+        PipedOutputStream out = new PipedOutputStream(in);
+        CompletableFuture<DockerClient.ExecStreamResult> cat = new CompletableFuture<>();
+        Thread writer = FILE_READERS.startBlockingThread(() -> {
+            // Settled BEFORE the pipe ends, so a reader finding the end early finds the exec's own failure too.
+            try {
+                cat.complete(this.docker.execStreamed(handle, List.of("/bin/sh", "-c", CAT_SCRIPT),
+                    List.of("HH_FM_PATH=" + path), out, maxBytes));
+            } catch (Throwable failure) {
+                cat.completeExceptionally(failure);
+            } finally {
+                try {
+                    out.close();
+                } catch (IOException unclosed) {
+                    // the reader's side is gone already
+                }
+            }
+        });
+        try (in) {
+            T read;
+            try {
+                read = reading.read(in);
+                in.transferTo(OutputStream.nullOutputStream());
+            } catch (IOException | RuntimeException readFailed) {
+                // An exec that failed ends the pipe early: its own failure is the cause, the cut-short read its echo.
+                if (cat.isCompletedExceptionally() && cat.exceptionNow() instanceof IOException execFailed) {
+                    execFailed.addSuppressed(readFailed);
+                    throw execFailed;
+                }
+                throw readFailed;
+            }
+            DockerClient.ExecStreamResult result;
+            try {
+                result = cat.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while reading '" + path + "' in '" + handle + "'");
+            } catch (ExecutionException failed) {
+                throw failed.getCause() instanceof IOException io ? io
+                    : new IOException("Reading '" + path + "' in '" + handle + "' failed", failed.getCause());
+            }
+            if (result.exitCode() != 0) {
+                throw new IOException("Reading '" + path + "' in '" + handle + "' failed (exit " + result.exitCode()
+                    + "): " + result.stderr().trim());
+            }
+            return read;
+        } finally {
+            try {
+                writer.join(2_000);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     @Override

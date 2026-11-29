@@ -503,6 +503,9 @@ public final class InstanceFiles {
      * named by its central directory at its end, so it alone is spooled to that folder first, and refused before a
      * byte is spooled when the folder has no room for it (the room it needs and has named). Its format is told by its
      * first bytes either way.
+     * The second pass reads while the unpack writes into the same tree, through the driver's while-writing read
+     * ({@link InstanceFileSupport#readFileWhileWriting}): Docker holds a container's lock while its archive API
+     * streams, which the unpack's own writes wait for.
      *
      * @param progress told the fraction of the archive's bytes written
      * @throws Violations a refusal before anything was written, or {@code files_archive_partial} naming what was
@@ -557,7 +560,7 @@ public final class InstanceFiles {
                 if (pass != null) {
                     this.unpackInto(opened, folder, unpack.entries(plan, pass), plan, written, progress);
                 } else {
-                    files.readFileThrough(opened.handle(), archive.absolute(), cap, body -> {
+                    files.readFileWhileWriting(opened.handle(), archive.absolute(), cap, body -> {
                         this.unpackInto(opened, folder,
                             unpack.entries(plan, limits -> format.read(kept(body), limits)), plan, written, progress);
                         return null;
