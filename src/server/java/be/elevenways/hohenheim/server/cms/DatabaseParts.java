@@ -507,6 +507,8 @@ public final class DatabaseParts {
                 .renderer(CmsTemplateIds.CELL_RECORD_LINKS).build())
             .column(ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.DATABASE_LIST.of("last_backup_column"))
                 .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+            // The server a database lives on, while this server manages one.
+            .column(HELD_DATABASES.column())
             .column(ColumnSpec.fromField(DatabaseModel.DB_NAME).filterable().copyable().hidden().build())
             .column(ColumnSpec.fromField(DatabaseModel.HOST_ID)
                 .relation(RelationPick.of(DatabaseModel.HOST_ID, HostModel.MODEL_ID).build()).hidden().build())
@@ -528,6 +530,7 @@ public final class DatabaseParts {
                 .label(FieldLabels.labelFor(DatabaseModel.EPHEMERAL)).build())
             .filter(FilterSpec.leaf(DatabaseModel.STATUS, CoreTypes.EQUALS)
                 .label(FieldLabels.labelFor(DatabaseModel.STATUS)).build())
+            .filter(HELD_DATABASES.filter())
             .build();
         return entry(HohenheimIds.id("database"), Set.of())
             // The database's state, read for a page at once: the list's glyph and the overview's first band.
@@ -1292,6 +1295,8 @@ public final class DatabaseParts {
                 .relation(RelationPick.of(DatabaseEngineModel.HOST_ID, HostModel.MODEL_ID).build())
                 .build())
             .column(ColumnSpec.virtual(WHO_COLUMN, HohenheimMicrocopy.DATABASE_ENGINE.of("who_may_use")).build())
+            // The server a database server lives on, while this server manages one (board FO136 Database-Engines).
+            .column(HELD_ENGINES.column())
             .column(stateColumn())
             .column(ColumnSpec.virtual(DATABASES_COLUMN,
                 HohenheimMicrocopy.DATABASE_ENGINE.of("databases")).build())
@@ -1303,6 +1308,7 @@ public final class DatabaseParts {
                 .label(FieldLabels.labelFor(DatabaseEngineModel.ENGINE)).build())
             .filter(FilterSpec.leaf(DatabaseEngineModel.STATUS, CoreTypes.EQUALS)
                 .label(FieldLabels.labelFor(DatabaseEngineModel.STATUS)).build())
+            .filter(HELD_ENGINES.filter())
             .build();
         return PanelResource.builder(HohenheimIds.id("database_engine"), HohenheimSlugs.DATABASE_ENGINES, ENGINE)
             .label(HohenheimMicrocopy.DATABASE_ENGINE.of("plural"))
