@@ -52,6 +52,7 @@ import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.OptionSource;
@@ -1178,6 +1179,10 @@ class LinkedServersJourneyTest {
             }
             assertThat(listChoices).as("step 11n: Kuifje's lists by Kuifje's ids").isEqualTo(keptLists)
                 .containsEntry("kuifje-staff", kuifjeList).doesNotContainKey("master-only");
+            //      The drawn choice keeps what the pick says when it offers nothing, as Kuifje's own form says it.
+            assertThat(english(Objects.requireNonNull(((Select<?>) listPick).emptyReason(
+                EditContext.of(TenantConduits.operator()))))).as("step 11n: the pick's own empty words")
+                .isEqualTo("No access lists yet. Make one under Access; you can pick it on the site later.");
             Violations foreign = assertThrows(Violations.class, () -> OperationPipeline.validate(OperationRequest
                 .of(PutOnline.PUT_ONLINE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
                 .subjectKeys(List.of(templateKey)).form(Map.of(listEntry, String.valueOf(kuifjeList + 100_000))),
