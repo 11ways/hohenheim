@@ -477,24 +477,28 @@ public final class ProjectAllowances {
     /**
      * Where a new database of the kind made by the context goes: for a create bound into a project, on the allowed
      * server it picked or the project's default of the kind, or on a server of its own where the project allows one
-     * (always, for a kind that lives on no shared server); unbound, on the server it picked (one only a project may use
-     * only for that project's database), else into a project that project's default of the kind, else the host's
-     * general server.
+     * (asked, or asked nothing for a kind that lives on no shared server); unbound, on the server it picked (one only
+     * a project may use only for that project's database), else into a project that project's default of the kind,
+     * else the host's general server. A kind on no shared server asked beside others is refused, never moved.
      *
-     * @param project the project the create is made into, null for none (a bound create outside one is placed nowhere)
-     * @param server  the database server picked, null for the default
-     * @param unbound the global permission that creates a database unbound
+     * @param project   the project the create is made into, null for none (a bound create outside one is placed
+     *                  nowhere)
+     * @param server    the database server picked, null for the default
+     * @param ownServer whether it asks a server of its own, false beside others, null asking nothing
+     * @param unbound   the global permission that creates a database unbound
      * @throws Violations {@code databases_not_allowed}, {@code database_own_server_not_allowed},
      *                    {@code database_server_unknown} for a server the project is not allowed, as for one that does
      *                    not exist, {@code database_kind_not_allowed} for a kind the project cannot make
      *                    ({@link Offer#kinds}), {@code database_own_server_and_server} for a server picked beside one
-     *                    of its own, {@code database_server_for_project} for another project's server
+     *                    of its own, {@code database_server_for_project} for another project's server,
+     *                    {@code database_kind_lives_alone} for one asked beside others that no shared server holds
      */
     public static @NonNull DatabasePlace databasePlace(@Nullable AccessContext ctx, @Nullable Row project,
                                                        @NonNull String kind, @Nullable Integer server,
-                                                       boolean ownServer, @NonNull Permission unbound) {
+                                                       @Nullable Boolean ownServer, @NonNull Permission unbound) {
+        boolean own = Boolean.TRUE.equals(ownServer);
         if (!binds(ctx, unbound)) {
-            if (ownServer) {
+            if (own) {
                 if (server != null) {
                     throw Violations.ofField(DatabaseModel.ENGINE_ID.getName(), server,
                         HohenheimMicrocopy.VIOLATIONS.of("database_own_server_and_server"));
@@ -512,7 +516,7 @@ public final class ProjectAllowances {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("databases_not_permitted"));
         }
         Offer offer = offerOf(project);
-        if (ownServer && !offer.databases().ownServers()) {
+        if (own && !offer.databases().ownServers()) {
             throw Violations.ofField(DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_DEDICATED,
                 HohenheimMicrocopy.VIOLATIONS.of("database_own_server_not_allowed")
                     .withArg("project", nameOf(project)));
@@ -522,10 +526,16 @@ public final class ProjectAllowances {
                 HohenheimMicrocopy.VIOLATIONS.of("database_kind_not_allowed").withArg("project", nameOf(project))
                     .withArg("engine", kind));
         }
-        if (ownServer || offer.ofKind(kind).isEmpty()) {
+        if (Boolean.FALSE.equals(ownServer) && offer.ofKind(kind).isEmpty()) {
+            // Asked beside others where none of the kind are: refused in its words, never quietly given its own.
+            throw Violations.ofField(DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED,
+                HohenheimMicrocopy.VIOLATIONS.of("database_kind_lives_alone").withArg("project", nameOf(project))
+                    .withArg("engine", kind));
+        }
+        if (own || offer.ofKind(kind).isEmpty()) {
             if (server != null) {
                 // A server picked for a kind that lives on none of the project's is one it does not have.
-                throw Violations.ofField(DatabaseModel.ENGINE_ID.getName(), server, ownServer
+                throw Violations.ofField(DatabaseModel.ENGINE_ID.getName(), server, own
                     ? HohenheimMicrocopy.VIOLATIONS.of("database_own_server_and_server")
                     : HohenheimMicrocopy.VIOLATIONS.of("database_server_unknown").withArg("server", "#" + server));
             }

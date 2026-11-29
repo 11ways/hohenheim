@@ -98,8 +98,10 @@ import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
 import be.elevenways.zenit.widget.common.builtin.CardWidget;
 import be.elevenways.zenit.widget.common.builtin.FactListWidget;
+import be.elevenways.zenit.widget.common.builtin.ItemListWidget;
 import be.elevenways.zenit.widget.common.data.UsageData;
 import be.elevenways.zenit.widget.common.data.WidgetFact;
+import be.elevenways.zenit.widget.common.data.WidgetItem;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -644,18 +646,20 @@ public final class DatabaseParts {
         if (databases.isEmpty()) {
             return WidgetTree.empty();
         }
-        List<WidgetFact> facts = new ArrayList<>();
+        // Each database a row named by its name, the link to its page, its kind and the apps using it under it
+        // (board FO135 Home-No-Databases: the name is what opens it).
+        List<WidgetItem> items = new ArrayList<>();
         for (Row database : databases) {
             Microcopy kind = CmsSupport.enumValueLabel(DatabaseModel.ENGINE,
                 String.valueOf((Object) database.get(DatabaseModel.ENGINE)));
             String apps = DeleteImpact.workloadsHolding(database.get(DatabaseModel.ID));
-            facts.add(WidgetFact.link(String.valueOf((Object) database.get(DatabaseModel.NAME)),
-                (apps.isEmpty() ? kind : HohenheimMicrocopy.DATABASE_LIST.of("home_line").withArg("kind", kind)
-                    .withArg("apps", apps)).asString(conduit),
-                CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID)).toUrl()));
+            items.add(new WidgetItem(String.valueOf((Object) database.get(DatabaseModel.NAME)),
+                CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID)).toUrl(),
+                List.of((apps.isEmpty() ? kind : HohenheimMicrocopy.DATABASE_LIST.of("home_line").withArg("kind", kind)
+                    .withArg("apps", apps)).asString(conduit))));
         }
-        WidgetInstance card = new WidgetInstance(CardWidget.ID,
-            Map.of("title", HohenheimMicrocopy.DATABASE.of("plural")), new WidgetTree(List.of(FactListWidget.of(facts))));
+        WidgetInstance card = CardWidget.of(HohenheimMicrocopy.DATABASE.of("plural"),
+            new WidgetTree(List.of(ItemListWidget.of(items, null))));
         return new WidgetTree(List.of(AdminDashboard.section(card)));
     }
 

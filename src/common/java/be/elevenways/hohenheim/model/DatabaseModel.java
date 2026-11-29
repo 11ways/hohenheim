@@ -91,18 +91,19 @@ public class DatabaseModel extends Model {
     /**
      * The schema-field builder carrying the engine vocabulary, so a second column storing
      * an engine token (a template's declared database) can never drift from this one.
-     * Callers finish it with their own label/help, never with more values.
+     * Callers finish it with their own label/help, never with more values. The declaration's order is the order every
+     * choice of a kind is offered in (board FO135: MySQL, PostgreSQL, MongoDB, then Redis), as is the server's Engine.
      */
     public static EnumField.Builder engineFieldBuilder(String name) {
         return EnumField.builder(name)
-            .value(ENGINE_POSTGRES, v -> v.displayName("PostgreSQL")
-                .label(HohenheimMicrocopy.DB_ENGINE.of(ENGINE_POSTGRES)).icon("database").color(ColorHue.BLUE))
             .value(ENGINE_MYSQL, v -> v.displayName("MySQL")
                 .label(HohenheimMicrocopy.DB_ENGINE.of(ENGINE_MYSQL)).icon("database").color(ColorHue.ORANGE))
-            .value(ENGINE_REDIS, v -> v.displayName("Redis")
-                .label(HohenheimMicrocopy.DB_ENGINE.of(ENGINE_REDIS)).icon("bolt").color(ColorHue.RED))
+            .value(ENGINE_POSTGRES, v -> v.displayName("PostgreSQL")
+                .label(HohenheimMicrocopy.DB_ENGINE.of(ENGINE_POSTGRES)).icon("database").color(ColorHue.BLUE))
             .value(ENGINE_MONGO, v -> v.displayName("MongoDB")
-                .label(HohenheimMicrocopy.DB_ENGINE.of(ENGINE_MONGO)).icon("leaf").color(ColorHue.GREEN));
+                .label(HohenheimMicrocopy.DB_ENGINE.of(ENGINE_MONGO)).icon("leaf").color(ColorHue.GREEN))
+            .value(ENGINE_REDIS, v -> v.displayName("Redis")
+                .label(HohenheimMicrocopy.DB_ENGINE.of(ENGINE_REDIS)).icon("bolt").color(ColorHue.RED));
     }
 
     public static final StringField IMAGE = SCHEMA.addField(StringField.builder().name("image")

@@ -93,8 +93,8 @@ final class DatabaseCreateChoices {
                 .contextHelp(DatabaseCreateChoices::serverHelp)
                 .build())
             .add(Select.of(DatabaseModel.PLACEMENT).options(OptionSource.dynamic(DatabaseCreateChoices::wheres))
-                // In the reader's words: the field's own help speaks of engine containers and what a host shares.
-                .presentation(Select.Presentation.CARDS).help(record -> HohenheimMicrocopy.DATABASE.of("kind_fixed"))
+                // No help of its own on screen: its choices say it, and the field's speaks of engine containers.
+                .presentation(Select.Presentation.CARDS).help(record -> Microcopy.literal(""))
                 .build())
             .add(Plain.of(DatabaseModel.MEMORY_LIMIT_MB).withContextHelp(DatabaseCreateChoices::memoryHelp))
             .add(Select.of(DatabaseRecordWrites.PROJECT).options(OptionSource.dynamic(DatabaseCreateChoices::projects))
@@ -210,8 +210,10 @@ final class DatabaseCreateChoices {
      */
     private static @NonNull Object allocated(@NonNull AccessContext access, @NonNull Map<String, Object> values,
                                              @Nullable Integer server, @Nullable Integer host) {
+        Object where = values.get(WHERE);
         return TenantDatabases.allocate(access, new TenantDatabases.Request(values.get(DatabaseModel.NAME.getName()),
-            values.get(KIND), server, DatabaseModel.PLACEMENT_DEDICATED.equals(values.get(WHERE)),
+            values.get(KIND), server, where == null || String.valueOf(where).isBlank() ? null
+                : DatabaseModel.PLACEMENT_DEDICATED.equals(where),
             number(values.get(MEMORY)), number(values.get(DatabaseRecordWrites.PROJECT.getName())), host))
             .get(DatabaseModel.ID);
     }
@@ -334,16 +336,48 @@ final class DatabaseCreateChoices {
         return null;
     }
 
-    /** @return where it lives: beside the project's other databases, or on a server of its own taking its memory */
+    /**
+     * @return where it lives: on the kind's one server by its name ("On mysql-minecraft"), beside the project's other
+     *         databases, or on a server of its own taking its memory; each shared choice offered only beside the kinds
+     *         it is true for, so a kind no shared server holds (Redis) offers its own server alone
+     */
     private static @NonNull List<FieldOption<String>> wheres(@NonNull EditContext context) {
         List<ProjectAllowances.Offer> offers = offersOf(context.accessContext());
         String project = offers.size() == 1 ? String.valueOf((Object) offers.getFirst().project().get(
             ProjectModel.NAME)) : "";
-        return List.of(
-            FieldOption.of(DatabaseModel.PLACEMENT_SHARED, HohenheimMicrocopy.DATABASE.of("lives_shared"))
-                .withDescription(HohenheimMicrocopy.DATABASE.of("lives_shared_hint").withArg("project", project)),
-            FieldOption.of(DatabaseModel.PLACEMENT_DEDICATED, HohenheimMicrocopy.DATABASE.of("lives_own"))
-                .withDescription(HohenheimMicrocopy.DATABASE.of("lives_own_hint").withArg("project", project)));
+        Microcopy beside = HohenheimMicrocopy.DATABASE.of("lives_shared_hint").withArg("project", project);
+        List<FieldOption<String>> options = new ArrayList<>();
+        if (offers.isEmpty()) {
+            options.add(FieldOption.of(DatabaseModel.PLACEMENT_SHARED, HohenheimMicrocopy.DATABASE.of("lives_shared"))
+                .withDescription(beside));
+        }
+        // Per kind the servers it may go on, by name; one server is named, several are the pick's to name.
+        Map<String, Set<String>> named = new LinkedHashMap<>();
+        for (ProjectAllowances.Offer offer : offers) {
+            for (String kind : offer.kinds()) {
+                for (Row server : offer.ofKind(kind)) {
+                    named.computeIfAbsent(kind, ignored -> new LinkedHashSet<>())
+                        .add(String.valueOf((Object) server.get(DatabaseEngineModel.NAME)));
+                }
+            }
+        }
+        List<String> several = new ArrayList<>();
+        named.forEach((kind, servers) -> {
+            if (servers.size() == 1) {
+                options.add(FieldOption.of(DatabaseModel.PLACEMENT_SHARED, HohenheimMicrocopy.DATABASE.of("lives_on")
+                        .withArg("server", servers.iterator().next()))
+                    .withDescription(beside).offeredWhen(KIND, kind));
+            } else {
+                several.add(kind);
+            }
+        });
+        if (!several.isEmpty()) {
+            options.add(FieldOption.of(DatabaseModel.PLACEMENT_SHARED, HohenheimMicrocopy.DATABASE.of("lives_shared"))
+                .withDescription(beside).offeredWhen(KIND, several.toArray(String[]::new)));
+        }
+        options.add(FieldOption.of(DatabaseModel.PLACEMENT_DEDICATED, HohenheimMicrocopy.DATABASE.of("lives_own"))
+            .withDescription(HohenheimMicrocopy.DATABASE.of("lives_own_hint").withArg("project", project)));
+        return options;
     }
 
     /** @return the memory's line at a project's address: how much of the project's is left (board New-Database-Own) */

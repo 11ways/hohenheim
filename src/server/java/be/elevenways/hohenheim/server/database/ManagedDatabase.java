@@ -77,11 +77,11 @@ public class ManagedDatabase {
      * stop resolving stored rows.
      */
     public enum Engine {
+        MYSQL(DatabaseModel.ENGINE_MYSQL, "mysql:8.0", 3306, "/var/lib/mysql", 1024, 1024),
         POSTGRES(DatabaseModel.ENGINE_POSTGRES, "postgres:17-alpine", 5432,
             "/var/lib/postgresql/data", 512, 512),
-        MYSQL(DatabaseModel.ENGINE_MYSQL, "mysql:8.0", 3306, "/var/lib/mysql", 1024, 1024),
-        REDIS(DatabaseModel.ENGINE_REDIS, "redis:7-alpine", 6379, "/data", 512, 512),
-        MONGO(DatabaseModel.ENGINE_MONGO, "mongo:7", 27017, "/data/db", 1280, 512);
+        MONGO(DatabaseModel.ENGINE_MONGO, "mongo:7", 27017, "/data/db", 1280, 512),
+        REDIS(DatabaseModel.ENGINE_REDIS, "redis:7-alpine", 6379, "/data", 512, 512);
 
         final String token;
         final String defaultImage;

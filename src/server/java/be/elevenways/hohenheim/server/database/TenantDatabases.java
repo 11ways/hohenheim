@@ -94,14 +94,16 @@ public final class TenantDatabases {
      * @param name      the label
      * @param kind      the engine token
      * @param server    the database server it goes on, null for the default
-     * @param ownServer whether it gets a server of its own
+     * @param ownServer whether it gets a server of its own, false asking it beside others; null asks nothing (a kind no
+     *                  shared server holds then gets its own, any other goes beside others)
      * @param memoryMb  the memory of a server of its own, null for its kind's
      * @param project   the project it is made into, null for the address's or none
      * @param host      the host it runs on, null for where it is placed; honoured only for a caller placing by his own
      *                  authority (InstancePlacement.forActor), and refused when a server named lives on another
      */
-    public record Request(@Nullable Object name, @Nullable Object kind, @Nullable Integer server, boolean ownServer,
-                          @Nullable Integer memoryMb, @Nullable Integer project, @Nullable Integer host) {
+    public record Request(@Nullable Object name, @Nullable Object kind, @Nullable Integer server,
+                          @Nullable Boolean ownServer, @Nullable Integer memoryMb, @Nullable Integer project,
+                          @Nullable Integer host) {
     }
 
     /**

@@ -40,8 +40,9 @@ class DatabaseEngineVocabularyTest {
             declared.add(engine.token());
         }
         assertThat(declared)
-            .as("step 2: the runtime engines and the stored vocabulary are the same set")
-            .containsExactlyInAnyOrderElementsOf(tokens);
+            .as("step 2: the runtime engines and the stored vocabulary are the same set, in one order: the order every"
+                + " choice of a kind is offered in (Offer.kinds walks the engines, a select the vocabulary)")
+            .containsExactlyElementsOf(tokens);
 
         // 3. The lookup fails CLOSED: an unknown token is null, not a default engine that
         //    would run the wrong image on the wrong port.

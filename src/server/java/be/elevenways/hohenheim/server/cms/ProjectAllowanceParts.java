@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
@@ -24,10 +25,12 @@ import be.elevenways.zenit.common.edit.Array;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldGroup;
 import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormRow;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionMeter;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.code.RecordModels;
@@ -49,6 +52,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -81,8 +85,13 @@ public final class ProjectAllowanceParts {
     private static final String QUOTA = "quota";
     /** The Databases card, and its switch: whether the project's people may make databases at all. */
     private static final String DATABASES = "databases";
-    private static final String DATABASE_SERVERS = "database_servers";
-    private static final String DATABASE_DEFAULTS = "database_defaults";
+
+    /**
+     * The kinds a project's database servers are allowed by, one row each on the card: those a shared server holds,
+     * in the engines' order (board FO135 Project-May-Use); a kind living only on a server of its own has no row.
+     */
+    private static final List<ManagedDatabase.Engine> SHARED_KINDS = Arrays.stream(ManagedDatabase.Engine.values())
+        .filter(ManagedDatabase.Engine::supportsLogicalDatabases).toList();
 
     /** The Databases card's switch, on unless switched off: off, the project's people make no database. */
     private static final BooleanField MAY_MAKE_DATABASES = BooleanField.builder(DATABASES).defaultValue(true)
@@ -115,7 +124,10 @@ public final class ProjectAllowanceParts {
 
     static {
         OperationHandlers.attach(SET)
-            .patchBase(PatchBase.ofValues(SET, (project, access) -> Map.of()))
+            // A patch is applied over what the project may use now, so a pick shown only beside its kind's servers
+            // (showWhenHolding) is judged beside the servers the project keeps.
+            .patchBase(PatchBase.ofValues(SET,
+                (project, access) -> project == null ? Map.of() : currentValues(project)))
             .handle(call -> set(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
                 Objects.requireNonNull(call.access(), "the operator sets it")));
     }
@@ -143,8 +155,14 @@ public final class ProjectAllowanceParts {
         values.put(TEMPLATES, texts(allowance.templates()));
         values.put(HOSTS, texts(allowance.hosts()));
         values.put(DATABASES, allowance.databases().mayMake());
-        values.put(DATABASE_SERVERS, texts(allowance.databases().servers()));
-        values.put(DATABASE_DEFAULTS, texts(allowance.databases().defaults()));
+        Map<Integer, String> kinds = kindsOf(project);
+        for (ManagedDatabase.Engine kind : SHARED_KINDS) {
+            values.put(serversOf(kind), texts(ofKind(allowance.databases().servers(), kinds, kind)));
+            Set<Integer> chosen = ofKind(allowance.databases().defaults(), kinds, kind);
+            if (!chosen.isEmpty()) {
+                values.put(defaultOf(kind), String.valueOf(chosen.iterator().next()));
+            }
+        }
         values.put(ProjectModel.OWN_DATABASE_SERVERS.getName(), allowance.databases().ownServers());
         Row limits = OwnerBudget.INSTANCES.overrideIn(OwnerBudget.INSTANCES.bucketOf(
             HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(project))));
@@ -185,8 +203,8 @@ public final class ProjectAllowanceParts {
             // The board's two cards side by side: the templates, and beside them the servers things are placed on;
             // each card's title is its entry's only heading, its help the one line under it.
             .group(FieldGroup.of(TEMPLATES, HohenheimMicrocopy.PROJECT.of("allowance_templates")))
-            .group(FieldGroup.of(HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts")).beside())
-            // The Databases card under them: its switch, the database servers by kind, where new ones go and
+            .group(FieldGroup.of(HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts")))
+            // The Databases card under them: its switch, per kind its database servers and where new ones go, and
             // whether a database may get a server of its own (board FO135 Project-May-Use).
             .group(FieldGroup.of(DATABASES, HohenheimMicrocopy.PROJECT.of("allowance_databases"))
                 .describe(HohenheimMicrocopy.PROJECT.of("allowance_databases_lead")))
@@ -194,31 +212,34 @@ public final class ProjectAllowanceParts {
             // card is this form's fact, so the quota tool's other forms keep the caps' own grouping.
             .group(FieldGroup.of(QUOTA, HohenheimMicrocopy.PROJECT.of("allowance_quota"))
                 .describe(HohenheimMicrocopy.PROJECT.of("allowance_quota_help")))
+            .cardRow(TEMPLATES, HOSTS)
             .add(choice(TEMPLATES, TEMPLATES, HohenheimMicrocopy.PROJECT.of("allowance_templates_help"),
                 HohenheimMicrocopy.PROJECT.of("allowance_templates_choose"), InstanceTemplateModel.MODEL_ID,
-                context -> templateOptions(), true))
+                context -> templateOptions()).checklist().build())
             .add(choice(HOSTS, HOSTS, HohenheimMicrocopy.PROJECT.of("allowance_hosts_help"),
                 HohenheimMicrocopy.PROJECT.of("allowance_hosts_choose"), HostModel.MODEL_ID,
-                context -> options(HostModel.class, HostModel.ID, HostModel.NAME, row -> null), true))
+                context -> options(HostModel.class, HostModel.ID, HostModel.NAME, row -> null)).checklist().build())
             .add(Plain.of(MAY_MAKE_DATABASES).inGroup(DATABASES)
                 .withHelp(record -> record instanceof Row project
                     ? HohenheimMicrocopy.PROJECT.of("allowance_databases_may_screen")
-                        .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null))
-            .add(choice(DATABASE_SERVERS, DATABASES, HohenheimMicrocopy.PROJECT.of("allowance_servers_help"),
-                HohenheimMicrocopy.PROJECT.of("allowance_servers_choose"), DatabaseEngineModel.MODEL_ID,
-                context -> serverOptions(context, 1), true))
-            // Where new databases go is a pick among the servers of a kind it may have several of, never a second
-            // set of checkboxes beside the allowed ones (board FO135 Project-May-Use's "New databases go to").
-            .add(choice(DATABASE_DEFAULTS, DATABASES, HohenheimMicrocopy.PROJECT.of("allowance_defaults_help"),
-                HohenheimMicrocopy.PROJECT.of("allowance_defaults_choose"), DatabaseEngineModel.MODEL_ID,
-                context -> serverOptions(context, 2), false))
-            .add(Plain.of(ProjectModel.OWN_DATABASE_SERVERS).inGroup(DATABASES)
+                        .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null));
+        for (ManagedDatabase.Engine kind : SHARED_KINDS) {
+            // Per kind a row: its servers as a checklist under the kind's name, each saying whose it is, and beside
+            // them where new databases go, asked only once two of the kind are ticked (one is no choice); what is
+            // not offered is not shown: with the switch off the card says nothing more.
+            Microcopy named = CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind.token());
+            form.add(choice(serversOf(kind), DATABASES,
+                    HohenheimMicrocopy.PROJECT.of("allowance_servers_help").withArg("kind", named), null,
+                    DatabaseEngineModel.MODEL_ID, context -> serverOptions(context, kind)).checklist().build())
+                .add(defaultPick(kind, named))
+                .row(FormRow.of(serversOf(kind), defaultOf(kind)).weights(3, 2))
+                .showWhen(serversOf(kind), DATABASES, "true")
+                .showWhenHolding(defaultOf(kind), serversOf(kind), 2);
+        }
+        form.add(Plain.of(ProjectModel.OWN_DATABASE_SERVERS).inGroup(DATABASES)
                 .withHelp(record -> record instanceof Row project
                     ? HohenheimMicrocopy.PROJECT.of("allowance_own_servers_screen")
                         .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null))
-            // What is not offered is not shown: with the switch off the card says nothing more.
-            .showWhen(DATABASE_SERVERS, DATABASES, "true")
-            .showWhen(DATABASE_DEFAULTS, DATABASES, "true")
             .showWhen(ProjectModel.OWN_DATABASE_SERVERS.getName(), DATABASES, "true");
         for (String cap : QUOTA_CAPS) {
             // On screen a cap shows how much the project's things use of it now; its tool keeps the field's own words.
@@ -249,71 +270,98 @@ public final class ProjectAllowanceParts {
     }
 
     /**
-     * @param group   the card the choice is drawn in
-     * @param help    what a tool reads: the records named by their codes
-     * @param chosen  what a person reads on screen, where the records are choices by their names
-     * @param toggles whether every record is a checkbox on screen, else one picker of them
-     * @return the records of one model as one closed choice in the card
+     * @param group  the card the choice is drawn in
+     * @param help   what a tool reads: the records named by their codes
+     * @param chosen what a person reads on screen, where the records are choices by their names; null says nothing
+     *               there (a kind's servers, its name their heading)
+     * @return the records of one model as one closed choice in the card, its presentation the caller's
      */
-    private static @NonNull Array<String> choice(@NonNull String name, @NonNull String group, @NonNull Microcopy help,
-                                                 @NonNull Microcopy chosen, @NonNull Identifier model,
-                                                 @NonNull Function<EditContext, List<FieldOption<String>>> options,
-                                                 boolean toggles) {
+    private static Array.@NonNull Builder<String> choice(
+            @NonNull String name, @NonNull String group, @NonNull Microcopy help, @Nullable Microcopy chosen,
+            @NonNull Identifier model, @NonNull Function<EditContext, List<FieldOption<String>>> options) {
         StringField item = StringField.builder("text").build();
-        Array.Builder<String> array = Array.of(ListField.builder(item).name(name).label(Microcopy.literal(""))
+        return Array.of(ListField.builder(item).name(name).label(Microcopy.literal(""))
                 .help(help).attribute(FieldAttributes.GROUP, group)
                 .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(model)).build(), item)
             .options(OptionSource.dynamic(options))
-            .contextHelp(context -> context.record() instanceof Row project
-                ? chosen.withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null);
-        return (toggles ? array.toggles() : array).build();
+            .contextHelp(context -> !(context.record() instanceof Row project) ? null
+                : chosen == null ? Microcopy.literal("")
+                : chosen.withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))));
+    }
+
+    /** @return the list entry holding the project's allowed database servers of the kind */
+    private static @NonNull String serversOf(ManagedDatabase.@NonNull Engine kind) {
+        return "database_servers_" + kind.token();
+    }
+
+    /** @return the entry naming where the project's new databases of the kind go */
+    private static @NonNull String defaultOf(ManagedDatabase.@NonNull Engine kind) {
+        return "database_default_" + kind.token();
     }
 
     /**
-     * @param least the fewest offered servers of a kind for its servers to be choices
-     * @return the database servers the project on screen may be allowed, by kind, each saying whose it is: "Only for"
-     *         its project, or "Everyone may use it"; without a project (a tool's schema) every one for everyone
+     * @return where new databases of the kind go, one pick among the kind's servers ticked beside it (FieldOption
+     *         offeredWhen), named by its code in a tool; none picked: the project's own server of it, else the first
      */
-    private static @NonNull List<FieldOption<String>> serverOptions(@NonNull EditContext context, int least) {
+    private static @NonNull Select<String> defaultPick(ManagedDatabase.@NonNull Engine kind, @NonNull Microcopy named) {
+        StringField field = StringField.builder(defaultOf(kind))
+            .label(HohenheimMicrocopy.PROJECT.of("allowance_defaults_choose"))
+            .help(HohenheimMicrocopy.PROJECT.of("allowance_defaults_help").withArg("kind", named))
+            .attribute(FieldAttributes.GROUP, DATABASES)
+            .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(DatabaseEngineModel.MODEL_ID))
+            .build();
+        return Select.of(field).options(OptionSource.dynamic(context -> {
+            List<FieldOption<String>> options = new ArrayList<>();
+            for (FieldOption<String> server : serverOptions(context, kind)) {
+                String id = Objects.requireNonNull(server.value());
+                options.add(FieldOption.of(id, server.label()).offeredWhen(serversOf(kind), id));
+            }
+            return options;
+        }))
+            // Its label says it on screen; the field's help is a tool's, naming codes.
+            .help(record -> Microcopy.literal("")).clearable(true).build();
+    }
+
+    /**
+     * @return the database servers of the kind the project on screen may be allowed, each saying whose it is: "Only
+     *         for" its project, or "Everyone may use it"; without a project (a tool's schema) every one for everyone
+     */
+    private static @NonNull List<FieldOption<String>> serverOptions(@NonNull EditContext context,
+                                                                    ManagedDatabase.@NonNull Engine kind) {
         List<Row> servers = context.record() instanceof Row project ? ProjectAllowances.offeredTo(project)
             : Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.FOR_EVERYONE.eq(true))
                 .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
-        Map<String, Integer> perKind = new HashMap<>();
-        for (Row server : servers) perKind.merge(String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE)), 1,
-            Integer::sum);
         Map<Integer, Row> owners = ProjectAllowances.ownersOf(servers);
+        Microcopy named = CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind.token());
         List<FieldOption<String>> options = new ArrayList<>();
         for (Row server : servers) {
-            String kind = String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE));
-            if (perKind.get(kind) < least) continue;
+            if (!kind.token().equals(server.get(DatabaseEngineModel.ENGINE))) continue;
             Row owner = owners.get(server.get(DatabaseEngineModel.ID));
             options.add(FieldOption.of(String.valueOf((Object) server.get(DatabaseEngineModel.ID)),
                     Microcopy.literal(String.valueOf((Object) server.get(DatabaseEngineModel.NAME))))
-                .inGroup(CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind))
+                .inGroup(named)
                 .withDescription(DatabaseParts.audience(server, owner)));
         }
         return options;
     }
 
-    /**
-     * @return the database servers the project on screen may be allowed, by kind, each saying whose it is: "Only for"
-     *         its project, or "Everyone may use it"; without a project (a tool's schema) every one for everyone
-     */
-    private static @NonNull List<FieldOption<String>> serverOptions(@NonNull EditContext context) {
-        List<Row> servers = context.record() instanceof Row project ? ProjectAllowances.offeredTo(project)
-            : Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.FOR_EVERYONE.eq(true))
-                .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
-        Map<Integer, Row> owners = ProjectAllowances.ownersOf(servers);
-        List<FieldOption<String>> options = new ArrayList<>();
-        for (Row server : servers) {
-            Row owner = owners.get(server.get(DatabaseEngineModel.ID));
-            options.add(FieldOption.of(String.valueOf((Object) server.get(DatabaseEngineModel.ID)),
-                    Microcopy.literal(String.valueOf((Object) server.get(DatabaseEngineModel.NAME))))
-                .inGroup(CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
-                    String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE))))
-                .withDescription(DatabaseParts.audience(server, owner)));
+    /** @return the kind of each database server the project may be allowed, by its id */
+    private static @NonNull Map<Integer, String> kindsOf(@NonNull Row project) {
+        Map<Integer, String> kinds = new HashMap<>();
+        for (Row server : ProjectAllowances.offeredTo(project)) {
+            kinds.put(server.get(DatabaseEngineModel.ID), server.get(DatabaseEngineModel.ENGINE));
         }
-        return options;
+        return kinds;
+    }
+
+    /** @return the servers among the ids that are of the kind */
+    private static @NonNull Set<Integer> ofKind(@NonNull Set<Integer> ids, @NonNull Map<Integer, String> kinds,
+                                                ManagedDatabase.@NonNull Engine kind) {
+        Set<Integer> ofKind = new LinkedHashSet<>();
+        for (Integer id : ids) {
+            if (kind.token().equals(kinds.get(id))) ofKind.add(id);
+        }
+        return ofKind;
     }
 
     /**
@@ -347,7 +395,7 @@ public final class ProjectAllowanceParts {
     /**
      * Writes the entries the call named: the templates, hosts and databases through ProjectAllowances, the caps as the
      * project group's own limits. The Databases switch off lets the project make no database; left out or on, the
-     * database entries named decide.
+     * database entries named decide, each kind's servers and default in place of that kind's alone.
      *
      * @param sent the entries the call named, null for a full input
      * @return the project's name
@@ -357,12 +405,24 @@ public final class ProjectAllowanceParts {
         Set<String> given = sent != null ? sent : input.coerced().keySet();
         ProjectAllowances.Allowance before = ProjectAllowances.of(project);
         ProjectAllowances.Databases databases = before.databases();
+        Map<Integer, String> kinds = kindsOf(project);
+        Set<Integer> servers = new LinkedHashSet<>(databases.servers());
+        Set<Integer> defaults = new LinkedHashSet<>(databases.defaults());
+        for (ManagedDatabase.Engine kind : SHARED_KINDS) {
+            if (given.contains(serversOf(kind))) {
+                servers.removeAll(ofKind(databases.servers(), kinds, kind));
+                servers.addAll(ids(input.get(serversOf(kind))));
+            }
+            if (given.contains(defaultOf(kind))) {
+                defaults.removeAll(ofKind(databases.defaults(), kinds, kind));
+                Object chosen = input.get(defaultOf(kind));
+                defaults.addAll(ids(chosen == null ? List.of() : List.of(chosen)));
+            }
+        }
         String own = ProjectModel.OWN_DATABASE_SERVERS.getName();
         ProjectAllowances.Databases after = given.contains(DATABASES) && !Boolean.TRUE.equals(input.get(DATABASES))
             ? ProjectAllowances.Databases.NONE
-            : new ProjectAllowances.Databases(
-                given.contains(DATABASE_SERVERS) ? ids(input.get(DATABASE_SERVERS)) : databases.servers(),
-                given.contains(DATABASE_DEFAULTS) ? ids(input.get(DATABASE_DEFAULTS)) : databases.defaults(),
+            : new ProjectAllowances.Databases(servers, defaults,
                 given.contains(own) ? Boolean.TRUE.equals(input.get(own)) : databases.ownServers());
         ProjectAllowances.set(caller, project, new ProjectAllowances.Allowance(
             given.contains(TEMPLATES) ? ids(input.get(TEMPLATES)) : before.templates(),
