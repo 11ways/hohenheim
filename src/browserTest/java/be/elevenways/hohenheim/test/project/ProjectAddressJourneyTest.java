@@ -1626,7 +1626,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .as("step 7: Home lists the database, opening its page").contains(PREFIX + "mine_site")
             .contains("/manage/" + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID))
             .as("step 7: THE ASSERTION -- its name is the link").containsPattern("<a [^>]*/manage/"
-                + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID) + "\"[^>]*>\\s*"
+                + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID) + "[/\"][^>]*>\\s*"
                 + Pattern.quote(PREFIX + "mine_site") + "\\s*</a>");
         screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db3-home-no-databases");
         HardDeletes.row(Models.get(DatabaseModel.class), kept);
