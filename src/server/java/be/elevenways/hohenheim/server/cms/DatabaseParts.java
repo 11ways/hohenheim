@@ -101,6 +101,7 @@ import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.RecordCodeOperations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.peer.KeptRow;
+import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
 import be.elevenways.zenit.widget.common.builtin.CardWidget;
@@ -554,6 +555,8 @@ public final class DatabaseParts {
                 .previewBeside(RecordOverview.SLUG)
                 // The shared engines the listed records live on, under the list.
                 .widgetsBelow(DatabaseParts::enginesCard)
+                // Every linked server's databases beside this one's, as each keeps them.
+                .held(HELD_DATABASES)
                 .build())
             .form(ResourceForm.<Row>of(ADMIN_FORM)
                 .placedCreates(ClusterLists.PLACED)
@@ -1416,6 +1419,53 @@ public final class DatabaseParts {
         .cells(DatabaseParts::heldEngineCell)
         .health(DatabaseParts::heldEngineHealth)
         .build();
+
+    /**
+     * The databases of every server this one manages, as each keeps them: the made thing of a create placed on one
+     * of them is shown here (PlacedCreateWrites lands on this list, its Server filter on that server).
+     *
+     * AIDEV-NOTE: a held database opens nothing and offers no action yet, and its state is no told fact: its verdict
+     * is never judged from this server's containers, so only a silent or unreadable server's say so.
+     */
+    private static final HeldRecords<Row> HELD_DATABASES = ClusterLists.declareRows(HohenheimIds.id("database"),
+            access -> List.copyOf(ClusterLists.rows(Models.get(DatabaseModel.class), DatabaseModel.MODEL_ID)),
+            "held_band_databases", "list_database_count")
+        .cells(DatabaseParts::heldDatabaseCell)
+        .health(DatabaseParts::heldDatabaseHealth)
+        .build();
+
+    /**
+     * @return a held database's cell: where it runs by the names its server keeps for its host and engine, nothing
+     *         for what only that server can judge (its users, its backups), every other column its stored value
+     */
+    private static @Nullable Object heldDatabaseCell(@NonNull Row row, @NonNull ColumnSpec column) {
+        KeptRow database = (KeptRow) row;
+        if (!database.readable()) {
+            return DatabaseModel.NAME.getName().equals(column.name()) ? database.title() : null;
+        }
+        if (RUNS_ON_COLUMN.equals(column.name())) {
+            KeptRow host = ClusterLists.byKey(Models.get(HostModel.class), HostModel.MODEL_ID)
+                .get(ClusterLists.sibling(database, database.get(DatabaseModel.HOST_ID)));
+            KeptRow engine = ClusterLists.byKey(Models.get(DatabaseEngineModel.class), DatabaseEngineStates.KIND)
+                .get(ClusterLists.sibling(database, database.get(DatabaseModel.ENGINE_ID)));
+            return DatabaseOverview.runsOn(database,
+                host != null ? host.title() : "#" + database.get(DatabaseModel.HOST_ID),
+                engine != null ? engine.title() : "#" + database.get(DatabaseModel.ENGINE_ID))
+                .asString(Objects.requireNonNull(RouteScope.currentConduit(), "a list draws for a request"));
+        }
+        if (USED_BY_COLUMN.equals(column.name()) || LAST_BACKUP_COLUMN.equals(column.name())) {
+            return null;
+        }
+        return column.source() == null ? null : database.get(column.source().getName());
+    }
+
+    /** @return a held database's verdict: a silent or unreadable server's, none otherwise (no told state) */
+    private static @Nullable RecordHealth heldDatabaseHealth(@NonNull Row row) {
+        KeptRow database = (KeptRow) row;
+        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(database), "a held database's server");
+        return server.silent() ? ClusterLists.silent(server)
+            : database.readable() ? null : ClusterLists.unreadable(server);
+    }
 
     /**
      * @return a held database server's cell: its state as its server told it (a silent server's when it last

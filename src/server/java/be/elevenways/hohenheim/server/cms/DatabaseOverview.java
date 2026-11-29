@@ -178,15 +178,23 @@ final class DatabaseOverview {
      * its own container's host.
      */
     static @NonNull Microcopy runsOn(@NonNull Row database) {
-        String host = HostModel.canonicalNameOf(database.get(DatabaseModel.HOST_ID));
+        Integer engineId = database.get(DatabaseModel.ENGINE_ID);
+        Row engine = DatabaseModel.isShared(database) ? Models.get(DatabaseEngineModel.class).findById(engineId) : null;
+        return runsOn(database, HostModel.canonicalNameOf(database.get(DatabaseModel.HOST_ID)),
+            engine != null ? String.valueOf((Object) engine.get(DatabaseEngineModel.NAME)) : "#" + engineId);
+    }
+
+    /**
+     * @param host   the name of the host it runs on
+     * @param engine the name of the shared engine it lives on, read only for a shared database
+     * @return where a database runs, in words, from names its caller read
+     */
+    static @NonNull Microcopy runsOn(@NonNull Row database, @NonNull String host, @NonNull String engine) {
         if (!DatabaseModel.isShared(database)) {
             return HohenheimMicrocopy.DATABASE_OVERVIEW.of("runs_on_dedicated").withArg("host", host);
         }
-        Integer engineId = database.get(DatabaseModel.ENGINE_ID);
-        Row engine = Models.get(DatabaseEngineModel.class).findById(engineId);
         return HohenheimMicrocopy.DATABASE_OVERVIEW.of("runs_on_shared").withArg("host", host)
-            .withArg("engine", engine != null ? String.valueOf((Object) engine.get(DatabaseEngineModel.NAME))
-                : "#" + engineId);
+            .withArg("engine", engine);
     }
 
     private static @NonNull String text(@NonNull String key, @NonNull LocaleChain locales,

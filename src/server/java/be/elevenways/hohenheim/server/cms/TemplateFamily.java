@@ -12,10 +12,12 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,9 +41,30 @@ record TemplateFamily(@NonNull String name, @NonNull List<Row> members) {
     static @NonNull List<TemplateFamily> of(@NonNull PanelRequest request) {
         Criteria scope = TenantScopes.INSTANCE_TEMPLATES.criteria(request.access());
         QueryBuilder<Row> query = Models.get(InstanceTemplateModel.class).find();
+        return folded((scope == null ? query : query.where(scope)).orderBy(InstanceTemplateModel.NAME, SortOrder.ASC)
+            .all());
+    }
+
+    /**
+     * @return the templates a linked server keeps, as this server last heard of them, folded into families in name
+     *         order; one it could not read is none (it names no family)
+     */
+    static @NonNull List<TemplateFamily> heldOf(@NonNull String server) {
+        List<Row> kept = new ArrayList<>();
+        for (KeptRow template : ClusterLists.rows(Models.get(InstanceTemplateModel.class),
+                InstanceTemplateModel.MODEL_ID)) {
+            if (template.peer().equals(server) && template.readable()) {
+                kept.add(template);
+            }
+        }
+        kept.sort(Comparator.comparing(template -> String.valueOf((Object) template.get(InstanceTemplateModel.NAME))));
+        return folded(kept);
+    }
+
+    /** @return the templates, in name order, folded into families */
+    private static @NonNull List<TemplateFamily> folded(@NonNull List<Row> templates) {
         Map<String, List<Row>> families = new LinkedHashMap<>();
-        for (Row template : (scope == null ? query : query.where(scope))
-                .orderBy(InstanceTemplateModel.NAME, SortOrder.ASC).all()) {
+        for (Row template : templates) {
             String name = familyName(String.valueOf((Object) template.get(InstanceTemplateModel.NAME)));
             families.computeIfAbsent(name, ignored -> new ArrayList<>()).add(template);
         }

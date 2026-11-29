@@ -137,7 +137,7 @@ final class ClusterLists {
      * request ({@link PeerRecords#rows}); an unreadable one is listed too ({@link KeptRow#readable}).
      */
     static @NonNull List<KeptRow> rows(@NonNull Model model, @NonNull Identifier kind) {
-        Supplier<List<KeptRow>> read = () -> {
+        return perRequest("kept", kind, () -> {
             Map<String, Holder> servers = servers();
             List<KeptRow> rows = new ArrayList<>();
             if (servers.isEmpty()) {
@@ -149,29 +149,33 @@ final class ClusterLists {
                 }
             }
             return List.copyOf(rows);
-        };
-        Conduit conduit = RouteScope.currentConduit();
-        return conduit == null ? read.get() : conduit.memo(IdentifierKey.of("hohenheim", "cluster_kept_"
-            + kind.toString().replaceAll("[^a-z0-9_]", "_")), read);
+        });
     }
 
-    /** @return the kept rows of a kind by the server they live on and their key there, read once per request */
+    /** @return the kept rows of a kind by the server they live on and their key there, built once per request */
     static @NonNull Map<String, KeptRow> byKey(@NonNull Model model, @NonNull Identifier kind) {
-        Map<String, KeptRow> keyed = new LinkedHashMap<>();
-        for (KeptRow row : rows(model, kind)) {
-            keyed.put(row.listKey(), row);
-        }
-        return keyed;
+        return perRequest("keyed", kind, () -> {
+            Map<String, KeptRow> keyed = new LinkedHashMap<>();
+            for (KeptRow row : rows(model, kind)) {
+                keyed.put(row.listKey(), row);
+            }
+            return keyed;
+        });
     }
 
-    /** @return the kept rows of a kind grouped by the server they live on and one of their values */
+    /**
+     * @return the kept rows of a kind grouped by the server they live on and one of their values, built once per
+     *         request
+     */
     static @NonNull Map<String, List<KeptRow>> grouped(@NonNull Model model, @NonNull Identifier kind,
                                                        @NonNull String field) {
-        Map<String, List<KeptRow>> grouped = new HashMap<>();
-        for (KeptRow row : rows(model, kind)) {
-            grouped.computeIfAbsent(row.peer() + "-" + row.get(field), any -> new ArrayList<>()).add(row);
-        }
-        return grouped;
+        return perRequest("grouped_" + field, kind, () -> {
+            Map<String, List<KeptRow>> grouped = new HashMap<>();
+            for (KeptRow row : rows(model, kind)) {
+                grouped.computeIfAbsent(row.peer() + "-" + row.get(field), any -> new ArrayList<>()).add(row);
+            }
+            return grouped;
+        });
     }
 
     /**
@@ -180,7 +184,7 @@ final class ClusterLists {
      * unreadable (containsKey true), never as untold.
      */
     static @NonNull Map<String, @Nullable Map<?, ?>> told(@NonNull Identifier kind) {
-        Supplier<Map<String, @Nullable Map<?, ?>>> read = () -> {
+        return perRequest("told", kind, () -> {
             Map<String, Holder> servers = servers();
             Map<String, @Nullable Map<?, ?>> told = new HashMap<>();
             if (servers.isEmpty()) {
@@ -198,9 +202,14 @@ final class ClusterLists {
                 }
             }
             return told;
-        };
+        });
+    }
+
+    /** @return what {@code read} answers, read once per request of a kind (each time outside a request) */
+    private static <V> @NonNull V perRequest(@NonNull String what, @NonNull Identifier kind,
+                                             @NonNull Supplier<V> read) {
         Conduit conduit = RouteScope.currentConduit();
-        return conduit == null ? read.get() : conduit.memo(IdentifierKey.of("hohenheim", "cluster_told_"
+        return conduit == null ? read.get() : conduit.memo(IdentifierKey.of("hohenheim", "cluster_" + what + "_"
             + kind.toString().replaceAll("[^a-z0-9_]", "_")), read);
     }
 

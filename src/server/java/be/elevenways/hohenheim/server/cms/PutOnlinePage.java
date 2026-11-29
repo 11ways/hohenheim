@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
@@ -30,7 +31,9 @@ import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.PanelPage;
+import be.elevenways.zenit.cms.common.resource.PlacedCreates;
 import be.elevenways.zenit.cms.server.page.PageActions;
+import be.elevenways.zenit.cms.server.panel.PlacedCreateWrites;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
@@ -39,6 +42,8 @@ import be.elevenways.zenit.common.routing.MalformedQuery;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.peer.KeptRow;
+import be.elevenways.zenit.server.peer.PeerCalls;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -144,6 +149,11 @@ public final class PutOnlinePage extends PanelPage {
     private static final List<Microcopy> BEFORE_WIZARD = PutOnline.BEFORE_FORM;
     private static final List<Microcopy> AFTER_WIZARD = List.of(PutOnline.STEP_LIVE);
 
+    /** The chooser's "On which server" (board FO136 Put-Online): this server first, then each linked one. */
+    private static final PlacedCreates PLACED = new PlacedCreates(
+        HohenheimMicrocopy.PUT_ONLINE.of("on_which_server"), null, LinkedServers::ownName,
+        HohenheimMicrocopy.APP_LIST.of("place_own_line"));
+
     @Override public @NonNull Identifier id() { return HohenheimIds.id("put_online"); }
     @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.PUT_ONLINE.of("put_online"); }
     /** At a project's address the flow is that project's "New server" (board FO135 New-Server). */
@@ -177,6 +187,9 @@ public final class PutOnlinePage extends PanelPage {
         // At a project's address it is that project's "New server" (board FO135 New-Server, its doorLabel): the same
         // flow, named as the button that opens it, without the app flow's lead.
         boolean atDoor = Projects.doorProjectId(request.access()) != null;
+        // A linked server's things are put online from its own templates, carried there by the template's own
+        // operation; a project's door is this server's, so it asks no server.
+        PeerCalls.Install place = atDoor ? null : PlacedCreateWrites.place(request.access());
         vars.put("title", resolve(labelFor(request.access()), request));
         if (!atDoor) {
             vars.put("lead", HohenheimMicrocopy.PUT_ONLINE.of("lead"));
@@ -184,12 +197,15 @@ public final class PutOnlinePage extends PanelPage {
         vars.put("cancelTarget", CmsRoutes.list(request.panelSlug(), HohenheimSlugs.APPS));
         String kind = request.conduit().getParameter(HohenheimParams.PUT_ONLINE_KIND);
         Integer template = request.conduit().getParameter(HohenheimParams.FROM_TEMPLATE_TEMPLATE);
+        String heldTemplate = place == null ? null
+            : request.address().queryParam(HohenheimParams.FROM_TEMPLATE_KEY.getName());
         String workload = request.conduit().getParameter(HohenheimParams.PUT_ONLINE_WORKLOAD);
         PutOnlineReach reach = askedReach(workload,
             request.conduit().getParameter(HohenheimParams.PUT_ONLINE_REACH));
         PanelAction<Object> workloadAction = reach == null ? null : kindAction(workload, reach);
-        if (template != null) {
-            PanelAction<Row> templateAction = templateAction(template);
+        if (place != null ? heldTemplate != null : template != null) {
+            PanelAction<Row> templateAction = templateAction(place != null ? heldTemplate(place, heldTemplate)
+                : Models.get(InstanceTemplateModel.class).findById(template));
             PageActions.Opened opened = PageActions.open(request, this, templateAction.id());
             if (opened instanceof PageActions.Form form) {
                 Row chosen = (Row) form.subject();
@@ -201,7 +217,7 @@ public final class PutOnlinePage extends PanelPage {
                 vars.put("what", String.valueOf((Object) chosen.get(InstanceTemplateModel.NAME)));
                 Object description = chosen.get(InstanceTemplateModel.DESCRIPTION);
                 vars.put("whatDescription", description == null ? "" : String.valueOf(description));
-                vars.put("versions", otherVersions(request, chosen));
+                vars.put("versions", otherVersions(request, chosen, place));
                 // At a project's address its "New server" says once what memory the project has left: beside the
                 // template's memory question where it asks one (InstanceTemplates.memoryQuestion), else as the lead.
                 Integer doorProject = Projects.doorProjectId(request.access());
@@ -213,7 +229,8 @@ public final class PutOnlinePage extends PanelPage {
                     vars.put("lead", memory);
                 }
             }
-        } else if (kind != null && addressAction(kind) != null && HohenheimAccess.isAdmin(request.access())) {
+        } else if (place == null && kind != null && addressAction(kind) != null
+                && HohenheimAccess.isAdmin(request.access())) {
             PanelAction<Object> addressAction = Objects.requireNonNull(addressAction(kind));
             // The chooser already answered what an address serves; a stream's flow is that kind's alone.
             PageActions.Opened opened = addressAction == ADDRESS
@@ -229,7 +246,8 @@ public final class PutOnlinePage extends PanelPage {
                 vars.put("what", info == null ? kind : resolve(info.getLabel(), request));
                 vars.put("whatDescription", info == null ? "" : resolve(info.getDescription(), request));
             }
-        } else if (workload != null && workloadAction != null && HohenheimAccess.isAdmin(request.access())) {
+        } else if (place == null && workload != null && workloadAction != null
+                && HohenheimAccess.isAdmin(request.access())) {
             PageActions.Opened opened = PageActions.open(request, this, workloadAction.id(),
                 Map.of(InstanceModel.KIND.getName(), workload));
             InstanceKindInfo info = InstanceKindRegistry.registry().get(Identifier.tryParse(workload));
@@ -251,7 +269,7 @@ public final class PutOnlinePage extends PanelPage {
         }
         if (!vars.containsKey("document")) {
             Map<String, RouteTarget> targets = new LinkedHashMap<>();
-            List<Map<String, Object>> groups = groups(request, targets);
+            List<Map<String, Object>> groups = groups(request, targets, place);
             // The chooser posts its pick back here as ?choice=: a known value opens its flow, anything else redraws.
             String choice = request.conduit().getParameter(HohenheimParams.PUT_ONLINE_CHOICE);
             RouteTarget chosen = choice == null ? null : targets.get(choice);
@@ -270,6 +288,11 @@ public final class PutOnlinePage extends PanelPage {
             PutOnline.sharedSteps().forEach(step -> steps.add(resolve(step, request)));
             vars.put("steps", steps);
             vars.put("chooseAction", CmsRoutes.list(request.panelSlug(), HohenheimSlugs.PUT_ONLINE).toUrl());
+            // The chooser asks where first, and its pick names that server again (a GET form drops its action's
+            // query).
+            vars.put("placeChoice", atDoor ? null : PlacedCreateWrites.choice(PLACED, request.access(), place));
+            vars.put("placeParam", PlacedCreateWrites.PLACE.getName());
+            vars.put("place", place == null ? "" : place.key());
         }
         return new RenderTemplateResult(HohenheimTemplateIds.PUT_ONLINE, vars);
     }
@@ -277,17 +300,21 @@ public final class PutOnlinePage extends PanelPage {
     /**
      * The chooser's groups in {@link PutOnlineGroup} order, each with its cards; every card's flow is recorded in
      * {@code targets} under the card's value, so the pick is resolved from the same list it was drawn from.
+     *
+     * AIDEV-NOTE: on a linked server only its templates are offered (and its catalogue): a template's operation runs
+     * where its template lives (RUNS_WHERE_SUBJECT_LIVES), carried there by the one carrier. Every other card puts a
+     * thing online with no subject (an address, a stream, a workload or machine of a kind): nothing carries an
+     * operation without a subject to another server yet, so those cards are not offered there.
+     *
+     * @param place the linked server the chooser is drawn for, null for this one
      */
     private static @NonNull List<Map<String, Object>> groups(@NonNull PanelRequest request,
-                                                             @NonNull Map<String, RouteTarget> targets) {
+                                                             @NonNull Map<String, RouteTarget> targets,
+                                                             PeerCalls.@Nullable Install place) {
         Map<PutOnlineGroup, List<Map<String, Object>>> cards = new EnumMap<>(PutOnlineGroup.class);
-        for (TemplateFamily family : TemplateFamily.of(request)) {
-            Row template = family.current();
+        for (TemplateFamily family : place == null ? TemplateFamily.of(request) : TemplateFamily.heldOf(place.key())) {
             card(cards, targets, PutOnlineGroup.TEMPLATE, "template:" + family.name(), family.icon().name(),
-                family.name(),
-                resolve(family.cardLine(), request),
-                CmsRoutes.list(request.panelSlug(), HohenheimSlugs.PUT_ONLINE)
-                    .with(HohenheimParams.FROM_TEMPLATE_TEMPLATE, template.get(InstanceTemplateModel.ID)));
+                family.name(), resolve(family.cardLine(), request), templateTarget(request, family.current(), place));
         }
         // At a project's address a person the project's allowance binds chooses among its templates alone: the
         // catalog and the kinds' own forms are no way in there.
@@ -297,7 +324,12 @@ public final class PutOnlinePage extends PanelPage {
         card(cards, targets, PutOnlineGroup.TEMPLATE, "catalog", "folder-open",
             resolve(HohenheimMicrocopy.PUT_ONLINE.of("catalog"), request),
                 resolve(HohenheimMicrocopy.PUT_ONLINE.of("catalog_help"), request),
-            CmsRoutes.list(request.panelSlug(), HohenheimSlugs.INSTANCE_TEMPLATES));
+            place == null ? CmsRoutes.list(request.panelSlug(), HohenheimSlugs.INSTANCE_TEMPLATES)
+                : PlacedCreateWrites.listShowing(request.panel(), Objects.requireNonNull(request.panel().entryBySlug(
+                    HohenheimSlugs.INSTANCE_TEMPLATES), "the template catalogue"), place));
+        if (place != null) {
+            return groupsOf(request, cards);
+        }
         boolean admin = HohenheimAccess.isAdmin(request.access());
         for (InstanceKindInfo info : InstanceKindRegistry.registry()) {
             PutOnlineGroup group = info.putOnlineGroup();
@@ -411,8 +443,7 @@ public final class PutOnlinePage extends PanelPage {
      * The flow a template is put online by, from how its workload is reached ({@link PutOnline#reachOf}): a service
      * gets its Ports step; a website, and a machine whose address the operator may still give, the address flow.
      */
-    private static @NonNull PanelAction<Row> templateAction(@NonNull Integer templateId) {
-        Row template = Models.get(InstanceTemplateModel.class).findById(templateId);
+    private static @NonNull PanelAction<Row> templateAction(@Nullable Row template) {
         if (template == null) {
             return FROM_TEMPLATE;
         }
@@ -422,22 +453,42 @@ public final class PutOnlinePage extends PanelPage {
         };
     }
 
-    /** The chosen template's other versions (its family's other members), each opening its own document. */
+    /** @return the linked server's template kept under that key, null for none it keeps readable */
+    private static @Nullable Row heldTemplate(PeerCalls.@NonNull Install place, @NonNull String key) {
+        KeptRow kept = ClusterLists.byKey(Models.get(InstanceTemplateModel.class), InstanceTemplateModel.MODEL_ID)
+            .get(key);
+        return kept != null && kept.readable() && kept.peer().equals(place.key()) ? kept : null;
+    }
+
+    /**
+     * @param place the linked server the template lives on, null for this one
+     * @return the wizard over the template: by its id here, by the key this server keeps it under for a linked one
+     */
+    private static @NonNull RouteTarget templateTarget(@NonNull PanelRequest request, @NonNull Row template,
+                                                       PeerCalls.@Nullable Install place) {
+        return place == null
+            ? chooser(request).with(HohenheimParams.FROM_TEMPLATE_TEMPLATE, template.get(InstanceTemplateModel.ID))
+            : chooser(request).with(PlacedCreateWrites.PLACE, place.key())
+                .with(HohenheimParams.FROM_TEMPLATE_KEY, ((KeptRow) template).listKey());
+    }
+
+    /**
+     * The chosen template's other versions (its family's other members, on the server it lives on), each opening its
+     * own document.
+     */
     private static @NonNull List<Map<String, Object>> otherVersions(@NonNull PanelRequest request,
-            @NonNull Row chosen) {
+            @NonNull Row chosen, PeerCalls.@Nullable Install place) {
         List<Map<String, Object>> versions = new ArrayList<>();
         Object chosenId = chosen.get(InstanceTemplateModel.ID);
-        for (TemplateFamily family : TemplateFamily.of(request)) {
+        for (TemplateFamily family : place == null ? TemplateFamily.of(request) : TemplateFamily.heldOf(place.key())) {
             if (!family.contains(chosenId)) {
                 continue;
             }
             for (Row member : family.members()) {
-                Integer id = member.get(InstanceTemplateModel.ID);
-                if (!id.equals(chosenId)) {
+                if (!member.get(InstanceTemplateModel.ID).equals(chosenId)) {
                     Map<String, Object> version = new HashMap<>();
                     version.put("name", String.valueOf((Object) member.get(InstanceTemplateModel.NAME)));
-                    version.put("target", CmsRoutes.list(request.panelSlug(), HohenheimSlugs.PUT_ONLINE)
-                        .with(HohenheimParams.FROM_TEMPLATE_TEMPLATE, id));
+                    version.put("target", templateTarget(request, member, place));
                     versions.add(version);
                 }
             }

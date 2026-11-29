@@ -13,6 +13,9 @@
 {% declare groups: List = null %}
 {% declare steps: List = null %}
 {% declare chooseAction: String = "" %}
+{% declare placeChoice: PlaceChoiceState = null %}
+{% declare placeParam: String = "" %}
+{% declare place: String = "" %}
 {% declare cancelTarget: RouteTarget %}
 {% extend "zenitcms:shell" var:title=title %}
 
@@ -48,7 +51,11 @@
 <pl-stepper totalSteps={% steps.size() %} data-hh-put-online-steps>
     <pl-stepper-indicator totalSteps={% steps.size() %} labels={% steps %}></pl-stepper-indicator>
 </pl-stepper>
+{#- On which server first (board FO136 Put-Online), while this server manages a linked one; choosing one draws the
+    chooser again with that server's own cards. -#}
+{% if placeChoice != null %}{% render "zenitcms:form/place-choice" var:choice=placeChoice %}{% /if %}
 <form method="get" action={% chooseAction %} data-hh-put-online-chooser>
+    {% if place != "" %}<input type="hidden" name={% placeParam %} value={% place %}>{% /if %}
     <pl-field required={% true %}>
         <pl-label>{{ t("what_question", scope: "put_online") }}</pl-label>
         <pl-choice-group name="choice" required={% true %}>

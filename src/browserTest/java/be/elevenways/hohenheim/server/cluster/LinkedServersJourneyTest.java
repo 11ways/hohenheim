@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimStatsFunctions;
+import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkRole;
@@ -1417,7 +1418,8 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("database -bad")).as("step 11t: nothing made on Kuifje").isEqualTo("none");
 
             // 11u. Created on Kuifje: Kuifje makes the database through its own create, names the person through
-            //      the master, and the master's answer lands on its Databases list.
+            //      the master, and the master's answer lands where the made database is shown: its Databases list,
+            //      narrowed to Kuifje's, Kuifje's databases drawn beside its own (read as often for three servers).
             database.put(DatabaseModel.NAME.getName(), "made_on_kuifje");
             PanelResourceCalls.Answer madeDatabase = PanelResourceCalls.submitCreateForm(HohenheimSlugs.ADMIN,
                 HohenheimSlugs.DATABASES, Map.of(PlacedCreates.PARAM, peer), database, TenantConduits.operator());
@@ -1430,6 +1432,27 @@ class LinkedServersJourneyTest {
             assertThat(Models.get(DatabaseModel.class).find().noCache()
                 .where(DatabaseModel.NAME.eq("made_on_kuifje")).first()).as("step 11u: nothing made here").isNull();
             settle(kuifje);
+            awaitSyncs();
+            String landing = Objects.requireNonNull(madeDatabase.redirectedTo(), "step 11u: the made create lands");
+            assertThat(landing).as("step 11u: on the Databases list, narrowed to Kuifje")
+                .startsWith("/admin/" + HohenheimSlugs.DATABASES).contains("filter.server=kuifje");
+            assertThat(rowOf(asAdministrator(landing).body(), "made_on_kuifje"))
+                .as("step 11u: the made database is shown there, under Kuifje").contains("Kuifje");
+            String databasesPath = "/admin/" + HohenheimSlugs.DATABASES;
+            DatasourceProbe.Statements databasesOne = formProbe.statementsOf(() -> asAdministrator(databasesPath));
+            List<UUID> databasePlants = new ArrayList<>();
+            DatasourceProbe.Statements databasesThree;
+            try {
+                databasePlants.add(plant("gaston", "https://gaston.cluster.test"));
+                databasePlants.add(plant("lagaffe", "https://lagaffe.cluster.test"));
+                databasesThree = formProbe.statementsOf(() -> asAdministrator(databasesPath));
+            } finally {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(databasePlants)).delete();
+            }
+            for (String table : List.of(PeerRecordModel.TABLE, "linked_servers")) {
+                assertThat(databasesThree.executedNaming(table)).as("step 11u: the list reads %s as often for three"
+                    + " servers", table).isEqualTo(databasesOne.executedNaming(table)).isPositive();
+            }
 
             // 11v. The master's assistant makes one on Kuifje the same way, naming Kuifje's host by its code: the
             //      call is carried to Kuifje under the same gate.
@@ -1462,6 +1485,31 @@ class LinkedServersJourneyTest {
                 assertThat(enginesThree.executedNaming(table)).as("step 11w: the list reads %s as often for three"
                     + " servers", table).isEqualTo(enginesOne.executedNaming(table)).isPositive();
             }
+
+            // 11x. Put something online on the master asks On which server first (board FO136 Put-Online): this
+            //      server, then Kuifje. Drawn for Kuifje, its cards are Kuifje's templates and its catalogue narrowed
+            //      to Kuifje's; nothing put online without a template is offered there (no carrier takes an operation
+            //      without a subject to another server yet). A template card opens the wizard over Kuifje's template,
+            //      whose run is carried there (step 11m), and an unlinked choice names no server.
+            String putOnline = "/admin/" + HohenheimSlugs.PUT_ONLINE;
+            assertThat(asAdministrator(putOnline).body()).as("step 11x: asks where first")
+                .contains("data-cms-place-choice").contains("data-cms-place=\"" + peer + "\"")
+                .contains("On which server").contains("data-hh-put-online-group=\""
+                    + PutOnlineGroup.ADDRESS.token() + "\"");
+            String onKuifje = putOnline + "?" + PlacedCreates.PARAM + "=" + peer;
+            String kuifjeChooser = asAdministrator(onKuifje).body();
+            assertThat(kuifjeChooser).as("step 11x: drawn for Kuifje, its templates").contains("carried-template")
+                .contains("carried-game").contains("name=\"" + PlacedCreates.PARAM + "\" value=\"" + peer + "\"")
+                .doesNotContain("data-hh-put-online-group=\"" + PutOnlineGroup.ADDRESS.token() + "\"");
+            assertThat(asAdministrator(onKuifje + "&choice=template:carried-template").headers()
+                    .firstValue("location").orElse("")).as("step 11x: its card opens the wizard over Kuifje's")
+                .contains(PlacedCreates.PARAM + "=" + peer).contains("template=" + templateKey);
+            assertThat(asAdministrator(onKuifje + "&choice=catalog").headers().firstValue("location").orElse(""))
+                .as("step 11x: its catalogue, narrowed to Kuifje's").startsWith("/admin/"
+                    + HohenheimSlugs.INSTANCE_TEMPLATES).contains("filter.server=kuifje");
+            String wizard = asAdministrator(onKuifje + "&template=" + templateKey).body();
+            assertThat(wizard).as("step 11x: the wizard over Kuifje's template").contains("data-hh-put-online-what")
+                .contains("carried-template").contains(templateKey).doesNotContain("data-cms-place-choice");
 
             // 12. Kuifje does not answer: its app's page says so once, since when, offers Try again (the Servers list's
             //     re-check of Kuifje's link) and none of Kuifje's verbs, and shows what the master remembers of it.

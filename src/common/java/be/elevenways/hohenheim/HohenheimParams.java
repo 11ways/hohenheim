@@ -75,6 +75,14 @@ public final class HohenheimParams {
             .stringResolver(Integer::parseInt).build();
 
     /**
+     * {@link #FROM_TEMPLATE_TEMPLATE} as Put something online's template action selects its subject: this server's
+     * template id, or a linked server's template by the key this server keeps it under ({@code <server>-<id>}).
+     */
+    public static final ParameterDefinition<String> FROM_TEMPLATE_KEY =
+        ParameterDefinition.builder(String.class).name(FROM_TEMPLATE_TEMPLATE.getName())
+            .stringResolver(value -> value).build();
+
+    /**
      * The kind "Put something online" opens when it is no template: an upstream kind on that page, an instance kind as
      * the instance create form's prefill.
      */
