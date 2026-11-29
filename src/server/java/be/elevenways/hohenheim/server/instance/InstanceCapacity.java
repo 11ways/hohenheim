@@ -458,7 +458,7 @@ public final class InstanceCapacity {
     private static @Nullable String appSaid(@NonNull Row app) {
         Integer id = app.get(InstanceModel.ID);
         boolean readable = id != null && TenantWrites.systemOrCaller(ctx -> HohenheimAccess.isAdmin(ctx)
-            || (ctx.isAccount() && HohenheimAccess.reachesRecord(ctx, InstanceModel.MODEL_ID, id,
+            || (ctx.actsAsPerson() && HohenheimAccess.reachesRecord(ctx, InstanceModel.MODEL_ID, id,
                 HohenheimCapabilities.VIEW)));
         if (!readable) return null;
         String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));

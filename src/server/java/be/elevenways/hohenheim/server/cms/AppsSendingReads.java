@@ -141,7 +141,7 @@ public final class AppsSendingReads {
      *         a TV link showing exactly it
      */
     static boolean mayWatch(@NonNull AccessContext access, @NonNull String asked) {
-        return access.isAccount() || showsOnTv(access, asked);
+        return access.actsAsPerson() || showsOnTv(access, asked);
     }
 
     /**
@@ -154,7 +154,7 @@ public final class AppsSendingReads {
         if (shows == null || shows.kind() == ActivityAsk.Kind.TV) {
             throw refused();
         }
-        if (access.isAccount()) {
+        if (access.actsAsPerson()) {
             return view(shows, Reader.of(access));
         }
         if (showsOnTv(access, asked)) {

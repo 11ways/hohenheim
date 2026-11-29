@@ -56,10 +56,8 @@ final class OperationGates {
             return;
         }
         AccessContext ctx = TenantWrites.acting();
-        // !ctx.isAccount() aligns this with requireDatabaseCapability. The walk already
-        // returns false for an anonymous principal before any lookup, so this is an explicit
-        // fail-closed spelling for readability, not a behaviour change.
-        if (ctx == null || !ctx.isAccount()
+        // A person acts (an account, or one the master speaks for: AccessContext.actsAsPerson); the walk then decides.
+        if (ctx == null || !ctx.actsAsPerson()
                 || !HohenheimAccess.hasInstanceCapability(ctx, instanceId, capability)) {
             throw Violations.ofForm(instanceNotPermitted());
         }
@@ -113,7 +111,7 @@ final class OperationGates {
         if (kind == ZenitPrincipalKind.SYSTEM) {
             return null;
         }
-        if (!ctx.isAccount() && !kind.signedInElsewhere()) {
+        if (!ctx.actsAsPerson()) {
             return instanceNotPermitted();
         }
         boolean holds = memoized
@@ -146,7 +144,7 @@ final class OperationGates {
             return;
         }
         AccessContext ctx = TenantWrites.acting();
-        if (ctx == null || !ctx.isAccount() || !HohenheimAccess.isAdmin(ctx)) {
+        if (ctx == null || !ctx.actsAsPerson() || !HohenheimAccess.isAdmin(ctx)) {
             throw Violations.ofForm(instanceNotPermitted());
         }
     }
@@ -162,7 +160,7 @@ final class OperationGates {
             return;
         }
         AccessContext ctx = TenantWrites.acting();
-        if (ctx == null || !ctx.isAccount() || !HohenheimAccess.canManageSite(ctx, siteId)) {
+        if (ctx == null || !ctx.actsAsPerson() || !HohenheimAccess.canManageSite(ctx, siteId)) {
             throw Violations.ofForm(HohenheimRefusalReason.SITE_FILES_NOT_PERMITTED.message());
         }
     }
@@ -185,7 +183,7 @@ final class OperationGates {
             return;
         }
         AccessContext ctx = TenantWrites.acting();
-        if (ctx == null || !ctx.isAccount()
+        if (ctx == null || !ctx.actsAsPerson()
                 || !HohenheimAccess.hasDatabaseCapability(ctx, databaseId, capability)) {
             throw HohenheimViolations.databaseNotPermitted();
         }

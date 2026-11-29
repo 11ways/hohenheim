@@ -132,6 +132,18 @@ blastGuards {
         exclude 'src/server/java/be/elevenways/hohenheim/server/util/Tar.java',
                 'A tar header\'s entry types, which name hard links: the archive format\'s vocabulary, not an lstat.'
     }
+
+    // A gate asks whether a PERSON acts (AccessContext.actsAsPerson: an account, or one the master speaks for), never
+    // whether an account does: fourteen write gates once refused every change a master carried to its linked server,
+    // because a person spoken for is no account here. What needs an account id itself reads accountId().
+    rule('person-gates') {
+        consequence 'A gate asking isAccount() refuses a person the master speaks for. Ask actsAsPerson(), the one' +
+                ' fact for a person acting here; an account id itself is accountId().'
+        roots 'src/server/java', 'src/common/java'
+        extensions 'java'
+        commentMode 'STRIP_BLOCK_AWARE'
+        pattern 'account gate', /\.isAccount\(\)/
+    }
 }
 
 hawkeye {

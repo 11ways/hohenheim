@@ -41,7 +41,7 @@ public final class PortHolders {
         Integer ownerId = claim.get(PortAllocationModel.OWNER_ID);
         Identifier model = ownerModel == null ? null : Identifier.tryParse(ownerModel);
         boolean readable = TenantWrites.systemOrCaller(ctx -> HohenheimAccess.isAdmin(ctx)
-            || (model != null && ctx.isAccount()
+            || (model != null && ctx.actsAsPerson()
                 && HohenheimAccess.reachesRecord(ctx, model, ownerId, HohenheimCapabilities.VIEW)));
         if (!readable) return null;
         String code = model == null || ownerId == null ? null

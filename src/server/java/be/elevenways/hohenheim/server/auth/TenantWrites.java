@@ -374,7 +374,7 @@ public final class TenantWrites {
                 // Removing a row is authority over the row, so it asks the SAME question a
                 // write does -- minus the claim half, since a delete claims no new name. An
                 // anonymous caller holds none of it: /nic/update updates, it never deletes.
-                boolean authorized = ctx != null && ctx.isAccount()
+                boolean authorized = ctx != null && ctx.actsAsPerson()
                     && (ctx.hasCapability(DnsRecordModel.MODEL_ID, doomed.get(DnsRecordModel.ID),
                             HohenheimCapabilities.EDIT)
                         || HostnameAuthority.canManageOwnerName(snapshot, ctx, fqdnOf(doomed, doomed)));
@@ -503,7 +503,7 @@ public final class TenantWrites {
     /** @throws Violations when the acting tenant holds no {@code manage} on the provider */
     private static void requireGitProviderAuthority(@Nullable Object providerId) {
         AccessContext ctx = acting();
-        boolean authorized = ctx != null && ctx.isAccount() && providerId != null
+        boolean authorized = ctx != null && ctx.actsAsPerson() && providerId != null
             && ctx.hasCapability(GitProviderModel.MODEL_ID, providerId, HohenheimCapabilities.MANAGE);
         if (!authorized) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("tenant_git_provider_not_managed"));
@@ -583,7 +583,7 @@ public final class TenantWrites {
     /** @throws Violations when the acting tenant holds no {@code manage} on the list */
     private static void requireAccessListAuthority(@Nullable Object listId) {
         AccessContext ctx = acting();
-        boolean authorized = ctx != null && ctx.isAccount() && listId != null
+        boolean authorized = ctx != null && ctx.actsAsPerson() && listId != null
             && ctx.hasCapability(AccessListModel.MODEL_ID, listId, HohenheimCapabilities.MANAGE);
         if (!authorized) {
             throw Violations.ofField(AccessRuleModel.ACCESS_LIST_ID.getName(), listId,
@@ -1058,7 +1058,7 @@ public final class TenantWrites {
         }
 
         AccessContext ctx = acting();
-        if (ctx == null || !ctx.isAccount()
+        if (ctx == null || !ctx.actsAsPerson()
                 || !ctx.hasCapability(InstanceModel.MODEL_ID, idValue, HohenheimCapabilities.CONFIG)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_not_permitted"));
         }
@@ -1232,7 +1232,7 @@ public final class TenantWrites {
     public static void requireInstanceLinkAuthority(@Nullable Object instanceIdValue,
                                                     @Nullable Object databaseIdValue) {
         AccessContext ctx = acting();
-        if (!(instanceIdValue instanceof Integer instanceId) || ctx == null || !ctx.isAccount()
+        if (!(instanceIdValue instanceof Integer instanceId) || ctx == null || !ctx.actsAsPerson()
                 || !HohenheimAccess.hasInstanceCapability(ctx, instanceId,
                     HohenheimCapabilities.CONFIG)) {
             throw Violations.ofField(InstanceDatabaseModel.INSTANCE_ID.getName(), instanceIdValue,
@@ -1274,7 +1274,7 @@ public final class TenantWrites {
             return;
         }
         AccessContext ctx = acting();
-        if (ctx == null || !ctx.isAccount()
+        if (ctx == null || !ctx.actsAsPerson()
                 || !ctx.hasCapability(InstanceModel.MODEL_ID, instanceId,
                     HohenheimCapabilities.CONFIG)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_not_permitted"));
@@ -1353,7 +1353,7 @@ public final class TenantWrites {
         // hold. It is bounded instead: a stored row holding a dyndns CREDENTIAL, and
         // VALUE the only column that may move. Without that bound the exemption would be
         // the bypass shape it looks like.
-        if (!ctx.isAccount()) {
+        if (!ctx.actsAsPerson()) {
             if (stored == null
                     || DynamicDnsService.credentialFor(stored.get(DnsRecordModel.ID)) == null) {
                 throw Violations.ofField(DnsRecordModel.NAME.getName(), row.afterWrite(DnsRecordModel.NAME, stored),
@@ -1426,7 +1426,7 @@ public final class TenantWrites {
      */
     private static void checkCredentialWrite(@Nullable Object recordId) {
         AccessContext ctx = acting();
-        boolean authorized = ctx != null && ctx.isAccount() && recordId != null
+        boolean authorized = ctx != null && ctx.actsAsPerson() && recordId != null
             && ctx.hasCapability(DnsRecordModel.MODEL_ID, recordId, HohenheimCapabilities.DYNDNS);
         if (!authorized) {
             throw Violations.ofField(DnsDyndnsCredentialModel.RECORD_ID.getName(), recordId,
@@ -1447,7 +1447,7 @@ public final class TenantWrites {
         if (HohenheimAccess.isAdmin(ctx)) {
             return true;
         }
-        if (!ctx.isAccount()) {
+        if (!ctx.actsAsPerson()) {
             return false;
         }
         String type = String.valueOf(stored.get(DnsRecordModel.TYPE));

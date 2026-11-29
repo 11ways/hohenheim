@@ -94,8 +94,8 @@ final class CapabilityScopes {
     private static @Nullable Criteria sharedOrManaged(@NonNull AccessContext ctx, @NonNull Model model,
                                                       @NonNull Identifier modelId, @NonNull BooleanField sharedField,
                                                       @NonNull IntegerField idField) {
-        // A person the master speaks for holds what the master's word says, as an account does (OperationGates).
-        if (!ctx.isAccount() && !ctx.principal().kind().signedInElsewhere()) {
+        // A person the master speaks for holds what the master's word says, as an account does.
+        if (!ctx.actsAsPerson()) {
             return model.matchNone();
         }
         RecordCapabilityScope scope = capabilityScope(ctx, modelId, MANAGE);

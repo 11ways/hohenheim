@@ -310,10 +310,7 @@ final class RecordOwners {
         if (ctx != null && ctx.principal() instanceof GroupDoorPrincipal door) {
             return Set.of(new SubjectTag(GrantSubjectType.GROUP, door.groupId()).token());
         }
-        if (ctx == null || HohenheimAccess.isAdmin(ctx) || !ctx.isAccount()) {
-            return Set.of();
-        }
-        UUID accountId = ctx.accountId();
+        UUID accountId = ctx == null || HohenheimAccess.isAdmin(ctx) ? null : ctx.accountId();
         return accountId == null ? Set.of() : Set.of(new SubjectTag(GrantSubjectType.USER, accountId).token());
     }
 
