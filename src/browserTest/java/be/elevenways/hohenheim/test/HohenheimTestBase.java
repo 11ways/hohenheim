@@ -192,8 +192,20 @@ public abstract class HohenheimTestBase extends ZenitBrowserTestBase {
 
     /** Mint an authenticated session (with CSRF token) for an existing user id. */
     protected static TestSession sessionFor(@NonNull UUID userId) {
+        return minted(userId, false);
+    }
+
+    /** {@link #sessionFor} of an account whose password an administrator set: the session owes its change first. */
+    protected static TestSession sessionOwingPasswordChange(@NonNull UUID userId) {
+        return minted(userId, true);
+    }
+
+    private static TestSession minted(@NonNull UUID userId, boolean owesPasswordChange) {
         Session session = Zenit.getSessionStore().create();
         session.set(AuthKeys.USER_ID, userId);
+        if (owesPasswordChange) {
+            session.set(AuthKeys.MUST_ROTATE_PASSWORD, true);
+        }
         String csrf = ZenitAuth.randomToken();
         session.set(CsrfTokens.TOKEN, csrf);
         Zenit.getSessionStore().save(session);

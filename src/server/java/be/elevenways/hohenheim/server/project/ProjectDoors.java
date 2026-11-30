@@ -1,11 +1,13 @@
 package be.elevenways.hohenheim.server.project;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.upstream.kinds.PanelUpstreamKind;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.server.GroupDoors;
@@ -25,7 +27,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -68,6 +73,18 @@ public final class ProjectDoors {
         GroupDoors.install(ProjectDoors::holderOf, READS, ProjectDoors::serves);
         // At its address a person invited into the project is led to the invitation instead of only out.
         GroupDoors.INVITATIONS.install(ProjectPeople::invitationAtDoor);
+        // On the main address the person's own account lists his projects' addresses, a way to each.
+        GroupDoors.ADDRESSES.install(new GroupDoors.Addresses() {
+            @Override
+            public @NonNull Microcopy title() {
+                return HohenheimMicrocopy.PROJECT.of("account_projects");
+            }
+
+            @Override
+            public @NonNull List<GroupDoors.Address> of(@NonNull Set<UUID> groups) {
+                return addressesOfGroups(groups);
+            }
+        });
         // At its address the person's own account stands in the address's shell, its rail beside it like every other
         // page there (board FO135); elsewhere it keeps zenit-auth's card.
         AccountFrame.SEAM.install(new AccountFrame(ProjectDoors::accountFrame));
@@ -143,6 +160,53 @@ public final class ProjectDoors {
             .where(SiteDomainModel.SITE_ID.in(sites))
             .orderBy(SiteDomainModel.ID, SortOrder.ASC)
             .all();
+    }
+
+    /**
+     * @return the addresses of the projects whose groups these are, each by its project's name, oldest first: the
+     *         doors {@link #holderOf} answers for, read in a fixed number of reads whatever the projects number
+     */
+    static @NonNull List<GroupDoors.Address> addressesOfGroups(@NonNull Set<UUID> groups) {
+        Map<UUID, Row> projects = groups.isEmpty() ? Map.of() : Projects.byGroup(groups);
+        if (projects.isEmpty()) {
+            return List.of();
+        }
+        Map<Integer, Row> byId = new HashMap<>();
+        for (Row project : projects.values()) {
+            byId.put(project.get(ProjectModel.ID), project);
+        }
+        Map<Integer, Row> sites = new LinkedHashMap<>();
+        for (Row site : Models.get(SiteModel.class).find()
+                .where(SiteModel.UPSTREAM_KIND.eq(PanelUpstreamKind.ID.toString()))
+                .where(SiteModel.ENABLED.eq(true))
+                .orderBy(SiteModel.ID, SortOrder.ASC)
+                .all()) {
+            Integer project = PanelUpstreamKind.projectOf(site);
+            if (project != null && byId.containsKey(project)) {
+                sites.put(site.get(SiteModel.ID), byId.get(project));
+            }
+        }
+        // A site anybody holds is no door (holderOf), and unreadable grants make none (fail closed).
+        Map<String, Set<String>> holders = sites.isEmpty() ? Map.of()
+            : HohenheimAccess.manageSubjectsOfAll(SiteModel.MODEL_ID, sites.keySet());
+        if (holders == null) {
+            return List.of();
+        }
+        sites.keySet().removeIf(site -> !holders.getOrDefault(String.valueOf(site), Set.of("unread")).isEmpty());
+        if (sites.isEmpty()) {
+            return List.of();
+        }
+        List<GroupDoors.Address> addresses = new ArrayList<>();
+        for (Row domain : Models.get(SiteDomainModel.class).find()
+                .where(SiteDomainModel.SITE_ID.in(new ArrayList<>(sites.keySet())))
+                .where(SiteDomainModel.MATCH_TYPE.eq(SiteDomainModel.MATCH_EXACT))
+                .orderBy(SiteDomainModel.ID, SortOrder.ASC)
+                .all()) {
+            Row project = sites.get(domain.get(SiteDomainModel.SITE_ID));
+            addresses.add(new GroupDoors.Address(String.valueOf((Object) project.get(ProjectModel.NAME)),
+                "https://" + domain.get(SiteDomainModel.HOSTNAME) + "/"));
+        }
+        return addresses;
     }
 
     /** @return whether a project's door serves the route: its landing, the delegated panel, the brand's files */

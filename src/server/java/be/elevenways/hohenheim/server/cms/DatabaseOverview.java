@@ -197,6 +197,18 @@ final class DatabaseOverview {
             .withArg("engine", engine);
     }
 
+    /**
+     * Where a database runs as a list's line under its name says it: its shared server alone, or a server of its own,
+     * the host being the list's own column (S1.19: the whole sentence was cut there).
+     *
+     * @param engine the name of the shared engine it lives on, read only for a shared database
+     */
+    static @NonNull Microcopy listedOn(@NonNull Row database, @NonNull String engine) {
+        return DatabaseModel.isShared(database)
+            ? HohenheimMicrocopy.DATABASE_OVERVIEW.of("listed_on_shared").withArg("engine", engine)
+            : HohenheimMicrocopy.DATABASE_OVERVIEW.of("listed_on_dedicated");
+    }
+
     private static @NonNull String text(@NonNull String key, @NonNull LocaleChain locales,
                                         @Nullable MessageResolver resolver) {
         return HohenheimMicrocopy.DATABASE_OVERVIEW.of(key).resolve(locales, resolver);

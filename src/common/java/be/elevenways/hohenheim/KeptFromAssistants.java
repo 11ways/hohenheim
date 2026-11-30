@@ -25,6 +25,10 @@ public final class KeptFromAssistants {
     public static final String PROJECT_PERSON = "a project's person has no code; project_person_set names him by the"
         + " project's code and his address, removal included";
 
+    /** A project's address, which carries no code: project_address_set names it by the project and its host name. */
+    public static final String PROJECT_ADDRESS = "a project's address has no code; project_address_set names it by the"
+        + " project's code and its host name, removal included";
+
     /**
      * A background operation whose run another tenant could read: a run is read by every reader of its subject, and
      * this subject is read beyond its owner (a site, a backup or a dump states no readers of its own; a template is

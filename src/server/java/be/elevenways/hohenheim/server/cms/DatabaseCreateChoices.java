@@ -102,7 +102,9 @@ final class DatabaseCreateChoices {
 
     /** @return the name, with what it may hold in a person's words */
     static @NonNull Plain nameEntry() {
-        return Plain.of(DatabaseModel.NAME).withHelp(record -> HohenheimMicrocopy.DATABASE.of("name_help"));
+        // Its help says what a new name may hold; a stored database's name is a fact, its page says no rule of it.
+        return Plain.of(DatabaseModel.NAME).withHelp(record -> record == null
+            ? HohenheimMicrocopy.DATABASE.of("name_help") : Microcopy.literal(""));
     }
 
     /** @return the app it is used by, attached as it is made ({@link #made}) */
@@ -358,15 +360,15 @@ final class DatabaseCreateChoices {
 
     /**
      * @return where a database of the kind goes in the project, said only where no other question on the form says
-     *         it: its one server, or a server of its own for a kind that lives on no other; null where the pick or
-     *         where it lives asks it
+     *         it: its one server; null where the pick or where it lives asks it, a kind that lives on no shared server
+     *         (Redis) included, whose one "On a server of its own" says it (S2.12: it was said twice)
      */
     private static @Nullable Microcopy whereItGoes(ProjectAllowances.@NonNull Offer offer, @NonNull String kind,
                                                    @NonNull Microcopy label) {
         List<Row> servers = offer.ofKind(kind);
         String project = String.valueOf((Object) offer.project().get(ProjectModel.NAME));
         if (servers.isEmpty()) {
-            return HohenheimMicrocopy.DATABASE.of("goes_own_server").withArg("project", project);
+            return null;
         }
         if (servers.size() > 1 || offer.databases().ownServers()) {
             return null;

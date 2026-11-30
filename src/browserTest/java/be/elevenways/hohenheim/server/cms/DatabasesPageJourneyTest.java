@@ -90,8 +90,8 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             //    is "Not backed up".
             HttpResponse<String> list = adminGet("/admin/" + HohenheimSlugs.DATABASES);
             assertThat(list.statusCode()).as("step 2: the Databases list renders").isEqualTo(200);
-            assertThat(list.body()).as("step 2: where each database runs, under its name")
-                .contains("Own container on " + host)
+            assertThat(list.body()).as("step 2: where each database runs, under its name, its host a column of its own")
+                .contains("On a server of its own")
                 .as("step 2: the app that uses it").contains(PREFIX + "app")
                 .as("step 2: one that nobody uses").contains("No app")
                 .as("step 2: a persistent database never dumped").contains("Never")

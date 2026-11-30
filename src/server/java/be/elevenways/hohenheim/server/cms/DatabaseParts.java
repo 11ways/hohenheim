@@ -123,6 +123,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -185,6 +186,9 @@ public final class DatabaseParts {
     /** Request memo of every engine's database count: one grouped aggregate per rendered list. */
     private static final IdentifierKey<Map<Integer, Long>> DATABASE_COUNTS =
         IdentifierKey.of("hohenheim", "database_engine_database_counts");
+    /** The database servers' names by id, read once per request for a page's lines under the names. */
+    private static final IdentifierKey<Map<Integer, String>> ENGINE_NAMES =
+        IdentifierKey.of("hohenheim", "database_engine_names");
 
     /** The create verb in the Databases page's words: the operator's list button and form heading, the twin's submit. */
     private static final Microcopy CREATE_TITLE = HohenheimMicrocopy.DATABASE.of("create_title");
@@ -1136,10 +1140,21 @@ public final class DatabaseParts {
         return unavailable != null ? unavailable : HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_never_detail");
     }
 
-    /** The muted line under a database's name: its shared engine and host, or its own container's host. */
+    /**
+     * The muted line under a database's name: its shared server, or a server of its own; its host is a column. The
+     * servers' names are read once for the page, never once per row.
+     */
     private static @NonNull String runsOnCell(@NonNull Row database, @NonNull PanelRequest request) {
         Conduit conduit = request.conduit();
-        return DatabaseOverview.runsOn(database).asString(conduit);
+        Integer engineId = database.get(DatabaseModel.ENGINE_ID);
+        String engine = conduit.memo(ENGINE_NAMES, () -> {
+            Map<Integer, String> names = new HashMap<>();
+            for (Row row : Models.get(DatabaseEngineModel.class).find().all()) {
+                names.put(row.get(DatabaseEngineModel.ID), String.valueOf((Object) row.get(DatabaseEngineModel.NAME)));
+            }
+            return names;
+        }).getOrDefault(engineId, "#" + engineId);
+        return DatabaseOverview.listedOn(database, engine).asString(conduit);
     }
 
     /**
@@ -1547,12 +1562,9 @@ public final class DatabaseParts {
                 Objects.requireNonNull(RouteScope.currentConduit(), "a list draws for a request"));
         }
         if (RUNS_ON_COLUMN.equals(column.name())) {
-            KeptRow host = ClusterLists.byKey(Models.get(HostModel.class), HostModel.MODEL_ID)
-                .get(ClusterLists.sibling(database, database.get(DatabaseModel.HOST_ID)));
             KeptRow engine = ClusterLists.byKey(Models.get(DatabaseEngineModel.class), DatabaseEngineStates.KIND)
                 .get(ClusterLists.sibling(database, database.get(DatabaseModel.ENGINE_ID)));
-            return DatabaseOverview.runsOn(database,
-                host != null ? host.title() : "#" + database.get(DatabaseModel.HOST_ID),
+            return DatabaseOverview.listedOn(database,
                 engine != null ? engine.title() : "#" + database.get(DatabaseModel.ENGINE_ID))
                 .asString(Objects.requireNonNull(RouteScope.currentConduit(), "a list draws for a request"));
         }

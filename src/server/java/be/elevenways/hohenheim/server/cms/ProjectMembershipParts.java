@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.project.ProjectPeople;
 import be.elevenways.hohenheim.server.project.ProjectRoles;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
@@ -148,6 +149,11 @@ public final class ProjectMembershipParts {
         @Override public @NonNull List<Field<?, ?>> fields() { return List.of(PROJECT, MEMBER, ROLE); }
         @Override public @NonNull RecordPage<Membership> page(TableView.@NonNull Applied<Membership> applied,
                                                                @NonNull AccessContext access) {
+            // Someone in a project whose people he may not read (a Helper opening People by its address) is refused,
+            // never shown an empty list while the project has people.
+            if (peopleProjects(access).isEmpty() && !Projects.visibleTo(access).isEmpty()) {
+                throw new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "the reader reads no project's people");
+            }
             return inMemory(applied, memberships(access), ProjectMembershipParts::cell, access);
         }
     };
@@ -397,6 +403,9 @@ public final class ProjectMembershipParts {
                         .filter(row -> String.valueOf(row.projectId()).equals(String.valueOf(projectKey)))
                         .toList(), ProjectMembershipParts::cell, access), MEMBERS_FEED)
                 .chrome(ListChrome.MINIMAL.withVerbInHeader(true).withRowActionKept(true))
+                // At a project's address the list is that project's people, the reader among them (board FO135
+                // People); elsewhere the resource's description stays the lead.
+                .lead(ProjectMembershipParts::leadAtDoor)
                 // A person's name opens his own page for a viewer this panel lets open it.
                 .rowLink(ProjectMembershipParts::memberPage)
                 .widgetsBelow(ProjectMembershipParts::rolesCard)
@@ -502,6 +511,13 @@ public final class ProjectMembershipParts {
     /** @return whether the reader is anywhere but at a project's own address, where there is one project */
     private static boolean awayFromAProjectsAddress(@NonNull AccessContext access) {
         return access.conduit() == null || GroupDoors.groupOf(Door.of(access.conduit())) == null;
+    }
+
+    /** @return the lead at a project's address, naming its project; null elsewhere, where the description leads */
+    private static @Nullable Microcopy leadAtDoor(@NonNull AccessContext access) {
+        Door door = access.conduit() == null ? null : Door.of(access.conduit());
+        return door == null || GroupDoors.groupOf(door) == null || door.name() == null ? null
+            : HohenheimMicrocopy.PROJECT.of("people_lead_at_door").withArg("project", door.name());
     }
 
     /**
@@ -864,7 +880,7 @@ public final class ProjectMembershipParts {
                 Microcopy says = person.invited() ? HohenheimMicrocopy.PROJECT.of("may_invited")
                     : person.whole() ? HohenheimMicrocopy.PROJECT.of("may_whole")
                     : person.role() == null ? HohenheimMicrocopy.PROJECT.of("may_nothing")
-                    : may.isEmpty() ? person.role().may() : Microcopy.list(may);
+                    : may.isEmpty() ? person.role().may() : Microcopy.list(may, ListStyle.UNITS);
                 String label = person.invited() ? Objects.requireNonNull(person.invitedAs())
                     : String.valueOf(labels.getOrDefault(subject, subject));
                 Row user = person.invited() ? null : users.get(person.subject().id());

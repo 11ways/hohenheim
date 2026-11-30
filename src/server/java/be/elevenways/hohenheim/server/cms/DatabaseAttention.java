@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -102,10 +103,14 @@ public final class DatabaseAttention {
         failedDatabaseEngines(items);
     }
 
+    /** How long the nightly run is given to reach a database once it is due, before "never backed up" is said. */
+    private static final Duration FIRST_BACKUP_GRACE = Duration.ofHours(1);
+
     /**
      * Databases the nightly backup covers whose backup is failing or has gone quiet: the newest attempt FAILED (in its
-     * own words), or no complete dump exists, or the newest is older than {@code backup.stale_after_days}. The
-     * instance tier's two collectors, for the database dumps; both may fire for one database (failing AND stale).
+     * own words), or no complete dump exists once its first nightly backup was due, or the newest is older than
+     * {@code backup.stale_after_days}. The instance tier's two collectors, for the database dumps; both may fire for
+     * one database (failing AND stale).
      *
      * AIDEV-NOTE: a failing dump used to surface only as the BACKUP_FAILED alert and the nightly task's failed run. On
      * an install without a mail or chat transport the alert reached nobody, and invulassistent's dump failed every
@@ -129,6 +134,7 @@ public final class DatabaseAttention {
         Function<Row, String> names = TenantDatabases.shownNamesOf(covered);
         Integer days = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.STALE_AFTER_DAYS);
         Instant threshold = days == null || days <= 0 ? null : Now.instant().minus(Duration.ofDays(days));
+        Function<Instant, Instant> firstDue = BackupDatabases.firstDue();
         for (Row database : covered) {
             Integer id = database.get(DatabaseModel.ID);
             String name = names.apply(database);
@@ -147,6 +153,12 @@ public final class DatabaseAttention {
             }
             DatabaseBackups.Stored good = newest.get(id);
             if (good == null) {
+                // Never backed up asks something of someone only once a nightly backup was due and missed it: a
+                // database younger than its first backup window is no item (S2.9).
+                if (Now.instant().isBefore(firstDue.apply(database.get(DatabaseModel.CREATED_AT))
+                        .plus(FIRST_BACKUP_GRACE))) {
+                    continue;
+                }
                 items.add(item(AttentionSeverity.WARNING, "box-archive",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("database_backup_never").withArg("name", name),
                     HohenheimMicrocopy.ATTENTION_DETAIL.of("database_backup_never"),

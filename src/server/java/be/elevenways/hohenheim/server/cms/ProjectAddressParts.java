@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.KeptFromAssistants;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.ProjectModel;
@@ -13,10 +15,14 @@ import be.elevenways.hohenheim.server.project.ProjectDoors;
 import be.elevenways.hohenheim.server.upstream.kinds.PanelUpstreamKind;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.panel.Panel;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.resource.CellMapper;
 import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
@@ -28,6 +34,7 @@ import be.elevenways.zenit.cms.common.resource.StorePages;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.cms.common.schema.TableView;
+import be.elevenways.zenit.cms.server.page.ResourceWrites;
 import be.elevenways.zenit.cms.server.panel.PartsReads;
 import be.elevenways.zenit.common.data.RecordPage;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -36,6 +43,7 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -52,8 +60,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The Address and look tab of a project's operator page: the project's addresses, where its people sign in and find
@@ -71,9 +82,15 @@ import java.util.Objects;
  */
 public final class ProjectAddressParts {
 
-    /** One address of a project, keyed by its domain row. */
-    public record Address(@NonNull String key, int projectId, @NonNull String hostname) {
+    /** One address of a project, keyed by its domain row, which its HTTPS cell reads. */
+    public record Address(@NonNull String key, int projectId, @NonNull String hostname, @NonNull Row domain) {
     }
+
+    private static final SubjectType<Address> ADDRESS = SubjectType.of(HohenheimIds.id("project_address_row"),
+        Address.class, Address::key);
+
+    /** What HTTPS gives the address, in the Domains list's own words (DomainParts.certificateCell). */
+    private static final String HTTPS_COLUMN = "https";
 
     private static final StringField HOSTNAME = StringField.builder("hostname")
         .label(HohenheimMicrocopy.PROJECT.of("project_address")).build();
@@ -87,36 +104,68 @@ public final class ProjectAddressParts {
         }
     };
 
+    private static final String REMOVE_ARGUMENT = "remove";
+
     private static final FormSpec ADD_FORM = FormSpec.builder()
         .add(StringField.builder("hostname").required().placeholder("feeny.example.com")
             .label(HohenheimMicrocopy.PROJECT.of("project_address"))
             .help(HohenheimMicrocopy.PROJECT.of("project_address_help")).build())
+        .add(BooleanField.builder(REMOVE_ARGUMENT).defaultValue(false)
+            .label(HohenheimMicrocopy.PROJECT.of("project_address_remove"))
+            .help(HohenheimMicrocopy.PROJECT.of("project_address_remove_help")).build())
         .build();
 
     /** The add form, one component per form entry as the operation boot check requires. */
-    public record AddInput(@Nullable String hostname) {
+    public record AddInput(@Nullable String hostname, @Nullable Boolean remove) {
     }
 
     /** Gives a project an address: its people sign in there and find only its things. */
     public static final Operation<Row, AddInput, String> ADD = Operation.declare(HohenheimIds.id("project_address_add"))
-        .happened(OperationSentences.of("project_address_add"))
+        .happened(OperationSentences.of("project_address_set"))
         .label(HohenheimMicrocopy.PROJECT.of("project_address_add"))
         .description(HohenheimMicrocopy.PROJECT.of("project_address_add_description"))
         .icon(Icon.of("globe"))
         .one(ProjectParts.SUBJECT)
         .gate(HohenheimSources.OPERATOR)
-        .input(OperationInput.of(ADD_FORM, AddInput.class,
-            values -> new AddInput(values.get("hostname") instanceof String hostname ? hostname : null)))
+        .input(OperationInput.of(ADD_FORM, AddInput.class, values -> new AddInput(
+            values.get("hostname") instanceof String hostname ? hostname : null,
+            values.get(REMOVE_ARGUMENT) instanceof Boolean remove ? remove : null)))
+        .result(String.class)
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
+    /** Takes an address from a project: the panel's row action, as the set's {@code remove} does by tool. */
+    public static final Operation<Address, Void, String> REMOVE = Operation.declare(
+            HohenheimIds.id("project_address_remove"))
+        .happened(OperationSentences.of("project_address_remove"))
+        .label(HohenheimMicrocopy.PROJECT.of("project_address_remove"))
+        .icon(Icon.of("xmark"))
+        .one(ADDRESS)
+        .notForAssistants(KeptFromAssistants.PROJECT_ADDRESS)
+        .gate(HohenheimSources.OPERATOR)
         .result(String.class)
         .command(CmsCommands.TRANSACTIONAL)
         .register();
 
     static {
+        OperationHandlers.loader(ADDRESS, ProjectAddressParts::addressOf);
         OperationHandlers.attach(ADD).handle(call -> {
-            String hostname = Objects.requireNonNull(Objects.requireNonNull(call.input(), "the add form is the input")
-                .hostname(), "the address is required");
-            add(call.subject(), hostname, Objects.requireNonNull(call.access(), "an add has its caller"));
+            AddInput input = Objects.requireNonNull(call.input(), "the add form is the input");
+            String hostname = Objects.requireNonNull(input.hostname(), "the address is required");
+            AccessContext caller = Objects.requireNonNull(call.access(), "an add has its caller");
+            if (Boolean.TRUE.equals(input.remove())) {
+                remove(call.subject(), hostname, caller);
+            } else {
+                add(call.subject(), hostname, caller);
+            }
             return hostname;
+        });
+        OperationHandlers.attach(REMOVE).handle(call -> {
+            Address address = call.subject();
+            Row project = Objects.requireNonNull(Models.get(ProjectModel.class).findById(address.projectId()),
+                "an address belongs to its project");
+            remove(project, address.hostname(), Objects.requireNonNull(call.access(), "a removal has its caller"));
+            return address.hostname();
         });
     }
 
@@ -229,6 +278,44 @@ public final class ProjectAddressParts {
         AddressWrites.orderOnceCommitted(address.get(SiteDomainModel.ID), null, caller);
     }
 
+    /**
+     * Takes the address from the project: its domain goes through the Domains list's own delete (ResourceWrites), the
+     * one writer of an address's removal, so its route, certificate and quarantine follow as for any address; the
+     * address site and the look it carries stay for a next address.
+     *
+     * @throws Violations on the host name when the project has no such address
+     */
+    static void remove(@NonNull Row project, @NonNull String hostname, @NonNull AccessContext caller) {
+        String asked = hostname.trim().toLowerCase(Locale.ROOT);
+        Row address = null;
+        for (Row domain : ProjectDoors.addressesOf(project)) {
+            if (asked.equals(String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)).toLowerCase(Locale.ROOT))) {
+                address = domain;
+            }
+        }
+        if (address == null) {
+            throw Violations.ofField("hostname", hostname, HohenheimMicrocopy.PROJECT.of("project_address_unknown")
+                .withArg("address", hostname)
+                .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))));
+        }
+        Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the operator's panel");
+        ResourceWrites.delete(admin, Objects.requireNonNull(CmsSupport.declaredRowEntry(admin, HohenheimSlugs.DOMAINS),
+            "the operator's Domains"), address, caller);
+    }
+
+    /** The address tab's row action that takes an address from its project. */
+    private static @NonNull PanelAction<Address> removeAction() {
+        return PanelAction.<Address, String>places(REMOVE, ActionPlacement.ROW,
+                (request, hostname) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.PROJECT.of("project_address_removed").withArg("address", hostname)))
+            .label(HohenheimMicrocopy.PROJECT.of("project_address_remove"))
+            .icon(Icon.of("xmark"))
+            .style(ActionStyle.DESTRUCTIVE)
+            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.PROJECT.of("project_address_remove"),
+                HohenheimMicrocopy.PROJECT.of("project_address_remove_confirm"), ActionStyle.DESTRUCTIVE))
+            .build();
+    }
+
     /** The tab on a project's operator page, with the add action in its header. */
     static @NonNull ChildList<Row> addressTab() {
         return ChildList.<Row>of(admin())
@@ -258,8 +345,12 @@ public final class ProjectAddressParts {
 
     /** @return the operator's list of a project's addresses, listed on the project's page and never in the sidebar */
     public static @NonNull PanelResource<Address> admin() {
-        return PanelResource.builder(HohenheimIds.id("project_address"), HohenheimSlugs.PROJECT_ADDRESSES,
-                SubjectType.of(HohenheimIds.id("project_address_row"), Address.class, Address::key))
+        TableSpec<Address> table = TableSpec.<Address>builder()
+            .column(ColumnSpec.fromField(HOSTNAME).build())
+            .column(ColumnSpec.virtual(HTTPS_COLUMN, HohenheimMicrocopy.SITE_DOMAINS.of("https_column"))
+                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+            .build();
+        return PanelResource.builder(HohenheimIds.id("project_address"), HohenheimSlugs.PROJECT_ADDRESSES, ADDRESS)
             .label(HohenheimMicrocopy.PROJECT.of("project_addresses"))
             .recordLabel(HohenheimMicrocopy.PROJECT.of("project_address"))
             .icon(Icon.of("globe"))
@@ -268,15 +359,15 @@ public final class ProjectAddressParts {
             .parent(ResourceParent.<Address>of(HohenheimSlugs.PROJECTS, Address::projectId)
                 .tab(HohenheimSlugs.Tab.ADDRESS))
             .form(ResourceForm.<Address>of(FormSpec.builder().add(HOSTNAME).build()).build())
-            .list(ResourceList.store(TableSpec.<Address>builder()
-                    .column(ColumnSpec.fromField(HOSTNAME).build()).build(), PAGES,
+            .list(ResourceList.store(table, PAGES,
                     (projectKey, applied, access) -> PAGES.inMemory(applied, addressesOf(projectKey),
-                        ProjectAddressParts::cell, access), ADDRESSES_FEED)
+                        httpsCells(access), access), ADDRESSES_FEED)
                 .chrome(ListChrome.MINIMAL).rowLink(ProjectAddressParts::domainPage).build())
             .reads(ResourceReads.<Address>typed(Address::key)
-                .load((key, access) -> null)
+                .load((key, access) -> addressOf(key))
                 .values(ProjectAddressParts::values).build()
                 .title(address -> Microcopy.literal(address.hostname())))
+            .actions(List.of(removeAction()))
             .build();
     }
 
@@ -290,9 +381,38 @@ public final class ProjectAddressParts {
         List<Address> addresses = new ArrayList<>();
         for (Row domain : ProjectDoors.addressesOf(project)) {
             addresses.add(new Address(String.valueOf((Object) domain.get(SiteDomainModel.ID)), projectId,
-                String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME))));
+                String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)), domain));
         }
         return addresses;
+    }
+
+    /** @return the address its domain's key names, null when it is no project's address */
+    private static @Nullable Address addressOf(@NonNull String key) {
+        Integer id;
+        try {
+            id = Integer.valueOf(key);
+        } catch (NumberFormatException notAnAddress) {
+            return null;
+        }
+        Row domain = Models.get(SiteDomainModel.class).findById(id);
+        Row site = domain == null ? null : Models.get(SiteModel.class).findById(domain.get(SiteDomainModel.SITE_ID));
+        Integer project = site == null || !PanelUpstreamKind.ID.toString().equals(site.get(SiteModel.UPSTREAM_KIND))
+            ? null : PanelUpstreamKind.projectOf(site);
+        return project == null ? null : new Address(key, project,
+            String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)), domain);
+    }
+
+    /**
+     * The cells of a page of addresses: the name, and what HTTPS gives it in the Domains list's words, the working
+     * names and the certificates read once for the page (an address site is never a TLS passthrough).
+     */
+    private static @NonNull CellMapper<Address> httpsCells(@NonNull AccessContext access) {
+        Set<String> working = AppHealth.workingNames();
+        Supplier<List<Row>> certificates = AppHealth.certificateRows(access);
+        String panelSlug = CmsSupport.panelSlug(access.conduit());
+        return (address, column) -> HTTPS_COLUMN.equals(column.name())
+            ? DomainParts.certificateCell(address.domain(), false, working, certificates, access, panelSlug)
+            : cell(address, column);
     }
 
     private static @NonNull Map<String, Object> values(@NonNull Address row) {

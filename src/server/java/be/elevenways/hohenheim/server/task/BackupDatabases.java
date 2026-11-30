@@ -9,13 +9,21 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
+import be.elevenways.zenit.common.task.orm.SystemTaskModel;
+import be.elevenways.zenit.server.task.TaskSchedule;
+import be.elevenways.zenit.server.task.schedule.CronExpression;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * Scheduled task that dumps each running, persistent managed database through {@link DatabaseBackups}, which
@@ -23,9 +31,50 @@ import java.util.List;
  */
 public class BackupDatabases extends ScheduledTask {
 
+    /** The task's id, by which its schedules and runs are stored. */
+    public static final Identifier ID = HohenheimIds.id("backup_databases");
+
     @Override
     public @NonNull Identifier id() {
-        return HohenheimIds.id("backup_databases");
+        return ID;
+    }
+
+    /**
+     * When the first nightly backup after a database was made is due: the earliest fire after it of the task's stored
+     * schedules (what the operator set), else of its declared ones; the schedules are read once, here.
+     *
+     * AIDEV-NOTE: a database younger than this asks nothing of anyone, so "never backed up" waits for it (S2.9); a
+     * schedule that never fires again is no reason for silence, so it answers the moment the database was made, and a
+     * database that says nothing of when it was made is due at once.
+     *
+     * @return the due instant by when a database was made
+     */
+    public static @NonNull Function<@Nullable Instant, Instant> firstDue() {
+        List<Row> stored = Models.get(SystemTaskModel.MODEL_ID) == null ? List.of()
+            : Models.get(SystemTaskModel.class).find().where(SystemTaskModel.TYPE.eq(ID.toString())).all();
+        List<CronExpression> declared = new ArrayList<>();
+        if (stored.isEmpty()) {
+            for (ScheduleDeclaration schedule : new BackupDatabases().schedules()) {
+                declared.add(CronExpression.parse(schedule.cron()));
+            }
+        }
+        return made -> {
+            if (made == null) {
+                return Instant.EPOCH;
+            }
+            Instant due = null;
+            for (Row schedule : stored) {
+                due = earlier(due, TaskSchedule.nextFireOf(schedule, made));
+            }
+            for (CronExpression cron : declared) {
+                due = earlier(due, cron.nextFireAfter(made).orElse(null));
+            }
+            return due == null ? made : due;
+        };
+    }
+
+    private static @Nullable Instant earlier(@Nullable Instant a, @Nullable Instant b) {
+        return a == null ? b : b == null || a.isBefore(b) ? a : b;
     }
 
     @Override

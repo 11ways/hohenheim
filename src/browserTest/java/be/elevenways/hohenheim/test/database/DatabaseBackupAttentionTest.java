@@ -60,10 +60,15 @@ class DatabaseBackupAttentionTest {
             database("attn-dump-scratch", true, InstanceModel.STATUS_RUNNING);
             database("attn-dump-stopped", false, InstanceModel.STATUS_STOPPED);
 
-            // 1. Never dumped: the durable database that runs reads "never backed up". A temporary one, which the
-            //    nightly backup skips by design, and a stopped one, which it cannot dump and whose own item says it
-            //    is not running, say nothing here.
-            assertThat(raised()).as("step 1: only the durable running database, never backed up")
+            // 1. Made a moment ago, nothing is due yet: no backup has been missed, so nothing asks anyone (S2.9).
+            assertThat(raised()).as("step 1: THE ASSERTION -- a database younger than its first backup window")
+                .isEmpty();
+            // Two days old, the nightly backup was due and never dumped it: the durable database that runs reads
+            // "never backed up". A temporary one, which the nightly backup skips by design, and a stopped one, which it
+            // cannot dump and whose own item says it is not running, say nothing here.
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.startsWith("attn-dump-"))
+                .assign(DatabaseModel.CREATED_AT, Now.instant().minus(2, ChronoUnit.DAYS)).updateAll();
+            assertThat(raised()).as("step 1: only the durable running database, never backed up once it was due")
                 .containsExactly("database_backup_never warning /admin/databases/" + shop + "/page/backups");
 
             // 2. Its newest attempt failed: the failure, in its own words, as an error.

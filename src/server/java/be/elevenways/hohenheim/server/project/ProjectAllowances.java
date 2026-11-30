@@ -154,7 +154,7 @@ public final class ProjectAllowances {
                 if (this.databases.defaults().contains(server.get(DatabaseEngineModel.ID))) return server;
             }
             for (Row server : ofKind) {
-                if (!Boolean.TRUE.equals(server.get(DatabaseEngineModel.FOR_EVERYONE))) return server;
+                if (reserved(server)) return server;
             }
             return ofKind.isEmpty() ? null : ofKind.getFirst();
         }
@@ -303,17 +303,22 @@ public final class ProjectAllowances {
      */
     private static @NonNull Databases checked(@NonNull Row project, @NonNull Databases databases) {
         Map<Integer, Row> offered = new HashMap<>();
-        for (Row server : offeredTo(project)) offered.put(server.get(DatabaseEngineModel.ID), server);
+        List<Row> offers = offeredTo(project);
+        for (Row server : offers) offered.put(server.get(DatabaseEngineModel.ID), server);
         for (Integer server : databases.servers()) {
             if (!offered.containsKey(server)) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_server_unknown")
                     .withArg("server", "#" + server));
             }
         }
+        // A server that is the project's own stays allowed to it whatever the call names: it is reserved for the
+        // project until the server's own Only for changes (S2.2: unticking it used to wipe its owner).
+        Set<Integer> servers = new LinkedHashSet<>(databases.servers());
+        servers.addAll(ownAmong(offers));
         Set<Integer> defaults = new LinkedHashSet<>();
         Map<String, Row> defaultOfKind = new HashMap<>();
         for (Integer server : databases.defaults()) {
-            Row row = databases.servers().contains(server) ? offered.get(server) : null;
+            Row row = servers.contains(server) ? offered.get(server) : null;
             if (row == null) continue;
             Row twice = defaultOfKind.put(row.get(DatabaseEngineModel.ENGINE), row);
             if (twice != null) {
@@ -323,7 +328,24 @@ public final class ProjectAllowances {
             }
             defaults.add(server);
         }
-        return new Databases(databases.servers(), defaults, databases.ownServers(), databases.switchedOn());
+        return new Databases(servers, defaults, databases.ownServers(), databases.switchedOn());
+    }
+
+    /**
+     * @param offered the servers offered to one project ({@link #offeredTo})
+     * @return the ids of those that are the project's own: offered and not for everyone, so reserved for it
+     */
+    public static @NonNull Set<Integer> ownAmong(@NonNull List<Row> offered) {
+        Set<Integer> own = new LinkedHashSet<>();
+        for (Row server : offered) {
+            if (reserved(server)) own.add(server.get(DatabaseEngineModel.ID));
+        }
+        return own;
+    }
+
+    /** @return whether a database server is reserved for one project: not for everyone */
+    public static boolean reserved(@NonNull Row server) {
+        return !Boolean.TRUE.equals(server.get(DatabaseEngineModel.FOR_EVERYONE));
     }
 
     /**
@@ -414,7 +436,7 @@ public final class ProjectAllowances {
     public static @NonNull Map<Integer, Row> ownersOf(@NonNull List<Row> servers) {
         List<Integer> reserved = new ArrayList<>();
         for (Row server : servers) {
-            if (!Boolean.TRUE.equals(server.get(DatabaseEngineModel.FOR_EVERYONE))) {
+            if (reserved(server)) {
                 reserved.add(server.get(DatabaseEngineModel.ID));
             }
         }
