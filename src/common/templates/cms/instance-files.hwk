@@ -229,6 +229,7 @@
                             {% else %}
                             {{ session.get("who") }}
                             {% /if %}
+                            {% if session.get("via") != "" %}<pl-info-tip text={% session.get("via") %}></pl-info-tip>{% /if %}
                             <div class="hh-sftp-session-meta">
                                 {{ t("sftp_session_since", scope: "instance_files") }}
                                 <pl-relative-time datetime={% session.get("since") %} wording={% timeWording %}></pl-relative-time>

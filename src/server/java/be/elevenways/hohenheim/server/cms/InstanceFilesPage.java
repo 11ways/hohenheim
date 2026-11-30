@@ -307,6 +307,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
             Map<String, Object> shown = new HashMap<>();
             shown.put("id", session.id());
             shown.put("who", session.attribution());
+            shown.put("via", Objects.toString(session.via(), ""));
             shown.put("address", Objects.toString(session.address(), ""));
             shown.put("since", session.since().toString());
             shown.put("operations", session.operations());
