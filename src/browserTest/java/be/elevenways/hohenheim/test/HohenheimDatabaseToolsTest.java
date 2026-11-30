@@ -39,6 +39,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
@@ -456,9 +457,11 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
 
             // 6. A backup restore routes by in_place: a host is for a new app only, and an incomplete backup is not
             //    restored.
+            //    A failed one whose end is unknown (settled at boot: begun, never ended) reads no length of time.
             int backupId = HohenheimDataToolsTest.record(InstanceBackupModel.class, cleanUp, row -> {
                 row.set(InstanceBackupModel.INSTANCE_ID, appId);
                 row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
+                row.set(InstanceBackupModel.STARTED_AT, Instant.parse("2026-11-30T02:27:51Z"));
             });
             String backupCode = HohenheimMcpTest.code(InstanceBackupModel.MODEL_ID, backupId,
                 TenantConduits.operator());
@@ -470,18 +473,26 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(hostInPlace.text()).as("step 6: the refusal names it").contains("host");
             assertThat(admin.call("backup_restore", Map.of("code", backupCode, "host", hostCode)).error())
                 .as("step 6: a failed backup is not restored").isTrue();
+            assertThat(admin.call("read", Map.of("codes", List.of(backupCode))).text())
+                .as("step 6: a backup without its end tells no length of time, nor its raw start")
+                .doesNotContain("took:", "started_at", "2026-11-30T02:27:51");
 
-            // 6b. A complete backup's read tells its size, and the app's history names the storage it was given by
-            //     that storage's code, never its id (2026-11-30: no size in "read BK5"; "Backup target set to 6").
+            // 6b. A complete backup's read tells its size and how long it took, both in their wording, and the app's
+            //     history names the storage it was given by that storage's code, never its id (2026-11-30: no size
+            //     and no duration in "read BK5"; "Backup target set to 6").
+            Instant began = Instant.parse("2026-11-30T02:15:26Z");
             int completeId = HohenheimDataToolsTest.record(InstanceBackupModel.class, cleanUp, row -> {
                 row.set(InstanceBackupModel.INSTANCE_ID, appId);
                 row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
                 row.set(InstanceBackupModel.SIZE_BYTES, 2_806_694_254L);
+                row.set(InstanceBackupModel.STARTED_AT, began);
+                row.set(InstanceBackupModel.FINISHED_AT, began.plusSeconds(244));
             });
             String completeCode = HohenheimMcpTest.code(InstanceBackupModel.MODEL_ID, completeId,
                 TenantConduits.operator());
             assertThat(admin.call("read", Map.of("codes", List.of(completeCode))).text())
-                .as("step 6b: a read says its size, as a size").contains("size: 2.6 GB").doesNotContain("2806694254");
+                .as("step 6b: a read says its size, as a size, and how long it took, as a length")
+                .contains("size: 2.6 GB", "took: 4m4s").doesNotContain("2806694254", "started_at", "finished_at");
             McpHttpSession.Answer targeted = admin.call("app_docker_container_set", Map.of("code", appCode,
                 "backup_target", targetCode));
             assertThat(targeted.error()).as("step 6b: " + targeted.text()).isFalse();

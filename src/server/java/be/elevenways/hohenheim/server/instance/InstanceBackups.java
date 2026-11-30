@@ -79,6 +79,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -265,6 +266,8 @@ public final class InstanceBackups {
         // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
         long cap = captureCap(owner, nativeSupport == null
             ? measuredData(instanceId, resolved, support, volumes, application) : null);
+        // The backup's duration starts here, its capture next; every row it writes keeps it, failed ones too.
+        Instant started = Now.instant();
         BackupManifest.ApplicationEntry applicationEntry = null;
         ImageIdentity applicationImage = null;
         Map<String, Path> applicationFiles = new LinkedHashMap<>();
@@ -276,7 +279,7 @@ public final class InstanceBackups {
                     staging, applicationFiles);
             } catch (IOException | RuntimeException error) {
                 FileTrees.deleteQuietly(staging);
-                failedRow(instanceId, targetId, null, "Application source/image capture failed");
+                failedRow(instanceId, targetId, started, null, "Application source/image capture failed");
                 throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner,
                     new IOException("Application source/image capture failed", error));
             }
@@ -319,7 +322,7 @@ public final class InstanceBackups {
                     });
             } catch (IOException | RuntimeException error) {
                 FileTrees.deleteQuietly(staging);
-                failedRow(instanceId, targetId, null, stored(captureWords(resolved.row(), error)));
+                failedRow(instanceId, targetId, started, null, stored(captureWords(resolved.row(), error)));
                 if (error instanceof Violations refused) {
                     throw refused;
                 }
@@ -398,7 +401,7 @@ public final class InstanceBackups {
                             HohenheimViolations.reasonOf(restartFailed));
                     }
                     Microcopy notRestarted = notRestarted(restartFailed);
-                    failedRow(instanceId, targetId, null, stored(notRestarted));
+                    failedRow(instanceId, targetId, started, null, stored(notRestarted));
                     if (captureFailure != null) {
                         restartFailed.addSuppressed(captureFailure);
                     }
@@ -410,7 +413,7 @@ public final class InstanceBackups {
                 }
                 if (captureFailure != null) {
                     FileTrees.deleteQuietly(staging);
-                    failedRow(instanceId, targetId, null, stored(captureWords(owner, captureFailure)));
+                    failedRow(instanceId, targetId, started, null, stored(captureWords(owner, captureFailure)));
                 }
             }
         }
@@ -420,7 +423,7 @@ public final class InstanceBackups {
             requireWithinCap(owner, cap, captured, disks, hostVolumes);
         } catch (Violations outgrown) {
             FileTrees.deleteQuietly(staging);
-            failedRow(instanceId, targetId, null, stored(pastRoom(owner)));
+            failedRow(instanceId, targetId, started, null, stored(pastRoom(owner)));
             throw outgrown;
         }
 
@@ -433,6 +436,7 @@ public final class InstanceBackups {
         backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
         backup.set(InstanceBackupModel.TARGET_ID, targetId);
         backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_UPLOADING);
+        backup.set(InstanceBackupModel.STARTED_AT, started);
         Models.get(InstanceBackupModel.class).save(backup);
         // AIDEV-NOTE: the row id is part of the object key, and the row is saved FIRST so
         // it can be -- the snapshot lanes' fix applied to the third lane. The stamp
@@ -478,6 +482,7 @@ public final class InstanceBackups {
             backup.set(InstanceBackupModel.SHA256, storedSha);
             backup.set(InstanceBackupModel.SIZE_BYTES, size);
             backup.set(InstanceBackupModel.SUMMARY, manifest.toSummary());
+            backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
             this.instances.operations().afterRelease(instanceId, () -> {
                 publish(backup);
                 pruneForRetention(instanceId, targetId, target);
@@ -500,6 +505,7 @@ public final class InstanceBackups {
             }
             backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
             backup.set(InstanceBackupModel.ERROR, HohenheimViolations.reasonOf(error));
+            backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
             this.instances.operations().afterRelease(instanceId, () -> publish(backup));
             if (error instanceof Violations refused) {
                 throw refused;
@@ -1752,11 +1758,13 @@ public final class InstanceBackups {
 
 
     /** A FAILED row for an attempt that stored nothing, written once the instance's claim is let go. */
-    private void failedRow(int instanceId, @Nullable Integer targetId,
+    private void failedRow(int instanceId, @Nullable Integer targetId, @NonNull Instant started,
                            @Nullable String key, @NonNull String error) {
         Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
         backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
         backup.set(InstanceBackupModel.TARGET_ID, targetId);
+        backup.set(InstanceBackupModel.STARTED_AT, started);
+        backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
         backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
         backup.set(InstanceBackupModel.REMOTE_KEY, key);
         backup.set(InstanceBackupModel.ERROR, error);

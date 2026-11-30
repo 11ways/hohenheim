@@ -25,6 +25,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -109,6 +110,14 @@ public class InstanceBackupModel extends Model {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
+    /** When the capture began, null on a row written before a backup kept it. */
+    public static final DateTimeField STARTED_AT = SCHEMA.addField(DateTimeField.builder().name("started_at")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("started_at")).build());
+
+    /** When the backup ended, completed or failed; null while it uploads and on a row written before. */
+    public static final DateTimeField FINISHED_AT = SCHEMA.addField(DateTimeField.builder().name("finished_at")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("finished_at")).build());
+
     private static final Noun NOUN = new Noun(Map.of(
         "en", new Noun.Forms("app backup", "app backups", Map.of(NounFact.ARTICLE, "an")),
         "nl", new Noun.Forms("app-back-up", "app-back-ups", Map.of(NounFact.GENDER, "common"))));
@@ -140,6 +149,13 @@ public class InstanceBackupModel extends Model {
         Instant taken = backup.get(CREATED_AT);
         return taken != null ? HohenheimMicrocopy.INSTANCE_BACKUP.of("title_taken").withArg("at", taken)
             : Microcopy.literal("#" + backup.get(ID));
+    }
+
+    /** @return how long the backup took, null for one still running or written before a backup kept its times */
+    public static @Nullable Duration took(@NonNull Row backup) {
+        Instant started = backup.get(STARTED_AT);
+        Instant finished = backup.get(FINISHED_AT);
+        return started == null || finished == null ? null : Duration.between(started, finished);
     }
 
     /** The summary key naming the data disks a backup carries, written by the manifest's summary. */

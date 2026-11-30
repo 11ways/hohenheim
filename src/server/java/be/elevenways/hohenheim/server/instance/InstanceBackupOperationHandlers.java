@@ -27,12 +27,17 @@ import be.elevenways.zenit.server.operation.Authorizer;
 import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -57,9 +62,31 @@ public final class InstanceBackupOperationHandlers {
             .handle(call -> refusedInWords(() -> restoreInPlace(call)));
         OperationHandlers.attach(InstanceBackupOperations.DELETE_BACKUP)
             .handle(InstanceBackupOperationHandlers::delete);
+        // A backup's read says how long it took in the duration's own words, never its two stamps.
+        RecordReadLines.register(InstanceBackupModel.MODEL_ID, InstanceBackupOperationHandlers.class,
+            Set.of(InstanceBackupModel.STARTED_AT.getName(), InstanceBackupModel.FINISHED_AT.getName()),
+            InstanceBackupOperationHandlers::tookLines);
     }
 
     private InstanceBackupOperationHandlers() {
+    }
+
+    /**
+     * @return per backup, the line saying how long it took; none for one still uploading or settled at boot, whose
+     *     end is unknown, yet keyed so its raw stamps stay out of the read too
+     */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> tookLines(@NonNull Collection<String> keys,
+                                                                              @NonNull AccessContext reader) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) ids.add(Integer.valueOf(key));
+        Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
+        for (Row backup : Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.in(ids)).all()) {
+            Duration took = InstanceBackupModel.took(backup);
+            lines.put(String.valueOf((Object) backup.get(InstanceBackupModel.ID)), took == null ? List.of()
+                : List.of(new RecordReadLines.Line("took",
+                    reader.text(HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_took").withArg("took", took)))));
+        }
+        return lines;
     }
 
     /**

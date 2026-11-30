@@ -297,7 +297,9 @@ table migration:be.elevenways.hohenheim@2026_11_29_000002
   name shared_rows_retaken_without_secrets
   op data:take every kept model in step again: a shared row leaves its owner without its secrets@1
 table migration:be.elevenways.hohenheim@2026_11_30_000001
-  checksum b40df375ca49859dc5f29049922eb9cc97975d35067ac99146063d284b9b8773
+  checksum 88bd0fd8e35765d71b9d7716558823fc149285da0c1aabea0681c7cc9dded171
   class be.elevenways.hohenheim.migration.M012_ProjectDatabaseSwitch
   name project_database_switch
+  op add_column:instance_backups:finished_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instance_backups:started_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:projects:may_make_databases|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:true|len=null|prec=null,null

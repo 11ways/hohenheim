@@ -19703,6 +19703,10 @@
     "text": "Gestart",
     "scope": "hohenheim_field"
   },
+  "finished_at": {
+    "text": "Afgerond",
+    "scope": "hohenheim_field"
+  },
   "issued_on": {
     "text": "Uitgegeven op",
     "scope": "hohenheim_field"
@@ -20170,6 +20174,10 @@
   },
   "title_taken": {
     "text": "{$at :datetime}",
+    "scope": "instance_backup"
+  },
+  "backup_took": {
+    "text": "{$took :duration style=hours precision=second}",
     "scope": "instance_backup"
   },
   "usage_of": {

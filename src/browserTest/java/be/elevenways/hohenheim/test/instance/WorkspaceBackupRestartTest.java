@@ -27,6 +27,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -99,6 +100,9 @@ class WorkspaceBackupRestartTest {
             assertThat((String) backup.get(InstanceBackupModel.STATUS))
                 .as("step 3: the backup completes although the source does not build")
                 .isEqualTo(InstanceBackupModel.STATUS_COMPLETE);
+            assertThat(InstanceBackupModel.took(backup))
+                .as("step 3: and it keeps when its capture began and when it completed, which its read tells")
+                .isNotNull().isGreaterThanOrEqualTo(Duration.ZERO);
             assertThat(daemon.events)
                 .as("step 3: the capture ran while the workload was stopped")
                 .contains("capture:" + handle);
@@ -122,10 +126,11 @@ class WorkspaceBackupRestartTest {
             // their own language: read here in English.
             String restartPrefix = "The app could not be started again after the capture: ";
             MessageResolver catalogs = new ShippedCatalogs();
-            List<String> errors = Models.get(InstanceBackupModel.class).find()
+            List<Row> failedRows = Models.get(InstanceBackupModel.class).find()
                 .where(InstanceBackupModel.INSTANCE_ID.eq(id))
                 .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_FAILED))
-                .all().stream()
+                .all();
+            List<String> errors = failedRows.stream()
                 .map(row -> HohenheimViolations.storedMessage(String.valueOf((Object) row.get(
                     InstanceBackupModel.ERROR))).resolve(LocaleChain.ofTags("en"), catalogs))
                 .toList();
@@ -138,6 +143,9 @@ class WorkspaceBackupRestartTest {
                     .startsWith(restartPrefix)
                     .contains("Hohenheim does not recognise the reason")
                     .doesNotContain("scripted start failure"));
+            assertThat(InstanceBackupModel.took(failedRows.getFirst()))
+                .as("step 4: and it keeps when its capture began and when it failed")
+                .isNotNull().isGreaterThanOrEqualTo(Duration.ZERO);
 
             // 5. ... and in the history, where a scheduled backup's failure is read.
             assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), id,
