@@ -110,8 +110,9 @@ public interface GameAsk {
      * What one asking answered.
      *
      * @param structure the structured answer, null for a protocol that {@link #asksLines}
-     * @param lines     each sent line's answer, in order; empty for a structured answer
+     * @param lines     each sent line's answer, in order, null for a line that got none whole while others did; empty
+     *                  for a structured answer
      */
-    record Answer(@Nullable Map<String, Object> structure, @NonNull List<String> lines) {
+    record Answer(@Nullable Map<String, Object> structure, @NonNull List<@Nullable String> lines) {
     }
 }

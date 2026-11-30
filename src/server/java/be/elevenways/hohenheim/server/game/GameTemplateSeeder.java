@@ -9,11 +9,14 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.ports.PortPurpose;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.variable.BooleanVariableType;
 import be.elevenways.hohenheim.server.instance.variable.IntegerVariableType;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
 import be.elevenways.hohenheim.server.instance.variable.SelectVariableType;
 import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -328,6 +331,7 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.owned-file-parts", GameTemplateSeeder::declareOwnedFileParts);
         ctx.once("hohenheim.game-templates.own-version-and-port", GameTemplateSeeder::declareOwnVersionAndPort);
         ctx.once("hohenheim.game-templates.own-rcon-port", GameTemplateSeeder::declareOwnRconPort);
+        ctx.once("hohenheim.game-templates.apps-follow-own-ports", GameTemplateSeeder::appsFollowOwnPorts);
     }
 
     /** The server type the Minecraft starters offered before they could run what is already in the files: frozen. */
@@ -433,6 +437,65 @@ public final class GameTemplateSeeder implements Seeder {
                     Map.of("min", 1, "max", 65535));
             }
         }
+    }
+
+    /**
+     * The apps made from the backend starter before it asked its server's own ports follow it once: a status or RCON
+     * port still published on the starter's old fixed port inside becomes {@code {{SERVER_PORT}}} or
+     * {@code {{RCON_PORT}}}, the app answering that question with the same old port (where it holds no answer yet),
+     * so nothing it runs changes and its owner's later answer moves the published port with the server. A port the
+     * owner changed, or a starter the operator edited away from the question, is left as it is.
+     *
+     * AIDEV-NOTE: found 2026-11-30: an imported server answering SERVER_PORT=8200 kept its status port published on
+     * 25565, frozen at its create, and no tool said the two must follow each other.
+     */
+    public static void appsFollowOwnPorts() {
+        var apps = Models.get(InstanceModel.class);
+        var questions = Models.get(InstanceTemplateVariableModel.class);
+        for (Row starter : starters(MINECRAFT_BACKEND)) {
+            int templateId = starter.get(InstanceTemplateModel.ID);
+            Map<String, Object> declared = RawValues.map(RawValues.map(starter.get(InstanceTemplateModel.SETTINGS))
+                .get(PublishedPort.FIELD));
+            List<Row> asked = questions.findByTemplateId(templateId);
+            for (Row app : apps.find().where(InstanceModel.TEMPLATE_ID.eq(templateId)).all()) {
+                followOwnPort(app, declared, asked, "status", MINECRAFT_PORT, KEY_SERVER_PORT);
+                followOwnPort(app, declared, asked, PortPurpose.RCON.token(), RCON_PORT, KEY_RCON_PORT);
+            }
+        }
+    }
+
+    /** One app's port {@code port} on {@code {{key}}}, where it is still published on {@code fixed} inside. */
+    private static void followOwnPort(@NonNull Row app, @NonNull Map<String, Object> declared,
+                                      @NonNull List<Row> asked, @NonNull String port, int fixed, @NonNull String key) {
+        Row question = asked.stream().filter(row -> key.equals(row.get(InstanceTemplateVariableModel.KEY)))
+            .findFirst().orElse(null);
+        if (question == null || !(PublishedPort.LOOPBACK + "::{{" + key + "}}/" + PublishedPort.TCP)
+                .equals(declared.get(port))) {
+            return;
+        }
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(app));
+        Map<String, Object> ports = new LinkedHashMap<>(RawValues.map(settings.get(PublishedPort.FIELD)));
+        if (!(ports.get(port) instanceof String spec)) {
+            return;
+        }
+        PublishedPort published;
+        try {
+            published = PublishedPort.parse(port, spec);
+        } catch (Violations unspelled) {
+            return;
+        }
+        if (published.containerVariable() != null || published.containerPort() != fixed || !published.loopback()
+                || !PublishedPort.TCP.equals(published.protocol())) {
+            return;
+        }
+        int appId = app.get(InstanceModel.ID);
+        if (!new InstanceVariables().ownValuesFor(appId).containsKey(key)) {
+            new InstanceVariables().writeForInstance(appId, List.of(question), Map.of(key, fixed));
+        }
+        ports.put(port, new PublishedPort(port, published.hostPort(), 0, PublishedPort.TCP, true, key).spec());
+        settings.put(PublishedPort.FIELD, ports);
+        app.set(InstanceModel.SETTINGS, settings);
+        Models.get(InstanceModel.class).save(app);
     }
 
     /**

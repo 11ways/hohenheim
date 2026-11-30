@@ -538,6 +538,17 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
 
     private record ExecOutcome(int exit, @NonNull String stdout) {}
 
+    /** @return the path's line as the runtime's stat prints it: mode, size, time, owner's ids, path */
+    private static @NonNull String lineOf(@NonNull String name, @NonNull Node node) {
+        int type = switch (node.kind) {
+            case DIRECTORY -> 0040000;
+            case SYMLINK -> 0120000;
+            case FILE -> 0100000;
+        };
+        return Integer.toHexString(type | node.mode) + ' ' + (node.kind == Kind.FILE ? node.content.length : 0)
+            + ' ' + 0 + ' ' + node.owner.replace(':', ' ') + ' ' + name + '\n';
+    }
+
     /** The file manager's constant scripts, interpreted; anything else is exit 127. */
     private ExecOutcome runScript(List<String> command) {
         String script = command.size() > 2 ? command.get(2) : "";
@@ -550,17 +561,7 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                 String name = entry.getKey();
                 if (name.startsWith(prefix) && name.indexOf('/', prefix.length()) < 0
                         && name.length() > prefix.length()) {
-                    Node node = entry.getValue();
-                    int type = switch (node.kind) {
-                        case DIRECTORY -> 0040000;
-                        case SYMLINK -> 0120000;
-                        case FILE -> 0100000;
-                    };
-                    // The listing's line as the runtime's stat prints it: mode, size, time, owner's ids, path.
-                    out.append(Integer.toHexString(type | node.mode)).append(' ')
-                        .append(node.kind == Kind.FILE ? node.content.length : 0).append(' ')
-                        .append(0).append(' ').append(node.owner.replace(':', ' ')).append(' ').append(name)
-                        .append('\n');
+                    out.append(lineOf(name, entry.getValue()));
                 }
             }
             return new ExecOutcome(0, out.toString());
@@ -589,6 +590,10 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             this.nodes.keySet().removeIf(key -> key.equals(path) || key.startsWith(path + "/"));
             this.calls.add("exec:rm " + path);
             return new ExecOutcome(0, "");
+        }
+        if (script.startsWith("stat -c \"%f")) {
+            Node node = this.lstat(path);
+            return new ExecOutcome(node == null ? 1 : 0, node == null ? "" : lineOf(path, node));
         }
         if (script.startsWith("stat -c '%u:%g'")) {
             Node node = this.nodes.get(path);

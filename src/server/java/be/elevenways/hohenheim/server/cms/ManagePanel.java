@@ -297,6 +297,9 @@ public final class ManagePanel extends Panel {
         // picker never offers one the tenant could not attach -- the access-list two-scope shape.
         RecordSourceRegistry.INSTANCE.override(RecordSource.of(SiteDomainModel.REF)
             .search(SiteDomainModel.HOSTNAME)
+            // An address is made through a site: a pick naming a host name no address has says so, for a game
+            // address as for any other (found 2026-11-30: "Nothing here is named r4-game..." and nothing more).
+            .noneNamed(HohenheimMicrocopy.HOHENHEIM.of("address_none_named"))
             .scopedBy(TenantScopes.MANAGED_DOMAINS)
             .referencePolicy()
             .build());

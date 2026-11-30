@@ -133,7 +133,8 @@ public final class InstanceTemplateHandlers {
             }
             try {
                 int templateId = TemplateDocuments.imported(catalogApp, document,
-                    HandlerSupport.submittedString(form, TemplateDocuments.SOURCE));
+                    HandlerSupport.submittedString(form, TemplateDocuments.SOURCE),
+                    HandlerSupport.submittedString(form, TemplateDocuments.NAME)).template();
                 return HandlerSupport.redirect(
                     CmsRoutes.detail(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCE_TEMPLATES, templateId));
             } catch (Violations violations) {
@@ -224,9 +225,9 @@ public final class InstanceTemplateHandlers {
             .build());
         replaced.put(InstanceTemplateOperations.PROJECT_ID.getName(), Select.of(InstanceTemplateOperations.PROJECT_ID)
             .options(OptionSource.of(access == null ? List.of() : projects(access))).build());
-        Map<String, Object> secrets = templates.secretDefaults(templateId);
-        return InputScope.of(declared.replacing(replaced)).withServerDefaults(secrets.isEmpty() ? Map.of()
-            : Map.of(InstanceTemplateOperations.VARIABLES, secrets));
+        Map<String, Object> defaults = templates.declaredDefaults(templateId);
+        return InputScope.of(declared.replacing(replaced)).withServerDefaults(defaults.isEmpty() ? Map.of()
+            : Map.of(InstanceTemplateOperations.VARIABLES, defaults));
     }
 
     /**

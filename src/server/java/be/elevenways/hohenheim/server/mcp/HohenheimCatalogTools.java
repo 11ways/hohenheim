@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.cms.CatalogRecordWrites;
 import be.elevenways.hohenheim.server.cms.PreviewParts;
 import be.elevenways.hohenheim.server.instance.TemplateDocuments;
+import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
@@ -82,7 +83,7 @@ final class HohenheimCatalogTools {
             .build();
         McpHostTool templateImport = McpCodeTool.single("template_import",
             HohenheimTools.words("mcp_tool_template_import"), HohenheimTools.writes(), TemplateDocuments.IMPORT,
-            HohenheimCatalogTools::template);
+            HohenheimCatalogTools::imported);
         McpHostTool templateExport = McpCodeTool.builder("template_export",
                 HohenheimTools.words("mcp_tool_template_export"), McpHostTool.Annotations.ofReadOnly())
             .code(HohenheimTools.words("mcp_code_template_export"))
@@ -105,6 +106,17 @@ final class HohenheimCatalogTools {
         String code = template == null ? null
             : RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(template));
         return McpResponse.create().line(code == null ? "done" : "template: " + code + ", not approved");
+    }
+
+    /** An imported template, never approved, and each value its document left out, which it arrives without. */
+    private static @NonNull McpResponse imported(@NonNull McpToolContext context,
+                                                 TemplatePortability.@Nullable Imported imported) {
+        McpResponse response = template(context, imported == null ? null : imported.template());
+        if (imported != null && !imported.leftOut().isEmpty()) {
+            String lead = context.text().words(HohenheimTools.words("template_import_left_out"));
+            response.untrustedLine(lead + " ", "places", String.join(", ", imported.leftOut()));
+        }
+        return response;
     }
 
     /** The export document, as written by whoever wrote the template. */

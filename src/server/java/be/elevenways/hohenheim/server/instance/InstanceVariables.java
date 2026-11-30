@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypeHandler;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypes;
@@ -59,7 +60,7 @@ public final class InstanceVariables {
 
             // AIDEV-NOTE: a declared default beats generation. The template author's own
             // value is the more specific instruction; generation only fills a secret that
-            // declares none. InstanceTemplates.withSecretDefaults applies the same order
+            // declares none. InstanceTemplates.withDefaults applies the same order
             // before validation, since the create form no longer prefills a secret default.
             if (value == null || value.isEmpty()) {
                 value = declared.get(InstanceTemplateVariableModel.DEFAULT_VALUE);
@@ -247,6 +248,19 @@ public final class InstanceVariables {
             removed = true;
         }
         return removed;
+    }
+
+    /**
+     * Removes every value of the instance's own, the continuation of a delete with its data whose destroy gate ran at
+     * the funnel: a deleted app's variables go with it, its secrets among them, and no list names them afterwards.
+     */
+    static void removeAllOwn(int instanceId) {
+        InstanceVariableModel model = Models.get(InstanceVariableModel.class);
+        TenantWrites.inAuthorizedOperation(() -> {
+            for (Row existing : model.findByInstanceId(instanceId)) {
+                model.delete(existing.get(InstanceVariableModel.ID));
+            }
+        });
     }
 
     /**

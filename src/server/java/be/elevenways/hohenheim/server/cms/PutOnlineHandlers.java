@@ -73,7 +73,6 @@ import be.elevenways.hohenheim.ports.StreamPort;
 import be.elevenways.hohenheim.server.game.GameAddresses;
 import be.elevenways.hohenheim.server.instance.PortPublications;
 import be.elevenways.hohenheim.server.project.Projects;
-import be.elevenways.hohenheim.server.runtime.PortPublication;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -615,9 +614,9 @@ final class PutOnlineHandlers {
     }
 
     /**
-     * Claims every declared port's host port on the instance's host through the ledger's one claim
-     * ({@link PortPublications#reserve}) and writes the numbers into its settings, so its first deploy publishes
-     * exactly those and the Overview and the game address read them.
+     * Claims every declared port's host port on the instance's host and writes the numbers into its settings
+     * ({@link PortPublications#publish}), so its first deploy publishes exactly those and the Overview and the game
+     * address read them.
      */
     private static void publishPorts(@NonNull OperationCall<?, ?> call, @NonNull Row instance,
                                      @NonNull List<PublishedPort> ports) {
@@ -625,26 +624,9 @@ final class PutOnlineHandlers {
             call.reportStepSkipped();
             return;
         }
-        int instanceId = instance.get(InstanceModel.ID);
-        int serverId = HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID));
-        List<PortPublication> wanted = new ArrayList<>();
-        for (PublishedPort port : ports) {
-            wanted.add(PortPublication.of(port));
-        }
-        List<PublishedPort> published = new ArrayList<>();
+        List<PublishedPort> published;
         try {
-            List<PortPublication> claimed = PortPublications.reserve(instanceId, serverId, wanted);
-            for (int index = 0; index < ports.size(); index++) {
-                published.add(ports.get(index).withHostPort(
-                    Objects.requireNonNull(claimed.get(index).preallocatedPort(), "a claimed port")));
-            }
-            Map<String, Object> settings = new LinkedHashMap<>();
-            if (instance.get(InstanceModel.SETTINGS) instanceof Map<?, ?> stored) {
-                stored.forEach((key, value) -> settings.put(String.valueOf(key), value));
-            }
-            settings.put(PublishedPort.FIELD, PublishedPort.toSettings(published));
-            instance.set(InstanceModel.SETTINGS, settings);
-            Models.get(InstanceModel.class).save(instance);
+            published = PortPublications.publish(instance, ports);
         } catch (Violations refused) {
             throw HohenheimViolations.runRefusal("ports", refused);
         }

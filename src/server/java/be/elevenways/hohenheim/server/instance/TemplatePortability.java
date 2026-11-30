@@ -28,6 +28,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -318,14 +319,48 @@ public final class TemplatePortability {
     // -- import ---------------------------------------------------------------
 
     /**
-     * Parse, verify and persist an exported document. The created template is ALWAYS
-     * unapproved; {@code source} records where the operator says it came from.
+     * What an import made: the new template, and each place its document left out as withheld (a secret's value,
+     * a setting the exporting reader was not shown), which arrives unset or asked again at create.
+     *
+     * @param template the new template's id
+     * @param leftOut  the withheld places, as the document names them
+     */
+    public record Imported(int template, @NonNull List<String> leftOut) {
+
+        public Imported {
+            leftOut = List.copyOf(leftOut);
+        }
+    }
+
+    /**
+     * Parse, verify and persist an exported document under the name it carries, beside any template of that name.
+     * The created template is ALWAYS unapproved; {@code source} records where the operator says it came from.
      *
      * @return the created template row id
      * @throws Violations for an unparseable document, wrong format/version, checksum
      *         mismatch, unknown kind or variable type, or malformed entries
      */
     public int importDocument(@NonNull String json, @Nullable String source) {
+        return importDocument(json, source, null, false).template();
+    }
+
+    /**
+     * The import act ({@code template_import}, the import page): {@link #importDocument(String, String)} under
+     * {@code name} when one is given, else the document's own, refused when a template of that name exists.
+     *
+     * AIDEV-NOTE: found 2026-11-30: an import beside its original made a second template of the same name, and the
+     * name could not be changed without breaking the document's checksum. The name given here is no part of the
+     * checksummed body; the document is verified as it was written.
+     *
+     * @throws Violations {@code template_import_name_taken} naming the template that has it, plus every refusal of
+     *         the document
+     */
+    public @NonNull Imported importNamed(@NonNull String json, @Nullable String source, @Nullable String name) {
+        return importDocument(json, source, name, true);
+    }
+
+    private @NonNull Imported importDocument(@NonNull String json, @Nullable String source, @Nullable String given,
+                                             boolean nameUnique) {
         Object parsed;
         try {
             parsed = Zenit.DRY.parse(json);
@@ -359,20 +394,29 @@ public final class TemplatePortability {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("template_import_checksum"));
         }
         // A document an assistant was answered leaves the declared secrets out: each such question is asked again at
-        // create, required and without a default.
+        // create, required and without a default. Every withheld place is named in the import's answer.
         Set<String> askedAgain = new HashSet<>();
+        List<String> leftOut = new ArrayList<>();
         if (body.get("withheld") instanceof List<?> withheld) {
             for (Object place : withheld) {
                 String said = String.valueOf(place);
+                leftOut.add(said);
                 if (said.startsWith("variables.") && said.endsWith(".default_value")) {
                     askedAgain.add(said.substring("variables.".length(), said.length() - ".default_value".length()));
                 }
             }
         }
 
-        String name = trimmed(body.get("name"));
+        String name = given != null && !given.isBlank() ? given.trim() : trimmed(body.get("name"));
         if (name.isEmpty()) {
             throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("name_required"));
+        }
+        Row namesake = nameUnique ? Models.get(InstanceTemplateModel.class).find()
+            .where(InstanceTemplateModel.NAME.eq(name)).first() : null;
+        if (namesake != null) {
+            throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("template_import_name_taken")
+                .withArg("name", name).withArg("template", RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
+                    String.valueOf((Object) namesake.get(InstanceTemplateModel.ID)))));
         }
         String kind = trimmed(body.get("kind"));
         Identifier kindId = Identifier.tryParse(kind);
@@ -534,7 +578,7 @@ public final class TemplatePortability {
             row.set(InstanceTemplateVolumeModel.EXCLUSIVE, volume.exclusive());
             volumeModel.save(row);
         }
-        return templateId;
+        return new Imported(templateId, leftOut);
     }
 
     // -- plumbing -------------------------------------------------------------

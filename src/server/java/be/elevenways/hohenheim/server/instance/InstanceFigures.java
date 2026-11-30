@@ -10,12 +10,14 @@ import be.elevenways.hohenheim.instance.LiveFigureView;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.game.GameAsk;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GamePatterns;
 import be.elevenways.hohenheim.server.util.SerialOutbox;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
@@ -164,11 +166,12 @@ public final class InstanceFigures {
      * @param told     the facts whose ask answered when they were last asked, a value read or not: an answer that held
      *                 none (an empty list) is an answer, kept until the fact is due again
      * @param status   the instance's own state a NOT_RUNNING figure says, null otherwise or when unknown
+     * @param untold   per fact the round asked and could not tell, why not; never on the wire, a read says it
      */
     public record Figure(long at, int instanceId, @NonNull LiveFigureState state, int online, int capacity,
                          @Nullable String label, @NonNull Map<String, Object> facts,
                          @NonNull Map<String, Long> askedAt, @NonNull Set<String> told,
-                         @Nullable InstanceStatus status) {
+                         @Nullable InstanceStatus status, @NonNull Map<String, Untold> untold) {
 
         public Figure {
             online = Math.max(0, online);
@@ -176,6 +179,7 @@ public final class InstanceFigures {
             facts = Map.copyOf(facts);
             askedAt = Map.copyOf(askedAt);
             told = Set.copyOf(told);
+            untold = Map.copyOf(untold);
         }
         /** The wire shape the channel and the page's seed both carry. */
         public @NonNull Map<String, Object> toMap() {
@@ -194,6 +198,52 @@ public final class InstanceFigures {
                 map.put(HohenheimFigureFunctions.STATUS_KEY, this.status.token());
             }
             return map;
+        }
+    }
+
+    /**
+     * Why a round could not tell a fact, so a read of an app whose server reads as silent says what to look at: the
+     * port its ask asks on, the host port that port has, and what came back.
+     *
+     * AIDEV-NOTE: found 2026-11-30 on an imported server: ping and RCON both answered by hand while the read said
+     * silent with no reason; its published ports had no host port, so nothing was ever asked.
+     *
+     * @param why      the reason
+     * @param ask      the protocol asked, in words
+     * @param port     the published port's name the ask asks on, null for an ask that needs none (the console)
+     * @param hostPort the host port that name has, null when it has none
+     * @param line     the line the fact sends, null for a fact read from a structured answer
+     */
+    public record Untold(@NonNull Why why, @NonNull Microcopy ask, @Nullable String port, @Nullable Integer hostPort,
+                         @Nullable String line) {
+
+        /** @return the reason in the reader's words */
+        public @NonNull Microcopy words() {
+            return HohenheimMicrocopy.INSTANCE_TEMPLATE.of(this.why.key).withArg("ask", this.ask)
+                .withArg("port", String.valueOf(this.port)).withArg("host", String.valueOf(this.hostPort))
+                .withArg("line", String.valueOf(this.line));
+        }
+    }
+
+    /** Why a fact was not told; each member names its words. */
+    public enum Why {
+        /** The ask's port is not published on a host port, so it was never asked. */
+        PORT_UNPUBLISHED("game_untold_port_unpublished"),
+        /** The ask cannot be made: what it needs (a password) is not set. */
+        CANNOT_ASK("game_untold_cannot_ask"),
+        /** Asked on its host port, nothing answered. */
+        NO_ANSWER("game_untold_no_answer"),
+        /** Typed into the console, nothing came back. */
+        NO_CONSOLE_ANSWER("game_untold_no_console_answer"),
+        /** The ask answered, but not this fact's line whole within its wait and size bound. */
+        LINE_UNANSWERED("game_untold_line_unanswered"),
+        /** The round's time was spent before this ask's turn. */
+        OUT_OF_TIME("game_untold_out_of_time");
+
+        private final @NonNull String key;
+
+        Why(@NonNull String key) {
+            this.key = key;
         }
     }
 
@@ -523,7 +573,7 @@ public final class InstanceFigures {
         Map<String, Object> facts = new LinkedHashMap<>();
         Map<String, Long> askedAt = new HashMap<>();
         Set<String> told = new HashSet<>();
-        boolean answered = false;
+        Map<String, Untold> untold = new HashMap<>();
         for (GamePackage.Ask ask : declared.asks().values()) {
             List<GamePackage.Fact> asked = declared.factsOf(ask.name()).stream()
                 .filter(fact -> lists || !declared.listOnly(fact.name())).toList();
@@ -535,22 +585,30 @@ public final class InstanceFigures {
                     askedAt.put(fact.name(), previous.askedAt().get(fact.name()));
                     if (previous.told().contains(fact.name())) {
                         told.add(fact.name());
-                        answered = true;
                         Object held = previous.facts().get(fact.name());
                         if (held != null) {
                             facts.put(fact.name(), held);
                         }
+                    } else if (previous.untold().get(fact.name()) instanceof Untold why) {
+                        untold.put(fact.name(), why);
                     }
                 }
                 continue;
             }
+            GameAsk protocol = ask.protocol();
+            Integer hostPort = protocol.onPort() ? target.ports().get(ask.port()) : null;
+            String port = protocol.onPort() ? ask.port() : null;
             long left = deadline - Now.millis();
             if (left <= 0) {
                 // The round's time is spent: this ask waits for the next round, its facts untold and still due.
+                asked.forEach(fact -> untold.put(fact.name(), new Untold(Why.OUT_OF_TIME, protocol.label(), port,
+                    hostPort, fact.send())));
                 continue;
             }
             asked.forEach(fact -> askedAt.put(fact.name(), now));
             if (!target.reaches(ask)) {
+                asked.forEach(fact -> untold.put(fact.name(), new Untold(Why.PORT_UNPUBLISHED, protocol.label(), port,
+                    null, fact.send())));
                 continue;
             }
             List<String> lines = asked.stream().map(GamePackage.Fact::send).filter(Objects::nonNull).distinct()
@@ -558,34 +616,44 @@ public final class InstanceFigures {
             List<Pattern> patterns = asked.stream().map(GamePackage.Fact::pattern).filter(Objects::nonNull)
                 .distinct().toList();
             Duration wait = Duration.ofMillis(Math.min(PROBE_WAIT.toMillis(), left));
-            GameAsk.Answer answer = ask.protocol().ask(new GameAsk.Asking(target.instanceId(), target.lane(),
-                ask.protocol().onPort() ? target.ports().get(ask.port()) : null, plainSettings(ask),
-                secretsOf(ask, target), lines, patterns, wait));
-            if (answer == null) {
+            GameAsk.Asking asking = new GameAsk.Asking(target.instanceId(), target.lane(), hostPort,
+                plainSettings(ask), secretsOf(ask, target), lines, patterns, wait);
+            if (!protocol.canAsk(asking)) {
+                asked.forEach(fact -> untold.put(fact.name(), new Untold(Why.CANNOT_ASK, protocol.label(), port,
+                    hostPort, fact.send())));
                 continue;
             }
-            answered = true;
+            GameAsk.Answer answer = protocol.ask(asking);
             for (GamePackage.Fact fact : asked) {
-                told.add(fact.name());
-                Object value = valueOf(fact, answer, lines);
-                if (value != null) {
-                    facts.put(fact.name(), value);
+                if (answer == null) {
+                    untold.put(fact.name(), new Untold(protocol.onPort() ? Why.NO_ANSWER : Why.NO_CONSOLE_ANSWER,
+                        protocol.label(), port, hostPort, fact.send()));
+                } else if (answer.structure() == null && lineOf(fact, answer, lines) == null) {
+                    // One line's answer missing (cut, too large, late) tells nothing of this fact, and hides no other.
+                    untold.put(fact.name(), new Untold(Why.LINE_UNANSWERED, protocol.label(), port, hostPort,
+                        fact.send()));
+                } else {
+                    told.add(fact.name());
+                    Object value = valueOf(fact, answer, lines);
+                    if (value != null) {
+                        facts.put(fact.name(), value);
+                    }
                 }
             }
         }
-        if (!answered) {
+        if (told.isEmpty()) {
             return new Figure(now, target.instanceId(), LiveFigureState.SILENT, 0, 0, null, Map.of(), askedAt,
-                Set.of(), null);
+                Set.of(), null, untold);
         }
         String headline = declared.headline();
         if (headline != null && facts.get(headline) instanceof Map<?, ?> count
                 && count.get(HohenheimFigureFunctions.COUNT_KEY) instanceof Integer online) {
             int capacity = count.get(HohenheimFigureFunctions.MAXIMUM_KEY) instanceof Integer most ? most : 0;
             return new Figure(now, target.instanceId(), LiveFigureState.ANSWERING, online, capacity,
-                declared.facts().get(headline).label(), facts, askedAt, told, null);
+                declared.facts().get(headline).label(), facts, askedAt, told, null, untold);
         }
         return new Figure(now, target.instanceId(), LiveFigureState.ANSWERING, 0, 0, null, facts, askedAt, told,
-            null);
+            null, untold);
     }
 
     /**
@@ -677,6 +745,13 @@ public final class InstanceFigures {
         return null;
     }
 
+    /** @return the answer to the line the fact sends, null when it sends none or that line got none */
+    private static @Nullable String lineOf(GamePackage.@NonNull Fact fact, GameAsk.@NonNull Answer answer,
+                                           @NonNull List<String> lines) {
+        int index = lines.indexOf(fact.send());
+        return index < 0 || index >= answer.lines().size() ? null : answer.lines().get(index);
+    }
+
     /** @return the fact's value in its wire shape, read from the answer of its ask; null when it holds none */
     private static @Nullable Object valueOf(GamePackage.@NonNull Fact fact, GameAsk.@NonNull Answer answer,
                                             @NonNull List<String> lines) {
@@ -686,8 +761,7 @@ public final class InstanceFigures {
             raw = pathIn(answer.structure(), fact.read());
             maximum = pathIn(answer.structure(), fact.maximum());
         } else {
-            int index = lines.indexOf(fact.send());
-            String text = index < 0 || index >= answer.lines().size() ? null : answer.lines().get(index);
+            String text = lineOf(fact, answer, lines);
             if (text == null) {
                 return null;
             }
@@ -740,12 +814,12 @@ public final class InstanceFigures {
     }
     private static @NonNull Figure silent(@NonNull Target target) {
         return new Figure(Now.millis(), target.instanceId(), LiveFigureState.SILENT, 0, 0, null, Map.of(), Map.of(),
-            Set.of(), null);
+            Set.of(), null, Map.of());
     }
 
     private static @NonNull Figure notRunning(int instanceId, @Nullable InstanceStatus status) {
         return new Figure(Now.millis(), instanceId, LiveFigureState.NOT_RUNNING, 0, 0, null, Map.of(), Map.of(),
-            Set.of(), status);
+            Set.of(), status, Map.of());
     }
 
     // -- one instance's asking ------------------------------------------------

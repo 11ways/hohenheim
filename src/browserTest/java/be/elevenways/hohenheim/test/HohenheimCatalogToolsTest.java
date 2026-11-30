@@ -221,11 +221,17 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                 .doesNotContainPattern("\\$\\d+:|@\\d+\"|\":i\\d");
             assertThat(admin.call("template_import", Map.of("document", document, "catalog_app", "nginx")).error())
                 .as("step 6: one source only").isTrue();
+            McpHttpSession.Answer namesake = admin.call("template_import", Map.of("document", document));
+            assertThat(namesake.error()).as("step 6: an import under a name a template has is refused").isTrue();
+            assertThat(namesake.text()).as("step 6: naming that template and the way out")
+                .contains("exists already (" + template + ")").contains("(name)");
             String imported = made(admin, "template_import", Map.of("document", document,
-                "request", UUID.randomUUID().toString()), "TP", "step 6");
+                "name", PREFIX + "imported-" + tag, "request", UUID.randomUUID().toString()), "TP", "step 6");
             int importedId = idOf(InstanceTemplateModel.MODEL_ID, imported);
             cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceTemplateModel.class), importedId));
             assertThat(imported).as("step 6: a new template").isNotEqualTo(template);
+            assertThat((String) Models.get(InstanceTemplateModel.class).findById(importedId)
+                .get(InstanceTemplateModel.NAME)).as("step 6: under the name given").isEqualTo(PREFIX + "imported-" + tag);
             assertThat((Object) Models.get(InstanceTemplateModel.class).findById(importedId)
                 .get(InstanceTemplateModel.APPROVED_AT)).as("step 6: not approved").isNull();
             assertThat(admin.call("template_set", Map.of("code", template, "approved", false)).error())
@@ -301,8 +307,15 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                 .contains("ghcr.io/example/graalvm").contains("/home/container").contains("MOTD")
                 .contains("RCON_PASSWORD").contains("variables.RCON_PASSWORD.default_value")
                 .contains("settings.environment_variables").doesNotContain(rconSecret).doesNotContain("1.21.4");
-            // A document leaving the secrets out imports: that question is asked again at create, the rest as written.
-            String regained = made(admin, "template_import", Map.of("document", gameDocument), "TP", "step 6b");
+            // A document leaving the secrets out imports: that question is asked again at create, the rest as written,
+            // and the answer names every value the document left out.
+            McpHttpSession.Answer regainedAnswer = admin.call("template_import", Map.of("document", gameDocument,
+                "name", PREFIX + "fabric-copy-" + tag));
+            assertThat(regainedAnswer.error()).as("step 6b: " + regainedAnswer.text()).isFalse();
+            assertThat(regainedAnswer.text()).as("step 6b: the import names what its document left out")
+                .contains("The document left these values out").contains("settings.environment_variables")
+                .contains("variables.RCON_PASSWORD.default_value");
+            String regained = regainedAnswer.text().replaceAll("(?s).*template: (TP\\d+).*", "$1");
             int regainedId = idOf(InstanceTemplateModel.MODEL_ID, regained);
             cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceTemplateModel.class), regainedId));
             Map<String, Row> questions = new LinkedHashMap<>();
@@ -356,6 +369,8 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer outside = admin.call("app_create_from_template", Map.of("template", game,
                 "name", PREFIX + "mc3-" + tag, "variables", List.of(Map.of("key", "LOADER", "value", "forge"))));
             assertThat(outside.error()).as("step 6c: the create refuses a value outside the options").isTrue();
+            assertThat(outside.text()).as("step 6c: naming the options it offers, as other refused picks do")
+                .contains("variables.LOADER").contains("paper, fabric").contains("forge");
             String madeCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, madeId, operator);
             McpHttpSession.Answer setOutside = admin.call("variable_set", Map.of("owner", madeCode, "set",
                 List.of(Map.of("key", "LOADER", "value", "forge"))));
@@ -364,21 +379,43 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("variable_set", Map.of("owner", madeCode, "set",
                 List.of(Map.of("key", "LOADER", "value", "fabric")))).error()).as("step 6c: an offered one is taken")
                 .isFalse();
+            // A required question with a default left out takes its default; a port published on it gets its host
+            // port at the create, and a delete with data judges no port and leaves no variable behind.
+            assertThat(admin.call("template_variable_set", Map.of("template", game, "key", "PORT_ASKED",
+                "type", "integer", "label", "Server port", "required", true, "default_value", "25565")).error())
+                .as("step 6c: a required question with a default").isFalse();
+            assertThat(admin.call("app_docker_container_set", Map.of("template", game, "published_ports", List.of(
+                Map.of("name", "game", "container_port", 25565, "protocol", "tcp"),
+                Map.of("name", "status", "container_variable", "PORT_ASKED", "loopback", true)))).error())
+                .as("step 6c: a port on the question's answer").isFalse();
             McpHttpSession.Answer sized = admin.call("app_create_from_template", Map.of("template", game,
-                "name", PREFIX + "mc4-" + tag, "memory_reserved_mb", 256, "memory_limit_mb", 1024));
-            assertThat(sized.error()).as("step 6c: " + sized.text()).isFalse();
+                "name", PREFIX + "mc4-" + tag, "memory_reserved_mb", 256, "memory_limit_mb", 1024,
+                "variables", List.of(Map.of("key", "MOTD", "value", "Sized"))));
+            assertThat(sized.error()).as("step 6c: the left-out question takes its default: " + sized.text())
+                .isFalse();
             Row sizedApp = Objects.requireNonNull(Models.get(InstanceModel.class).find()
                 .where(InstanceModel.NAME.eq(PREFIX + "mc4-" + tag)).first(), "step 6c: the sized app");
             Map<String, Object> sizedSettings = RawValues.map(sizedApp.get(InstanceModel.SETTINGS));
             assertThat(String.valueOf(sizedSettings.get("memory_reserved_mb")) + "/"
                 + sizedSettings.get("memory_limit_mb")).as("step 6c: its memory as the create named it")
                 .isEqualTo("256/1024");
+            int sizedId = sizedApp.get(InstanceModel.ID);
+            assertThat(new InstanceVariables().valuesFor(sizedId)).as("step 6c: answered by its default")
+                .containsEntry("PORT_ASKED", "25565");
+            assertThat(String.valueOf(RawValues.map(sizedSettings.get("published_ports")).get("status")))
+                .as("step 6c: its status port has its host port from the create")
+                .matches("127\\.0\\.0\\.1:\\d+:\\{\\{PORT_ASKED}}/tcp");
             assertThat(admin.call("read", Map.of("codes", List.of(madeCode))).text())
                 .as("step 6c: a read says what stops it and that it is its template's")
                 .contains("stop on its console (its template's, " + game + ")");
-            assertThat(admin.call("delete", Map.of("code", HohenheimMcpTest.code(InstanceModel.MODEL_ID,
-                sizedApp.get(InstanceModel.ID), operator), "with_data", true)).error())
-                .as("step 6c: the sized app is deleted").isFalse();
+            McpHttpSession.Answer gone = admin.call("delete", Map.of("code", HohenheimMcpTest.code(
+                InstanceModel.MODEL_ID, sizedId, operator), "with_data", true));
+            assertThat(gone.error()).as("step 6c: the sized app is deleted, its port never judged: " + gone.text())
+                .isFalse();
+            assertThat(gone.text()).as("step 6c: the delete's plain answer, no refusal beside it")
+                .contains("moved to the trash").doesNotContain("published_ports").doesNotContainIgnoringCase("error");
+            assertThat(new InstanceVariables().ownValuesFor(sizedId)).as("step 6c: its variables went with it")
+                .isEmpty();
 
             // The app goes as an assistant removes one, its claimed game port with it.
             assertThat(admin.call("delete", Map.of("code", HohenheimMcpTest.code(InstanceModel.MODEL_ID, madeId,
@@ -415,6 +452,16 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(imageDeleted.error()).as("step 9: " + imageDeleted.text()).isFalse();
             assertThat(Models.get(RuntimeImageModel.class).findById(imageId)).as("step 9: the image is gone")
                 .isNull();
+        } catch (Throwable failed) {
+            // A cleanup refused because a step failed half-way never hides that step's failure.
+            while (!cleanUp.isEmpty()) {
+                try {
+                    cleanUp.pop().run();
+                } catch (RuntimeException leftBehind) {
+                    failed.addSuppressed(leftBehind);
+                }
+            }
+            throw failed;
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();

@@ -16,11 +16,13 @@ import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.PublishedPortNumbers;
 import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
@@ -1326,11 +1328,61 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .contains("data-zf-step=\"ports\"").contains("name=\"" + PutOnline.PORTS + ".game\"")
                 .contains("name=\"" + PutOnline.GAME_ADDRESS.getName() + "\"");
             assertThat(wizard).as("step 4: no HTTPS step").doesNotContain("data-zf-step=\"https\"");
+
+            // 5. Apps the backend starter made before its ports followed its questions follow them once: one still on
+            //    the old fixed ports inside gets the variable form, answering with the same ports, so nothing it runs
+            //    changes; one whose owner moved its status port keeps it. Each gets its host ports numbered once, so
+            //    its asks, its address and its Overview read the port it is published on.
+            Row seeded = Models.get(InstanceTemplateModel.class).find()
+                .where(InstanceTemplateModel.NAME.eq(GameTemplateSeeder.MINECRAFT_BACKEND)).all().stream()
+                .filter(row -> (PublishedPort.LOOPBACK + "::{{SERVER_PORT}}/tcp").equals(RawValues.map(RawValues.map(
+                    row.get(InstanceTemplateModel.SETTINGS)).get(PublishedPort.FIELD)).get("status")))
+                .findFirst().orElseThrow();
+            int frozen = oldBackendApp(PREFIX + "frozen-backend", seeded, "127.0.0.1::25565/tcp");
+            int moved = oldBackendApp(PREFIX + "moved-backend", seeded, "127.0.0.1::25600/tcp");
+            try {
+                GameTemplateSeeder.appsFollowOwnPorts();
+                Map<String, Object> followed = RawValues.map(RawValues.map(Models.get(InstanceModel.class)
+                    .findById(frozen).get(InstanceModel.SETTINGS)).get(PublishedPort.FIELD));
+                assertThat(followed).as("step 5: the frozen app's ports follow its questions")
+                    .containsEntry("status", "127.0.0.1::{{SERVER_PORT}}/tcp")
+                    .containsEntry("rcon", "127.0.0.1::{{RCON_PORT}}/tcp");
+                assertThat(new InstanceVariables().ownValuesFor(frozen)).as("step 5: answered as it ran")
+                    .containsEntry("SERVER_PORT", "25565").containsEntry("RCON_PORT", "25575");
+                assertThat(RawValues.map(RawValues.map(Models.get(InstanceModel.class).findById(moved)
+                    .get(InstanceModel.SETTINGS)).get(PublishedPort.FIELD))).as("step 5: an owner's port stays")
+                    .containsEntry("status", "127.0.0.1::25600/tcp");
+                PublishedPortNumbers.numberUnnumbered();
+                assertThat(String.valueOf(RawValues.map(RawValues.map(Models.get(InstanceModel.class)
+                    .findById(frozen).get(InstanceModel.SETTINGS)).get(PublishedPort.FIELD)).get("status")))
+                    .as("step 5: numbered once, on its variable still")
+                    .matches("127\\.0\\.0\\.1:\\d+:\\{\\{SERVER_PORT}}/tcp");
+                assertThat(String.valueOf(RawValues.map(RawValues.map(Models.get(InstanceModel.class)
+                    .findById(moved).get(InstanceModel.SETTINGS)).get(PublishedPort.FIELD)).get("status")))
+                    .as("step 5: the owner's port numbered as he left it").matches("127\\.0\\.0\\.1:\\d+:25600/tcp");
+            } finally {
+                for (int app : List.of(frozen, moved)) {
+                    new InstanceService().destroy(app);
+                }
+            }
         } finally {
             for (Row row : made) {
                 HardDeletes.row(Models.get(InstanceTemplateModel.class), row);
             }
         }
+    }
+
+    /** @return an app of the backend starter as it was made before its ports followed its questions */
+    private static int oldBackendApp(String name, Row starter, String status) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "itzg/minecraft-server",
+            PublishedPort.FIELD, Map.of("status", status, "rcon", "127.0.0.1::25575/tcp"))));
+        row.set(InstanceModel.TEMPLATE_ID, starter.get(InstanceTemplateModel.ID));
+        row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        Models.get(InstanceModel.class).save(row);
+        return row.get(InstanceModel.ID);
     }
 
     /** @return a starter template row as a seed writes it */

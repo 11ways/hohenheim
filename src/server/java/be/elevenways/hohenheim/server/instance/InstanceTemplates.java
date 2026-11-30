@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
 import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -39,6 +40,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.IntFunction;
 
 /**
@@ -176,7 +178,7 @@ public final class InstanceTemplates {
      *
      * AIDEV-NOTE: a secret's default is never a prefill, because a prefill is rendered into
      * the page every viewer of the create form receives. It is not lost: a blank secret
-     * falls back to it server-side ({@link #withSecretDefaults}), exactly as
+     * falls back to it server-side ({@link #withDefaults}), exactly as
      * {@code InstanceVariables.writeForInstance} always did at write time.
      */
     public @NonNull Map<String, Object> variableDefaults(int templateId) {
@@ -192,27 +194,30 @@ public final class InstanceTemplates {
     }
 
     /**
-     * The declared defaults of the template's SECRET variables, by key: THE server-only value a blank secret falls back
-     * to before validation, on the raw lane here and as the wizard operation's server default (O04).
+     * The declared defaults of every question of the template, by key: THE server-only value a left-out or blank
+     * answer falls back to before validation, on the raw lane here and as the create operation's server default, so a
+     * required question with a default is never refused for being left out (a tool caller sends only what it changes).
      *
      * AIDEV-NOTE: a generating secret's default is included too: the declared default beats generation
-     * ({@link InstanceVariables#writeForInstance} keeps the same order). Never a prefill: it is never rendered.
+     * ({@link InstanceVariables#writeForInstance} keeps the same order). Never a prefill: it is never rendered, so a
+     * secret's default stays on the server ({@link #variableDefaults} is the rendered half, secrets excepted). Found
+     * 2026-11-30: a create leaving out RCON_PORT and SERVER_PORT, both with defaults, was refused as "required".
      */
-    public @NonNull Map<String, Object> secretDefaults(int templateId) {
+    public @NonNull Map<String, Object> declaredDefaults(int templateId) {
         Map<String, Object> defaults = new LinkedHashMap<>();
         for (Row declared : declaredVariables(templateId)) {
             String fallback = declared.get(InstanceTemplateVariableModel.DEFAULT_VALUE);
-            if (fallback != null && !fallback.isEmpty() && InstanceVariables.handlerOf(declared).isSecretValue()) {
+            if (fallback != null && !fallback.isEmpty()) {
                 defaults.put(declared.get(InstanceTemplateVariableModel.KEY), fallback);
             }
         }
         return defaults;
     }
 
-    /** The submitted values with every BLANK secret replaced by its declared default. */
-    private @NonNull Map<String, Object> withSecretDefaults(int templateId, @NonNull Map<String, Object> raw) {
+    /** The submitted values with every left-out or BLANK answer replaced by its declared default. */
+    private @NonNull Map<String, Object> withDefaults(int templateId, @NonNull Map<String, Object> raw) {
         Map<String, Object> values = new LinkedHashMap<>(raw);
-        secretDefaults(templateId).forEach((key, fallback) -> {
+        declaredDefaults(templateId).forEach((key, fallback) -> {
             Object submitted = values.get(key);
             if (submitted == null || submitted.toString().isEmpty()) {
                 values.put(key, fallback);
@@ -260,7 +265,7 @@ public final class InstanceTemplates {
         return create(template, name, serverId, projectId, environmentId, memory, RAW_OWNER_FIELDS, templateId -> {
             FormSpec spec = variableFormSpec(templateId);
             Map<String, Object> coerced = SubmittedValueCoercion.coerceFormOrThrow(spec,
-                withSecretDefaults(templateId, rawVariableValues));
+                withDefaults(templateId, rawVariableValues));
             FormValidator.validateCoercedFormOrThrow(spec, coerced);
             return coerced;
         }, ctx);
@@ -268,7 +273,8 @@ public final class InstanceTemplates {
 
     /**
      * The same funnel over an input the operation pipeline already coerced and validated against this template's
-     * variable form, its blank secrets filled from {@link #secretDefaults}: the typed lane never parses raw text.
+     * variable form, its left-out and blank answers filled from {@link #declaredDefaults}: the typed lane never parses
+     * raw text.
      *
      * @throws Violations the funnel's refusals; an owner refusal names {@code projectId} or {@code environmentId}
      */
@@ -389,6 +395,9 @@ public final class InstanceTemplates {
         completeOrDestroy(instanceId, () -> {
             copyVolumes(instanceId, templateVolumes);
             attachDeclaredDatabases(template, instance, placement, ctx);
+            // Its published ports get their host ports now, as a put online's do: what its asks and address read.
+            Row placed = Objects.requireNonNull(instances.findById(instanceId), "the new app");
+            PortPublications.publish(placed, PublishedPort.of(InstanceModel.settingsOf(placed)));
         });
         return instanceId;
     }

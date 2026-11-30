@@ -664,6 +664,8 @@ public final class DockerInstanceRuntime
      */
     private static final String LIST_SCRIPT = "find \"$HH_FM_PATH\" -maxdepth 1 -mindepth 1"
         + " -exec sh -c 'stat -c \"%f %s %Y %u %g %n\" \"$@\"; exit 0' hohenheim-list {} +";
+    /** One path's line in the listing's own format ({@link #parseListLine}), what a single stat reads its owner from. */
+    private static final String STAT_SCRIPT = "stat -c \"%f %s %Y %u %g %n\" \"$HH_FM_PATH\"";
     private static final String MKDIR_SCRIPT = "mkdir \"$HH_FM_PATH\"";
     private static final String RENAME_SCRIPT = "mv -- \"$HH_FM_PATH\" \"$HH_FM_TARGET\"";
     private static final String DELETE_SCRIPT = "rm -f -- \"$HH_FM_PATH\"";
@@ -746,8 +748,9 @@ public final class DockerInstanceRuntime
     }
 
     /**
-     * The archive API's stat, which works on a stopped container: its kind, size, mode and modification time. It
-     * carries no owner, so none is told (R3: the time was dropped, and a stat read as 1 Jan 1970).
+     * The archive API's stat, which works on a stopped container: its kind, size, mode and modification time; the
+     * owner is read from the listing's own line for that path while the container runs (R3: the time was dropped, and
+     * a stat read as 1 Jan 1970; R4: a single file listed as owned by 0 0 while its folder named its owner).
      */
     @Override
     public @NonNull Entry stat(@NonNull String handle, @NonNull String path) throws IOException {
@@ -756,7 +759,21 @@ public final class DockerInstanceRuntime
             : stat.isDirectory() ? FilesystemNodeKind.DIRECTORY
             : stat.isRegularFile() ? FilesystemNodeKind.FILE : FilesystemNodeKind.OTHER;
         return new Entry(PosixPaths.nameOf(path), kind, stat.size(), stat.modifiedEpochSeconds(),
-            stat.permissions());
+            stat.permissions(), ownerOf(handle, path));
+    }
+
+    /** @return the path's owner as the listing reads it, null when the container runs no command (stopped) */
+    private @Nullable FileOwner ownerOf(@NonNull String handle, @NonNull String path) {
+        String parent = PosixPaths.parentOf(path);
+        String prefix = parent.endsWith("/") ? parent : parent + "/";
+        try {
+            String output = runFileScript(handle, STAT_SCRIPT, Map.of("HH_FM_PATH", path),
+                DockerClient.LONG_OP_TIMEOUT_MS);
+            Entry entry = parseListLine(output.strip(), prefix);
+            return entry == null ? null : entry.owner();
+        } catch (IOException noCommand) {
+            return null;
+        }
     }
 
     @Override

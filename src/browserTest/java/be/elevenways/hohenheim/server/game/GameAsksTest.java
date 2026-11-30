@@ -73,6 +73,25 @@ class GameAsksTest {
         }
         """;
 
+    /** A package listing the whitelist beside TPS and the world's size, as the Minecraft starters ask it. */
+    private static final String WHITELIST_PACKAGE = """
+        {
+          "v": 1,
+          "name": "Whitelist server",
+          "asks": {
+            "rcon": {"protocol": "hohenheim:rcon", "port": "rcon", "password": "RCON_PASSWORD"}
+          },
+          "facts": {
+            "tps": {"type": "hohenheim:text", "label": "TPS", "ask": "rcon", "send": "tps",
+                    "pattern": "TPS from last 1m, 5m, 15m: (?:\\u00a7.)?\\\\*?([0-9.]+)"},
+            "world": {"type": "hohenheim:text", "label": "World size", "ask": "rcon", "send": "worldsize",
+                      "pattern": "world is ([0-9.]+ [KMG]B)"},
+            "whitelist": {"type": "hohenheim:players", "label": "Whitelist", "ask": "rcon", "send": "whitelist list",
+                          "pattern": "whitelisted player\\\\(s\\\\): ?(.*)$"}
+          }
+        }
+        """;
+
     @Test
     void eachWayOfAskingReadsItsAnswerWithinItsBounds() throws Exception {
         try (FakeMinecraftServer server = FakeMinecraftServer.start(0, 20).withRcon("rcon-asks-secret-77")) {
@@ -109,6 +128,38 @@ class GameAsksTest {
             // 4. A target never prints the secret it carries.
             assertThat(target.toString()).as("step 4: the password is not in a target's text")
                 .doesNotContain("rcon-asks-secret-77");
+
+            // 7. A whitelist of 990 names spans several 4,096-byte packets, as Minecraft sends it: read whole, as many
+            //    names as a list holds. A line the server leaves unanswered tells nothing of its own fact and hides
+            //    none of the others, and the read says why each untold fact is untold.
+            StringBuilder names = new StringBuilder("There are 990 whitelisted player(s): ");
+            for (int index = 0; index < 990; index++) {
+                names.append(index == 0 ? "" : ", ").append("member_").append(index);
+            }
+            server.answer("whitelist list", names.toString());
+            server.silent("worldsize");
+            InstanceFigures.Target listed = new InstanceFigures.Target(3, GamePackages.parse(WHITELIST_PACKAGE),
+                Map.of("rcon", server.rconPort()), PublishedPortProbe.local(), InstanceStatus.RUNNING,
+                Map.of("RCON_PASSWORD", Secret.of("rcon-asks-secret-77")));
+            InstanceFigures.Figure whole = InstanceFigures.read(listed, null);
+            assertThat(whole.state()).as("step 7: the server answers").isEqualTo(LiveFigureState.ANSWERING);
+            assertThat(List.<Object>copyOf((List<?>) whole.facts().get("whitelist")))
+                .as("step 7: read from every packet, up to the most a list holds")
+                .hasSize(GameFactTypes.MAX_PLAYERS).contains("member_0", "member_499");
+            assertThat(whole.facts()).as("step 7: the other facts still answer").containsEntry("tps", "19.9");
+            assertThat(whole.untold().get("world")).as("step 7: the unanswered line is said, not hidden")
+                .extracting(InstanceFigures.Untold::why).isEqualTo(InstanceFigures.Why.LINE_UNANSWERED);
+            assertThat(whole.told()).as("step 7: and is not told").doesNotContain("world");
+
+            // 8. An ask whose port the app does not publish on a host port is never asked, and says so.
+            InstanceFigures.Figure unpublished = InstanceFigures.read(new InstanceFigures.Target(4,
+                GamePackages.parse(WHITELIST_PACKAGE), Map.of(), PublishedPortProbe.local(), InstanceStatus.RUNNING,
+                Map.of("RCON_PASSWORD", Secret.of("rcon-asks-secret-77"))), null);
+            assertThat(unpublished.state()).as("step 8: silent").isEqualTo(LiveFigureState.SILENT);
+            InstanceFigures.Untold why = unpublished.untold().get("tps");
+            assertThat(List.of(String.valueOf(why.why()), String.valueOf(why.port()), String.valueOf(why.hostPort()),
+                String.valueOf(why.line()))).as("step 8: because rcon has no host port")
+                .containsExactly("PORT_UNPUBLISHED", "rcon", "null", "tps");
         }
 
         // 5. The web interface answers JSON on its port, asked with the token its variable holds: through the

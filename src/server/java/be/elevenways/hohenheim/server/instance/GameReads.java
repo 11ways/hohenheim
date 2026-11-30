@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -19,11 +20,11 @@ import java.util.Map;
 
 /**
  * What a read of a game app says beyond its form: each action its package declares with what it asks, so a tool knows
- * what to send, and the figures its server last told, read from the live figures' hub.
+ * what to send, and the figures its server last told, read from the live figures' hub: each fact's value, or why it
+ * was not told (the port its ask asks on, its host port, what came back), so a silent server says what to look at.
  *
  * AIDEV-NOTE: the figures are the hub's ({@link InstanceFigures#told}): a read joins the one asking per app, so reading
  * never asks a server more often than a page watching it does.
- *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -38,8 +39,9 @@ public final class GameReads {
     private GameReads() {
     }
 
-    /** @return per app key, its actions and its figures; an app without a game package has no lines */
-    public static @NonNull Map<String, List<RecordReadLines.Line>> lines(@NonNull Collection<String> keys) {
+    /** @return per app key, its actions and its figures in the reader's words; an app without a package has none */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> lines(@NonNull Collection<String> keys,
+                                                                        @NonNull AccessContext access) {
         List<Integer> ids = new ArrayList<>();
         for (String key : keys) {
             Integer id = RawValues.parsedInt(key);
@@ -61,10 +63,15 @@ public final class GameReads {
             InstanceFigures.Figure figure = told.get(id);
             said.add(new RecordReadLines.Line(STATE_LINE, figure == null ? LiveFigureState.SILENT.token()
                 : figure.state().token()));
-            if (figure != null && figure.state() == LiveFigureState.ANSWERING) {
+            if (figure != null) {
                 for (GamePackage.Fact fact : declared.facts().values()) {
-                    Object value = figure.facts().get(fact.name());
-                    if (value != null) said.add(new RecordReadLines.Line(fact.name(), fact.type().said(value)));
+                    Object value = figure.state() == LiveFigureState.ANSWERING ? figure.facts().get(fact.name()) : null;
+                    InstanceFigures.Untold untold = figure.untold().get(fact.name());
+                    if (value != null) {
+                        said.add(new RecordReadLines.Line(fact.name(), fact.type().said(value)));
+                    } else if (untold != null) {
+                        said.add(new RecordReadLines.Line(fact.name(), access.text(untold.words())));
+                    }
                 }
             }
             lines.put(String.valueOf(id), said);

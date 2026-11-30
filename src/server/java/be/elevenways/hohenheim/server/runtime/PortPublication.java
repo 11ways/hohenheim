@@ -39,9 +39,16 @@ public record PortPublication(int containerPort,
      *         deploy did not substitute
      */
     public static @NonNull PortPublication of(@NonNull PublishedPort declared) {
-        PublishedPort port = declared.requireResolved();
-        return new PortPublication(port.containerPort(), UDP.equals(port.protocol()) ? UDP : TCP, !port.loopback(),
-            port.hostPort(), null);
+        return claimOf(declared.requireResolved());
+    }
+
+    /**
+     * @return the publication as far as its host port's claim reads it (protocol, exposure, a chosen host port); a
+     *         container part still naming a variable reads as 0, which no claim looks at
+     */
+    public static @NonNull PortPublication claimOf(@NonNull PublishedPort declared) {
+        return new PortPublication(declared.containerPort(), UDP.equals(declared.protocol()) ? UDP : TCP,
+            !declared.loopback(), declared.hostPort(), null);
     }
 
     /** Whether this publication's host port must be claimed BEFORE the container exists. */

@@ -178,7 +178,14 @@ public final class FakeMinecraftServer implements AutoCloseable {
                     String answer = "list".equals(body) ? "There are " + this.names.size() + " of a max of "
                         + this.capacity + " players online: " + String.join(", ", this.names)
                         : this.answers.getOrDefault(body, "");
-                    out.write(rconPacket(id, 0, answer));
+                    // As Minecraft's own RCON answers: a long answer in packets of 4,096 bytes, its last one shorter.
+                    byte[] whole = answer.getBytes(StandardCharsets.UTF_8);
+                    int from = 0;
+                    do {
+                        int to = Math.min(whole.length, from + 4096);
+                        out.write(rconPacket(id, 0, new String(whole, from, to - from, StandardCharsets.UTF_8)));
+                        from = to;
+                    } while (from < whole.length);
                     out.flush();
                 }
             }

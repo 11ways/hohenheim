@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.hohenheim.ports.PortLedger;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
@@ -1306,6 +1307,8 @@ public final class InstanceService {
         GitCheckout.discard(InstanceModel.MODEL_ID, instanceId);
         List<String> removed = new ArrayList<>(removeNamedVolumes(row, serverName));
         removed.addAll(InstanceVolumes.destroyAll(instanceId, serverName));
+        // Its variables are its data too: a record deleted with its data keeps none a list could still name.
+        InstanceVariables.removeAllOwn(instanceId);
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.DELETED_DATA,
             Map.of(HohenheimActivityAction.REMOVED_KEY, List.copyOf(removed))));
         Blast.log("INSTANCE: deleted data of", row.get(InstanceModel.NAME), "-",
@@ -1340,7 +1343,11 @@ public final class InstanceService {
             return List.of();
         }
         int instanceId = row.get(InstanceModel.ID);
-        Map<String, Object> settings = InstanceModel.settingsOf(row);
+        // The removal reads the handle and the volumes alone: the published ports, whose container part may name a
+        // variable the stored settings never substitute, are no part of it, so a delete never judges them (found
+        // 2026-11-30: a delete with data answered an unanswered-port error after the app was gone).
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+        settings.remove(PublishedPort.FIELD);
         InstanceSpec spec = handler.specFor(instanceId, settings);
         try {
             volumes.removeVolumesForRestore(spec, logical, logical.keySet());

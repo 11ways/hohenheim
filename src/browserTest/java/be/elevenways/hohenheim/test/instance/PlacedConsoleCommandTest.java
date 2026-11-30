@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
@@ -320,6 +321,20 @@ class PlacedConsoleCommandTest {
                 .as("step 10: read again, the held figure").contains("map: ctf_2fort");
             assertThat(stream.stdinWrites()).as("step 10: and the console was asked no second time")
                 .hasSize(afterRead);
+
+            // 11. A game app whose server reads as silent says why, fact by fact: here its package asks on a port
+            //     named game that it publishes on no host port, so nothing was ever asked (R4: silent, no reason).
+            Row unpublished = Models.get(InstanceModel.class).findById(instanceId);
+            Map<String, Object> shownSettings = new LinkedHashMap<>(InstanceModel.settingsOf(unpublished));
+            shownSettings.put(GamePackages.SETTING, GameTemplateSeeder.MINECRAFT_PACKAGE);
+            shownSettings.remove(PublishedPort.FIELD);
+            unpublished.set(InstanceModel.SETTINGS, shownSettings);
+            Models.get(InstanceModel.class).save(unpublished);
+            InstanceFigures.shutdown();
+            String silent = tools.call("read", Map.of("codes", List.of(code))).text();
+            assertThat(silent).as("step 11: silent, and why").contains("game_state: silent")
+                .contains("players: not asked: ").contains("asks on the published port named game, and this app"
+                    + " publishes no such port on a host port");
         });
     }
 

@@ -303,7 +303,7 @@ public final class InstanceOperationHandlers {
                     .forEach((key, way) -> lines.computeIfAbsent(key, nothing -> new ArrayList<>())
                         .add(new RecordReadLines.Line(FILES_LINE, access.text(way))));
             }
-            GameReads.lines(keys).forEach((key, more) ->
+            GameReads.lines(keys, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             List<Row> apps = KeyedRows.byText(Models.get(InstanceModel.class).find(), InstanceModel.ID, keys).values()
                 .stream().flatMap(List::stream).toList();

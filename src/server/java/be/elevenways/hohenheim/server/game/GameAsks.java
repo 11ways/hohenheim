@@ -124,10 +124,11 @@ public final class GameAsks {
             int port = Objects.requireNonNull(asking.port(), "canAsk holds a port");
             List<String> lines = asking.lines();
             int count = lines.size();
-            List<String> answers = RconPackets.answers(asking.lane().exchange(port,
+            List<@Nullable String> answers = RconPackets.answers(asking.lane().exchange(port,
                 RconPackets.request(password.reveal(), lines), soFar -> RconPackets.complete(soFar, count),
                 RconPackets.MAX_BODY * (count + 1), asking.within()), count);
-            return answers == null ? null : new Answer(null, answers);
+            // A sign-in that answered no line whole is no answer; a line that got none is said as such by its fact.
+            return answers == null || answers.stream().allMatch(Objects::isNull) ? null : new Answer(null, answers);
         }
     }
 

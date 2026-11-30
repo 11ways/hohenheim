@@ -290,7 +290,7 @@ class LiveFigureSessionTest extends HohenheimTestBase {
 
         // 2. It replaces whatever the element held, however recent, so a stale count never reads as live.
         Map<String, Object> held = new InstanceFigures.Figure(Now.millis(), 42, LiveFigureState.ANSWERING, 5, 10,
-            "players online", Map.of(), Map.of(), Set.of(), null).toMap();
+            "players online", Map.of(), Map.of(), Set.of(), null, Map.of()).toMap();
         assertThat(HohenheimStatsFunctions.newer(ended, held)).as("step 2: the end outdates the held figure").isTrue();
     }
 

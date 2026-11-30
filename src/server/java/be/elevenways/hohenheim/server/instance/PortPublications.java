@@ -2,11 +2,13 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.ports.PortLedger;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.ports.PortHolders;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -23,7 +25,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -142,6 +146,43 @@ public final class PortPublications {
             }
         }
         return List.of(claimed);
+    }
+
+    /**
+     * Claims the host port of each of the instance's published ports through {@link #reserve} and writes the numbers
+     * into its settings, so its deploys publish exactly those and its game package's asks, its game address and its
+     * Overview read them (a declared {@code "127.0.0.1::25565/tcp"} alone names no port anything can ask on).
+     *
+     * AIDEV-NOTE: THE step that fixes an app's numbers, put-online's and a create from a template's alike; a container
+     * part still naming a variable ({@code {{SERVER_PORT}}}) is claimed as it stands, since the claim reads no
+     * container port. Found 2026-11-30: an app made from a template never had host ports, so its game state read
+     * silent while its server answered on the ports Docker picked.
+     *
+     * @param ports the ports to publish, in declaration order; a chosen host port is claimed as chosen
+     * @return the ports as written, each with its host port
+     * @throws Violations naming a taken port's holder, or the exhausted window
+     */
+    public static @NonNull List<PublishedPort> publish(@NonNull Row instance, @NonNull List<PublishedPort> ports) {
+        if (ports.isEmpty()) {
+            return List.of();
+        }
+        int instanceId = instance.get(InstanceModel.ID);
+        List<PortPublication> wanted = new ArrayList<>();
+        for (PublishedPort port : ports) {
+            wanted.add(PortPublication.claimOf(port));
+        }
+        List<PortPublication> claimed = reserve(instanceId, HostModel.canonicalHostId(instance.get(
+            InstanceModel.HOST_ID)), wanted);
+        List<PublishedPort> published = new ArrayList<>();
+        for (int index = 0; index < ports.size(); index++) {
+            published.add(ports.get(index).withHostPort(
+                Objects.requireNonNull(claimed.get(index).preallocatedPort(), "a claimed port")));
+        }
+        Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(instance.get(InstanceModel.SETTINGS)));
+        settings.put(PublishedPort.FIELD, PublishedPort.toSettings(published));
+        instance.set(InstanceModel.SETTINGS, settings);
+        Models.get(InstanceModel.class).save(instance);
+        return published;
     }
 
     /**

@@ -484,6 +484,18 @@ class SftpJourneyTest {
                 .isEqualTo(GAME_UID);
             assertThat(v3.stat("/data/server.jar").getModifyTime().to(TimeUnit.SECONDS))
                 .as("step 5b: a stat states its modification time, never 1970").isEqualTo(Long.parseLong(stamped[1]));
+            assertThat(v3.stat("/data/server.jar").getUserId())
+                .as("step 5b: a stat of the one file names its owner as the listing does (R4: 0 0)").isEqualTo(GAME_UID);
+        }
+        try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop);
+             SftpClient v6 = SftpClientFactory.instance().createSftpClient(keyed.session(),
+                 SftpVersionSelector.fixedVersionSelector(6))) {
+            String listedOwner = null;
+            for (SftpClient.DirEntry entry : v6.readDir("/data")) {
+                if ("server.jar".equals(entry.getFilename())) listedOwner = entry.getAttributes().getOwner();
+            }
+            assertThat(v6.stat("/data/server.jar").getOwner()).as("step 5b: a version 4+ client's stat of the one"
+                + " file names the owner its listing names").isNotBlank().isEqualTo(listedOwner);
         }
         new InstanceService().destroy(id);
     }
