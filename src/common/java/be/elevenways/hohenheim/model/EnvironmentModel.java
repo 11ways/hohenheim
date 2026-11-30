@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.model;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
-import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -112,9 +111,8 @@ public class EnvironmentModel extends Model {
                 projectIds.add(projectId);
             }
         }
-        RecordSource<?> projects = RecordSourceRegistry.INSTANCE.byId(ProjectModel.MODEL_ID);
-        Map<String, String> named = reader == null || projectIds.isEmpty() || projects == null
-            || !projects.authorizes(reader) ? Map.of() : projects.referencedTitles(projectIds, chain, reader);
+        Map<String, String> named = reader == null ? Map.of()
+            : RecordSourceRegistry.INSTANCE.referencedTitles(ProjectModel.MODEL_ID, projectIds, chain, reader);
         List<@Nullable String> titles = new ArrayList<>(rows.size());
         for (Row row : rows) {
             String name = super.resolveDisplayTitle(row, chain);

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
@@ -8,6 +9,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -15,6 +17,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -237,6 +240,14 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(appRead.text()).as("step 8: the app's read says how files get in, here that SFTP is off")
                 .contains("files: SFTP is off on this server")
                 .contains(HohenheimSettings.Sftp.ENABLED.getPath());
+            // 8b. A file past the tools' bound is refused in words that name the way it does go, SFTP, and who turns
+            //     it on, never "here"; a managed file names the tool that sets it, never a panel tab.
+            assertThat(operator.text(McpToolSurface.forTool(HohenheimMicrocopy.VIOLATIONS.of("files_too_large")
+                    .withArg("bytes", InstanceFiles.maxFileBytes()))))
+                .as("step 8b: THE ASSERTION, the bound's tool words").contains("SFTP")
+                .contains("only the host's operator turns SFTP on").contains("request_upload_path");
+            assertThat(operator.text(McpToolSurface.forTool(HohenheimMicrocopy.VIOLATIONS.of("files_managed_config"))))
+                .as("step 8b: a managed file's").contains("config_file_set").doesNotContain("Provisioning");
 
             // 9. The backup target is deleted by its code.
             McpHttpSession.Answer targetGone = admin.call("delete",

@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.game;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
@@ -26,10 +25,10 @@ import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
-import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
@@ -547,16 +546,15 @@ public final class GameDomains {
             }
             return null;
         }
-        Object mounted = RawValues.map(InstanceModel.settingsOf(proxy).get(DockerContainerKind.VOLUMES.getName()))
-            .get(config.volume());
-        if (!(mounted instanceof String root) || root.isBlank()) {
+        String root = OwnedFileParts.volumeRoot(proxy, config.volume());
+        if (root == null) {
             if (refuse) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("game_proxy_volume_missing")
                     .withArg("proxy", name).withArg("volume", config.volume()).withArg("file", config.file()));
             }
             return null;
         }
-        return new ProxyPlace(config, config.pathUnder(root.strip()), name);
+        return new ProxyPlace(config, config.pathUnder(root), name);
     }
 
     /** @return the container path of the proxy's file, null for an app that is no proxy or lacks its volume */

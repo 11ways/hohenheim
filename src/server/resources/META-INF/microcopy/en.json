@@ -7493,6 +7493,9 @@
     "text": "Clearing the data of app {$name} failed: {$reason}",
     "scope": "violations"
   },
+  "config_file_part_unreadable": {"text": "The config file {$path} of app {$name} cannot be read at line {$line :integer}, column {$column :integer}, so Hohenheim cannot tell which lines are its part of it ({$keys}). Nothing was written; fix the syntax there.", "scope": "violations"},
+  "config_file_part_not_a_file": {"text": "{$path} in app {$name} is no regular file, so Hohenheim cannot write its part of it there. Nothing was written.", "scope": "violations"},
+  "config_file_part_not_text": {"text": "{$path} in app {$name} is no UTF-8 text, so Hohenheim cannot write its part of it without changing the owner's bytes. Nothing was written.", "scope": "violations"},
   "files_unsupported": {
     "text": "The runtime of app {$name} cannot stage config files",
     "scope": "violations"
@@ -8727,14 +8730,14 @@
     "text": "The app's files cannot be reached right now; try again in a moment.",
     "scope": "violations"
   },
-  "files_managed_config": {
-    "text": "That file is managed configuration; edit it on the Provisioning tab",
-    "scope": "violations"
-  },
-  "files_too_large": {
-    "text": "Files above {$bytes :bytes} cannot be read or written here",
-    "scope": "violations"
-  },
+  "files_managed_config": [
+    {"text": "That file is managed configuration; edit it on the Provisioning tab", "scope": "violations"},
+    {"text": "That file is managed configuration; set it with config_file_set", "scope": "violations", "target": "tool"}
+  ],
+  "files_too_large": [
+    {"text": "Files above {$bytes :bytes} cannot be read or written here", "scope": "violations"},
+    {"text": "Files above {$bytes :bytes} cannot be read or written by tool. A larger file goes in or out by SFTP: the app's read says its address and your login, or that SFTP is off; only the host's operator turns SFTP on. An upload reference (request_upload_path) never reaches an app's files.", "scope": "violations", "target": "tool"}
+  ],
   "files_unknown_action": {
     "text": "Unknown file action",
     "scope": "violations"
@@ -20431,9 +20434,15 @@
   "build_hook_revoked_before_start": {"text": "The build hook that asked for this deploy was revoked before it started.", "scope": "violations"},
   "build_hook_regenerated_before_start": {"text": "The URL of the build hook that asked for this deploy was regenerated before it started.", "scope": "violations"},
   "build_hook_no_deploy": {"text": "None yet", "scope": "build_hook"},
-  "back_up_no_target": {"text": "No backup target is set for database dumps; choose one in Settings, under Database.", "scope": "database"},
+  "back_up_no_target": [
+    {"text": "No backup target is set for database dumps; choose one in Settings, under Database.", "scope": "database"},
+    {"text": "No storage is set for database dumps. Set the default for every database with settings_backups_set backup_target (a storage's name), or one database's own with database_set backup_target; when no storage exists yet, backup_target_set makes one.", "scope": "database", "target": "tool"}
+  ],
   "back_up_target_missing": {"text": "The backup target {$target} that database dumps go to does not exist.", "scope": "database"},
-  "backup_target_database_dumps": {"text": "Backup target {$name} receives the managed-database dumps; pick another target for them in Settings, under Database, first", "scope": "violations"},
+  "backup_target_database_dumps": [
+    {"text": "Backup target {$name} receives the managed-database dumps; pick another target for them in Settings, under Database, first", "scope": "violations"},
+    {"text": "Backup target {$name} receives the managed-database dumps; point them at another storage with settings_backups_set backup_target first", "scope": "violations", "target": "tool"}
+  ],
   "database_dump_kind_mismatch": {"text": "This dump was taken from a database of another kind.", "scope": "violations"},
   "database_dump_kind_mismatch_detail": {"text": "This dump was taken from a {$dump} database; it cannot be restored into a {$database} database.", "scope": "violations"},
   "database_dump_unusable": {"text": "This dump cannot be restored.", "scope": "violations"},

@@ -12,7 +12,6 @@ import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
@@ -193,9 +192,7 @@ public class InstanceDatabaseModel extends Model {
                 ids.add(id);
             }
         }
-        RecordSource<?> source = RecordSourceRegistry.INSTANCE.byId(model);
-        return reader == null || ids.isEmpty() || source == null || !source.authorizes(reader) ? Map.of()
-            : source.referencedTitles(ids, chain, reader);
+        return reader == null ? Map.of() : RecordSourceRegistry.INSTANCE.referencedTitles(model, ids, chain, reader);
     }
 
     private static final Noun NOUN = new Noun(Map.of(

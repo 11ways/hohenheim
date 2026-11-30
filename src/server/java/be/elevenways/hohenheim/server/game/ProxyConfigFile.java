@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.game;
 
+import be.elevenways.hohenheim.server.instance.FileFormats;
+import be.elevenways.hohenheim.server.instance.OwnedFilePart;
 import be.elevenways.protoblast.common.text.TomlTables;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -8,7 +10,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -61,7 +62,13 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
 
     /** @return the file's container path when its volume is mounted at {@code volumeRoot} */
     public @NonNull String pathUnder(@NonNull String volumeRoot) {
-        return (volumeRoot.endsWith("/") ? volumeRoot : volumeRoot + "/") + this.file;
+        return this.part().pathUnder(volumeRoot);
+    }
+
+    /** @return the part of the file Hohenheim owns: its two tables, carried into the file at every staging */
+    public @NonNull OwnedFilePart part() {
+        return new OwnedFilePart(this.volume, this.file, FileFormats.TOML,
+            List.of(this.serversTable, this.forcedHostsTable));
     }
 
     /** @return whether {@code name} may name a backend: the grammar holds and it is not the try key */
@@ -99,49 +106,23 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
      * The container path of the file the document names as its forwarding secret's, a relative name taken from the
      * config file's own folder, as the proxy reads it.
      *
-     * AIDEV-NOTE: a narrow read of ONE root key whose value is a one-line basic or literal string, looked for only
-     * above the first table header; TomlTables builds no value tree, so this is no TOML parser. A key spelled any
-     * other way is refused (fail closed), never guessed. A protoblast TomlTables read of a root string is the home
-     * this belongs in once it exists (AIDEV-TODO: move it there).
-     *
      * @param configPath the config file's container path
      * @return the secret file's container path, null when the package names no key or the document no such key
-     * @throws TomlTables.FormatException when the key is there in a spelling this read does not take
+     * @throws TomlTables.FormatException when the key is there in a spelling {@link TomlTables#rootString} does not
+     *                                    take
      */
     public @Nullable String secretPathIn(@NonNull String document, @NonNull String configPath) {
         if (this.secretKey == null) {
             return null;
         }
-        String[] lines = document.split("\n", -1);
-        Pattern keyed = Pattern.compile("^\\s*(?:" + Pattern.quote(this.secretKey) + "|\""
-            + Pattern.quote(this.secretKey) + "\")\\s*=(.*)$");
-        for (int index = 0; index < lines.length; index++) {
-            String line = lines[index];
-            if (line.strip().startsWith("[")) {
-                return null;
-            }
-            Matcher key = keyed.matcher(line);
-            if (!key.matches()) {
-                continue;
-            }
-            Matcher value = ROOT_STRING.matcher(key.group(1));
-            if (!value.matches()) {
-                throw new TomlTables.FormatException("the value of " + this.secretKey + " is no one-line string",
-                    index + 1, key.start(1) + 1);
-            }
-            String named = value.group(1) != null ? value.group(1) : value.group(2);
-            if (named.isBlank()) {
-                return null;
-            }
-            if (named.startsWith("/")) {
-                return named;
-            }
-            int folder = configPath.lastIndexOf('/');
-            return (folder <= 0 ? "" : configPath.substring(0, folder)) + "/" + named;
+        String named = TomlTables.rootString(document, this.secretKey);
+        if (named == null || named.isBlank()) {
+            return null;
         }
-        return null;
+        if (named.startsWith("/")) {
+            return named;
+        }
+        int folder = configPath.lastIndexOf('/');
+        return (folder <= 0 ? "" : configPath.substring(0, folder)) + "/" + named;
     }
-
-    /** A one-line basic string without escapes or a literal string, then an optional comment. */
-    private static final Pattern ROOT_STRING = Pattern.compile("^\\s*(?:\"([^\"\\\\]*)\"|'([^']*)')\\s*(?:#.*)?$");
 }

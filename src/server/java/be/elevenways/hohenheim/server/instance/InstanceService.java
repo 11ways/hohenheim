@@ -1009,8 +1009,9 @@ public final class InstanceService {
 
     /**
      * Render and place the instance's config files into the CREATED workload (before
-     * start), {@code {{KEY}}} placeholders resolved against its variables. A driver
-     * without file staging refuses when files exist -- never a silently missing config.
+     * start), {@code {{KEY}}} placeholders resolved against its variables; a file whose part Hohenheim owns gets only
+     * that part ({@link OwnedFileParts#carried}). A driver without file staging refuses when files exist -- never a
+     * silently missing config.
      */
     private static void stageConfigFiles(@NonNull Resolved resolved, int instanceId)
             throws IOException {
@@ -1030,7 +1031,9 @@ public final class InstanceService {
                 InstanceVariables.substitute(content == null ? "" : content, resolved.variables()),
                 mode == null || mode.isBlank() ? "0644" : mode));
         }
-        staging.stageFiles(resolved.spec().handle(), staged, resolved.spec().ownerLabels());
+        staging.stageFiles(resolved.spec().handle(),
+            OwnedFileParts.carried(resolved.row(), resolved.runtime(), resolved.spec().handle(), staged),
+            resolved.spec().ownerLabels());
     }
 
     /**

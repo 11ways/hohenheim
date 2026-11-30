@@ -1751,6 +1751,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 .as("step 5b: the host stays the operator's to name, " + width).isTrue();
             assertThat(shown.locator("pl-toggle-group[name='engine'] pl-toggle-group-item[data-value='postgres']")
                 .isVisible()).as("step 5b: the kind as the project's form draws it, " + width).isTrue();
+            // The pick is the one change: what it switches off is nobody's edit ("8 unsaved changes" before).
+            assertThat(shown.locator("[data-cms-unsaved-count]").getAttribute("data-cms-unsaved-count"))
+                .as("step 5b: THE ASSERTION -- one unsaved change, the project, " + width).isEqualTo("1");
             shot(shown, "db7-operator-new-database-project");
         });
         Row kept = Models.get(DatabaseModel.class).createEmptyRow();

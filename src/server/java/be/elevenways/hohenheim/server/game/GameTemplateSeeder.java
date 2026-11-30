@@ -219,9 +219,32 @@ public final class GameTemplateSeeder implements Seeder {
 
     /**
      * The backend's game package: the Minecraft server's own, asked on loopback ports that are no way in for players
-     * (players come through the proxy), and how it takes the proxy's forwarding secret per server type.
+     * (players come through the proxy), how it takes the proxy's forwarding secret per server type, and the keys of
+     * Paper's own config/paper-global.yml that are Hohenheim's (the rest is Paper's and its owner's).
      */
     public static final String BACKEND_PACKAGE = """
+        {
+          "v": 1,
+          "extends": "Minecraft: Java Edition",
+          "name": "Minecraft: Java Edition behind a proxy",
+          "asks": {
+            "ping": {"protocol": "hohenheim:server_list_ping", "port": "status"}
+          },
+          "proxy_secret": [
+            {"when": {"TYPE": ["PAPER", "PURPUR"]}, "variable": "VELOCITY_FORWARDING_SECRET",
+             "label": "Paper reads it from config/paper-global.yml (proxies.velocity), which this template writes."},
+            {"when": {"TYPE": ["FABRIC"]}, "variable": "FABRIC_PROXY_SECRET",
+             "label": "The FabricProxy-Lite mod reads it from FABRIC_PROXY_SECRET. Hohenheim installs no mod: without FabricProxy-Lite in mods/ players arrive unforwarded."}
+          ],
+          "files": [
+            {"volume": "data", "file": "config/paper-global.yml", "format": "hohenheim:yaml",
+             "owns": ["proxies.velocity.enabled", "proxies.velocity.online-mode", "proxies.velocity.secret"]}
+          ]
+        }
+        """;
+
+    /** The package {@link #declareProxyAndBackend} seeded on the backend, before it named its own file's part: frozen. */
+    private static final String BACKEND_PACKAGE_SECRET_WAYS = """
         {
           "v": 1,
           "extends": "Minecraft: Java Edition",
@@ -286,6 +309,7 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.question-order", GameTemplateSeeder::orderStartupQuestions);
         ctx.once("hohenheim.game-templates.player-lists", GameTemplateSeeder::declarePlayerLists);
         ctx.once("hohenheim.game-templates.proxy-and-backend", GameTemplateSeeder::declareProxyAndBackend);
+        ctx.once("hohenheim.game-templates.owned-file-parts", GameTemplateSeeder::declareOwnedFileParts);
     }
 
     /** The server type the Minecraft starters offered before they could run what is already in the files: frozen. */
@@ -332,7 +356,7 @@ public final class GameTemplateSeeder implements Seeder {
                 int templateId = row.get(InstanceTemplateModel.ID);
                 Map<String, Object> settings = new LinkedHashMap<>(baseline);
                 settings.remove(InstanceKindFields.ENVIRONMENT_VARIABLES);
-                settings.put(GamePackages.SETTING, BACKEND_PACKAGE);
+                settings.put(GamePackages.SETTING, BACKEND_PACKAGE_SECRET_WAYS);
                 settings.put(PublishedPort.FIELD, Map.of(
                     "status", PublishedPort.LOOPBACK + "::25565/" + PublishedPort.TCP,
                     PortPurpose.RCON.token(), PublishedPort.LOOPBACK + "::" + RCON_PORT + "/" + PublishedPort.TCP));
@@ -375,6 +399,24 @@ public final class GameTemplateSeeder implements Seeder {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * The backend names the keys of its paper-global.yml that are Hohenheim's, so each deploy writes only those into
+     * the file Paper and its owner keep; only a starter still carrying the package {@link #declareProxyAndBackend}
+     * seeded changes, an operator's edit sticks.
+     */
+    public static void declareOwnedFileParts() {
+        var model = Models.get(InstanceTemplateModel.class);
+        for (Row row : starters(MINECRAFT_BACKEND)) {
+            Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(row.get(InstanceTemplateModel.SETTINGS)));
+            if (!BACKEND_PACKAGE_SECRET_WAYS.equals(settings.get(GamePackages.SETTING))) {
+                continue;
+            }
+            settings.put(GamePackages.SETTING, BACKEND_PACKAGE);
+            row.set(InstanceTemplateModel.SETTINGS, settings);
+            model.save(row);
         }
     }
 

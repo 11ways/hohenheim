@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
+import be.elevenways.hohenheim.server.instance.OwnedFilePart;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * The starters players connect to directly gained the Minecraft status probe, then their Play page and their
@@ -126,9 +128,11 @@ class StatusProbeSeedTest extends HohenheimHttpTestBase {
                 .containsExactly("online", "banned", "whitelist");
 
             // 6. The proxy names the file it takes backends in and ships it; the backend draws from the Minecraft
-            //    package asked on loopback ports, says how it takes the proxy's secret per server type, and asks its
-            //    online mode with no default instead of withholding it; both servers can run the jar in their files.
+            //    package asked on loopback ports, says how it takes the proxy's secret per server type and which keys
+            //    of its paper-global.yml are Hohenheim's, and asks its online mode with no default instead of
+            //    withholding it; both servers can run the jar in their files.
             GameTemplateSeeder.declareProxyAndBackend();
+            GameTemplateSeeder.declareOwnedFileParts();
             GamePackage velocity = GamePackages.ofTemplate(fresh(proxy));
             assertThat(velocity.proxy()).as("step 6: the proxy's package names velocity.toml in its data volume")
                 .extracting(ProxyConfigFile::volume, ProxyConfigFile::file, ProxyConfigFile::secretKey,
@@ -152,6 +156,13 @@ class StatusProbeSeedTest extends HohenheimHttpTestBase {
                 .isEqualTo("FABRIC_PROXY_SECRET");
             assertThat(behind.secretWayFor(Map.of("TYPE", "CUSTOM"))).as("step 6: none for a jar of its own")
                 .isNull();
+            assertThat(behind.ownedParts()).as("step 6: Hohenheim owns three keys of Paper's own file, nothing more")
+                .extracting(OwnedFilePart::volume, OwnedFilePart::file, OwnedFilePart::owns)
+                .containsExactly(tuple("data", "config/paper-global.yml", List.of("proxies.velocity.enabled",
+                    "proxies.velocity.online-mode", "proxies.velocity.secret")));
+            assertThat(velocity.ownedParts()).as("step 6: and two tables of the proxy's")
+                .extracting(OwnedFilePart::file, OwnedFilePart::owns)
+                .containsExactly(tuple("velocity.toml", List.of("servers", "forced-hosts")));
             assertThat(questionsOf(backend)).as("step 6: online mode asked with no default, the RCON password too")
                 .contains("ONLINE_MODE=null", "RCON_PASSWORD=null", "CUSTOM_SERVER=null");
             assertThat(questionValue(backend, "ONLINE_MODE", InstanceTemplateVariableModel.DESCRIPTION))

@@ -792,10 +792,14 @@ public class HohenheimSettings {
          * AIDEV-NOTE: required, with no default and no local fallback: a dump has exactly one path, the target, and a
          * filesystem target is how a dump stays on this machine. Unset means every dump FAILS loudly (the
          * BACKUP_FAILED alert, Back up now offered dead with the reason) instead of being written somewhere else.
+         *
+         * AIDEV-NOTE: an administrator's setting, not the host's: a database's own storage (database_set
+         * backup_target) already sends its dumps to any storage an administrator may pick, so the default for every
+         * database is no more power than that, and an assistant sets it with settings_backups_set (found 2026-11-30:
+         * no tool could). The control-plane target below stays the host's: its archives carry the master keys.
          */
         public static final SettingDefinition<String> BACKUP_TARGET =
             GROUP.buildSetting("backup_target", String.class)
-                .hostOnly()
                 .description("Name of the backup target managed-database dumps are encrypted to. Required: pick a "
                     + "filesystem target to keep them on this machine, or an ssh target to keep them elsewhere")
                 .references(BackupTargetModel.MODEL_ID, BackupTargetModel.NAME)

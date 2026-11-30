@@ -7493,6 +7493,9 @@
     "text": "Het wissen van de gegevens van app {$name} is mislukt: {$reason}",
     "scope": "violations"
   },
+  "config_file_part_unreadable": {"text": "Het configuratiebestand {$path} van app {$name} is onleesbaar op regel {$line :integer}, kolom {$column :integer}, dus Hohenheim kan niet zien welke regels zijn deel ervan zijn ({$keys}). Er is niets geschreven; herstel daar de syntaxis.", "scope": "violations"},
+  "config_file_part_not_a_file": {"text": "{$path} in app {$name} is geen gewoon bestand, dus Hohenheim kan zijn deel ervan daar niet schrijven. Er is niets geschreven.", "scope": "violations"},
+  "config_file_part_not_text": {"text": "{$path} in app {$name} is geen UTF-8-tekst, dus Hohenheim kan zijn deel ervan niet schrijven zonder de bytes van de eigenaar te veranderen. Er is niets geschreven.", "scope": "violations"},
   "files_unsupported": {
     "text": "De runtime van app {$name} kan geen configuratiebestanden plaatsen",
     "scope": "violations"
@@ -8727,14 +8730,14 @@
     "text": "De bestanden van de app zijn nu niet bereikbaar; probeer het zo opnieuw.",
     "scope": "violations"
   },
-  "files_managed_config": {
-    "text": "Dat bestand is beheerde configuratie; bewerk het op het tabblad Provisioning",
-    "scope": "violations"
-  },
-  "files_too_large": {
-    "text": "Bestanden groter dan {$bytes :bytes} kunnen hier niet gelezen of geschreven worden",
-    "scope": "violations"
-  },
+  "files_managed_config": [
+    {"text": "Dat bestand is beheerde configuratie; bewerk het op het tabblad Provisioning", "scope": "violations"},
+    {"text": "Dat bestand is beheerde configuratie; stel het in met config_file_set", "scope": "violations", "target": "tool"}
+  ],
+  "files_too_large": [
+    {"text": "Bestanden groter dan {$bytes :bytes} kunnen hier niet gelezen of geschreven worden", "scope": "violations"},
+    {"text": "Bestanden groter dan {$bytes :bytes} kunnen niet met een tool gelezen of geschreven worden. Een groter bestand gaat erin of eruit via SFTP: het lezen van de app zegt het adres en je login, of dat SFTP uit staat; alleen de beheerder van de host zet SFTP aan. Een uploadverwijzing (request_upload_path) komt nooit in de bestanden van een app terecht.", "scope": "violations", "target": "tool"}
+  ],
   "files_unknown_action": {
     "text": "Onbekende bestandsactie",
     "scope": "violations"
@@ -20431,9 +20434,15 @@
   "build_hook_revoked_before_start": {"text": "De build hook die deze uitrol vroeg werd ingetrokken voordat die begon.", "scope": "violations"},
   "build_hook_regenerated_before_start": {"text": "De URL van de build hook die deze uitrol vroeg werd vernieuwd voordat die begon.", "scope": "violations"},
   "build_hook_no_deploy": {"text": "Nog geen", "scope": "build_hook"},
-  "back_up_no_target": {"text": "Er is geen back-updoel ingesteld voor databasedumps; kies er een in Instellingen, onder Database.", "scope": "database"},
+  "back_up_no_target": [
+    {"text": "Er is geen back-updoel ingesteld voor databasedumps; kies er een in Instellingen, onder Database.", "scope": "database"},
+    {"text": "Er is geen opslag ingesteld voor databasedumps. Stel de standaard voor elke database in met settings_backups_set backup_target (de naam van een opslag), of die van een database zelf met database_set backup_target; bestaat er nog geen opslag, dan maakt backup_target_set er een.", "scope": "database", "target": "tool"}
+  ],
   "back_up_target_missing": {"text": "Het back-updoel {$target} waar databasedumps naartoe gaan, bestaat niet.", "scope": "database"},
-  "backup_target_database_dumps": {"text": "Back-updoel {$name} ontvangt de dumps van de beheerde databases; kies er eerst een ander doel voor in Instellingen, onder Database", "scope": "violations"},
+  "backup_target_database_dumps": [
+    {"text": "Back-updoel {$name} ontvangt de dumps van de beheerde databases; kies er eerst een ander doel voor in Instellingen, onder Database", "scope": "violations"},
+    {"text": "Back-updoel {$name} ontvangt de dumps van de beheerde databases; wijs ze eerst naar een andere opslag met settings_backups_set backup_target", "scope": "violations", "target": "tool"}
+  ],
   "database_dump_kind_mismatch": {"text": "Deze dump komt van een database van een andere soort.", "scope": "violations"},
   "database_dump_kind_mismatch_detail": {"text": "Deze dump komt van een {$dump}-database; hij kan niet hersteld worden in een {$database}-database.", "scope": "violations"},
   "database_dump_unusable": {"text": "Deze dump kan niet hersteld worden.", "scope": "violations"},

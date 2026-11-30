@@ -16,7 +16,6 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
@@ -297,11 +296,8 @@ public class BuildOperationModel extends Model {
                     asked.computeIfAbsent(ownerModel, model -> new LinkedHashSet<>()).add(ownerId);
                 }
             }
-            asked.forEach((model, ids) -> {
-                RecordSource<?> source = RecordSourceRegistry.INSTANCE.byId(model);
-                owners.put(model, source == null || !source.authorizes(reader) ? Map.of()
-                    : source.referencedTitles(ids, chain, reader));
-            });
+            asked.forEach((model, ids) -> owners.put(model,
+                RecordSourceRegistry.INSTANCE.referencedTitles(model, ids, chain, reader)));
         }
         List<@Nullable String> titles = new ArrayList<>(rows.size());
         for (Row row : rows) {

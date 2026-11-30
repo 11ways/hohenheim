@@ -7,7 +7,10 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.instance.FileFormat;
+import be.elevenways.hohenheim.server.instance.FileFormats;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.OwnedFilePart;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.dry.ParserInputException;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -103,11 +106,11 @@ public final class GamePackages {
      * wait, holding one of the shared probe permits.
      */
     private static final Map<String, Integer> MOST = Map.of("asks", 4, "facts", 32, "actions", 32, "cards", 16,
-        "lists", 4, "commands", 16, "proxy_secret", 8);
+        "lists", 4, "commands", 16, "proxy_secret", 8, "files", 8);
 
     /** A package's own members; {@link #EXTENDS} and {@link #REMOVE} are a child's only. */
     private static final List<String> MEMBERS = List.of("v", "name", "headline", "asks", "facts", "actions", "cards",
-        "lists", "commands", "proxy", "proxy_secret");
+        "lists", "commands", "proxy", "proxy_secret", "files");
 
     /** The sections whose entries are keyed by their name, merged entry by entry. */
     private static final List<String> KEYED_SECTIONS = List.of("asks", "facts", "actions", "lists");
@@ -878,7 +881,7 @@ public final class GamePackages {
             }
             return new GamePackage(this.text, name, headline, asks, facts, actions, List.copyOf(cards),
                 Collections.unmodifiableMap(lists), List.copyOf(commands), this.proxy(root), this.secretWays(root),
-                this.basis);
+                this.files(root), this.basis);
         }
 
         /**
@@ -893,16 +896,8 @@ public final class GamePackages {
             String at = "proxy";
             Map<String, Object> entry = Tree.map(root.get(at), at);
             Tree.onlyKeys(entry, at, "volume", "file", "servers", "try", "forced_hosts", "names", "secret", "reload");
-            String volume = Tree.requiredString(entry, "volume", at);
-            if (!volume.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")) {
-                throw shape(Tree.child(at, "volume"));
-            }
-            String file = Tree.requiredString(entry, "file", at);
-            if (file.startsWith("/") || file.endsWith("/") || file.contains("//")
-                    || List.of(file.split("/")).stream().anyMatch(step -> step.equals("..") || step.equals("."))
-                    || !GameInputKind.TEXT.admits(file)) {
-                throw shape(Tree.child(at, "file"));
-            }
+            String volume = this.volume(entry, at);
+            String file = this.file(entry, at);
             Pattern names;
             try {
                 names = Pattern.compile(Tree.requiredString(entry, "names", at));
@@ -919,6 +914,59 @@ public final class GamePackages {
             return new ProxyConfigFile(volume, file, Tree.requiredString(entry, "servers", at),
                 Tree.requiredString(entry, "try", at), Tree.requiredString(entry, "forced_hosts", at), names,
                 optional(entry, "secret", at), reload);
+        }
+
+        /**
+         * @return the parts of the app's config files the package declares Hohenheim's, in document order
+         * AIDEV-NOTE: each in one volume of the app by a relative path, as the proxy's file, in a registered format;
+         * a key is the format's own spelling (a TOML table, a dotted YAML key path).
+         */
+        private @NonNull List<OwnedFilePart> files(@NonNull Map<String, Object> root) {
+            List<OwnedFilePart> parts = new ArrayList<>();
+            List<Object> declared = Tree.optionalList(root, "files", "");
+            for (int index = 0; index < declared.size(); index++) {
+                String at = Tree.index("files", index);
+                Map<String, Object> entry = Tree.map(declared.get(index), at);
+                Tree.onlyKeys(entry, at, "volume", "file", "format", "owns");
+                String formatId = Tree.requiredString(entry, "format", at);
+                Identifier id = Identifier.tryParse(formatId);
+                FileFormat format = id == null ? null : FileFormats.REGISTRY.get(id);
+                if (format == null) {
+                    throw unknown(Tree.child(at, "format"), formatId);
+                }
+                List<String> owns = Tree.stringList(entry, "owns", at);
+                if (owns.isEmpty() || owns.stream().anyMatch(key -> key.isBlank() || !GameInputKind.TEXT.admits(key))) {
+                    throw shape(Tree.child(at, "owns"));
+                }
+                OwnedFilePart part = new OwnedFilePart(this.volume(entry, at), this.file(entry, at), format, owns);
+                if (parts.stream().anyMatch(other -> other.volume().equals(part.volume())
+                        && other.file().equals(part.file()))) {
+                    // One file, one declaration of what is Hohenheim's in it: two would leave one unsaid.
+                    throw shape(Tree.child(at, "file"));
+                }
+                parts.add(part);
+            }
+            return List.copyOf(parts);
+        }
+
+        /** @return the volume an entry names: one of the app's by its name */
+        private @NonNull String volume(@NonNull Map<String, Object> entry, @NonNull String at) {
+            String volume = Tree.requiredString(entry, "volume", at);
+            if (!volume.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")) {
+                throw shape(Tree.child(at, "volume"));
+            }
+            return volume;
+        }
+
+        /** @return the file an entry names: a path inside its volume, never absolute or leaving it */
+        private @NonNull String file(@NonNull Map<String, Object> entry, @NonNull String at) {
+            String file = Tree.requiredString(entry, "file", at);
+            if (file.startsWith("/") || file.endsWith("/") || file.contains("//")
+                    || List.of(file.split("/")).stream().anyMatch(step -> step.equals("..") || step.equals("."))
+                    || !GameInputKind.TEXT.admits(file)) {
+                throw shape(Tree.child(at, "file"));
+            }
+            return file;
         }
 
         /** @return the ways a server behind a proxy takes its secret, in document order */

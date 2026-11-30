@@ -1,10 +1,12 @@
 package be.elevenways.hohenheim.server.game;
 
+import be.elevenways.hohenheim.server.instance.OwnedFilePart;
 import be.elevenways.protoblast.common.registry.Identifier;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -27,6 +29,8 @@ import java.util.regex.Pattern;
  * @param proxy       the config file of a proxy that takes backends, null for an app that is no proxy
  * @param proxySecret how a server behind a proxy takes the proxy's forwarding secret, the first that holds for how
  *                    it runs; empty for one that declares no way
+ * @param files       the parts of the app's own config files that are Hohenheim's ({@code "files"}), in document
+ *                    order; the proxy's file is not among them ({@link #ownedParts})
  * @param basis       what it builds on and what it declares over that, null for a package building on none
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -36,7 +40,17 @@ public record GamePackage(@NonNull String text, @NonNull String name, @Nullable 
                           @NonNull Map<String, Action> actions, @NonNull List<Card> cards,
                           @NonNull Map<String, PlayerList> lists, @NonNull List<String> commands,
                           @Nullable ProxyConfigFile proxy, @NonNull List<SecretWay> proxySecret,
-                          @Nullable Basis basis) {
+                          @NonNull List<OwnedFilePart> files, @Nullable Basis basis) {
+
+    /** @return every part of the app's config files Hohenheim owns: the proxy's tables first, then {@link #files} */
+    public @NonNull List<OwnedFilePart> ownedParts() {
+        List<OwnedFilePart> parts = new ArrayList<>();
+        if (this.proxy != null) {
+            parts.add(this.proxy.part());
+        }
+        parts.addAll(this.files);
+        return List.copyOf(parts);
+    }
 
     /**
      * One way a server behind a proxy takes the proxy's forwarding secret: the app variable it is handed in, while

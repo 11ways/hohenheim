@@ -1,10 +1,14 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.server.page.SettingsBackend;
 import be.elevenways.zenit.cms.server.page.SettingsOperations;
@@ -14,7 +18,11 @@ import be.elevenways.zenit.common.setting.SettingGroup;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,12 +52,14 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
         "request");
 
     @Test
-    void anAdministratorReadsAndChangesTheSettingsByToolsAlone() {
+    void anAdministratorReadsAndChangesTheSettingsByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         String tag = HohenheimMcpTest.letters().toLowerCase();
         McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String dumpTarget = DatabaseBackups.configuredTargetName();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
             // 1. Every section reads, each setting by the argument its tool takes; one only the host sets says so.
             for (HohenheimSettingsSections section : HohenheimSettingsSections.values()) {
@@ -118,10 +128,39 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
                 .as("step 7: no read for a non-administrator").isTrue();
             assertThat(person.call("settings_https_set", Map.of("lets_encrypt_email", email)).error())
                 .as("step 7: no change for a non-administrator").isTrue();
+
+            // 8. The storage every database's dumps go to is the administrator's to set by its name, a name no
+            //    storage carries refused by the argument; a dump refused for want of one names this tool to a tool's
+            //    caller, never the panel's "Settings, under Database".
+            Path folder = Files.createTempDirectory("hh-settings-dumps");
+            cleanUp.push(() -> folder.toFile().delete());
+            String storage = "mcp-settings-dumps-" + tag;
+            HohenheimDataToolsTest.record(BackupTargetModel.class, cleanUp, row -> {
+                row.set(BackupTargetModel.NAME, storage);
+                row.set(BackupTargetModel.KIND, "hohenheim:filesystem");
+                row.set(BackupTargetModel.SETTINGS, Map.of("path", folder.toString()));
+            });
+            McpHttpSession.Answer dumpsTo = admin.call("settings_backups_set", Map.of("backup_target", storage));
+            assertThat(dumpsTo.error()).as("step 8: " + dumpsTo.text()).isFalse();
+            assertThat(DatabaseBackups.configuredTargetName()).as("step 8: THE ASSERTION, the dumps go there")
+                .isEqualTo(storage);
+            assertThat(line(admin.call("settings_read", Map.of("section", "backups")).text(), "backup_target"))
+                .as("step 8: read back").contains(storage);
+            McpHttpSession.Answer nowhere = admin.call("settings_backups_set", Map.of("backup_target",
+                "nowhere-" + tag));
+            assertThat(nowhere.error()).as("step 8: no storage of that name: " + nowhere.text()).isTrue();
+            assertThat(nowhere.text()).as("step 8: the refusal names it").contains("backup_target");
+            assertThat(TenantConduits.operator().text(McpToolSurface.forTool(
+                    HohenheimMicrocopy.DATABASE.of("back_up_no_target"))))
+                .as("step 8: the refusal's tool words").contains("settings_backups_set backup_target")
+                .doesNotContain("Settings, under Database");
         } finally {
             admin.call("settings_https_set", nulls("lets_encrypt_email"));
             admin.call("settings_hosts_set", nulls("host_memory_reserve_mb", "memory_overcommit_ratio"));
             admin.call("settings_signin_set", nulls("access_key"));
+            admin.call("settings_backups_set", dumpTarget == null ? nulls("backup_target")
+                : Map.of("backup_target", dumpTarget));
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
     }
 

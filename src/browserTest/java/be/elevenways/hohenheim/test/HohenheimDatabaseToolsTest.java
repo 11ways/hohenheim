@@ -32,6 +32,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -316,6 +317,34 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("read", Map.of("codes", List.of(linkCode))).text())
                 .as("step 4a: a read names it so, and both sides by code").contains(linkTitle)
                 .containsPattern("\\b" + databaseCode + "\\b").containsPattern("\\b" + appCode + "\\b");
+            //     A page of links is titled in one read per side however many links it holds: the link to a second app
+            //     titled alone, then beside the first, costs no read of either side the one did not.
+            int otherAppId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+                row.set(InstanceModel.NAME, PREFIX + "other-" + tag);
+                row.set(InstanceModel.KIND, "hohenheim:docker_container");
+                row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest")));
+                row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+                row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+            });
+            InstanceDatabaseModel links = Models.get(InstanceDatabaseModel.class);
+            Row link = row(InstanceDatabaseModel.MODEL_ID, linkId);
+            Row otherLink = links.createEmptyRow();
+            otherLink.set(InstanceDatabaseModel.INSTANCE_ID, otherAppId);
+            otherLink.set(InstanceDatabaseModel.DATABASE_ID, databaseId);
+            String otherTitle = databaseName + " on " + PREFIX + "other-" + tag;
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) links.getResolvedDatasource());
+            probe.reset();
+            assertThat(links.resolveDisplayTitles(List.of(otherLink), null, TenantConduits.operator()))
+                .as("step 4a: one link titled").containsExactly(otherTitle);
+            int appReads = probe.queriesAgainst(InstanceModel.MODEL_ID);
+            int databaseReads = probe.queriesAgainst(DatabaseModel.MODEL_ID);
+            probe.reset();
+            assertThat(links.resolveDisplayTitles(List.of(link, otherLink), null, TenantConduits.operator()))
+                .as("step 4a: two links titled").containsExactly(linkTitle, otherTitle);
+            assertThat(probe.queriesAgainst(InstanceModel.MODEL_ID))
+                .as("step 4a: THE ASSERTION, the apps of two links read as often as of one").isLessThanOrEqualTo(appReads);
+            assertThat(probe.queriesAgainst(DatabaseModel.MODEL_ID))
+                .as("step 4a: and their databases").isLessThanOrEqualTo(databaseReads);
             assertThat(admin.call("describe", Map.of("code", databaseCode)).text())
                 .as("step 4: describe names the change").contains("database_set code=" + databaseCode);
             McpHttpSession.Answer detached = admin.call("delete", Map.of("code", linkCode));
