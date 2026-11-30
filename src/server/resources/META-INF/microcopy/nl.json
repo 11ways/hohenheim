@@ -12103,7 +12103,7 @@
       "scope": "admin_inbox"
     },
     {
-      "text": "Een databaseserver bevat veel databanken, elk met een eigen gebruiker. Hohenheim start er een per host en soort zodra de eerste databank er een nodig heeft.",
+      "text": "Een databaseserver bevat veel databanken, elk met een eigen gebruiker. Een host kan er meerdere van een soort draaien, elk voor iedereen of voor een project.",
       "scope": "database_engine"
     },
     {
@@ -18672,10 +18672,6 @@
   },
   "engines_title": {
     "text": "Databaseservers",
-    "scope": "database_list"
-  },
-  "engines_lead": {
-    "text": "Een databaseserver bevat veel databanken, elk met een eigen gebruiker.",
     "scope": "database_list"
   },
   "engine_holds": {

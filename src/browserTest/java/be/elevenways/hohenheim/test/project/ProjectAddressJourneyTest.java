@@ -138,6 +138,7 @@ import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.Cookie;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.Proxy;
+import org.assertj.core.data.Offset;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -458,11 +459,63 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains(HohenheimSlugs.APPS).doesNotContain("my-account");
         String account = door(port, "/account", member);
         assertThat(account).as("step 13: THE ASSERTION -- My account opens at the address").startsWith("HTTP/1.1 200")
-            .contains(PREFIX + "Member").contains("changed on the main address, not here")
+            .contains(PREFIX + "Member")
             .as("step 13: no key, browser or picture of the whole account is read there")
             .doesNotContain("data-account-api-keys-none").doesNotContain("data-account-password")
             .as("step 13: THE ASSERTION -- in the address's shell, its rail beside it, never a lone card")
             .contains("cms-framed-page").contains("Servers and sites");
+        // What the address does not serve is not shown there, not even locked: no Sign-in and security, API keys or
+        // apps card, no section naming them; one quiet line under the title says where they are changed, linked.
+        assertThat(account).as("step 13: THE ASSERTION -- the withheld cards and their sections are left out")
+            .doesNotContain("data-auth-account-security").doesNotContain("data-auth-account-api-keys")
+            .doesNotContain("href=\"#security\"").doesNotContain("href=\"#api-keys\"")
+            .doesNotContain("data-stand-in-withheld")
+            .as("step 13: what it serves stays").contains("data-auth-account-profile")
+            .contains("data-auth-account-appearance").contains("data-auth-account-preferences");
+        String accountHead = account.substring(account.indexOf("<pl-page-header"),
+            account.indexOf("</pl-page-header>"));
+        assertThat(accountHead).as("step 13: one line under the title says where, linking the main address")
+            .contains("data-account-withheld-line").contains("changed on the main address, not here")
+            .contains("href=\"" + MAIN_URL + "/account\"");
+        // The theme choice is the account page's Appearance there, one click away: the rail draws no pickers, and
+        // the account menu offers the theme instead; the main address keeps its rail's pickers.
+        String doorHome = door(port, "/manage/" + HohenheimSlugs.APPS, member);
+        assertThat(doorHome).as("step 13: THE ASSERTION -- no pickers in the rail at the address")
+            .doesNotContain("<pl-theme-selector").contains("theme-choice=\"always\"");
+        assertThat(httpGet("/manage/" + HohenheimSlugs.APPS, member).body()).as("step 13: the main address keeps them")
+            .contains("<pl-theme-selector");
+        // The rail's count at the address is its apps needing attention: exactly the home's rows wearing an attention
+        // or broken glyph (a stopped or idle app wears none), so it stays.
+        Matcher needing = Pattern.compile("data-cms-health=\"(attention|broken)\"")
+            .matcher(doorHome.substring(doorHome.indexOf("data-cms-grouped-list")));
+        long glyphs = 0;
+        while (needing.find()) {
+            glyphs++;
+        }
+        Long badge = Objects.requireNonNull(manage.entryBySlug(HohenheimSlugs.APPS)).navBadge(doorReader);
+        assertThat(badge).as("step 13: the rail counts the apps needing attention, as the home marks them")
+            .isNotNull().isEqualTo(glyphs);
+        // The rail is the viewport's height and stays in view while the page scrolls under it (sticky, as on every
+        // panel page): scrolled to its end, the tall account page still has the rail's whole panel beside it. A full
+        // page screenshot draws it only as tall as the first screen, the viewport it is sized by.
+        inBrowser(port, DOOR, member, (shown, width) -> {
+            if (width != 1440) {
+                return;
+            }
+            shown.navigate(url(port, DOOR, "/account"));
+            settled(shown);
+            shown.evaluate("() => window.scrollTo(0, document.scrollingElement.scrollHeight)");
+            Object rail = shown.evaluate("() => { const r = document.querySelector('pl-app-sidebar')"
+                + ".getBoundingClientRect(); return Math.round(r.bottom) + ' ' + window.innerHeight"
+                + " + ' ' + (window.scrollY > 0); }");
+            assertThat(String.valueOf(rail)).as("step 13: THE ASSERTION -- scrolled to the end, the rail reaches the"
+                + " viewport's foot").isEqualTo("900 900 true");
+            Path scrolled = Path.of("build", "screens", "f7-account-scrolled-1440.png");
+            if (System.getProperty("hohenheim.screens") != null) {
+                Files.createDirectories(scrolled.getParent());
+                shown.screenshot(new Page.ScreenshotOptions().setPath(scrolled));
+            }
+        });
         String refused = door(port, "/manage/" + HohenheimSlugs.DATABASES + "/new", member);
         assertThat(refused).as("step 13: a page the member may not open is refused at the address")
             .startsWith("HTTP/1.1 403")
@@ -1553,9 +1606,16 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         Row rivalsOwner = ProjectAllowances.ownersOf(List.of(stored(rivals))).get(rivals.get(DatabaseEngineModel.ID));
         assertThat(rivalsOwner).as("step 1: it belongs to Rival").isNotNull();
         assertThat((Object) rivalsOwner.get(ProjectModel.ID)).as("step 1: Rival").isEqualTo(rival.get(ProjectModel.ID));
-        assertThat(adminGet("/admin/" + HohenheimSlugs.DATABASE_ENGINES).body())
-            .as("step 1: the list says who may use each, in its new words").contains("Who may use it")
-            .contains("Only for " + PREFIX + "Rival").contains("Everyone may use it").contains("Database servers");
+        String serversList = adminGet("/admin/" + HohenheimSlugs.DATABASE_ENGINES).body();
+        assertThat(serversList).as("step 1: the list says who may use each, in its new words")
+            .contains("Who may use it").contains("Only for " + PREFIX + "Rival").contains("Everyone may use it")
+            .contains("Database servers")
+            .as("step 1: its lead says what is true now, the Databases card's very words")
+            .contains("A host may run several of one kind, each for everyone or for one project.")
+            .doesNotContain("when the first database needs it");
+        assertThat(trailOf(serversList)).as("step 1: THE ASSERTION -- it heads with Databases / Database servers")
+            .contains("href=\"/admin/" + HohenheimSlugs.DATABASES + "\"").contains(">Databases<")
+            .contains(">Database servers<");
 
         // 2. Mine allows no database: nothing is offered at its address, and the gate and the tool refuse.
         assertThat(TenantDatabases.canAllocate(creatorDoor)).as("step 2: no New database").isFalse();
@@ -1644,6 +1704,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(twoForm).as("step 4: the form asks which of the two").contains("name=\"database_server\"")
             .contains(PREFIX + "mysql-second").contains(PREFIX + "mysql-general")
             .doesNotContain(PREFIX + "mysql-rival");
+        Matcher serverPick = Pattern.compile("<pl-select\\s+name=\"database_server\"[^>]*>").matcher(twoForm);
+        assertThat(serverPick.find()).as("step 4: the pick is drawn").isTrue();
+        assertThat(serverPick.group()).as("step 4: THE ASSERTION -- a pick always holding a value has no clear (x)")
+            .doesNotContainPattern("\\bclearable(?!=\"false\")");
+        assertThat(twoForm).as("step 4: THE ASSERTION -- one Create database, at the foot; none in the heading")
+            .doesNotContain("<cms-record-save").contains("data-cms-form-save");
         // The one argument naming a database's server for every caller, the administrator's as a project's people's.
         McpHttpSession.Answer rivalByTool = creatorTools.call("database_set", Map.of("name", PREFIX + "on-rival",
             "engine", "mysql", "project", mineCode, DatabaseRecordWrites.ENGINE, serverCode(rivals),
@@ -1884,6 +1950,25 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         screens(port, MINE, newDatabase, creatorSession, "db5-new-database-own");
         screens(port, MINE, "/manage/" + HohenheimSlugs.DATABASES, creatorSession, "db5-databases");
         screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db5-home");
+        // 5d. On a phone the list's rows stand as cards under the search box, edge to edge with it, and each card keeps
+        //     its kept action, Download backup, a button on it (a card has no column a button could cover); the
+        //     compact menu folds it no more.
+        inBrowser(port, MINE, creatorSession, (shown, width) -> {
+            if (width != 390) {
+                return;
+            }
+            shown.navigate(url(port, MINE, "/manage/" + HohenheimSlugs.DATABASES));
+            settled(shown);
+            shown.waitForCondition(() -> shown.locator(".cms-table-scroll[data-pl-fit-stack]").count() > 0);
+            Locator row = shown.locator(".cms-resource-list-table pl-table-row[data-row-key]").first();
+            assertThat(row.locator(".cms-row-action-lane pl-button").first().isVisible())
+                .as("step 5d: THE ASSERTION -- Download backup stays a button on the card").isTrue();
+            assertThat(row.locator(".cms-row-action-compact pl-button").first().isVisible())
+                .as("step 5d: and no compact menu folds it").isFalse();
+            double search = shown.locator(".cms-list-card-search").first().boundingBox().x;
+            assertThat(row.boundingBox().x).as("step 5d: the card lines up with the search box")
+                .isCloseTo(search, Offset.offset(1.0));
+        });
 
         // 6. In a browser, at each width, the New database form follows its choices as they change: a server of its
         //    own takes the server pick away, PostgreSQL lives on its one server by name, Redis on a server of its own
@@ -1960,7 +2045,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 .fill(PREFIX + "stale" + width);
             assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "databases", false,
                 "request", UUID.randomUUID().toString())).error()).as("step 7: switched off, " + width).isFalse();
-            shown.locator("[data-cms-record-save]").first().click();
+            shown.locator("[data-cms-form-save]").first().click();
             shown.waitForCondition(() -> shown.locator("body").innerText().contains(refusedWords));
             shot(shown, "f5-stale-form-refused");
             assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "databases", true,

@@ -12103,7 +12103,7 @@
       "scope": "admin_inbox"
     },
     {
-      "text": "A database server holds many databases, each with its own user. Hohenheim starts one per host and kind when the first database needs it.",
+      "text": "A database server holds many databases, each with its own user. A host may run several of one kind, each for everyone or for one project.",
       "scope": "database_engine"
     },
     {
@@ -18672,10 +18672,6 @@
   },
   "engines_title": {
     "text": "Database servers",
-    "scope": "database_list"
-  },
-  "engines_lead": {
-    "text": "A database server holds many databases, each with its own user.",
     "scope": "database_list"
   },
   "engine_holds": {

@@ -197,6 +197,8 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(below).as("step 8: titled and explained")
                 .contains("Database servers")
                 .contains("A database server holds many databases, each with its own user.")
+                .as("step 8: its lead the Database servers list's own, saying several of one kind share a host")
+                .contains("A host may run several of one kind, each for everyone or for one project.")
                 .doesNotContain("per host and kind")
                 .as("step 8: THE ASSERTION -- each by its name, several of a kind on a host told apart")
                 .contains(PREFIX + "engine")

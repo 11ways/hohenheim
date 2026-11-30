@@ -637,17 +637,20 @@ public final class DatabaseParts {
             .shownAtDoors()
             // The host and the engine on it are operator inventory: never a rule, sort, search or value of this list.
             .withholds(HostFields.of(DatabaseModel.MODEL_ID))
-            .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST).facets().ruleFilters()
+            // Download backup, its one inline action, stays a button on a phone's card (ListChrome.rowActionKept).
+            .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST.withRowActionKept(true)).facets().ruleFilters()
                 .search(DatabaseModel.NAME, DatabaseModel.DB_NAME)
                 .computed(Objects.requireNonNull(table.column(STATE_COLUMN)),
                     (database, request) -> DatabaseVerdict.ofDatabase(database).cell())
                 .computed(Objects.requireNonNull(table.column(USED_BY_COLUMN)),
                     (database, request) -> usedByCell(database, request))
                 .build())
+            // One primary submit, at the foot (board FO135 New-Database): no second Create database in the heading.
             .form(ResourceForm.<Row>of(form)
                 .bindings(DatabaseCreateChoices.bindings())
                 .createDefaults((access, panel) -> DatabaseCreateChoices.defaults(form, access))
                 .createLabel(CREATE_TITLE)
+                .savesAtFootOnly()
                 .build())
             // THE tenant allocation funnel, in one call: the namespaced name, the credentials, the placement, the
             // creator's manage grant and the quota charge. Hidden AND enforced without the type-level allocation
@@ -1180,9 +1183,10 @@ public final class DatabaseParts {
                 holds.asString(conduit),
                 CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASE_ENGINES, id).toUrl()));
         }
+        // Its lead is the Database servers list's own description: one wording for both.
         WidgetInstance card = new WidgetInstance(CardWidget.ID,
             Map.of("title", HohenheimMicrocopy.DATABASE_LIST.of("engines_title"), "lead",
-                HohenheimMicrocopy.DATABASE_LIST.of("engines_lead")),
+                CmsSupport.navHint(HohenheimMicrocopy.DATABASE_ENGINE)),
             new WidgetTree(List.of(FactListWidget.of(facts))));
         return new WidgetTree(List.of(AdminDashboard.section(card)));
     }

@@ -130,12 +130,14 @@ final class DatabaseCreateChoices {
             .add(nameEntry())
             .add(usedByEntry())
             .add(kindEntry())
-            // Opened on the project's default of the kind (defaults), never cleared: blank would mean that same default.
+            // Opened on the project's default of the kind (defaults), never cleared, so no clear (x): blank would mean
+            // that same default. A Select is clearable unless it says otherwise.
             .add(Select.of(DatabaseRecordWrites.DATABASE_SERVER)
                 .options(OptionSource.dynamic(DatabaseCreateChoices::servers))
                 .judgedBySibling(KIND, (context, kind, server) -> kind.equals(kindOf(context, server)) ? null
                     : HohenheimMicrocopy.DATABASE.of("server_other_kind"))
                 .contextHelp(DatabaseCreateChoices::serverHelp)
+                .clearable(false)
                 .build())
             .add(whereEntry())
             .add(Plain.of(DatabaseModel.MEMORY_LIMIT_MB).withContextHelp(DatabaseCreateChoices::memoryHelp))
