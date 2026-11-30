@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
@@ -281,6 +283,19 @@ class OwnedFilePartsJourneyTest {
             assertThat(staged(proxy, holding, held, handle, written, true)).as("step 7: the write withdraws its own")
                 .isEqualTo(his7.replace("\"mine.example.com\" = [\"april\"]\n", ""));
 
+            // 7b. A forced host Hohenheim withdrew while the proxy's file could not take it (no container then, the
+            //     write's staging deferred) is no operator's: its hostname is an address of this install no address
+            //     of the proxy declares, so the deploy's staging withdraws it; his own beside it stays his.
+            siteDomain("gone.owned-parts.test");
+            held.file("/data/velocity.toml", his7.replace("\"lan.example.com\"",
+                "\"gone.owned-parts.test\" = [\"april\"]\n\"lan.example.com\""));
+            assertThat(staged(proxy, holding, held, handle, copy, false))
+                .as("step 7b: THE ASSERTION, the unstaged withdrawal lands, his host stays").isEqualTo(his7);
+            String rewritten = config.withHostsOf(copy, his7.replace("\"lan.example.com\"",
+                "\"gone.owned-parts.test\" = [\"april\"]\n\"lan.example.com\""));
+            assertThat(rewritten).as("step 7b: the next write never takes it into Hohenheim's copy as his")
+                .doesNotContain("gone.owned-parts.test").contains("lan.example.com");
+
             // 8. A renamed backend keeps its line where his entries put it, and the try list keeps its comments.
             String laidOut = OPERATORS.replace("try = [\"lobby\", \"ekanite\"]\n", "try = [\n    \"lobby\", # hub\n"
                 + "    # ours\n    \"craftmine\",\n] # tried in order\n").replace("lobby = \"10.0.0.6:25565\"\n",
@@ -328,6 +343,23 @@ class OwnedFilePartsJourneyTest {
             throw new UncheckedIOException(failed);
         }
         return daemon.text("/data/velocity.toml");
+    }
+
+    /** Gives this install an address under {@code hostname}, as a site's domain. */
+    private static void siteDomain(String hostname) {
+        Row site = Models.get(SiteModel.class).createEmptyRow();
+        site.set(SiteModel.NAME, hostname);
+        site.set(SiteModel.SLUG, hostname.replace('.', '-'));
+        site.set(SiteModel.UPSTREAM_KIND, "hohenheim:static");
+        site.set(SiteModel.SETTINGS, Map.of("root_path", "/tmp"));
+        site.set(SiteModel.STATUS, "active");
+        site.set(SiteModel.ENABLED, true);
+        Models.get(SiteModel.class).save(site);
+        Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
+        domain.set(SiteDomainModel.SITE_ID, site.get(SiteModel.ID));
+        domain.set(SiteDomainModel.HOSTNAME, hostname);
+        domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
+        Models.get(SiteDomainModel.class).save(domain);
     }
 
     private static List<StagedFile> carried(Row app, DockerInstanceRuntime runtime, String handle,

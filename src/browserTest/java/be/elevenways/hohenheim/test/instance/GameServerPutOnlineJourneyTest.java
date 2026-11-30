@@ -532,6 +532,24 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             .containsEntry("VERSION", "1.21.10").containsEntry("TYPE", "FABRIC").containsEntry("MEMORY", "2G")
             .containsEntry("RCON_PASSWORD", "rcon-secret-heliodor-0042");
 
+        // 8b. A server running what is already in its files says its own version: beside CUSTOM the version takes
+        //     any text, by the Startup save and by variable_set's writer alike, and the Startup opens on it; beside
+        //     Paper the same kind of text is refused in words.
+        OperationPipeline.invoke(OperationRequest.of(InstanceVariableOperations.SAVE_STARTUP,
+                CmsPlacementSurface.ADMIN_ACTION).caller(operator).subjects(List.of(app))
+            .form(Map.of("variables", Map.of("VERSION", "25w14craftmine", "TYPE", "CUSTOM", "MEMORY", "2G",
+                "EULA", "true", "RCON_PASSWORD", ""))));
+        assertThat(new InstanceVariables().valuesFor(appId)).as("step 8b: its own version saved beside CUSTOM")
+            .containsEntry("VERSION", "25w14craftmine").containsEntry("TYPE", "CUSTOM");
+        assertThat(adminGet("/admin/instances/" + appId + "/page/startup").body())
+            .as("step 8b: the Startup opens on it").contains("25w14craftmine");
+        new InstanceVariables().setPlainValue(appId, "VERSION", "25w15a");
+        assertThat(new InstanceVariables().valuesFor(appId)).as("step 8b: variable_set's writer takes it too")
+            .containsEntry("VERSION", "25w15a");
+        new InstanceVariables().setPlainValue(appId, "TYPE", "PAPER");
+        assertThatThrownBy(() -> new InstanceVariables().setPlainValue(appId, "VERSION", "25w16a"))
+            .as("step 8b: beside Paper it is no release the template lists").isInstanceOf(Violations.class);
+
         // 9. A container from no template keeps its ordinary page: no Play, no Startup, its overview the door.
         assertThat(adminGet(CmsRoutes.open("admin", HohenheimSlugs.INSTANCES, holderId).toUrl()).headers()
                 .firstValue("location").orElse(""))

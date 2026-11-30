@@ -11,6 +11,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * One port a workload publishes on its host, as its kind settings' {@code published_ports} map declares it: the
@@ -23,16 +25,32 @@ import java.util.Objects;
  * ({@code StackSpec.PortSpec.published}); a bind part publishes on loopback ({@code 127.0.0.1}) or the whole host, the
  * two exposures a port publication expresses, and any other address is refused.
  *
- * @param name          the port's name, its purpose when the vocabulary knows it
- * @param hostPort      the host port, or null for one the ledger picks
- * @param containerPort the port inside the workload
- * @param protocol      {@code tcp} or {@code udp}
- * @param loopback      whether only this host may reach it, instead of the whole world
- * @author Jelle De Loecker
+ * AIDEV-NOTE: the container part may name an app variable instead of a number
+ * ({@code "127.0.0.1::{{SERVER_PORT}}/tcp"}): the port the server listens on is then the answer to that question,
+ * which the deploy's variables substitute
+ * ({@code InstanceVariables.applyToSettings}) before anything is published, and the host port, chosen at put-online,
+ * stays what an ask reads. An unresolved entry is never published ({@link #requireResolved}). Found 2026-11-30: an
+ * imported server listening on its own server-port was asked on 25565 and read unhealthy.
+ *
+ * @param name              the port's name, its purpose when the vocabulary knows it
+ * @param hostPort          the host port, or null for one the ledger picks
+ * @param containerPort     the port inside the workload; 0 while {@code containerVariable} names it
+ * @param protocol          {@code tcp} or {@code udp}
+ * @param loopback          whether only this host may reach it, instead of the whole world
+ * @param containerVariable the variable whose answer is the container port, null for a number
  * @since  0.9.0
  */
 public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
-                            @NonNull String protocol, boolean loopback) {
+                            @NonNull String protocol, boolean loopback, @Nullable String containerVariable) {
+
+    /** A port inside the workload given as a number. */
+    public PublishedPort(@NonNull String name, @Nullable Integer hostPort, int containerPort,
+                         @NonNull String protocol, boolean loopback) {
+        this(name, hostPort, containerPort, protocol, loopback, null);
+    }
+
+    /** A container part naming a variable: {@code {{KEY}}}, KEY a variable key. */
+    private static final Pattern VARIABLE = Pattern.compile("\\{\\{([A-Z][A-Z0-9_]*)}}");
 
     /** The bind address that publishes on loopback only. */
     public static final String LOOPBACK = "127.0.0.1";
@@ -91,7 +109,30 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
         if (!TCP.equals(protocol) && !UDP.equals(protocol)) {
             throw invalid(name, spec);
         }
+        Matcher variable = VARIABLE.matcher(text);
+        if (variable.matches()) {
+            return new PublishedPort(name.trim(), host, 0, protocol, loopback, variable.group(1));
+        }
         return new PublishedPort(name.trim(), host, port(name, spec, text), protocol, loopback);
+    }
+
+    /** @return the container part as it is spelled: its number, or the {@code {{KEY}}} naming its variable */
+    public @NonNull String containerText() {
+        return this.containerVariable == null ? String.valueOf(this.containerPort)
+            : "{{" + this.containerVariable + "}}";
+    }
+
+    /**
+     * @return this entry, its container port a number
+     * @throws Violations {@code port_variable_unanswered} when it names a variable nothing substituted, so it is
+     *         never published on a port nobody chose
+     */
+    public @NonNull PublishedPort requireResolved() {
+        if (this.containerVariable == null) {
+            return this;
+        }
+        throw Violations.ofField(MAP.path(), this.spec(), HohenheimMicrocopy.VIOLATIONS.of("port_variable_unanswered")
+            .withArg("name", this.name).withArg("variable", this.containerVariable));
     }
 
     /** @return the purpose this port's name declares */
@@ -101,18 +142,21 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
 
     /** @return Docker's spelling of this entry, the value stored under its name */
     public @NonNull String spec() {
-        String published = (this.hostPort == null ? "" : this.hostPort + ":") + this.containerPort + "/" + this.protocol;
+        String published = (this.hostPort == null ? "" : this.hostPort + ":") + this.containerText() + "/"
+            + this.protocol;
         return this.loopback ? LOOPBACK + ":" + (this.hostPort == null ? ":" : "") + published : published;
     }
 
     /** @return this entry published on {@code port} of its host */
     public @NonNull PublishedPort withHostPort(int port) {
-        return new PublishedPort(this.name, port, this.containerPort, this.protocol, this.loopback);
+        return new PublishedPort(this.name, port, this.containerPort, this.protocol, this.loopback,
+            this.containerVariable);
     }
 
     /** @return this entry on a host port the ledger picks when its deploy claims it */
     public @NonNull PublishedPort withoutHostPort() {
-        return new PublishedPort(this.name, null, this.containerPort, this.protocol, this.loopback);
+        return new PublishedPort(this.name, null, this.containerPort, this.protocol, this.loopback,
+            this.containerVariable);
     }
 
     /** @return the settings map value for these entries, keyed by name */
@@ -127,12 +171,16 @@ public record PublishedPort(@NonNull String name, @Nullable Integer hostPort, in
     public static @NonNull MapEntries entries() {
         return MAP.entries(MapEntries.keyedBy("name", HohenheimMicrocopy.HELP.of("port_entry_name"))
                 .member("container_port", JsonSchemaType.INTEGER, HohenheimMicrocopy.HELP.of("port_entry_container"))
+                .member("container_variable", JsonSchemaType.STRING,
+                    HohenheimMicrocopy.HELP.of("port_entry_container_variable"))
                 .member("protocol", List.of(TCP, UDP), HohenheimMicrocopy.HELP.of("port_entry_protocol"))
                 .member("host_port", JsonSchemaType.INTEGER, HohenheimMicrocopy.HELP.of("port_entry_host"))
                 .member("loopback", JsonSchemaType.BOOLEAN, HohenheimMicrocopy.HELP.of("port_entry_loopback")),
             values -> {
                 String host = PortMap.wholeNumber(values.get("host_port"));
-                String container = Objects.requireNonNullElse(PortMap.wholeNumber(values.get("container_port")), "");
+                String container = values.get("container_variable") instanceof String key && !key.isBlank()
+                    ? "{{" + key.strip() + "}}"
+                    : Objects.requireNonNullElse(PortMap.wholeNumber(values.get("container_port")), "");
                 String protocol = values.get("protocol") == null ? TCP : String.valueOf(values.get("protocol"));
                 String published = (host == null ? "" : host + ":") + container + "/" + protocol;
                 boolean loopback = Boolean.TRUE.equals(values.get("loopback"));

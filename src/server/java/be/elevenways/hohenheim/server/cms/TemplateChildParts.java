@@ -79,7 +79,8 @@ public final class TemplateChildParts {
             InstanceTemplateVariableModel.POSITION, InstanceTemplateVariableModel.ROLE))
         .within(InstanceTemplateVariableModel.SETTINGS)
         .settings(List.of(IntegerVariableType.MIN, IntegerVariableType.MAX, SelectVariableType.OPTIONS,
-            StringVariableType.PATTERN, StringVariableType.MAX_LENGTH))
+            SelectVariableType.OPEN_WHEN, SelectVariableType.OPEN_WHEN_VALUES, StringVariableType.PATTERN,
+            StringVariableType.MAX_LENGTH))
         // The stored setting says what the panel's switch does; a tool's boolean is named for its true state.
         .setting("generated", SecretVariableType.GENERATE)
         .settings(List.of(SecretVariableType.GENERATE_BYTES))

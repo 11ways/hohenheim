@@ -726,6 +726,16 @@ public final class GameDomains {
         return new ProxyParts(backends, forcedHosts);
     }
 
+    /** @return those of the hostnames an address of this install holds (a site domain), in one query */
+    static @NonNull Set<String> recordedHostnames(@NonNull Set<String> hostnames) {
+        Set<String> recorded = new LinkedHashSet<>();
+        for (Row domain : Models.get(SiteDomainModel.class).find().where(SiteDomainModel.HOSTNAME.in(hostnames))
+                .all()) {
+            recorded.add(domain.get(SiteDomainModel.HOSTNAME));
+        }
+        return recorded;
+    }
+
     /**
      * @param withdrawn the hostnames this write stops declaring a forced host for
      * @param field     the input a refusal is anchored on, or null for a refusal of the whole write

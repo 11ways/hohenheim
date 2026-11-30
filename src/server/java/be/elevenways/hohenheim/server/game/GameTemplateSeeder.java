@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.ports.PortPurpose;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.instance.variable.BooleanVariableType;
+import be.elevenways.hohenheim.server.instance.variable.IntegerVariableType;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
 import be.elevenways.hohenheim.server.instance.variable.SelectVariableType;
 import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
@@ -55,6 +56,13 @@ public final class GameTemplateSeeder implements Seeder {
     private static final String KEY_EULA = "EULA";
     private static final String KEY_ONLINE_MODE = "ONLINE_MODE";
     private static final String KEY_CUSTOM_SERVER = "CUSTOM_SERVER";
+    private static final String KEY_SERVER_PORT = "SERVER_PORT";
+
+    /** The server type that runs what is already in its files, whose version is its own. */
+    private static final String TYPE_CUSTOM = "CUSTOM";
+
+    /** The port a Minecraft server listens on unless its server.properties says otherwise. */
+    private static final int MINECRAFT_PORT = 25565;
 
     /** The Velocity template's own secret variable, which its forwarding.secret file renders. */
     private static final String KEY_FORWARDING_SECRET = "FORWARDING_SECRET";
@@ -312,6 +320,7 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.player-lists", GameTemplateSeeder::declarePlayerLists);
         ctx.once("hohenheim.game-templates.proxy-and-backend", GameTemplateSeeder::declareProxyAndBackend);
         ctx.once("hohenheim.game-templates.owned-file-parts", GameTemplateSeeder::declareOwnedFileParts);
+        ctx.once("hohenheim.game-templates.own-version-and-port", GameTemplateSeeder::declareOwnVersionAndPort);
     }
 
     /** The server type the Minecraft starters offered before they could run what is already in the files: frozen. */
@@ -325,6 +334,71 @@ public final class GameTemplateSeeder implements Seeder {
         "options", List.of("PAPER", "PURPUR", "FABRIC", "FORGE", "VANILLA", "CUSTOM"),
         "labels", Map.of("PAPER", "Paper", "PURPUR", "Purpur", "FABRIC", "Fabric", "FORGE", "Forge",
             "VANILLA", "Vanilla", "CUSTOM", "Run what is already in its files"));
+
+    /** The game versions the Minecraft starters offered, closed whatever the server type: frozen. */
+    private static final Map<String, Object> VERSION_FIRST = Map.of(
+        "options", List.of("LATEST", "1.21.10", "1.21.8", "1.21.4", "1.21.1", "1.20.6", "1.20.4", "1.20.1", "1.19.4"),
+        "labels", Map.of("LATEST", "The newest release"));
+
+    /** The same versions, open to the server's own version while it runs what is already in its files. */
+    private static final Map<String, Object> VERSION_OPEN = versionOpen();
+
+    private static @NonNull Map<String, Object> versionOpen() {
+        Map<String, Object> open = new LinkedHashMap<>(VERSION_FIRST);
+        open.put(SelectVariableType.OPEN_WHEN.getName(), KEY_TYPE);
+        open.put(SelectVariableType.OPEN_WHEN_VALUES.getName(), List.of(TYPE_CUSTOM));
+        return open;
+    }
+
+    /** The backend's status port as {@link #declareProxyAndBackend} published it, on a fixed port inside: frozen. */
+    private static final String STATUS_PORT_FIXED = PublishedPort.LOOPBACK + "::" + MINECRAFT_PORT + "/"
+        + PublishedPort.TCP;
+
+    /**
+     * A server that runs what is already in its files says its own version: both Minecraft starters' version question
+     * is open while the server type is {@value #TYPE_CUSTOM}. The backend is asked on the port its server listens on,
+     * a question its owner answers (an imported server keeps its own server-port), which itzg's image reads as
+     * SERVER_PORT for its server.properties and its health check alike. Each part only where a starter still holds
+     * what was seeded; an operator's edit sticks.
+     */
+    public static void declareOwnVersionAndPort() {
+        var questions = Models.get(InstanceTemplateVariableModel.class);
+        for (String name : List.of(MINECRAFT_SERVER, MINECRAFT_BACKEND)) {
+            for (Row starter : starters(name)) {
+                int templateId = starter.get(InstanceTemplateModel.ID);
+                List<Row> asked = questions.findByTemplateId(templateId);
+                boolean runsItsOwn = asked.stream().anyMatch(question -> KEY_TYPE.equals(
+                    question.get(InstanceTemplateVariableModel.KEY))
+                    && sameValue(question.get(InstanceTemplateVariableModel.SETTINGS), TYPE_NOW));
+                for (Row question : asked) {
+                    if (runsItsOwn && KEY_VERSION.equals(question.get(InstanceTemplateVariableModel.KEY))
+                            && sameValue(question.get(InstanceTemplateVariableModel.SETTINGS), VERSION_FIRST)) {
+                        question.set(InstanceTemplateVariableModel.SETTINGS, VERSION_OPEN);
+                        questions.save(question);
+                    }
+                }
+            }
+        }
+        var templates = Models.get(InstanceTemplateModel.class);
+        for (Row row : starters(MINECRAFT_BACKEND)) {
+            Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(row.get(InstanceTemplateModel.SETTINGS)));
+            Map<String, Object> ports = new LinkedHashMap<>(RawValues.map(settings.get(PublishedPort.FIELD)));
+            if (!STATUS_PORT_FIXED.equals(ports.get("status"))) {
+                continue;
+            }
+            int templateId = row.get(InstanceTemplateModel.ID);
+            ports.put("status", PublishedPort.LOOPBACK + "::{{" + KEY_SERVER_PORT + "}}/" + PublishedPort.TCP);
+            settings.put(PublishedPort.FIELD, ports);
+            row.set(InstanceTemplateModel.SETTINGS, settings);
+            templates.save(row);
+            if (!asks(templateId, KEY_SERVER_PORT)) {
+                variable(templateId, KEY_SERVER_PORT, "Server port",
+                    "The port the server listens on inside its container, its server.properties server-port. A server"
+                        + " brought in from elsewhere keeps its own: give the port its server.properties names.",
+                    IntegerVariableType.ID, true, String.valueOf(MINECRAFT_PORT), Map.of("min", 1, "max", 65535));
+            }
+        }
+    }
 
     /**
      * The Velocity starter names the file it takes backends in and ships it; the backend gets the Minecraft package
@@ -633,9 +707,7 @@ public final class GameTemplateSeeder implements Seeder {
             variable(templateId, KEY_VERSION, "Minecraft version",
                 "The game version players connect with.",
                 SelectVariableType.ID, false, "LATEST",
-                Map.of("options", List.of("LATEST", "1.21.10", "1.21.8", "1.21.4", "1.21.1", "1.20.6", "1.20.4",
-                        "1.20.1", "1.19.4"),
-                    "labels", Map.of("LATEST", "The newest release")));
+                VERSION_FIRST);
         }
         if (!asked.contains(KEY_TYPE)) {
             variable(templateId, KEY_TYPE, "Server type",

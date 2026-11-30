@@ -277,7 +277,7 @@ final class PutOnlineHandlers {
             ports.add(IntegerField.builder().name(port.name())
                 .label(PutOnline.portLabel(port))
                 .help(HohenheimMicrocopy.PUT_ONLINE.of("port_host_help")
-                    .withArg("port", port.containerPort() + "/" + port.protocol()))
+                    .withArg("port", port.containerText() + "/" + port.protocol()))
                 .build());
         }
         return new InputScope(scope.form().replacing(Map.of(PutOnline.PORTS,
@@ -356,7 +356,7 @@ final class PutOnlineHandlers {
                 ports.add(port);
                 continue;
             }
-            ports.add(PublishedPort.parse(port.name(), chosen.toString().trim() + ":" + port.containerPort() + "/"
+            ports.add(PublishedPort.parse(port.name(), chosen.toString().trim() + ":" + port.containerText() + "/"
                 + port.protocol()));
         }
         return ports;

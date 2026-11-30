@@ -11,14 +11,15 @@ import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.variable.SecretVariableType;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypeHandler;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypes;
 import be.elevenways.hohenheim.server.util.EnvVars;
+import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.submit.SubmittedValueCoercion;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -418,27 +419,40 @@ public final class InstanceVariables {
     }
 
     /**
-     * A key the app's template asks as a question takes what that question's field takes, as the create from the
-     * template judged it: one rule for both ways a value reaches the app (a choice outside the declared options is
-     * refused by both).
+     * A key the app's template asks as a question takes what that question's entry takes beside the app's other
+     * answers, as the create from the template judged it: one rule for both ways a value reaches the app (a choice
+     * outside the declared options is refused by both, unless another answer opens it).
      *
-     * @throws Violations the question's field's refusal, naming the key
+     * @throws Violations the question's entry's refusal, naming the key
      */
-    @SuppressWarnings("unchecked")
-    private static void requireAnswerable(int instanceId, @NonNull String key, @NonNull String value) {
+    private void requireAnswerable(int instanceId, @NonNull String key, @NonNull String value) {
         Row instance = Models.get(InstanceModel.class).findById(instanceId);
         if (instance == null) {
             return;
         }
+        Map<String, Object> answers = new LinkedHashMap<>(this.startEnvironment(instance));
+        answers.put(key, value);
         for (Row question : InstanceStartup.questionsOf(instance)) {
-            VariableTypeHandler handler = handlerOf(question);
-            if (!key.equals(question.get(InstanceTemplateVariableModel.KEY)) || handler.isSecretValue()) {
-                continue;
+            if (key.equals(question.get(InstanceTemplateVariableModel.KEY)) && !handlerOf(question).isSecretValue()) {
+                answered(question, value, answers);
             }
-            Field<Object, ?> field = (Field<Object, ?>) handler.buildField(key, key, null, false,
-                RawValues.map(question.get(InstanceTemplateVariableModel.SETTINGS)));
-            SubmittedValueCoercion.coerceFieldOrThrow(field, value);
         }
+    }
+
+    /**
+     * One answer as its question's entry takes it beside the app's other answers, which may decide what it takes (a
+     * choice open while another question holds a given answer).
+     *
+     * @param answers the app's answers by key, this question's among them or not
+     * @return the typed answer
+     * @throws Violations the entry's refusal, naming the question's key
+     */
+    static @Nullable Object answered(@NonNull Row question, @Nullable Object value,
+                                     @NonNull Map<String, ?> answers) {
+        String key = question.get(InstanceTemplateVariableModel.KEY);
+        FormEntry entry = handlerOf(question).buildEntry(key, key, null, false,
+            RawValues.map(question.get(InstanceTemplateVariableModel.SETTINGS)));
+        return SubmittedValueCoercion.coerceEntryOrThrow(entry, value, null, new LinkedHashMap<>(answers));
     }
 
     /**
@@ -513,6 +527,14 @@ public final class InstanceVariables {
         // the image policy compares verbatim.
         if (settings.get("cloud_init") instanceof String cloudInit && !cloudInit.isEmpty()) {
             applied.put("cloud_init", substitute(cloudInit, substitutions));
+        }
+        // A published port's container part may name a variable (PublishedPort): the port the server listens on
+        // follows its answer, as itzg's SERVER_PORT moves its server-port and its health check alike.
+        if (settings.get(PublishedPort.FIELD) instanceof Map<?, ?> ports && !ports.isEmpty()) {
+            Map<String, Object> resolved = new LinkedHashMap<>();
+            ports.forEach((name, spec) -> resolved.put(String.valueOf(name),
+                spec instanceof String text ? substitute(text, substitutions) : spec));
+            applied.put(PublishedPort.FIELD, resolved);
         }
         return applied;
     }

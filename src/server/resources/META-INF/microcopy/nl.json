@@ -6426,6 +6426,7 @@
   "map_entry_value": { "text": "De tekst die de sleutel krijgt.", "scope": "help" },
   "port_entry_name": { "text": "Het doel van de poort (game, query, rcon, voice) of een eigen naam; een item met de naam van een gepubliceerde poort vervangt die.", "scope": "help" },
   "port_entry_container": { "text": "De poort in de app, van 1 tot 65535.", "scope": "help" },
+  "port_entry_container_variable": { "text": "De sleutel van de app-variabele waarvan het antwoord de poort in de app is, in plaats van container_port: de poort volgt het antwoord, zoals de eigen server-port van een server.", "scope": "help" },
   "port_entry_protocol": { "text": "tcp of udp; tcp als u het weglaat.", "scope": "help" },
   "port_entry_host": { "text": "Een vaste poort op de host; weggelaten wordt een vrije gekozen wanneer de poort geclaimd wordt.", "scope": "help" },
   "port_entry_loopback": { "text": "Zet op true om alleen op 127.0.0.1 van de host te publiceren, in plaats van op elk adres.", "scope": "help" },
@@ -7740,6 +7741,14 @@
   "variable_option_labels": [
     {"text": "Woorden per optie", "scope": "hohenheim_field"},
     {"text": "De woorden waarmee elke optie getoond wordt, zoals Paper voor PAPER; een optie zonder woorden toont zichzelf.", "scope": "help"}
+  ],
+  "variable_open_when": [
+    {"text": "Open zolang", "scope": "hohenheim_field"},
+    {"text": "De sleutel van een andere vraag: zolang het antwoord daarop een van de waarden hieronder is, is elke tekst hier een antwoord en zijn de opties alleen suggesties (een server die zijn eigen jar draait, noemt zijn eigen versie).", "scope": "help"}
+  ],
+  "variable_open_when_values": [
+    {"text": "Openende antwoorden", "scope": "hohenheim_field"},
+    {"text": "De antwoorden op die vraag waarbij hier elke tekst mag, zoals CUSTOM.", "scope": "help"}
   ],
   "variable_generate": [
     {
@@ -19935,6 +19944,8 @@
     {"scope": "help", "text": "Een naam in een zone die Hohenheim beheert, zoals mc.example.com: die wijst naar deze host en krijgt een SRV-record voor de spelpoort. Leeg: geen speladres, en zijn records verdwijnen."}
   ],
   "port_spec_invalid": {"scope": "violations", "text": "Poort {$name} is niet geschreven als [hostpoort:]containerpoort/protocol: {$spec}."},
+  "variable_role_unknown": {"scope": "violations", "text": "De rol {$role} van een vraag kent deze server niet."},
+  "port_variable_unanswered": {"scope": "violations", "text": "Poort {$name} luistert op de poort die de variabele {$variable} antwoordt, en de app heeft daar geen antwoord op. Geef {$variable} een poortnummer."},
   "game_address_no_zone": {"scope": "violations", "text": "Geen zone die Hohenheim beheert omvat {$address}. Voeg de zone eerst toe onder DNS, of laat het speladres leeg."},
   "done_app": {"scope": "put_online", "text": "{$what}, op {$host}"},
   "done_ports": {"scope": "put_online", "text": ".match {$count :number}\none {{Op hostpoort {$ports}}}\n* {{Op hostpoorten {$ports}}}"},

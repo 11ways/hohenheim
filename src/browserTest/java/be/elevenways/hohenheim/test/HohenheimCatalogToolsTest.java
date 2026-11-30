@@ -216,7 +216,7 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(document).as("step 6: the document").contains("hohenheim-instance-template")
                 .contains("echo installed");
             assertThat(document).as("step 6: plain JSON an assistant parses, never the panel's compact wire form")
-                .startsWith("{\"format\":\"hohenheim-instance-template\",\"format_version\":1,")
+                .startsWith("{\"format\":\"hohenheim-instance-template\",\"format_version\":2,")
                 .doesNotContainPattern("\\$\\d+:|@\\d+\"|\":i\\d");
             assertThat(admin.call("template_import", Map.of("document", document, "catalog_app", "nginx")).error())
                 .as("step 6: one source only").isTrue();

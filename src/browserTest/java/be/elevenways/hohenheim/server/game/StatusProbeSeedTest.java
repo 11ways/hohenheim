@@ -176,6 +176,24 @@ class StatusProbeSeedTest extends HohenheimHttpTestBase {
                 .contains("Run what is already in its files");
             assertThat(questionsOf(server)).as("step 6: naming the jar it runs").contains("CUSTOM_SERVER=null");
             assertThat(questionsOf(customized)).as("step 6: the edited starter still asks nothing").isEmpty();
+
+            // 7. A server running what is already in its files says its own version: both servers' version is open
+            //    to any text while the type is CUSTOM. The backend is asked on the port its server listens on, a
+            //    question its owner answers (an import fills its own), which its status port follows; the edited
+            //    starter is left as the operator made it.
+            GameTemplateSeeder.declareOwnVersionAndPort();
+            for (Row each : List.of(server, backend)) {
+                assertThat(questionValue(each, "VERSION", InstanceTemplateVariableModel.SETTINGS))
+                    .as("step 7: the version opens beside CUSTOM").contains("open_when=TYPE")
+                    .contains("open_when_values=[CUSTOM]").contains("1.21.10");
+            }
+            assertThat(settingsOf(backend).get("published_ports")).as("step 7: the status port follows SERVER_PORT")
+                .isEqualTo(Map.of("status", "127.0.0.1::{{SERVER_PORT}}/tcp", "rcon", "127.0.0.1::25575/tcp"));
+            assertThat(questionsOf(backend)).as("step 7: asked, the game's own port its default")
+                .contains("SERVER_PORT=25565");
+            assertThat(settingsOf(server).get("published_ports")).as("step 7: the standalone server's ports stay")
+                .isEqualTo(Map.of("game", "25565/tcp", "rcon", "127.0.0.1::25575/tcp"));
+            assertThat(questionsOf(customized)).as("step 7: the edited starter still asks nothing").isEmpty();
         } finally {
             for (Row row : made) {
                 for (Row question : Models.get(InstanceTemplateVariableModel.class)

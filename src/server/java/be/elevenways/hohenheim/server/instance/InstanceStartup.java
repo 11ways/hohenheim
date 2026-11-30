@@ -1,6 +1,5 @@
 package be.elevenways.hohenheim.server.instance;
 
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.instance.InstanceVariableOperations.StartupInput;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -10,9 +9,7 @@ import be.elevenways.hohenheim.server.instance.variable.VariableTypeHandler;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.Nested;
-import be.elevenways.zenit.common.edit.submit.SubmittedValueCoercion;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.validation.Violations;
@@ -86,7 +83,7 @@ public final class InstanceStartup {
             }
             String key = question.get(InstanceTemplateVariableModel.KEY);
             String value = current.getOrDefault(key, question.get(InstanceTemplateVariableModel.DEFAULT_VALUE));
-            Object typed = typed(question, handler, value);
+            Object typed = typed(question, value, current);
             if (typed != null) {
                 answers.put(key, typed);
             }
@@ -146,18 +143,17 @@ public final class InstanceStartup {
         return new InstanceVariables().startEnvironment(instance);
     }
 
-    /** @return the stored text as the question's field reads it, null when its field refuses it (a stale option) */
-    @SuppressWarnings("unchecked")
-    private static @Nullable Object typed(@NonNull Row question, @NonNull VariableTypeHandler handler,
-                                          @Nullable String value) {
+    /**
+     * @param current the app's answers, which may open a choice to any text
+     * @return the stored text as the question's entry reads it, null when it refuses it (a stale option)
+     */
+    private static @Nullable Object typed(@NonNull Row question, @Nullable String value,
+                                          @NonNull Map<String, String> current) {
         if (value == null) {
             return null;
         }
-        Field<Object, ?> field = (Field<Object, ?>) handler.buildField(
-            question.get(InstanceTemplateVariableModel.KEY), "", null, false,
-            RawValues.map(question.get(InstanceTemplateVariableModel.SETTINGS)));
         try {
-            return SubmittedValueCoercion.coerceFieldOrThrow(field, value);
+            return InstanceVariables.answered(question, value, current);
         } catch (Violations refused) {
             return null;
         }

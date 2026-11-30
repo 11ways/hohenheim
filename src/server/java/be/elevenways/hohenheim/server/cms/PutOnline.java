@@ -965,7 +965,7 @@ public final class PutOnline {
         if (template != null) {
             for (PublishedPort port : offeredPorts(template)) {
                 lines.add(new SummaryLine(portLabel(port), HohenheimMicrocopy.PUT_ONLINE.of("summary_port")
-                    .withArg("port", port.containerPort() + "/" + port.protocol())));
+                    .withArg("port", port.containerText() + "/" + port.protocol())));
             }
         }
         return lines;

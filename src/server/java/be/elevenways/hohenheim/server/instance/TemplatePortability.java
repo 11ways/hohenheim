@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceTemplateDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.instance.ReadinessKind;
+import be.elevenways.hohenheim.instance.StopKind;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
@@ -44,8 +45,8 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * maps -- deliberately NOT the typed DRY wire: an import is an UNTRUSTED external edge,
  * so the shape is hand-validated field by field and no typed revival ever runs on it.
  *
- * Integrity is a sha256 over the canonical template body ({@code stringify} of the
- * template map), declared inside the document and re-verified on import; a signature
+ * Integrity is a sha256 over the canonical template body (keys sorted, absent values dropped, whole numbers as
+ * longs, written as plain JSON), declared inside the document and re-verified on import; a signature
  * scheme (operator keypairs) is NOT built -- checksummed, honest about it. Approval is
  * NEVER imported: every imported template lands unapproved, and an operator act is what
  * makes it tenant-selectable.
@@ -54,6 +55,15 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * of the kind, a secret question's default, a config file's content, which is stored encrypted) and lists the places
  * left out under {@code withheld}, inside the checksummed body; an import refuses such a document rather than land a
  * template whose secrets and files are silently empty.
+ *
+ * AIDEV-NOTE: the canonical body is written by {@code util.Json}, never {@code Zenit.DRY.stringify}: DRY shares a
+ * string that occurs twice by reference when it is the SAME instance, so its text, and the digest, followed which
+ * values the export's rows happened to share (a settings map read back from its column shares its repeated strings)
+ * and an import's parse never does. Version 1 documents carry that digest and are refused by their version. Found
+ * 2026-11-30: export then import of a seeded template was refused, no value differing.
+ *
+ * AIDEV-NOTE: an import stores every text the document carries as it is, null as null: trimming dropped a config
+ * file's last line break and wrote an absent value as an empty one, so an exported import exported differently.
  */
 public final class TemplatePortability {
 
@@ -61,7 +71,7 @@ public final class TemplatePortability {
     public static final String FORMAT = "hohenheim-instance-template";
 
     /** The one format version this build writes and reads. */
-    public static final int FORMAT_VERSION = 1;
+    public static final int FORMAT_VERSION = 2;
 
     // -- export ---------------------------------------------------------------
 
@@ -82,10 +92,7 @@ public final class TemplatePortability {
         document.put("exported_at", Now.instant().toString());
         Map<String, Object> checksum = new LinkedHashMap<>();
         checksum.put("algorithm", "sha256");
-        // Over the body as an import parses it back from the plain JSON, so the verifier recomputes this very digest.
-        @SuppressWarnings("unchecked")
-        Map<String, Object> asRead = (Map<String, Object>) Zenit.DRY.parse(Json.stringify(body));
-        checksum.put("value", checksumOf(asRead));
+        checksum.put("value", checksumOf(body));
         document.put("checksum", checksum);
         document.put("template", body);
         // A package building on another travels as written; the document says what it builds on, which the
@@ -126,6 +133,9 @@ public final class TemplatePortability {
         body.put("readiness_line", template.get(InstanceTemplateModel.READINESS_LINE));
         body.put("readiness_target", template.get(InstanceTemplateModel.READINESS_TARGET));
         body.put("stop_command", template.get(InstanceTemplateModel.STOP_COMMAND));
+        body.put("start_command", template.get(InstanceTemplateModel.START_COMMAND));
+        body.put("stop_kind", template.get(InstanceTemplateModel.STOP_KIND));
+        body.put("stop_grace_seconds", template.get(InstanceTemplateModel.STOP_GRACE_SECONDS));
 
         List<Map<String, Object>> variables = new ArrayList<>();
         for (Row declared : Models.get(InstanceTemplateVariableModel.class)
@@ -137,6 +147,7 @@ public final class TemplatePortability {
             variable.put("type", declared.get(InstanceTemplateVariableModel.TYPE));
             variable.put("settings", declared.get(InstanceTemplateVariableModel.SETTINGS));
             variable.put("required", declared.get(InstanceTemplateVariableModel.REQUIRED));
+            variable.put("role", declared.get(InstanceTemplateVariableModel.ROLE));
             boolean secret = withhold && InstanceVariables.handlerOf(declared).isSecretValue()
                 && !trimmed(declared.get(InstanceTemplateVariableModel.DEFAULT_VALUE)).isEmpty();
             if (secret) withheld.add("variables." + declared.get(InstanceTemplateVariableModel.KEY) + ".default_value");
@@ -220,7 +231,7 @@ public final class TemplatePortability {
      * change meaning (a value, a key, an entry) still changes the digest.
      */
     public static @NonNull String checksumOf(@NonNull Map<String, Object> body) {
-        return SecureTokens.sha256Hex(Zenit.DRY.stringify(canonical(body)));
+        return SecureTokens.sha256Hex(Json.stringify(canonical(body)));
     }
 
     private static @Nullable Object canonical(@Nullable Object value) {
@@ -334,6 +345,11 @@ public final class TemplatePortability {
                 throw Violations.ofField("type", type,
                     HohenheimMicrocopy.VIOLATIONS.of("variable_type_unknown").withArg("type", type));
             }
+            Object role = variable.get("role");
+            if (role != null && !InstanceTemplateVariableModel.ROLE.getValues().containsKey(String.valueOf(role))) {
+                throw Violations.ofField("role", role, HohenheimMicrocopy.VIOLATIONS.of("variable_role_unknown")
+                    .withArg("role", String.valueOf(role)));
+            }
             variableSettings.add(InstanceKindFields.typedNumbers(InstanceTemplateVariableModel.SETTINGS, type,
                 RawValues.map(variable.get("settings"))));
         }
@@ -373,16 +389,16 @@ public final class TemplatePortability {
         InstanceTemplateModel templates = Models.get(InstanceTemplateModel.class);
         Row template = templates.createEmptyRow();
         template.set(InstanceTemplateModel.NAME, name);
-        template.set(InstanceTemplateModel.DESCRIPTION, trimmed(body.get("description")));
+        template.set(InstanceTemplateModel.DESCRIPTION, text(body.get("description")));
         template.set(InstanceTemplateModel.KIND, kind);
         template.set(InstanceTemplateModel.SETTINGS, InstanceKindFields.typedNumbers(
             InstanceTemplateModel.SETTINGS, kind,
             RawValues.map(body.get("settings"))));
         template.set(InstanceTemplateModel.VERSION,
             body.get("version") instanceof Number v && v.intValue() > 0 ? v.intValue() : 1);
-        template.set(InstanceTemplateModel.INSTALL_IMAGE, trimmed(body.get("install_image")));
-        template.set(InstanceTemplateModel.INSTALL_SCRIPT, trimmed(body.get("install_script")));
-        template.set(InstanceTemplateModel.UPDATE_SCRIPT, trimmed(body.get("update_script")));
+        template.set(InstanceTemplateModel.INSTALL_IMAGE, text(body.get("install_image")));
+        template.set(InstanceTemplateModel.INSTALL_SCRIPT, text(body.get("install_script")));
+        template.set(InstanceTemplateModel.UPDATE_SCRIPT, text(body.get("update_script")));
         template.set(InstanceTemplateModel.REINSTALL_POLICY,
             InstanceTemplateModel.REINSTALL_CLEAR.equals(body.get("reinstall_policy"))
                 ? InstanceTemplateModel.REINSTALL_CLEAR : InstanceTemplateModel.REINSTALL_PRESERVE);
@@ -391,9 +407,18 @@ public final class TemplatePortability {
         ReadinessKind readinessKind = ReadinessKind.forToken(trimmed(body.get("readiness_kind")));
         template.set(InstanceTemplateModel.READINESS_KIND,
             readinessKind == null ? ReadinessKind.PORT.token() : readinessKind.token());
-        template.set(InstanceTemplateModel.READINESS_LINE, trimmed(body.get("readiness_line")));
-        template.set(InstanceTemplateModel.READINESS_TARGET, trimmed(body.get("readiness_target")));
-        template.set(InstanceTemplateModel.STOP_COMMAND, trimmed(body.get("stop_command")));
+        template.set(InstanceTemplateModel.READINESS_LINE, text(body.get("readiness_line")));
+        template.set(InstanceTemplateModel.READINESS_TARGET, text(body.get("readiness_target")));
+        template.set(InstanceTemplateModel.STOP_COMMAND, text(body.get("stop_command")));
+        template.set(InstanceTemplateModel.START_COMMAND, text(body.get("start_command")));
+        // An unknown stop kind fails CLOSED to the column default, as the readiness kind does.
+        StopKind stopKind = StopKind.forToken(trimmed(body.get("stop_kind")));
+        if (stopKind != null) {
+            template.set(InstanceTemplateModel.STOP_KIND, stopKind.token());
+        }
+        if (body.get("stop_grace_seconds") instanceof Number grace && grace.intValue() > 0) {
+            template.set(InstanceTemplateModel.STOP_GRACE_SECONDS, grace.intValue());
+        }
         // NEVER approved by import -- that is the operator's explicit act.
         template.set(InstanceTemplateModel.SOURCE,
             source == null || source.isBlank() ? "import" : source.trim());
@@ -408,13 +433,15 @@ public final class TemplatePortability {
             Row row = variableModel.createEmptyRow();
             row.set(InstanceTemplateVariableModel.TEMPLATE_ID, templateId);
             row.set(InstanceTemplateVariableModel.KEY, trimmed(variable.get("key")));
-            row.set(InstanceTemplateVariableModel.LABEL, trimmed(variable.get("label")));
-            row.set(InstanceTemplateVariableModel.DESCRIPTION, trimmed(variable.get("description")));
+            row.set(InstanceTemplateVariableModel.LABEL, text(variable.get("label")));
+            row.set(InstanceTemplateVariableModel.DESCRIPTION, text(variable.get("description")));
             row.set(InstanceTemplateVariableModel.TYPE, trimmed(variable.get("type")));
             row.set(InstanceTemplateVariableModel.SETTINGS, variableSettings.get(index));
             row.set(InstanceTemplateVariableModel.REQUIRED,
                 Boolean.TRUE.equals(variable.get("required")));
-            row.set(InstanceTemplateVariableModel.DEFAULT_VALUE, trimmed(variable.get("default_value")));
+            row.set(InstanceTemplateVariableModel.DEFAULT_VALUE, text(variable.get("default_value")));
+            // A role says what an answer does beyond its variable; an unknown one was refused above.
+            row.set(InstanceTemplateVariableModel.ROLE, text(variable.get("role")));
             // The document lists the questions in the order they are asked, so its order is their place.
             row.set(InstanceTemplateVariableModel.POSITION, index);
             variableModel.save(row);
@@ -425,7 +452,7 @@ public final class TemplatePortability {
             Row row = fileModel.createEmptyRow();
             row.set(InstanceTemplateFileModel.TEMPLATE_ID, templateId);
             row.set(InstanceTemplateFileModel.CONTAINER_PATH, trimmed(file.get("container_path")));
-            row.set(InstanceTemplateFileModel.CONTENT, trimmed(file.get("content")));
+            row.set(InstanceTemplateFileModel.CONTENT, text(file.get("content")));
             String mode = trimmed(file.get("mode"));
             row.set(InstanceTemplateFileModel.MODE, mode.isEmpty() ? "0644" : mode);
             fileModel.save(row);
@@ -495,6 +522,11 @@ public final class TemplatePortability {
             }
         }
         return entries;
+    }
+
+    /** @return the document's text as it carries it, null for none: an import changes no text it stores */
+    private static @Nullable String text(@Nullable Object value) {
+        return value == null ? null : String.valueOf(value);
     }
 
 }

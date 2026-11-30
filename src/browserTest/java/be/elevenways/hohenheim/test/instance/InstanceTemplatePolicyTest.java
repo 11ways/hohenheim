@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.TemplatePortability;
+import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -404,6 +405,40 @@ class InstanceTemplatePolicyTest extends HohenheimHttpTestBase {
         Models.get(InstanceTemplateModel.class).save(imported);
         InstanceTemplates.requireSelectable(
             Models.get(InstanceTemplateModel.class).findById(importedId), null);
+
+        // 6. THE ROUND TRIP of every seeded template: its export's own checksum is the one its body computes as
+        //    parsed; imported under another name and exported again, the two templates differ in their name alone,
+        //    value by value (a config file's last line break, an absent text, its questions' place and role).
+        List<Row> seeded = Models.get(InstanceTemplateModel.class).find()
+            .where(InstanceTemplateModel.SOURCE.eq(InstanceTemplateModel.SOURCE_STARTER)).all();
+        assertThat(seeded).as("step 6: the seeded templates").isNotEmpty();
+        for (Row starter : seeded) {
+            String name = starter.get(InstanceTemplateModel.NAME);
+            Map<String, Object> first = documentOf(new TemplatePortability().export(starter));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> firstBody = (Map<String, Object>) first.get("template");
+            @SuppressWarnings("unchecked")
+            String declared = (String) ((Map<String, Object>) first.get("checksum")).get("value");
+            assertThat(TemplatePortability.checksumOf(firstBody)).as("step 6: %s's export verifies as written", name)
+                .isEqualTo(declared);
+            Map<String, Object> renamed = new LinkedHashMap<>(firstBody);
+            renamed.put("name", PREFIX + "round-trip " + name);
+            Map<String, Object> copy = new LinkedHashMap<>(first);
+            copy.put("template", renamed);
+            copy.put("checksum", Map.of("algorithm", "sha256", "value", TemplatePortability.checksumOf(renamed)));
+            int copied = new TemplatePortability().importDocument(Json.stringify(copy), PREFIX + "round-trip");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> secondBody = (Map<String, Object>) documentOf(new TemplatePortability().export(
+                Models.get(InstanceTemplateModel.class).findById(copied))).get("template");
+            assertThat(secondBody).as("step 6: %s exported again differs in its name alone", name)
+                .isEqualTo(renamed);
+        }
+    }
+
+    /** @return an export document as a strict JSON reader reads it, its numbers as they are written */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> documentOf(String json) {
+        return (Map<String, Object>) Zenit.DRY.parseJsonTree(json);
     }
 
     /**

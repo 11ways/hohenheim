@@ -38,8 +38,10 @@ import java.util.regex.Pattern;
  * write that withdraws it; one the operator wrote stays his even when it routes only to Hohenheim's backends, unless
  * the backend it routes to goes, when it goes too and the answer names it (coordinator's ruling 2026-11-30). A write
  * and its staging are one path ({@link #merged}): a write splices the file as the proxy holds it, and only the
- * staging that carries that write withdraws what it withdrew; a deploy's staging withdraws nothing, so a forced host
- * he wrote into the file after the write stays his. A renamed backend keeps its line, and the try list and his forced
+ * staging that carries that write withdraws what it withdrew; a deploy's staging withdraws only a forced host naming
+ * an address of this install that no address of the proxy declares ({@link #unstagedWithdrawals}: a write the file
+ * never took), so a forced host he wrote into the file after the write stays his. A renamed backend keeps its line,
+ * and the try list and his forced
  * hosts follow the new name. The operator's entries keep their lines, comments and places; his try names keep their
  * order, Hohenheim's tried backends standing as one run where its first one stood (after his, the first time). Found
  * 2026-11-30 on Daystrom: the whole-table write dropped an imported proxy's 20 backends, its try list and 13 forced
@@ -177,7 +179,8 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
      *
      * @param withdrawing whether the carry stages the write that made {@code from} from {@code into}: a forced host
      *                    routing only to Hohenheim's backends that {@code from} lacks was withdrawn by it and leaves;
-     *                    false keeps every such host, the operator's
+     *                    false keeps every such host the operator's ({@link #unstagedWithdrawals}: one naming an
+     *                    address of this install is Hohenheim's, withdrawn by a write no staging carried, and leaves)
      * @return {@code into} with Hohenheim's entries as {@code from} holds them, every entry of the operator's kept
      * @throws TomlTables.FormatException when either document cannot be read without guessing
      * @throws FileFormat.Taken           when one of Hohenheim's names is the operator's entry in {@code into}
@@ -199,7 +202,8 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
                 hosts.put(entry.key(), entry.strings());
             }
         }
-        return this.merged(into, servers, tried, hosts, withdrawing ? null : Set.of(), new ArrayList<>());
+        return this.merged(into, servers, tried, hosts,
+            withdrawing ? null : this.unstagedWithdrawals(into, servers.keySet(), hosts.keySet()), new ArrayList<>());
     }
 
     /**
@@ -240,13 +244,47 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
         for (TomlTables.Entry entry : TomlTables.entries(copy, this.forcedHostsTable)) {
             known.add(entry.key());
         }
+        Set<String> recorded = this.unstagedWithdrawals(held, ours, known);
         Map<String, @Nullable String> his = new LinkedHashMap<>();
         for (TomlTables.Entry entry : TomlTables.entries(held, this.forcedHostsTable)) {
-            if (!known.contains(entry.key()) && routesOnlyTo(entry, ours)) {
+            if (!known.contains(entry.key()) && !recorded.contains(entry.key()) && routesOnlyTo(entry, ours)) {
                 his.put(entry.key(), TomlTables.stringArray(entry.strings()));
             }
         }
         return his.isEmpty() ? copy : TomlTables.withEntries(copy, this.forcedHostsTable, his, null);
+    }
+
+    /**
+     * The forced hosts Hohenheim withdrew while the proxy's file could not take it (no container, an unreachable
+     * daemon): routing only to Hohenheim's backends (the container address rule), absent from Hohenheim's copy (what
+     * its addresses declared at the last write, and his it took in), and naming an address this install records.
+     * The operator's own hostnames are no address here, so his forced hosts, written after a write, stay his whatever
+     * they route to.
+     *
+     * AIDEV-NOTE: chosen 2026-11-30 (brief F8 item 5) over a new table: the records already say which hostnames are
+     * Hohenheim's. A hostname whose address was itself deleted or renamed is recorded nowhere any more, so its forced
+     * host stays until a write that reaches the file withdraws it.
+     *
+     * @param ours     the names of Hohenheim's backends
+     * @param declared the forced hosts Hohenheim's copy holds
+     * @return those hostnames; empty without a query when the file holds no candidate
+     * @throws TomlTables.FormatException when the document cannot be read without guessing
+     */
+    private @NonNull Set<String> unstagedWithdrawals(@NonNull String held, @NonNull Collection<String> ours,
+                                                     @NonNull Set<String> declared) {
+        Set<String> hohenheims = new LinkedHashSet<>(ours);
+        for (TomlTables.Entry entry : TomlTables.entries(held, this.serversTable)) {
+            if (!entry.key().equals(this.tryKey) && isHohenheims(entry)) {
+                hohenheims.add(entry.key());
+            }
+        }
+        Set<String> candidates = new LinkedHashSet<>();
+        for (TomlTables.Entry entry : TomlTables.entries(held, this.forcedHostsTable)) {
+            if (!declared.contains(entry.key()) && routesOnlyTo(entry, hohenheims)) {
+                candidates.add(entry.key());
+            }
+        }
+        return candidates.isEmpty() ? Set.of() : GameDomains.recordedHostnames(candidates);
     }
 
     /**

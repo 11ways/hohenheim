@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -32,8 +33,13 @@ public record PortPublication(int containerPort,
     public static final String TCP = "tcp";
     public static final String UDP = "udp";
 
-    /** @return the publication a declared published port asks for, its host port pre-allocated when it names one */
-    public static @NonNull PortPublication of(@NonNull PublishedPort port) {
+    /**
+     * @return the publication a declared published port asks for, its host port pre-allocated when it names one
+     * @throws Violations for a port whose container part names a variable the
+     *         deploy did not substitute
+     */
+    public static @NonNull PortPublication of(@NonNull PublishedPort declared) {
+        PublishedPort port = declared.requireResolved();
         return new PortPublication(port.containerPort(), UDP.equals(port.protocol()) ? UDP : TCP, !port.loopback(),
             port.hostPort(), null);
     }

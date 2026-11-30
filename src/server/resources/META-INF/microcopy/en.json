@@ -6426,6 +6426,7 @@
   "map_entry_value": { "text": "The text the key is set to.", "scope": "help" },
   "port_entry_name": { "text": "The port's purpose (game, query, rcon, voice) or your own name; an entry naming a port already published replaces it.", "scope": "help" },
   "port_entry_container": { "text": "The port inside the app, from 1 to 65535.", "scope": "help" },
+  "port_entry_container_variable": { "text": "The key of the app variable whose answer is the port inside the app, in place of container_port: the port follows the answer, as a server's own server-port does.", "scope": "help" },
   "port_entry_protocol": { "text": "tcp or udp; tcp when left out.", "scope": "help" },
   "port_entry_host": { "text": "A fixed port on the host; left out, a free one is picked when the port is claimed.", "scope": "help" },
   "port_entry_loopback": { "text": "Set true to publish on 127.0.0.1 of the host only, instead of every address.", "scope": "help" },
@@ -7740,6 +7741,14 @@
   "variable_option_labels": [
     {"text": "Option words", "scope": "hohenheim_field"},
     {"text": "The words each option is shown with, such as Paper for PAPER; an option without any shows as itself.", "scope": "help"}
+  ],
+  "variable_open_when": [
+    {"text": "Open while", "scope": "hohenheim_field"},
+    {"text": "The key of another question: while its answer is one of the values below, any text is an answer here and the options are only suggestions (a server running its own jar says its own version).", "scope": "help"}
+  ],
+  "variable_open_when_values": [
+    {"text": "Opening answers", "scope": "hohenheim_field"},
+    {"text": "The answers of that question that take any text here, such as CUSTOM.", "scope": "help"}
   ],
   "variable_generate": [
     {
@@ -19935,6 +19944,8 @@
     {"scope": "help", "text": "A name in a zone Hohenheim manages, such as mc.example.com: it points at this host and gets an SRV record for the game port. Empty: no game address, and its records go."}
   ],
   "port_spec_invalid": {"scope": "violations", "text": "Port {$name} is not written as [host port:]container port/protocol: {$spec}."},
+  "variable_role_unknown": {"scope": "violations", "text": "A question's role {$role} is none this server knows."},
+  "port_variable_unanswered": {"scope": "violations", "text": "Port {$name} listens on the port the variable {$variable} answers, and the app has no answer to it. Give {$variable} a port number."},
   "game_address_no_zone": {"scope": "violations", "text": "No zone Hohenheim manages covers {$address}. Add the zone under DNS first, or leave the game address empty."},
   "done_app": {"scope": "put_online", "text": "{$what}, on {$host}"},
   "done_ports": {"scope": "put_online", "text": ".match {$count :number}\none {{On host port {$ports}}}\n* {{On host ports {$ports}}}"},

@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.instance.variable;
 
 import be.elevenways.hohenheim.instance.VariableTypeInfo;
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
+import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
+import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -29,6 +31,15 @@ public interface VariableTypeHandler extends VariableTypeInfo {
      */
     @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label, @Nullable String help,
                                     boolean required, @NonNull Map<String, Object> settings);
+
+    /**
+     * The form entry one declared variable is asked and judged by: its field's own derivation, unless the type asks it
+     * another way (a choice that opens to any text beside another answer).
+     */
+    default @NonNull FormEntry buildEntry(@NonNull String key, @NonNull String label, @Nullable String help,
+                                          boolean required, @NonNull Map<String, Object> settings) {
+        return FieldFormEntryRegistry.INSTANCE.deriveEntry(buildField(key, label, help, required, settings));
+    }
 
     /**
      * A variable's field builder carrying its template's words: its label and, when it has one, its help line. Both are

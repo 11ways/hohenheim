@@ -4,6 +4,9 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.edit.FieldFormEntryDefaults;
+import be.elevenways.zenit.common.edit.FormEntry;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.ListField;
@@ -16,12 +19,18 @@ import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Closed-choice variable: the declared options ARE the enum values, so a value outside
  * them is a typed coercion refusal, not a string that slipped through.
+ *
+ * AIDEV-NOTE: a choice may be OPEN while another question holds given answers ({@link #OPEN_WHEN},
+ * {@link #OPEN_WHEN_VALUES}): then any text is its answer and the options are suggestions (zenit's
+ * {@code Select.openWhen}), as a server running its own jar says its own version. The create form, the Startup tab and
+ * {@code variable_set} judge it through the same entry ({@link #buildEntry}).
  */
 public final class SelectVariableType implements VariableTypeHandler {
 
@@ -41,6 +50,20 @@ public final class SelectVariableType implements VariableTypeHandler {
             .help(HohenheimMicrocopy.HELP.of("variable_option_labels"))
             .entries(InstanceKindFields.keyValues()).build());
 
+    /** The key of the template's question whose answer opens this choice to any text; blank for always closed. */
+    public static final StringField OPEN_WHEN = SETTINGS_SCHEMA.addField(
+        StringField.builder().name("open_when")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_open_when"))
+            .help(HohenheimMicrocopy.HELP.of("variable_open_when"))
+            .build());
+
+    /** The answers of {@link #OPEN_WHEN}'s question that open this choice to any text. */
+    public static final ListField<String> OPEN_WHEN_VALUES = SETTINGS_SCHEMA.addField(
+        ListField.builder(StringField.builder().name("open_value").build()).name("open_when_values")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("variable_open_when_values"))
+            .help(HohenheimMicrocopy.HELP.of("variable_open_when_values"))
+            .build());
+
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
@@ -59,6 +82,39 @@ public final class SelectVariableType implements VariableTypeHandler {
     @Override
     public @NonNull Field<?, ?> buildField(@NonNull String key, @NonNull String label, @Nullable String help,
                                            boolean required, @NonNull Map<String, Object> settings) {
+        return choiceField(key, label, help, required, settings);
+    }
+
+    @Override
+    public @NonNull FormEntry buildEntry(@NonNull String key, @NonNull String label, @Nullable String help,
+                                         boolean required, @NonNull Map<String, Object> settings) {
+        return select(choiceField(key, label, help, required, settings), settings).build();
+    }
+
+    /**
+     * The question's select, open while the question {@link #OPEN_WHEN} names holds one of {@link #OPEN_WHEN_VALUES},
+     * for an entry that adds to it (the memory question's line).
+     */
+    public static Select.@NonNull Builder<String> select(@NonNull EnumField field,
+                                                         @NonNull Map<String, Object> settings) {
+        Select.Builder<String> select = FieldFormEntryDefaults.enumSelect(field);
+        String sibling = settings.get(OPEN_WHEN.getName()) instanceof String text ? text.strip() : "";
+        List<String> opening = new ArrayList<>();
+        if (settings.get(OPEN_WHEN_VALUES.getName()) instanceof List<?> values) {
+            for (Object value : values) {
+                if (value instanceof String text && !text.isBlank()) {
+                    opening.add(text.strip());
+                }
+            }
+        }
+        if (!sibling.isEmpty() && !opening.isEmpty()) {
+            select.openWhen(sibling, opening.toArray(String[]::new));
+        }
+        return select;
+    }
+
+    private static @NonNull EnumField choiceField(@NonNull String key, @NonNull String label, @Nullable String help,
+                                                  boolean required, @NonNull Map<String, Object> settings) {
         EnumField.Builder builder = VariableTypeHandler.worded(EnumField.builder(key), label, help);
         Map<?, ?> labels = settings.get(LABELS.getName()) instanceof Map<?, ?> declared ? declared : Map.of();
         if (settings.get("options") instanceof List<?> options) {

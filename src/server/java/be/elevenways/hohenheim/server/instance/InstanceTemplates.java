@@ -16,14 +16,13 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
 import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.instance.variable.SelectVariableType;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypeHandler;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.EditContext;
-import be.elevenways.zenit.common.edit.FieldFormEntryDefaults;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.Plain;
-import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.edit.submit.FormValidator;
 import be.elevenways.zenit.common.edit.submit.SubmittedValueCoercion;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -102,14 +101,17 @@ public final class InstanceTemplates {
             String label = labelOf(declared);
             boolean required = Boolean.TRUE.equals(
                 declared.get(InstanceTemplateVariableModel.REQUIRED));
-            Field<?, ?> field = handler.buildField(key, label, declared.get(InstanceTemplateVariableModel.DESCRIPTION),
-                required, RawValues.map(declared.get(InstanceTemplateVariableModel.SETTINGS)));
+            String help = declared.get(InstanceTemplateVariableModel.DESCRIPTION);
+            Map<String, Object> settings = RawValues.map(declared.get(InstanceTemplateVariableModel.SETTINGS));
             if (!isMemoryQuestion(declared)) {
-                builder.add(field);
-            } else if (field instanceof EnumField choice) {
+                builder.add(handler.buildEntry(key, label, help, required, settings));
+                continue;
+            }
+            Field<?, ?> field = handler.buildField(key, label, help, required, settings);
+            if (field instanceof EnumField choice) {
                 // The server's memory says what the project has left beside it, whatever its type draws.
-                builder.add(Select.of(choice).options(FieldFormEntryDefaults.enumOptionSource(choice))
-                    .contextHelp(InstanceTemplates::memoryLine).build());
+                builder.add(SelectVariableType.select(choice, settings).contextHelp(InstanceTemplates::memoryLine)
+                    .build());
             } else {
                 builder.add(Plain.of(field).withContextHelp(InstanceTemplates::memoryLine));
             }
