@@ -605,6 +605,19 @@ final class AppOverview {
      */
     private static @NonNull WidgetTree remembered(@Nullable AppFacts facts, @NonNull List<KeptRow> domains,
                                                   HeldRecords.@NonNull Holder server, @NonNull AccessContext access) {
+        return compose(List.of(), List.of(CardWidget.ofFacts(HohenheimMicrocopy.HELD_APP.of("held_app_remembers")
+            .withArg("master", LinkedServers.ownName()), rememberedFacts(facts, domains, server, access))), List.of());
+    }
+
+    /**
+     * THE facts this server remembers of a linked server's app, as its "What this server remembers" card and a read
+     * of the app while its server does not answer both say them ({@link RememberedReads}).
+     *
+     * @param facts what its server last told of the app, null when it told nothing this build reads
+     */
+    static @NonNull List<WidgetFact> rememberedFacts(@Nullable AppFacts facts, @NonNull List<KeptRow> domains,
+                                                     HeldRecords.@NonNull Holder server,
+                                                     @NonNull AccessContext access) {
         List<WidgetFact> lines = new ArrayList<>();
         if (facts != null) {
             lines.add(WidgetFact.of(access.text(HohenheimMicrocopy.APP_OVERVIEW.of("kind")),
@@ -630,8 +643,15 @@ final class AppOverview {
                         .withArg("day", AppDirectory.recentDay(access.getReader(), server.lastSeen())))));
             }
         }
-        return compose(List.of(), List.of(CardWidget.ofFacts(HohenheimMicrocopy.HELD_APP.of("held_app_remembers")
-            .withArg("master", LinkedServers.ownName()), lines)), List.of());
+        return lines;
+    }
+
+    /** @return {@link #rememberedFacts} of the app a kept record makes, read with the kept rows of the request */
+    static @NonNull List<WidgetFact> rememberedFacts(@NonNull KeptRow row, @NonNull Source source,
+                                                     @NonNull AccessContext access) {
+        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(row), "a held app's server");
+        return rememberedFacts(AppStates.told(server, source.token() + "-" + row.key()), keptDomains(row, source),
+            server, access);
     }
 
     /**

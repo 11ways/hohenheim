@@ -32,6 +32,7 @@ import be.elevenways.zenit.server.peer.RelayedChannels;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRows;
 import be.elevenways.zenit.server.peer.SharedRowsPage;
+import be.elevenways.zenit.server.peer.HeldRows;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -99,6 +100,7 @@ public final class ClusterHandlers {
         ClusterNudge.install();
         ClusterCodes.install();
         ClusterCalls.install();
+        HeldRows.SEAM.installSole(LinkedServers.SHOWN);
         offerStates();
         ClusterEndpoints.GENERATIONS.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> generations = new LinkedHashMap<>();

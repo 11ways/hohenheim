@@ -22204,6 +22204,8 @@
   "held_app_waiting_tabs_title": {"text": "Logs, console, bestanden, statistieken, back-ups, volumes, databases en geschiedenis wachten", "scope": "held_app"},
   "held_app_waiting_tabs": {"text": "Ze tonen wat op {$server} draait en worden nog niet naar deze server gebracht. Open ze intussen op {$server}.", "scope": "held_app"},
   "held_app_remembers": {"text": "Wat {$master} onthoudt", "scope": "held_app"},
+  "held_read_remembered": {"text": "{$since} Dit is wat {$master} ervan onthoudt, zoals het was toen het laatst antwoordde; er is nu niets van gelezen.", "scope": "held_app"},
+  "held_read_not_kept": {"text": "(hier wordt er niets van onthouden)", "scope": "held_app"},
   "held_app_last_state": {"text": "Toestand toen laatst gezien", "scope": "held_app"},
   "held_app_state_at": {"text": ".match {$day :string}\ntoday {{{$state} om {$at :time}}}\n* {{{$state} op {$at :datetime}}}", "scope": "held_app"},
   "storage_gone": {"text": "Die opslagplaats bestaat niet meer. Kies een andere.", "scope": "violations"},

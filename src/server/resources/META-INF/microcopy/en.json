@@ -22204,6 +22204,8 @@
   "held_app_waiting_tabs_title": {"text": "Logs, console, files, stats, backups, volumes, databases and history wait", "scope": "held_app"},
   "held_app_waiting_tabs": {"text": "They show what runs on {$server} and are not brought to this server yet. Open them on {$server} meanwhile.", "scope": "held_app"},
   "held_app_remembers": {"text": "What {$master} remembers", "scope": "held_app"},
+  "held_read_remembered": {"text": "{$since} This is what {$master} remembers of it, as it was when it last answered; nothing was read from it now.", "scope": "held_app"},
+  "held_read_not_kept": {"text": "(nothing of it is remembered here)", "scope": "held_app"},
   "held_app_last_state": {"text": "State when last seen", "scope": "held_app"},
   "held_app_state_at": {"text": ".match {$day :string}\ntoday {{{$state} at {$at :time}}}\n* {{{$state} at {$at :datetime}}}", "scope": "held_app"},
   "storage_gone": {"text": "That storage no longer exists. Choose another one.", "scope": "violations"},

@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimStatsFunctions;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
+import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -768,6 +769,37 @@ class LinkedServersJourneyTest {
             assertThat(children.error()).as("step 3: list of the app " + children.text()).isFalse();
             assertThat(children.text()).as("step 3: Kuifje's own list of its variables").contains("GREETING")
                 .isEqualTo(own.call("list", ofApp).text());
+            //    The master's own list of apps names Kuifje's app beside its own, by its code and under Kuifje's
+            //    name, the one list of every server: the Server filter keeps one server's, and the list reads the kept
+            //    records and the links as often for three linked servers as for one.
+            Map<String, Object> apps = Map.of("kind", "app", "search", "carried-app");
+            McpHttpSession.Answer allApps = master.call("list", apps);
+            assertThat(allApps.error()).as("step 3b: list " + allApps.text()).isFalse();
+            assertThat(allApps.text()).as("step 3b: Kuifje's app, by its code, under Kuifje")
+                .contains(appCode + " carried-app server: Kuifje").contains("server");
+            McpHttpSession.Answer kuifjeApps = master.call("list", Map.of("kind", "app", "search", "carried-app",
+                "filter", List.of(Map.of("field", "server", "value", "Kuifje"))));
+            assertThat(kuifjeApps.text()).as("step 3b: the Server filter keeps Kuifje's").contains(appCode);
+            McpHttpSession.Answer onMaster = master.call("list", Map.of("kind", "app", "search", "carried-app",
+                "filter", List.of(Map.of("field", "server", "value", "Robbedoes"))));
+            assertThat(onMaster.error()).as("step 3b: " + onMaster.text()).isFalse();
+            assertThat(onMaster.text()).as("step 3b: and the master's own alone").doesNotContain(appCode);
+            DatasourceProbe listProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
+                .getResolvedDatasource());
+            DatasourceProbe.Statements listOne = listProbe.statementsOf(() -> master.call("list", apps));
+            List<UUID> listPlants = new ArrayList<>();
+            DatasourceProbe.Statements listThree;
+            try {
+                listPlants.add(plant("gaston", "https://gaston.cluster.test"));
+                listPlants.add(plant("lagaffe", "https://lagaffe.cluster.test"));
+                listThree = listProbe.statementsOf(() -> master.call("list", apps));
+            } finally {
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(listPlants)).delete();
+            }
+            for (String table : List.of(PeerRecordModel.TABLE, "linked_servers")) {
+                assertThat(listThree.executedNaming(table)).as("step 3b: the list reads %s as often for three"
+                    + " servers", table).isEqualTo(listOne.executedNaming(table)).isPositive();
+            }
 
             // 4. A code of the master's own site is read on the master: nothing is sent to Kuifje. A read naming that
             //    site and Kuifje's app is refused in words, and nothing is sent either.
@@ -817,14 +849,17 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("tool-master " + ownCode + " " + operatorId))
                 .as("step 6: a managed server speaks for nobody on its master").isEqualTo("status 403");
 
-            // 7. Kuifje does not answer: the call says so, naming it, and nothing is answered from the master's
-            //    record.
+            // 7. Kuifje does not answer: a read of its app answers what the master remembers of it, as its page's
+            //    card says it, under the words saying since when Kuifje does not answer and that nothing was read
+            //    from it now.
             relay.retarget(closedPort());
             McpHttpSession.Answer silent = master.call("read", Map.of("codes", List.of(appCode)));
             relay.retarget(kuifje.port());
-            assertThat(silent.error()).as("step 8: an error").isTrue();
-            assertThat(silent.text()).as("step 8: in words, a read's").isEqualTo("Kuifje does not answer, so nothing"
-                + " can be read from it now; its pages here show what this server remembers of it.");
+            assertThat(silent.error()).as("step 7: answered " + silent.text()).isFalse();
+            assertThat(silent.text()).as("step 7: from what the master remembers, marked so")
+                .startsWith("Kuifje does not answer since ").contains("This is what Robbedoes remembers of it")
+                .contains("nothing was read from it now").contains(appCode + " carried-app")
+                .contains("State when last seen: ");
 
             // 8. The master's list opens Kuifje's app on the SAME page a workload of the master opens (its Instances
             //    page, the key it keeps it by), drawn from what Kuifje told alone: its name, its host there and its
@@ -2021,6 +2056,31 @@ class LinkedServersJourneyTest {
             assertThat(count("linked_server_recovered_subject") - recoveredBefore)
                 .as("step 6: no recovery alert without a stop alert").isEqualTo(1);
             Now.setOffset(Duration.ZERO);
+            //    Something else answers at Kuifje's address (a web page, as a catch-all site of the address's own
+            //    server answers): the master says so in those words, never that Kuifje does not answer.
+            HttpServer elsewhere = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            elsewhere.createContext("/", exchange -> {
+                byte[] page = "<html><body>Welcome</body></html>".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "text/html");
+                exchange.sendResponseHeaders(200, page.length);
+                exchange.getResponseBody().write(page);
+                exchange.close();
+            });
+            elsewhere.start();
+            try {
+                relay.retarget(elsewhere.getAddress().getPort());
+                LinkedServers.sweep();
+                assertThat((String) only().get(LinkedServerModel.LAST_FAILURE)).as("step 6: a bad answer")
+                    .isEqualTo(LinkFailure.BAD_ANSWER.token());
+                assertThat(english(Objects.requireNonNull(LinkState.verdict(only(), LinkedServers.ownVersion())
+                    .detail(), "step 6: a verdict saying why"))).as("step 6: in words saying something else answers")
+                    .isEqualTo("Something else answers at its address: what came back is no Hohenheim's answer.");
+            } finally {
+                relay.retarget(kuifje.port());
+                elsewhere.stop(0);
+            }
+            LinkedServers.sweep();
+            assertThat(stateOf(only())).as("step 6: Kuifje answers again").isEqualTo(LinkState.REACHABLE);
 
             // 7. Another database answers at the address (a copy with its own identity): "not the server that
             //    joined", alerted at once since it never heals by itself, and nothing further is sent there, neither

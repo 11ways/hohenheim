@@ -1045,9 +1045,16 @@ public final class InstanceParts {
     /**
      * Which instances the operator's Instances list and its record source hold: every one but release rows, whose
      * application's Deploys tab is their surface. The installation's own app count reads the same rows.
+     * AIDEV-NOTE: {@link #listedByOperatorRow} is the same rule over a row read without the query (another server's
+     * kept row): change both together.
      */
     static @NonNull Criteria listedByOperator() {
         return InstanceModel.KIND.ne(ReleaseKind.ID.toString());
+    }
+
+    /** @return whether the operator's Instances list holds this row ({@link #listedByOperator}, read from the row) */
+    public static boolean listedByOperatorRow(@NonNull Row row) {
+        return !ReleaseKind.ID.toString().equals(row.get(InstanceModel.KIND));
     }
 
     /**

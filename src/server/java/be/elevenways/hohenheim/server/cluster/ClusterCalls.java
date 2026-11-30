@@ -7,12 +7,14 @@ import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cms.RememberedReads;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.ai.server.mcp.host.McpCarriedCalls;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSet;
 import be.elevenways.zenit.auth.model.ScopedPrincipal;
 import be.elevenways.zenit.cms.server.panel.PlacedCreateWrites;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
@@ -28,6 +30,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.server.operation.CarriedOperations;
+import be.elevenways.zenit.server.operation.RecordCodeOperations;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.RelayedChannels;
@@ -188,6 +191,12 @@ final class ClusterCalls implements PeerCalls.Carrier {
                 .withArg("name", name).withArg("since", LinkedServers.silentSince(name,
                     server.get(LinkedServerModel.LAST_SEEN_AT), caller.getReader())));
         }
+        // A read of a server known silent answers what this server remembers, as its things' pages show it.
+        PeerCalls.Answer remembered = LinkState.of(server, LinkedServers.ownVersion()) == LinkState.NOT_ANSWERING
+            ? remembered(server, call) : null;
+        if (remembered != null) {
+            return remembered;
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("person", String.valueOf(reference.id()));
         body.put("name", person.displayName());
@@ -220,12 +229,50 @@ final class ClusterCalls implements PeerCalls.Carrier {
             case LinkCalls.Answered answered when answered.status() == 404 || answered.status() == 400 ->
                 refused(CarriedCallRefusal.OTHER_VERSION, name);
             case LinkCalls.Answered answered when answered.status() == 429 ->
-                refused(silent, name);
-            case LinkCalls.Answered answered -> refused(unsure, name);
+                silentOrRemembered(server, call, silent, name);
+            case LinkCalls.Answered answered -> silentOrRemembered(server, call, unsure, name);
             case LinkCalls.Failed failed when failed.failure() == LinkFailure.UNREACHABLE ->
-                refused(silent, name);
-            case LinkCalls.Failed failed -> refused(unsure, name);
+                silentOrRemembered(server, call, silent, name);
+            case LinkCalls.Failed failed -> silentOrRemembered(server, call, unsure, name);
         };
+    }
+
+    /** @return what a call the server did not answer gets: a read, what this server remembers; else the refusal */
+    private static PeerCalls.@NonNull Answer silentOrRemembered(@NonNull Row server, PeerCalls.@NonNull Call call,
+                                                                @NonNull CarriedCallRefusal silent,
+                                                                @NonNull String name) {
+        PeerCalls.Answer remembered = remembered(server, call);
+        return remembered != null ? remembered : refused(silent, name);
+    }
+
+    /**
+     * A read tool call about a server that does not answer, answered from what this server remembers of the records
+     * it names ({@link RememberedReads}), marked so; null for any other call, or a read naming nothing kept here.
+     *
+     * AIDEV-NOTE: a read was refused here ("nothing can be read from it now") while its pages showed what the master
+     * remembers (rehearsal U1.23, 2026-11-30): one memory, said on both.
+     */
+    private static PeerCalls.@Nullable Answer remembered(@NonNull Row server, PeerCalls.@NonNull Call call) {
+        if (call.writes() || call.prompt() || !McpCarriedCalls.SURFACE.equals(call.surface())
+                // The shared read tool is named by its operation's verb alone (McpRecordTools).
+                || !Objects.requireNonNull(RecordCodeOperations.READ.verb()).key().equals(call.body().get("tool"))
+                || !(call.body().get("arguments") instanceof Map<?, ?> arguments)
+                || !(arguments.get(McpToolSet.CODES) instanceof List<?> codes)) {
+            return null;
+        }
+        List<String> named = new ArrayList<>();
+        for (Object code : codes) {
+            named.add(String.valueOf(code).trim());
+        }
+        String text = RememberedReads.text(ClusterRecords.peerKey(server), named, call.caller());
+        if (text == null) {
+            return null;
+        }
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("text", text);
+        answer.put("error", false);
+        answer.put("images", List.of());
+        return new PeerCalls.Answered(answer);
     }
 
     @Override

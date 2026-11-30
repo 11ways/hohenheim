@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.LinkedServerModel;
-import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -24,6 +23,7 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.peer.PeerRecordModel;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.peer.HeldRows;
 import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -101,11 +101,11 @@ final class ClusterLists {
     }
 
     /**
-     * @return whether this viewer is shown the things of the servers this one manages: an administrator, while it
-     *         manages one
+     * @return whether this viewer is shown the things of the servers this one manages: whom the one decision of
+     *         every list shows any ({@link LinkedServers#SHOWN})
      */
     static boolean shows(@NonNull AccessContext access) {
-        return HohenheimAccess.isAdmin(access) && !servers().isEmpty();
+        return !HeldRows.installs(access).isEmpty();
     }
 
     /** @return every server this one manages by the key its records are kept under, read once per request */

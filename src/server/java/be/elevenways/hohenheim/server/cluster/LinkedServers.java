@@ -6,12 +6,14 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.HohenheimPrincipalKind;
 import be.elevenways.hohenheim.model.LinkedServerCodeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.server.cms.InstallationCounts;
+import be.elevenways.hohenheim.server.cms.InstanceParts;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -30,16 +32,21 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.lease.Leases;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.routing.RateLimitPolicy;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.zenit.server.http.ExternalUrls;
+import be.elevenways.zenit.server.peer.HeldRows;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.orm.command.CommandPayloads;
 import be.elevenways.zenit.server.security.OneTimeCodes;
 import be.elevenways.zenit.server.security.SecureTokens;
@@ -239,6 +246,40 @@ public final class LinkedServers {
         return Models.get(LinkedServerModel.class).find().noCache().orderBy(LinkedServerModel.NAME, SortOrder.ASC)
             .orderBy(LinkedServerModel.ID, SortOrder.ASC).all();
     }
+
+    /**
+     * THE decision of whose things a viewer is shown beside this server's own, in every list (the panel's and an
+     * assistant's): an administrator is shown every server this one manages, everyone else none.
+     *
+     * AIDEV-NOTE: a linked server's owners and grants are that server's own rows, so today only permission decides;
+     * never widen this with a rule of its own.
+     */
+    public static final HeldRows.Shown SHOWN = new HeldRows.Shown() {
+        @Override
+        public @NonNull Map<String, String> installs(@NonNull AccessContext access) {
+            if (!HohenheimAccess.isAdmin(access)) {
+                return Map.of();
+            }
+            Map<String, String> installs = new LinkedHashMap<>();
+            for (Row server : all()) {
+                if (roleOf(server) == LinkRole.MANAGES) {
+                    installs.put(ClusterRecords.peerKey(server), String.valueOf((Object) server.get(
+                        LinkedServerModel.NAME)));
+                }
+            }
+            return installs;
+        }
+
+        @Override
+        public @NonNull String ownName() {
+            return LinkedServers.ownName();
+        }
+
+        @Override
+        public boolean listed(@NonNull Model model, @NonNull KeptRow row) {
+            return !(model instanceof InstanceModel) || InstanceParts.listedByOperatorRow(row);
+        }
+    };
 
     /** @return the linked server with this id, null for none */
     public static @Nullable Row byId(@NonNull UUID id) {
