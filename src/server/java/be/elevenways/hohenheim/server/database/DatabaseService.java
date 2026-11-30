@@ -926,11 +926,8 @@ public class DatabaseService extends DatasourceScoped {
         }
         int engineServer = HostModel.canonicalHostId(engineRow.get(DatabaseEngineModel.HOST_ID));
         if (engineServer != serverId) {
-            throw Violations.ofField(DatabaseModel.ENGINE_ID.getName(), engineId,
-                HohenheimMicrocopy.VIOLATIONS.of("database_engine_host_mismatch")
-                    .withArg("name", String.valueOf((Object) engineRow.get(DatabaseEngineModel.NAME)))
-                    .withArg("server", HostModel.nameOf(engineServer))
-                    .withArg("database_server", HostModel.nameOf(serverId)));
+            throw TenantDatabases.hostMismatch(engineRow, engineServer, serverId, DatabaseModel.ENGINE_ID.getName(),
+                engineId);
         }
         DatabaseEngines.requireImageMatch(engineRow, image);
         return engineRow;

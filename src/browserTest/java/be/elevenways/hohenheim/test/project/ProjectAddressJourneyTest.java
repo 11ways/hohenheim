@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.cms.ProjectInvitationParts;
 import be.elevenways.hohenheim.server.cms.ProjectMembershipParts;
 import be.elevenways.hohenheim.server.cms.TenantScopes;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
@@ -1706,7 +1707,10 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         Row ownEngine = DatabaseInstances.owned(ownRedis.get(DatabaseModel.ID));
         assertThat(ownEngine).as("step 5: its own server, reserved there").isNotNull();
         assertThat((Object) ownEngine.get(InstanceModel.HOST_ID)).as("step 5: on Mine's host too").isEqualTo(host);
-        // A generated row goes only in its owner's scope, with what it holds, as its owner's own teardown removes it.
+        // A generated row goes only in its owner's scope, with what it holds, as its owner's own teardown removes it;
+        // first the provisioning of its server settles, so no job of it writes what the teardown removes.
+        assertThat(DatabaseService.awaitProvisioningIdle(Duration.ofSeconds(60)))
+            .as("step 5: the provisioning of its own server settled").isTrue();
         OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID,
             ownRedis.get(DatabaseModel.ID), () -> {
                 HardDeletes.where(Models.get(InstanceVariableModel.class),

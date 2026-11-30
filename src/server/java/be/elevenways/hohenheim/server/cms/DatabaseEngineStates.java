@@ -3,20 +3,15 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
-import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedStates;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
@@ -43,9 +38,9 @@ public final class DatabaseEngineStates {
     public static final Identifier KIND = HohenheimIds.id("database_engine_state");
 
     /** The columns the list draws, the only ones told; the superuser's password stays home by core's told rule. */
-    private static final List<Field<?, ?>> TOLD = List.of(DatabaseEngineModel.ID, DatabaseEngineModel.NAME,
-        DatabaseEngineModel.ENGINE, DatabaseEngineModel.HOST_ID, DatabaseEngineModel.MEMORY_LIMIT_MB,
-        DatabaseEngineModel.STATUS);
+    private static final List<String> TOLD = List.of(DatabaseEngineModel.ID.getName(),
+        DatabaseEngineModel.NAME.getName(), DatabaseEngineModel.ENGINE.getName(), DatabaseEngineModel.HOST_ID.getName(),
+        DatabaseEngineModel.MEMORY_LIMIT_MB.getName(), DatabaseEngineModel.STATUS.getName());
 
     private static final AtomicBoolean DECLARED = new AtomicBoolean();
 
@@ -68,16 +63,9 @@ public final class DatabaseEngineStates {
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(engines);
         List<SharedRow> entries = new ArrayList<>();
         for (Row engine : engines) {
-            Map<String, Object> portable = StoredDocumentValues.portableDocument(model, engine, datasource);
-            Map<String, Object> told = new LinkedHashMap<>();
-            for (Field<?, ?> column : TOLD) {
-                told.put(column.getName(), portable.get(column.getName()));
-            }
             DatabaseVerdict verdict = verdicts.apply(engine);
-            told.put("state", ToldFacts.line(verdict.cell()));
-            told.put("health", ToldFacts.health(verdict.health()));
-            entries.add(new SharedRow(String.valueOf((Object) engine.get(DatabaseEngineModel.ID)), null,
-                String.valueOf((Object) engine.get(DatabaseEngineModel.NAME)), Zenit.DRY.toJson(told)));
+            entries.add(ToldFacts.entry(model, engine, datasource, TOLD, DatabaseEngineModel.ID,
+                DatabaseEngineModel.NAME, verdict.cell(), verdict.health()));
         }
         return entries;
     }

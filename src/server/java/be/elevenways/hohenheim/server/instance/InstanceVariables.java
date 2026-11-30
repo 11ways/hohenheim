@@ -517,6 +517,16 @@ public final class InstanceVariables {
         return applied;
     }
 
+    /** @return the environment the app gets at its next start, secrets included: the deploy's own layering */
+    public @NonNull Map<String, String> startEnvironment(@NonNull Row instance) {
+        Map<String, Object> applied = this.applyToSettings(InstanceModel.settingsOf(instance),
+            this.valuesFor(instance.get(InstanceModel.ID)), Map.of());
+        Map<String, String> environment = new LinkedHashMap<>();
+        RawValues.map(applied.get(InstanceKindFields.ENVIRONMENT_VARIABLES))
+            .forEach((key, value) -> environment.put(key, value == null ? null : String.valueOf(value)));
+        return environment;
+    }
+
     /**
      * The substitution view a deploy renders {@code {{KEY}}} tokens from: derived values
      * underneath, declared values on top.

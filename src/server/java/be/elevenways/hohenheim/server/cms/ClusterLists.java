@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -242,6 +243,38 @@ final class ClusterLists {
     /** @return the state cell of a thing whose told record or state this build cannot read, saying so */
     static @NonNull StateLineCell unreadableLine(@NonNull Holder server) {
         return StateLineCell.line(HealthTone.UNKNOWN.token(), unreadableWords(server));
+    }
+
+    /**
+     * @return a held row's state cell from its told {@code state}, null for none told: a silent server's when it last
+     *         answered, the unreadable line for a row or state this build cannot read
+     */
+    static @Nullable StateLineCell toldState(@NonNull KeptRow row) {
+        Holder server = Objects.requireNonNull(holderOf(row), "a held row's server");
+        if (!row.readable()) {
+            return unreadableLine(server);
+        }
+        if (server.silent()) {
+            return lastSeen(server, CmsSupport.currentReader());
+        }
+        try {
+            return ToldFacts.lineOf(row.told("state"));
+        } catch (ToldFacts.Unreadable unreadable) {
+            return unreadableLine(server);
+        }
+    }
+
+    /** @return a held row's verdict from its told {@code health}; a silent or unreadable one says so */
+    static @Nullable RecordHealth toldHealth(@NonNull KeptRow row) {
+        Holder server = Objects.requireNonNull(holderOf(row), "a held row's server");
+        if (server.silent()) {
+            return silent(server);
+        }
+        try {
+            return row.readable() ? ToldFacts.healthOf(row.told("health")) : unreadable(server);
+        } catch (ToldFacts.Unreadable unreadable) {
+            return unreadable(server);
+        }
     }
 
     private static @NonNull Microcopy unreadableWords(@NonNull Holder server) {

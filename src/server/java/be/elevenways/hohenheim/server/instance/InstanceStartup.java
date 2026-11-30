@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.RawValues;
-import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.instance.InstanceVariableOperations.StartupInput;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -144,14 +143,7 @@ public final class InstanceStartup {
 
     /** @return the environment the workload gets at its next start, secrets included: the deploy's own layering */
     private static @NonNull Map<String, String> current(@NonNull Row instance) {
-        int instanceId = instance.get(InstanceModel.ID);
-        InstanceVariables variables = new InstanceVariables();
-        Map<String, Object> applied = variables.applyToSettings(InstanceModel.settingsOf(instance),
-            variables.valuesFor(instanceId), Map.of());
-        Map<String, String> environment = new LinkedHashMap<>();
-        RawValues.map(applied.get(InstanceKindFields.ENVIRONMENT_VARIABLES))
-            .forEach((key, value) -> environment.put(key, value == null ? null : String.valueOf(value)));
-        return environment;
+        return new InstanceVariables().startEnvironment(instance);
     }
 
     /** @return the stored text as the question's field reads it, null when its field refuses it (a stale option) */

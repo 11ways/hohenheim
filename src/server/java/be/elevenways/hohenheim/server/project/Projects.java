@@ -29,6 +29,7 @@ import be.elevenways.zenit.common.orm.OrmConstants;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.routing.RouteLocales;
@@ -143,13 +144,8 @@ public final class Projects {
     /** @return the projects whose owner groups these are, by group, in one read; a group of no project is absent */
     public static @NonNull Map<UUID, Row> byGroup(@NonNull Collection<UUID> groups) {
         Map<UUID, Row> projects = new HashMap<>();
-        if (groups.isEmpty()) {
-            return projects;
-        }
-        for (Row project : Models.get(ProjectModel.class).find()
-                .where(ProjectModel.GROUP_ID.in(new ArrayList<>(new LinkedHashSet<>(groups)))).all()) {
-            projects.put(project.get(ProjectModel.GROUP_ID), project);
-        }
+        KeyedRows.byAsked(Models.get(ProjectModel.class).find(), ProjectModel.GROUP_ID, groups)
+            .forEach((group, rows) -> projects.put(group, rows.get(0)));
         return projects;
     }
 

@@ -110,7 +110,8 @@ public final class InstanceTemplateParts {
             (request, instanceId) -> CmsActionResult.redirect(new Uri(CmsRoutes.subpage(request.request().panelSlug(),
                 HohenheimSlugs.INSTANCES, ((HeldRow) request.subject()).peer() + "-" + instanceId,
                 RecordOverview.SLUG).toUrl())))
-        .confirmation(ConfirmationSpec.generic(HohenheimMicrocopy.INSTANCE_FROM_TEMPLATE.of("create"), false))
+        .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.INSTANCE_FROM_TEMPLATE.of("create"))
+            .confirmLabel(HohenheimMicrocopy.INSTANCE_FROM_TEMPLATE.of("create")).style(ActionStyle.PRIMARY).build())
         .hiddenWhen(template -> !(template instanceof HeldRow))
         .fixed((template, request) -> {
             Map<String, @Nullable Object> fixed = new LinkedHashMap<>();

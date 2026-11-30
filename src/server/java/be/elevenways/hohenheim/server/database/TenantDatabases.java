@@ -374,13 +374,19 @@ public final class TenantDatabases {
     public static int hostOn(@NonNull Row server, @Nullable Integer requested) {
         int host = HostModel.canonicalHostId(server.get(DatabaseEngineModel.HOST_ID));
         if (requested != null && HostModel.canonicalHostId(requested) != host) {
-            throw Violations.ofField(DatabaseModel.HOST_ID.getName(), requested,
-                HohenheimMicrocopy.VIOLATIONS.of("database_engine_host_mismatch")
-                    .withArg("name", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
-                    .withArg("server", HostModel.nameOf(host))
-                    .withArg("database_server", HostModel.nameOf(HostModel.canonicalHostId(requested))));
+            throw hostMismatch(server, host, HostModel.canonicalHostId(requested), DatabaseModel.HOST_ID.getName(),
+                requested);
         }
         return host;
+    }
+
+    /** @return the refusal of a database asked on {@code requested} beside a server that lives on {@code host} */
+    static @NonNull Violations hostMismatch(@NonNull Row server, int host, int requested, @NonNull String field,
+                                            @Nullable Object value) {
+        return Violations.ofField(field, value, HohenheimMicrocopy.VIOLATIONS.of("database_engine_host_mismatch")
+            .withArg("name", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
+            .withArg("server", HostModel.nameOf(host))
+            .withArg("database_server", HostModel.nameOf(requested)));
     }
 
     private static ManagedDatabase.@NonNull Engine engineOf(@NonNull String token) {

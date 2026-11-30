@@ -401,20 +401,11 @@ public final class CertificateParts {
     /** @return a held certificate's cell, from its told columns and state; null where nothing is known */
     private static @Nullable Object heldCell(@NonNull Row row, @NonNull ColumnSpec column) {
         KeptRow cert = (KeptRow) row;
-        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(cert), "a held certificate's server");
-        if (!cert.readable()) {
-            return CertificateModel.NICE_NAME.getName().equals(column.name()) ? cert.title()
-                : STATE_COLUMN.equals(column.name()) ? ClusterLists.unreadableLine(server) : null;
-        }
         if (STATE_COLUMN.equals(column.name())) {
-            if (server.silent()) {
-                return ClusterLists.lastSeen(server, CmsSupport.currentReader());
-            }
-            try {
-                return ToldFacts.lineOf(cert.told("state"));
-            } catch (ToldFacts.Unreadable unreadable) {
-                return ClusterLists.unreadableLine(server);
-            }
+            return ClusterLists.toldState(cert);
+        }
+        if (!cert.readable()) {
+            return CertificateModel.NICE_NAME.getName().equals(column.name()) ? cert.title() : null;
         }
         if (OTHER_NAMES_COLUMN.equals(column.name())) {
             return otherNames(cert);
@@ -428,16 +419,7 @@ public final class CertificateParts {
 
     /** @return a held certificate's verdict as its server told it; a silent or unreadable one says so */
     private static @Nullable RecordHealth heldHealth(@NonNull Row row) {
-        KeptRow cert = (KeptRow) row;
-        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(cert), "a held certificate's server");
-        if (server.silent()) {
-            return ClusterLists.silent(server);
-        }
-        try {
-            return cert.readable() ? ToldFacts.healthOf(cert.told("health")) : ClusterLists.unreadable(server);
-        } catch (ToldFacts.Unreadable unreadable) {
-            return ClusterLists.unreadable(server);
-        }
+        return ClusterLists.toldHealth((KeptRow) row);
     }
 
     /**

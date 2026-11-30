@@ -4,10 +4,8 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
 import be.elevenways.zenit.common.orm.model.ModelChanges;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.peer.SharedRow;
@@ -15,9 +13,7 @@ import be.elevenways.zenit.server.peer.SharedStates;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -68,15 +64,8 @@ public final class CertificateStates {
         Datasource datasource = model.getResolvedDatasource();
         List<SharedRow> entries = new ArrayList<>();
         for (Row cert : model.find().noCache().where(HohenheimSources.notTheAcmeAccountRow()).all()) {
-            Map<String, Object> portable = StoredDocumentValues.portableDocument(model, cert, datasource);
-            Map<String, Object> told = new LinkedHashMap<>();
-            for (String column : CertificateParts.toldColumns()) {
-                told.put(column, portable.get(column));
-            }
-            told.put("state", ToldFacts.line(CertificateParts.stateCell(cert)));
-            told.put("health", ToldFacts.health(CertificateParts.health(cert)));
-            entries.add(new SharedRow(String.valueOf((Object) cert.get(CertificateModel.ID)), null,
-                String.valueOf((Object) cert.get(CertificateModel.NICE_NAME)), Zenit.DRY.toJson(told)));
+            entries.add(ToldFacts.entry(model, cert, datasource, CertificateParts.toldColumns(), CertificateModel.ID,
+                CertificateModel.NICE_NAME, CertificateParts.stateCell(cert), CertificateParts.health(cert)));
         }
         return entries;
     }

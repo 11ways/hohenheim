@@ -4,7 +4,6 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
-import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
@@ -903,12 +902,7 @@ public final class GameDomains {
 
     /** @return the environment the app starts with: its settings' environment under its variables */
     private static @NonNull Map<String, String> environmentOf(@NonNull Row app) {
-        InstanceVariables variables = new InstanceVariables();
-        Map<String, String> environment = new LinkedHashMap<>();
-        RawValues.map(variables.applyToSettings(InstanceModel.settingsOf(app),
-                variables.valuesFor(app.get(InstanceModel.ID)), Map.of()).get(InstanceKindFields.ENVIRONMENT_VARIABLES))
-            .forEach((key, value) -> environment.put(String.valueOf(key), value == null ? null : String.valueOf(value)));
-        return environment;
+        return new InstanceVariables().startEnvironment(app);
     }
 
     /** What the writes the running call makes tell its caller, gathered while {@link #toldAround} runs it. */

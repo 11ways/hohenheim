@@ -1474,20 +1474,11 @@ public final class DatabaseParts {
      */
     private static @Nullable Object heldEngineCell(@NonNull Row row, @NonNull ColumnSpec column) {
         KeptRow engine = (KeptRow) row;
-        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(engine), "a held engine's server");
-        if (!engine.readable()) {
-            return DatabaseEngineModel.NAME.getName().equals(column.name()) ? engine.title()
-                : STATE_COLUMN.equals(column.name()) ? ClusterLists.unreadableLine(server) : null;
-        }
         if (STATE_COLUMN.equals(column.name())) {
-            if (server.silent()) {
-                return ClusterLists.lastSeen(server, CmsSupport.currentReader());
-            }
-            try {
-                return ToldFacts.lineOf(engine.told("state"));
-            } catch (ToldFacts.Unreadable unreadable) {
-                return ClusterLists.unreadableLine(server);
-            }
+            return ClusterLists.toldState(engine);
+        }
+        if (!engine.readable()) {
+            return DatabaseEngineModel.NAME.getName().equals(column.name()) ? engine.title() : null;
         }
         if (DATABASES_COLUMN.equals(column.name())) {
             List<KeptRow> on = ClusterLists.grouped(Models.get(DatabaseModel.class), DatabaseModel.MODEL_ID,
@@ -1499,16 +1490,7 @@ public final class DatabaseParts {
 
     /** @return a held database server's verdict as its server told it; a silent or unreadable one says so */
     private static @Nullable RecordHealth heldEngineHealth(@NonNull Row row) {
-        KeptRow engine = (KeptRow) row;
-        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(engine), "a held engine's server");
-        if (server.silent()) {
-            return ClusterLists.silent(server);
-        }
-        try {
-            return engine.readable() ? ToldFacts.healthOf(engine.told("health")) : ClusterLists.unreadable(server);
-        } catch (ToldFacts.Unreadable unreadable) {
-            return ClusterLists.unreadable(server);
-        }
+        return ClusterLists.toldHealth((KeptRow) row);
     }
 
     /** The host pick defaults to the local daemon, and the superuser to the shipped word. */

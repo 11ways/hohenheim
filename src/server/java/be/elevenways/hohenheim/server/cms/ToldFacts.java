@@ -7,8 +7,14 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
+import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.ui.BadgeVariant;
+import be.elevenways.zenit.server.peer.SharedRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -105,6 +111,24 @@ final class ToldFacts {
         told.put("headline", wired(health.headline()));
         told.put("detail", wired(health.detail()));
         return told;
+    }
+
+    /**
+     * @return one row's entry of a state kind: its portable document narrowed to {@code columns}, with its state line
+     *         and verdict beside them, keyed by its id and titled by its {@code title} column
+     */
+    static @NonNull SharedRow entry(@NonNull Model model, @NonNull Row row, @NonNull Datasource datasource,
+                                    @NonNull List<String> columns, @NonNull Field<?, ?> id, @NonNull Field<?, ?> title,
+                                    @NonNull StateLineCell state, @NonNull RecordHealth verdict) {
+        Map<String, Object> portable = StoredDocumentValues.portableDocument(model, row, datasource);
+        Map<String, Object> told = new LinkedHashMap<>();
+        for (String column : columns) {
+            told.put(column, portable.get(column));
+        }
+        told.put("state", line(state));
+        told.put("health", health(verdict));
+        return new SharedRow(String.valueOf((Object) row.get(id.getName())), null,
+            String.valueOf((Object) row.get(title.getName())), Zenit.DRY.toJson(told));
     }
 
     /** @return the verdict a told value holds, null for none; a told verdict offers no fix */

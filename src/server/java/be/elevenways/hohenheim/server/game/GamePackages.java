@@ -401,13 +401,21 @@ public final class GamePackages {
     private record Parent(@NonNull String identity, @Nullable Integer templateId, @Nullable String text) {}
 
     /**
-     * @return the parent {@code name} names, null for none this server has: inside a transaction always read (it may
-     *         have written a template), else held while the templates' stored generation stays the one read with it
+     * @return the parent {@code name} names, null for none this server has: a starter's at once, it being code and
+     *         never stored; else inside a transaction always read (it may have written a template), else held while
+     *         the templates' stored generation stays the one read with it
+     *
+     * AIDEV-NOTE: the starter comes first so that a package building on one (the Velocity backend's) costs no read,
+     * not even the generation's: the list's live column reads every template's package in its one query.
      */
     private static @Nullable Parent parentNamed(@NonNull String name) {
+        String starter = GameTemplateSeeder.starterPackage(name);
+        if (starter != null) {
+            return new Parent("starter:" + name, null, starter);
+        }
         Datasource datasource = Models.get(InstanceTemplateModel.class).getResolvedDatasource();
         if (datasource.hasActiveTransaction()) {
-            return lookUp(name);
+            return templateNamed(name);
         }
         long generation = StoredGenerations.current(Models.get(InstanceTemplateModel.class), datasource);
         HeldParents held = parents;
@@ -419,18 +427,15 @@ public final class GamePackages {
         if (known != null) {
             return known.identity().isEmpty() ? null : known;
         }
-        Parent found = lookUp(name);
+        Parent found = templateNamed(name);
         if (held.byName().size() < MEMO_LIMIT) {
             held.byName().put(name, found == null ? new Parent("", null, null) : found);
         }
         return found;
     }
 
-    private static @Nullable Parent lookUp(@NonNull String name) {
-        String starter = GameTemplateSeeder.starterPackage(name);
-        if (starter != null) {
-            return new Parent("starter:" + name, null, starter);
-        }
+    /** @return the template {@code name} names by its code, read uncached; null for none */
+    private static @Nullable Parent templateNamed(@NonNull String name) {
         String key = RecordCodes.keyOfCode(InstanceTemplateModel.MODEL_ID, name);
         Integer id = key == null ? null : idOf(key);
         Row template = id == null ? null : Models.get(InstanceTemplateModel.class).find().noCache()
