@@ -1650,6 +1650,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .count();
             assertThat(ofSite.text()).as("step 2: the site's addresses, and no other site's").contains(addressCode)
                 .containsPattern(": " + ofThatSite + "(?![0-9])");
+            assertThat(ofSite.text()).as("step 2: THE ASSERTION -- a kind sorting on nothing says no sorts (S3.9)")
+                .doesNotContain("Sorts:").doesNotContain(": -.");
             McpHttpSession.Answer ofNothing = admin.call("list", Map.of("kind", "address", "of", "S999999"));
             assertThat(ofNothing.error()).as("step 2: of a code naming nothing is refused").isTrue();
             assertThat(ofNothing.text()).as("step 2: naming the argument and the code").contains("of")

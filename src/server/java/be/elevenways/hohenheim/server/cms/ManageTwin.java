@@ -58,6 +58,18 @@ public final class ManageTwin {
         return listed(projected(twin, scope, tabs), holdsAny);
     }
 
+    /**
+     * A row twin in the tenant's sidebar whose row and list page share ONE gate (PanelResource.Builder.listOpens):
+     * what the sidebar does not offer never opens by its address.
+     *
+     * @param opens the gate; cheap, and never a row count
+     */
+    public static PanelResource.@NonNull Builder<Row> gated(PanelResource.@NonNull Builder<Row> twin,
+                                                            @NonNull RowScope scope, @NonNull ResourceTabs<Row> tabs,
+                                                            @NonNull Predicate<AccessContext> opens) {
+        return projected(twin, scope, tabs).showInNav(true).listOpens(Objects.requireNonNull(opens, "opens"));
+    }
+
     /** A row twin reached through the page that owns it, never a sidebar row, so it takes no probe. */
     public static PanelResource.@NonNull Builder<Row> reached(PanelResource.@NonNull Builder<Row> twin,
                                                               @NonNull RowScope scope,

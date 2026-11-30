@@ -1627,7 +1627,9 @@ class LinkedServersJourneyTest {
             awaitSyncs();
             String engines = masterList(HohenheimSlugs.DATABASE_ENGINES, "kuifje-pg");
             assertThat(rowOf(engines, "kuifje-pg")).as("step 11w: Kuifje's database server, under Kuifje, on its host")
-                .contains("Kuifje").contains(ForkedHohenheim.FAKE_HOST);
+                .contains("Kuifje").contains(ForkedHohenheim.FAKE_HOST)
+                .as("step 11w: THE ASSERTION -- who may use it and its kind, as Kuifje told them (S3.5)")
+                .contains("Everyone may use it").contains("PostgreSQL");
             //      The Databases list's Database servers card names it too, under Kuifje, and keeps the servers the
             //      list's Server filter keeps: Kuifje's alone, none of Kuifje's for this server's own.
             assertThat(asAdministrator(databasesPath + "?filter.server=kuifje").body())

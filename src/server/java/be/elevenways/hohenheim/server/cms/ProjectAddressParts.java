@@ -8,10 +8,12 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.KeptFromAssistants;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.project.ProjectDoors;
+import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.upstream.kinds.PanelUpstreamKind;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -154,18 +156,17 @@ public final class ProjectAddressParts {
             String hostname = Objects.requireNonNull(input.hostname(), "the address is required");
             AccessContext caller = Objects.requireNonNull(call.access(), "an add has its caller");
             if (Boolean.TRUE.equals(input.remove())) {
-                remove(call.subject(), hostname, caller);
-            } else {
-                add(call.subject(), hostname, caller);
+                return caller.text(remove(call.subject(), hostname, caller));
             }
+            add(call.subject(), hostname, caller);
             return hostname;
         });
         OperationHandlers.attach(REMOVE).handle(call -> {
             Address address = call.subject();
             Row project = Objects.requireNonNull(Models.get(ProjectModel.class).findById(address.projectId()),
                 "an address belongs to its project");
-            remove(project, address.hostname(), Objects.requireNonNull(call.access(), "a removal has its caller"));
-            return address.hostname();
+            AccessContext caller = Objects.requireNonNull(call.access(), "a removal has its caller");
+            return caller.text(remove(project, address.hostname(), caller));
         });
     }
 
@@ -280,12 +281,15 @@ public final class ProjectAddressParts {
 
     /**
      * Takes the address from the project: its domain goes through the Domains list's own delete (ResourceWrites), the
-     * one writer of an address's removal, so its route, certificate and quarantine follow as for any address; the
-     * address site and the look it carries stay for a next address.
+     * one writer of an address's removal, so its route and quarantine follow as for any address; the address site and
+     * the look it carries stay for a next address. The certificate made for it alone (add orders one) goes with it
+     * through the Certificates list's own delete, since nothing it covers is served any more; one covering other names
+     * too stays, and the answer says which.
      *
+     * @return what was removed, in words: the address, and its certificate deleted or kept
      * @throws Violations on the host name when the project has no such address
      */
-    static void remove(@NonNull Row project, @NonNull String hostname, @NonNull AccessContext caller) {
+    static @NonNull Microcopy remove(@NonNull Row project, @NonNull String hostname, @NonNull AccessContext caller) {
         String asked = hostname.trim().toLowerCase(Locale.ROOT);
         Row address = null;
         for (Row domain : ProjectDoors.addressesOf(project)) {
@@ -293,21 +297,43 @@ public final class ProjectAddressParts {
                 address = domain;
             }
         }
+        String projectName = String.valueOf((Object) project.get(ProjectModel.NAME));
         if (address == null) {
             throw Violations.ofField("hostname", hostname, HohenheimMicrocopy.PROJECT.of("project_address_unknown")
-                .withArg("address", hostname)
-                .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))));
+                .withArg("address", hostname).withArg("project", projectName));
         }
+        String name = String.valueOf((Object) address.get(SiteDomainModel.HOSTNAME));
         Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the operator's panel");
         ResourceWrites.delete(admin, Objects.requireNonNull(CmsSupport.declaredRowEntry(admin, HohenheimSlugs.DOMAINS),
             "the operator's Domains"), address, caller);
+        Microcopy said = HohenheimMicrocopy.PROJECT.of("project_address_removed").withArg("address", name)
+            .withArg("project", projectName);
+        // One read of the certificates; those naming the address, each said once, deleted or kept.
+        for (Row certificate : Models.get(CertificateModel.class).find().all()) {
+            List<String> names = CertificateCoverage.namesOf(certificate);
+            if (!names.contains(asked)) {
+                continue;
+            }
+            String certificateName = String.valueOf((Object) certificate.get(CertificateModel.NICE_NAME));
+            List<String> others = new ArrayList<>(names);
+            others.remove(asked);
+            if (others.isEmpty()) {
+                ResourceWrites.delete(admin, Objects.requireNonNull(CmsSupport.declaredRowEntry(admin,
+                    HohenheimSlugs.CERTIFICATES), "the operator's Certificates"), certificate, caller);
+                said = HohenheimMicrocopy.PROJECT.of("project_address_removed_certificate_deleted")
+                    .withArg("said", said).withArg("certificate", certificateName);
+            } else {
+                said = HohenheimMicrocopy.PROJECT.of("project_address_removed_certificate_kept").withArg("said", said)
+                    .withArg("certificate", certificateName).withArg("names", String.join(", ", others));
+            }
+        }
+        return said;
     }
 
     /** The address tab's row action that takes an address from its project. */
     private static @NonNull PanelAction<Address> removeAction() {
         return PanelAction.<Address, String>places(REMOVE, ActionPlacement.ROW,
-                (request, hostname) -> CmsActionResult.refreshWithToast(
-                    HohenheimMicrocopy.PROJECT.of("project_address_removed").withArg("address", hostname)))
+                (request, said) -> CmsActionResult.refreshWithToast(Microcopy.literal(said)))
             .label(HohenheimMicrocopy.PROJECT.of("project_address_remove"))
             .icon(Icon.of("xmark"))
             .style(ActionStyle.DESTRUCTIVE)
@@ -359,14 +385,21 @@ public final class ProjectAddressParts {
             .parent(ResourceParent.<Address>of(HohenheimSlugs.PROJECTS, Address::projectId)
                 .tab(HohenheimSlugs.Tab.ADDRESS))
             .form(ResourceForm.<Address>of(FormSpec.builder().add(HOSTNAME).build()).build())
+            // Its HTTPS cell is drawn by the reads' page batch, the Domains list's very cell over facts read once for
+            // the page (S3.3: the store's own cells only searched and sorted, so the column stood empty).
             .list(ResourceList.store(table, PAGES,
                     (projectKey, applied, access) -> PAGES.inMemory(applied, addressesOf(projectKey),
                         httpsCells(access), access), ADDRESSES_FEED)
-                .chrome(ListChrome.MINIMAL).rowLink(ProjectAddressParts::domainPage).build())
+                .chrome(ListChrome.MINIMAL).rowLink(ProjectAddressParts::domainPage)
+                .computed(Objects.requireNonNull(table.column(HTTPS_COLUMN)),
+                    (address, request) -> httpsCells(request.access()).cell(address,
+                        Objects.requireNonNull(table.column(HTTPS_COLUMN))))
+                .build())
             .reads(ResourceReads.<Address>typed(Address::key)
                 .load((key, access) -> addressOf(key))
                 .values(ProjectAddressParts::values).build()
-                .title(address -> Microcopy.literal(address.hostname())))
+                .title(address -> Microcopy.literal(address.hostname()))
+                .pageBatch((addresses, access) -> httpsCells(access)))
             .actions(List.of(removeAction()))
             .build();
     }

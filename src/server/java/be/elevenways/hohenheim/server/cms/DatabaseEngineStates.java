@@ -2,16 +2,22 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedStates;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
@@ -40,7 +46,11 @@ public final class DatabaseEngineStates {
     /** The columns the list draws, the only ones told; the superuser's password stays home by core's told rule. */
     private static final List<String> TOLD = List.of(DatabaseEngineModel.ID.getName(),
         DatabaseEngineModel.NAME.getName(), DatabaseEngineModel.ENGINE.getName(), DatabaseEngineModel.HOST_ID.getName(),
-        DatabaseEngineModel.MEMORY_LIMIT_MB.getName(), DatabaseEngineModel.STATUS.getName());
+        DatabaseEngineModel.MEMORY_LIMIT_MB.getName(), DatabaseEngineModel.STATUS.getName(),
+        DatabaseEngineModel.FOR_EVERYONE.getName());
+
+    /** The name of the one project a server not for everyone is for, absent for none (the operator's alone). */
+    private static final String ONLY_FOR = "only_for";
 
     private static final AtomicBoolean DECLARED = new AtomicBoolean();
 
@@ -61,12 +71,23 @@ public final class DatabaseEngineStates {
         Datasource datasource = model.getResolvedDatasource();
         List<Row> engines = model.find().noCache().all();
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(engines);
+        Map<Integer, Row> owners = ProjectAllowances.ownersOf(engines);
         List<SharedRow> entries = new ArrayList<>();
         for (Row engine : engines) {
             DatabaseVerdict verdict = verdicts.apply(engine);
+            Map<String, Object> facts = new LinkedHashMap<>();
+            Row owner = owners.get(engine.get(DatabaseEngineModel.ID));
+            if (owner != null) {
+                facts.put(ONLY_FOR, String.valueOf((Object) owner.get(ProjectModel.NAME)));
+            }
             entries.add(ToldFacts.entry(model, engine, datasource, TOLD, DatabaseEngineModel.ID,
-                DatabaseEngineModel.NAME, verdict.cell(), verdict.health()));
+                DatabaseEngineModel.NAME, verdict.cell(), verdict.health(), facts));
         }
         return entries;
+    }
+
+    /** @return the name of the project a held database server is only for, as its server told it; null for none */
+    static @Nullable String onlyFor(@NonNull KeptRow engine) {
+        return engine.told(ONLY_FOR) instanceof String project ? project : null;
     }
 }

@@ -638,16 +638,14 @@ public final class DatabaseParts {
             .column(stateColumn())
             .column(ColumnSpec.fromField(DatabaseModel.STATUS).filterable().hidden().build())
             .build();
-        // A row of the tenant's sidebar, in its place (ManagePanel's sidebar note), shown while the tenant
-        // holds a database or may create one (the doors drawn only where they open). reachesAny,
-        // because an id set cannot express every-record authority. At a project's address where its reader may make
-        // none, its databases are on Home instead (board FO135 Home-No-Databases, onHome).
-        return ManageTwin.listed(entry(ManageTwin.id("database"), Set.of(DatabaseRecordWrites.USED_BY.getName(),
+        // A row of the tenant's sidebar, in its place (ManagePanel's sidebar note), and its list page, behind ONE gate
+        // (listOpens, S3.6): what the sidebar does not offer never opens by its address. reachesAny, because an id set
+        // cannot express every-record authority.
+        return ManageTwin.gated(entry(ManageTwin.id("database"), Set.of(DatabaseRecordWrites.USED_BY.getName(),
                     DatabaseRecordWrites.PROJECT.getName(), DatabaseRecordWrites.DATABASE_SERVER.getName())),
                 TenantScopes.DATABASES,
                 ResourceTabs.<Row>of(List.of(new ManageDatabaseCredentialsPage())),
-                access -> TenantDatabases.canAllocate(access) || (!onHome(access)
-                    && HohenheimAccess.reachesAny(access, DatabaseModel.MODEL_ID, HohenheimCapabilities.VIEW)))
+                DatabaseParts::listOpens)
             .navGroup(NavGroup.DEFAULT)
             .navOrder(30)
             .shownAtDoors()
@@ -680,6 +678,25 @@ public final class DatabaseParts {
             .deleteConfirmation(deleteConfirmation())
             .actions(List.of(backupLink(ManageTwin.id("backup_database"), true), changePassword()))
             .build();
+    }
+
+    /**
+     * THE gate of the tenant's Databases row and list: where its reader may make one; at a project's address where he
+     * may make none, only for a reader who creates nothing there yet holds Backups over its databases (a Helper with
+     * that right: Download backup is the list's alone), his others being on Home (board FO135 Home-No-Databases,
+     * onHome); elsewhere while he sees any.
+     */
+    static boolean listOpens(@NonNull AccessContext access) {
+        if (TenantDatabases.canAllocate(access)) {
+            return true;
+        }
+        if (!onHome(access)) {
+            return HohenheimAccess.reachesAny(access, DatabaseModel.MODEL_ID, HohenheimCapabilities.VIEW);
+        }
+        Integer door = Objects.requireNonNull(Projects.doorProjectId(access), "onHome stands at a project's address");
+        Row project = Models.get(ProjectModel.class).findById(door);
+        return project != null && !Projects.mayCreateInto(access, project)
+            && HohenheimAccess.reachesAny(access, DatabaseModel.MODEL_ID, HohenheimCapabilities.BACKUPS);
     }
 
     /**
@@ -1487,12 +1504,20 @@ public final class DatabaseParts {
      * @return who may use a database server: everyone, the one project it belongs to, or the operator alone
      */
     static @NonNull Microcopy audience(@NonNull Row server, @Nullable Row owner) {
-        if (Boolean.TRUE.equals(server.get(DatabaseEngineModel.FOR_EVERYONE))) {
+        return audience(Boolean.TRUE.equals(server.get(DatabaseEngineModel.FOR_EVERYONE)),
+            owner == null ? null : String.valueOf((Object) owner.get(ProjectModel.NAME)));
+    }
+
+    /**
+     * @param ownerName the name of the one project a server not for everyone is for, null for none
+     * @return who may use a database server, its own or a linked server's as told
+     */
+    static @NonNull Microcopy audience(boolean forEveryone, @Nullable String ownerName) {
+        if (forEveryone) {
             return HohenheimMicrocopy.DATABASE_ENGINE.of("for_everyone");
         }
-        return owner == null ? HohenheimMicrocopy.DATABASE_ENGINE.of("for_operator")
-            : HohenheimMicrocopy.DATABASE_ENGINE.of("for_project")
-                .withArg("project", String.valueOf((Object) owner.get(ProjectModel.NAME)));
+        return ownerName == null ? HohenheimMicrocopy.DATABASE_ENGINE.of("for_operator")
+            : HohenheimMicrocopy.DATABASE_ENGINE.of("for_project").withArg("project", ownerName);
     }
 
     /** Gives the database server the audience its save names: everyone, or the one project its "Only for" names. */
@@ -1598,6 +1623,16 @@ public final class DatabaseParts {
             List<KeptRow> on = ClusterLists.grouped(Models.get(DatabaseModel.class), DatabaseModel.MODEL_ID,
                 DatabaseModel.ENGINE_ID.getName()).get(ClusterLists.sibling(engine, engine.get(DatabaseEngineModel.ID)));
             return on == null ? 0L : (long) on.size();
+        }
+        // Who may use it and its kind, as its server told them, in the words this list says its own in (S3.5).
+        Conduit conduit = Objects.requireNonNull(RouteScope.currentConduit(), "a list draws for a request");
+        if (WHO_COLUMN.equals(column.name())) {
+            return audience(Boolean.TRUE.equals(engine.get(DatabaseEngineModel.FOR_EVERYONE)),
+                DatabaseEngineStates.onlyFor(engine)).asString(conduit);
+        }
+        if (KIND_TEXT_COLUMN.equals(column.name())) {
+            return CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
+                String.valueOf((Object) engine.get(DatabaseEngineModel.ENGINE))).asString(conduit);
         }
         return column.source() == null ? null : engine.get(column.source().getName());
     }
