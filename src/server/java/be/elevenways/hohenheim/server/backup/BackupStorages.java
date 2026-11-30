@@ -144,8 +144,21 @@ public final class BackupStorages {
      */
     public static void retrieve(@NonNull StorageAdapter storage, @NonNull String key, @NonNull Path destination)
             throws IOException {
-        try (InputStream in = storage.get(key)) {
+        try (InputStream in = open(storage, key)) {
             Files.copy(in, destination, StandardCopyOption.REPLACE_EXISTING);
+        } catch (StorageException failed) {
+            throw new IOException(failed.getMessage(), failed);
+        }
+    }
+
+    /**
+     * What the key holds, as a stream its caller reads and closes, for a read that keeps no copy of it.
+     *
+     * @throws IOException when the key is absent or the storage fails
+     */
+    public static @NonNull InputStream open(@NonNull StorageAdapter storage, @NonNull String key) throws IOException {
+        try {
+            return storage.get(key);
         } catch (StorageException failed) {
             throw new IOException(failed.getMessage(), failed);
         }

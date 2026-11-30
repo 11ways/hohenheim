@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -74,6 +75,8 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
                 .contains("unknown_hosts_message (").doesNotContain("not_found_message");
             assertThat(general).as("step 1: the port only the host sets").contains("http_port (")
                 .contains("Only the host's operator can change this setting.");
+            assertThat(general).as("step 1: an administrator's read says which build runs, never a public endpoint")
+                .startsWith("Build: Hohenheim " + HostPreflight.controllerVersion());
 
             // 2. A plain setting: set, read back, reset to its default by null.
             String email = "ops-" + tag + "@example.test";
@@ -129,27 +132,33 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
             assertThat(person.call("settings_https_set", Map.of("lets_encrypt_email", email)).error())
                 .as("step 7: no change for a non-administrator").isTrue();
 
-            // 8. The storage every database's dumps go to is the administrator's to set by its name, a name no
-            //    storage carries refused by the argument; a dump refused for want of one names this tool to a tool's
-            //    caller, never the panel's "Settings, under Database".
+            // 8. The storage every database's dumps go to is the administrator's to set, by its code as every tool
+            //    names a record, or by its name, which is what is stored; a name no storage carries is refused naming
+            //    the storages offered; a dump refused for want of one names this tool to a tool's caller, never the
+            //    panel's "Settings, under Database".
             Path folder = Files.createTempDirectory("hh-settings-dumps");
             cleanUp.push(() -> folder.toFile().delete());
             String storage = "mcp-settings-dumps-" + tag;
-            HohenheimDataToolsTest.record(BackupTargetModel.class, cleanUp, row -> {
+            int storageId = HohenheimDataToolsTest.record(BackupTargetModel.class, cleanUp, row -> {
                 row.set(BackupTargetModel.NAME, storage);
                 row.set(BackupTargetModel.KIND, "hohenheim:filesystem");
                 row.set(BackupTargetModel.SETTINGS, Map.of("path", folder.toString()));
             });
-            McpHttpSession.Answer dumpsTo = admin.call("settings_backups_set", Map.of("backup_target", storage));
-            assertThat(dumpsTo.error()).as("step 8: " + dumpsTo.text()).isFalse();
+            String storageCode = HohenheimMcpTest.code(BackupTargetModel.MODEL_ID, storageId,
+                TenantConduits.operator());
+            McpHttpSession.Answer byCode = admin.call("settings_backups_set", Map.of("backup_target", storageCode));
+            assertThat(byCode.error()).as("step 8: by its code (R3: BT105 refused): " + byCode.text()).isFalse();
             assertThat(DatabaseBackups.configuredTargetName()).as("step 8: THE ASSERTION, the dumps go there")
                 .isEqualTo(storage);
+            McpHttpSession.Answer dumpsTo = admin.call("settings_backups_set", Map.of("backup_target", storage));
+            assertThat(dumpsTo.error()).as("step 8: by its name: " + dumpsTo.text()).isFalse();
             assertThat(line(admin.call("settings_read", Map.of("section", "backups")).text(), "backup_target"))
                 .as("step 8: read back").contains(storage);
             McpHttpSession.Answer nowhere = admin.call("settings_backups_set", Map.of("backup_target",
                 "nowhere-" + tag));
             assertThat(nowhere.error()).as("step 8: no storage of that name: " + nowhere.text()).isTrue();
-            assertThat(nowhere.text()).as("step 8: the refusal names it").contains("backup_target");
+            assertThat(nowhere.text()).as("step 8: the refusal names it and the storages offered")
+                .contains("backup_target").contains("must be one of: ").contains(storage);
             assertThat(TenantConduits.operator().text(McpToolSurface.forTool(
                     HohenheimMicrocopy.DATABASE.of("back_up_no_target"))))
                 .as("step 8: the refusal's tool words").contains("settings_backups_set backup_target")

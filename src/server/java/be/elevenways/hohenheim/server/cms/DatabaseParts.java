@@ -104,6 +104,7 @@ import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.RecordCodeOperations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.common.routing.RouteScope;
@@ -441,8 +442,12 @@ public final class DatabaseParts {
             .availability(Availability.batch((databases, access) -> backUpUnavailable(databases)))
             .handle(call -> {
                 Row dump = DatabaseBackups.backUpNow(call.subject());
+                // The dump it made, by its code and size: one way to name a record in every tool's answer.
                 call.reportStepDone(HohenheimMicrocopy.DATABASE.of("back_up_now_done")
-                    .withArg("name", TenantDatabases.shownName(call.subject())));
+                    .withArg("name", TenantDatabases.shownName(call.subject()))
+                    .withArg("dump", Objects.requireNonNull(RecordCodes.codeUnjudged(DatabaseDumpModel.MODEL_ID,
+                        String.valueOf((Object) dump.get(DatabaseDumpModel.ID)))))
+                    .withArg("size", Objects.requireNonNullElse(dump.get(DatabaseDumpModel.SIZE_BYTES), 0L)));
                 return dump.get(DatabaseDumpModel.ID);
             });
         OperationHandlers.attach(MOVE_TO_SHARED)

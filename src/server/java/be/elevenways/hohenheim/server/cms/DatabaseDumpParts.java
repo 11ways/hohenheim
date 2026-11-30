@@ -152,6 +152,9 @@ public final class DatabaseDumpParts {
      * @param path the dump's path there
      */
     public record FileInput(@Nullable String app, @Nullable String site, @Nullable String path) {
+
+        /** The Restore tab's upload: it names no tree file, its dump rides {@link #STAGED_DUMP}. */
+        public static final FileInput STAGED = new FileInput(null, null, null);
     }
 
     /**
@@ -174,8 +177,7 @@ public final class DatabaseDumpParts {
             .gate(HohenheimSources.OPERATOR)
             .facts(OperationFact.DESTRUCTIVE)
             .input(OperationInput.of(FormSpec.builder().add(DUMP_APP).add(DUMP_SITE).add(DUMP_PATH).build(),
-                FileInput.class, values -> new FileInput(text(values.get(DUMP_APP.name())),
-                    text(values.get(DUMP_SITE.name())), values.get(DUMP_PATH))))
+                FileInput.class, DatabaseDumpParts::fileInput))
             .result(Integer.class)
             .command(COMMAND)
             .background(OperationSteps.of(
@@ -312,18 +314,25 @@ public final class DatabaseDumpParts {
     }
 
     /**
-     * @return the tree file the call names: one of its app or site, and a path
-     * @throws Violations {@code database_dump_file_source} naming what is missing
+     * Reads a caller's file input, refusing at the call one that names no tree file: before a run starts and before
+     * the fresh dump it would take, since every argument it needs is known now.
+     *
+     * @throws Violations {@code database_dump_file_source} unless exactly one of app or site and a path are named
      */
-    private static DatabaseRestores.@NonNull OutsideDump treeFile(@NonNull FileInput input) {
-        boolean app = input.app() != null;
-        boolean site = input.site() != null;
-        if (app == site || input.path() == null || input.path().isBlank()) {
+    private static @NonNull FileInput fileInput(OperationInput.@NonNull Values values) {
+        FileInput input = new FileInput(text(values.get(DUMP_APP.name())), text(values.get(DUMP_SITE.name())),
+            values.get(DUMP_PATH));
+        if ((input.app() == null) == (input.site() == null) || text(input.path()) == null) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_dump_file_source"));
         }
-        FileRoot root = app ? FileRoot.app(Integer.parseInt(input.app()))
+        return input;
+    }
+
+    /** @return the tree file a caller's input names, read and judged by {@link #fileInput} */
+    private static DatabaseRestores.@NonNull OutsideDump treeFile(@NonNull FileInput input) {
+        FileRoot root = input.app() != null ? FileRoot.app(Integer.parseInt(input.app()))
             : FileRoot.site(Integer.parseInt(Objects.requireNonNull(input.site())));
-        return new DatabaseRestores.OutsideDump.TreeFile(root, input.path());
+        return new DatabaseRestores.OutsideDump.TreeFile(root, Objects.requireNonNull(input.path()));
     }
 
     /** @return a record entry's value as text, null when left out or blank */

@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.PermissionBits;
+import be.elevenways.zenit.server.io.FileOwner;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 
 import be.elevenways.hohenheim.server.util.PosixPaths;
@@ -659,9 +660,10 @@ public final class DockerInstanceRuntime
      * {@code -printf} has no raw st_mode, which the parser reads): one stat per entry made a large directory outlast
      * the bound. The inner {@code exit 0} keeps an entry that vanished between find and stat from failing the
      * whole listing, as one stat per entry never did; a missing or unreadable directory still fails through find.
+     * The owner's ids ride each line, as an SFTP client lists them (R3: every file listed as owned by 0).
      */
     private static final String LIST_SCRIPT = "find \"$HH_FM_PATH\" -maxdepth 1 -mindepth 1"
-        + " -exec sh -c 'stat -c \"%f %s %Y %n\" \"$@\"; exit 0' hohenheim-list {} +";
+        + " -exec sh -c 'stat -c \"%f %s %Y %u %g %n\" \"$@\"; exit 0' hohenheim-list {} +";
     private static final String MKDIR_SCRIPT = "mkdir \"$HH_FM_PATH\"";
     private static final String RENAME_SCRIPT = "mv -- \"$HH_FM_PATH\" \"$HH_FM_TARGET\"";
     private static final String DELETE_SCRIPT = "rm -f -- \"$HH_FM_PATH\"";
@@ -707,30 +709,30 @@ public final class DockerInstanceRuntime
         return entries;
     }
 
-    /** {@code <hex mode> <size> <mtime> <absolute path>}; null when the line is not that. */
+    /** {@code <hex mode> <size> <mtime> <uid> <gid> <absolute path>}; null when the line is not that. */
     private static Entry parseListLine(@NonNull String line, @NonNull String prefix) {
-        int first = line.indexOf(' ');
-        int second = first < 0 ? -1 : line.indexOf(' ', first + 1);
-        int third = second < 0 ? -1 : line.indexOf(' ', second + 1);
-        if (third < 0) {
+        String[] fields = line.split(" ", 6);
+        if (fields.length < 6) {
             return null;
         }
-        String name = line.substring(third + 1);
+        String name = fields[5];
         if (!name.startsWith(prefix) || name.indexOf('/', prefix.length()) >= 0) {
             return null;
         }
         long mode;
         long size;
         long modified;
+        FileOwner owner;
         try {
-            mode = Long.parseLong(line.substring(0, first), 16);
-            size = Long.parseLong(line.substring(first + 1, second));
-            modified = Long.parseLong(line.substring(second + 1, third));
+            mode = Long.parseLong(fields[0], 16);
+            size = Long.parseLong(fields[1]);
+            modified = Long.parseLong(fields[2]);
+            owner = new FileOwner(Integer.parseInt(fields[3]), Integer.parseInt(fields[4]));
         } catch (NumberFormatException notAnEntry) {
             return null;
         }
         return new Entry(name.substring(prefix.length()), kindOfStatMode(mode), size, modified,
-            PermissionBits.octal(mode));
+            PermissionBits.octal(mode), owner);
     }
 
     /** POSIX {@code st_mode} type nibble, as {@code stat -c %f} reports it. */
@@ -743,13 +745,17 @@ public final class DockerInstanceRuntime
         };
     }
 
+    /**
+     * The archive API's stat, which works on a stopped container: its kind, size, mode and modification time. It
+     * carries no owner, so none is told (R3: the time was dropped, and a stat read as 1 Jan 1970).
+     */
     @Override
     public @NonNull Entry stat(@NonNull String handle, @NonNull String path) throws IOException {
         DockerClient.PathStat stat = this.docker.statArchivePath(handle, path);
         FilesystemNodeKind kind = stat.isSymlink() ? FilesystemNodeKind.SYMLINK
             : stat.isDirectory() ? FilesystemNodeKind.DIRECTORY
             : stat.isRegularFile() ? FilesystemNodeKind.FILE : FilesystemNodeKind.OTHER;
-        return new Entry(PosixPaths.nameOf(path), kind, stat.size(), 0,
+        return new Entry(PosixPaths.nameOf(path), kind, stat.size(), stat.modifiedEpochSeconds(),
             stat.permissions());
     }
 

@@ -105,6 +105,7 @@ public final class InstanceBackupOperations {
             .command(COMMAND)
             .rateLimit(HohenheimEndpoints.DEPLOY_LIMIT)
             .background(OperationSteps.of(
+                OperationSteps.step("check", HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_check_step")),
                 OperationSteps.step("restore", HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_step"))))
             .register();
 

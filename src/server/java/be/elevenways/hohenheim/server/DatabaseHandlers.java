@@ -33,7 +33,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -133,7 +132,7 @@ final class DatabaseHandlers {
                         DatabaseDumpParts.RESTORE_FILE, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(AccessContext.of(conduit))
                     .subjects(List.of(database))
-                    .form(Map.of())
+                    .preset(DatabaseDumpParts.FileInput.STAGED)
                     .attachment(DatabaseDumpParts.STAGED_DUMP, upload)).run();
             } catch (DomainRefusal refused) {
                 Blast.log("DB: restore of", name, "refused -", refused.getMessage());

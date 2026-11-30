@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -265,6 +266,24 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             assertThat(counted.stdout().trim()).as("step 4: every row").isEqualTo(LEDGER_ROWS + " " + sum);
             assertThat(DatabaseBackups.stored(database.get(DatabaseModel.ID)))
                 .as("step 4: a pre-restore dump was stored first").hasSize(1);
+
+            // 4b. A back up by tool names the dump it made by its code and size, and that dump's read states its
+            //     size (R3: the run named no dump, and the dump's read had no size). A temporary database is never
+            //     backed up, so for this step the database is a kept one.
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(database.get(DatabaseModel.ID)))
+                .assign(DatabaseModel.EPHEMERAL, false).updateAll();
+            McpHttpSession.Answer backedUp = admin.call("back_up", Map.of("code", databaseCode));
+            Matcher backUpRun = Pattern.compile("RUN\\d+").matcher(backedUp.text());
+            assertThat(backUpRun.find()).as("step 4b: a run: " + backedUp.text()).isTrue();
+            String backUpEnded = HohenheimMcpTest.followed(admin, backUpRun.group(), "step 4b").text();
+            String dumpCode = HohenheimMcpTest.code(DatabaseDumpModel.MODEL_ID,
+                DatabaseBackups.stored(database.get(DatabaseModel.ID)).getFirst().id(), operator);
+            assertThat(backUpEnded).as("step 4b: the run names the dump it made, by its code and size")
+                .contains("to its backup target as " + dumpCode + " (");
+            assertThat(admin.call("read", Map.of("codes", List.of(dumpCode))).text())
+                .as("step 4b: the dump's read states its size").containsPattern("(?m)^size: \\S");
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(database.get(DatabaseModel.ID)))
+                .assign(DatabaseModel.EPHEMERAL, true).updateAll();
 
             // 5. The password is in no answer and no run text.
             assertThat(started.text() + ended.text()).as("step 5: no secret in what the assistant read")

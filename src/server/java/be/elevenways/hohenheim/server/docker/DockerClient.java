@@ -23,6 +23,8 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -1590,6 +1592,18 @@ public class DockerClient {
         /** The permission bits as a 4-digit octal string, e.g. {@code 0644}. */
         public String permissions() {
             return PermissionBits.octal(this.mode);
+        }
+
+        /**
+         * @return the modification time in epoch seconds, 0 when the daemon sent none it spells as RFC 3339 (Go's
+         *         {@code time.Time}, nanoseconds and an offset or Z)
+         */
+        public long modifiedEpochSeconds() {
+            try {
+                return this.mtime == null ? 0 : Math.max(0, OffsetDateTime.parse(this.mtime).toEpochSecond());
+            } catch (DateTimeParseException unreadable) {
+                return 0;
+            }
         }
     }
 

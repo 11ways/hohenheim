@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.source.GitWebhookProvisioning;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.data.RecordSource;
@@ -301,7 +302,10 @@ public final class InstanceOperationHandlers {
             }
             GameReads.lines(keys).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
-            stopLines(keys, access).forEach((key, line) ->
+            List<Row> apps = appsOf(keys);
+            stopLines(apps, access).forEach((key, line) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            memoryLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             return lines;
         });
@@ -341,6 +345,35 @@ public final class InstanceOperationHandlers {
     private InstanceOperationHandlers() {
     }
 
+    /** @return the apps the read's keys name, in one read */
+    private static @NonNull List<Row> appsOf(@NonNull Collection<String> keys) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.positiveInt(key);
+            if (id != null) ids.add(id);
+        }
+        return ids.isEmpty() ? List.of() : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(ids)).all();
+    }
+
+    /**
+     * What each app's host books for an app that sets no reserved memory: all of its maximum, which is what a new app's
+     * room check counts it at, while its own reserved memory field alone reads "not set" (R3: AP206 counted at 512 MB).
+     *
+     * @return per key of such an app, its line in the reader's words; none for an app booking nothing itself
+     */
+    private static @NonNull Map<String, RecordReadLines.Line> memoryLines(@NonNull List<Row> apps,
+                                                                         @NonNull AccessContext access) {
+        Map<String, RecordReadLines.Line> lines = new HashMap<>();
+        for (Row app : apps) {
+            long booked = InstanceCapacity.bookedMbOf(app);
+            if (booked <= 0 || InstanceCapacity.reservesExplicitly(app)) continue;
+            lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), new RecordReadLines.Line("memory booked",
+                access.text(HohenheimMicrocopy.INSTANCE_STARTUP.of("memory_booked_unreserved")
+                    .withArg("booked", ByteUnit.MEGABYTE.bytes(booked)))));
+        }
+        return lines;
+    }
+
     /**
      * What stops each app and whose setting that is: its own, else its template's; the app's own stop command field
      * alone reads "not set" for one its template stops, which is not what applies (a real import's finding).
@@ -348,18 +381,12 @@ public final class InstanceOperationHandlers {
      * AIDEV-NOTE: the grace is said only where the app or its template sets one; the default grace is no fact of this
      * app, as an unset limit reads "not set" (a customer's read holds no number of Hohenheim's own).
      *
-     * @return per key, its stop line in the reader's words; two reads whatever the number of apps
+     * @return per key, its stop line in the reader's words; one more read whatever the number of apps
      */
-    private static @NonNull Map<String, RecordReadLines.Line> stopLines(@NonNull Collection<String> keys,
+    private static @NonNull Map<String, RecordReadLines.Line> stopLines(@NonNull List<Row> apps,
                                                                        @NonNull AccessContext access) {
-        List<Integer> ids = new ArrayList<>();
-        for (String key : keys) {
-            Integer id = RawValues.positiveInt(key);
-            if (id != null) ids.add(id);
-        }
         Map<String, RecordReadLines.Line> lines = new HashMap<>();
-        if (ids.isEmpty()) return lines;
-        List<Row> apps = Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(ids)).all();
+        if (apps.isEmpty()) return lines;
         Set<Integer> templateIds = new HashSet<>();
         for (Row app : apps) {
             if (app.get(InstanceModel.TEMPLATE_ID) instanceof Integer templateId) templateIds.add(templateId);

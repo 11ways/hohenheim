@@ -225,7 +225,7 @@ public final class HohenheimMcpModule implements ZenitModule {
      */
     private static @NonNull Map<Identifier, RecordSource<?>> ownLists() {
         Map<Identifier, RecordSource.Builder<?>> made = new LinkedHashMap<>();
-        // A backup's size is told by its read (its duration needs a stamp of its start and end the row does not keep).
+        // A backup's and a dump's size is told by its read (a backup's duration needs a stamp of its start and end).
         made.put(InstanceBackupModel.MODEL_ID, RecordSource.of(InstanceBackupModel.REF).project(
             InstanceBackupModel.STATUS, InstanceBackupModel.CREATED_AT, InstanceBackupModel.INSTANCE_ID,
             InstanceBackupModel.SIZE_BYTES));
@@ -233,7 +233,7 @@ public final class HohenheimMcpModule implements ZenitModule {
             InstanceSnapshotModel.NOTE, InstanceSnapshotModel.STATUS, InstanceSnapshotModel.CREATED_AT,
             InstanceSnapshotModel.INSTANCE_ID));
         made.put(DatabaseDumpModel.MODEL_ID, RecordSource.of(DatabaseDumpModel.REF).project(DatabaseDumpModel.STATUS,
-            DatabaseDumpModel.CREATED_AT, DatabaseDumpModel.DATABASE_ID));
+            DatabaseDumpModel.CREATED_AT, DatabaseDumpModel.DATABASE_ID, DatabaseDumpModel.SIZE_BYTES));
         made.put(StackModel.MODEL_ID, RecordSource.of(StackModel.REF).search(StackModel.NAME));
         made.put(StackServiceModel.MODEL_ID, RecordSource.of(StackServiceModel.REF).project(StackServiceModel.NAME,
             StackServiceModel.IMAGE, StackServiceModel.ENABLED, StackServiceModel.STACK_ID)

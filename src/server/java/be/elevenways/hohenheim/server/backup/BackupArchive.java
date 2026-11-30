@@ -4,6 +4,7 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.FilterInputStream;
 import java.io.IOException;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -120,46 +122,105 @@ public final class BackupArchive {
                 if (manifestEntry == null) {
                     throw new IOException("Backup archive has no " + MANIFEST_ENTRY + " entry");
                 }
-                Object parsed;
                 try (InputStream in = zip.getInputStream(manifestEntry)) {
-                    parsed = Zenit.DRY.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                } catch (RuntimeException unparseable) {
-                    throw new IOException("Backup archive manifest is unparseable", unparseable);
+                    manifest = manifestOf(in.readAllBytes());
                 }
-                manifest = BackupManifest.fromMap(parsed);
-                for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
-                    ZipEntry entry = zip.getEntry(VOLUME_PREFIX + volume.file());
+                requireRecorded(manifest, name -> {
+                    ZipEntry entry = zip.getEntry(name);
                     if (entry == null) {
-                        throw new IOException("Backup archive is missing payload "
-                            + VOLUME_PREFIX + volume.file());
+                        return null;
                     }
-                    Hashed hashed = hashEntry(zip, entry);
-                    if (hashed.size() != volume.size() || !hashed.sha256().equals(volume.sha256())) {
-                        throw new IOException("Backup payload " + volume.file() + " does not match"
-                            + " its recorded checksum (expected sha256 " + volume.sha256() + ", "
-                            + volume.size() + " bytes; found " + hashed.sha256() + ", "
-                            + hashed.size() + " bytes). The backup is corrupt and is refused"
-                            + " whole -- nothing was restored from it");
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        return hash(in);
                     }
-                }
-                for (Map.Entry<String, BackupManifest.PayloadEntry> payload : sidePayloads(manifest).entrySet()) {
-                    ZipEntry entry = zip.getEntry(payload.getKey());
-                    if (entry == null) {
-                        throw new IOException("Backup payload " + payload.getKey() + " is missing");
-                    }
-                    Hashed hashed = hashEntry(zip, entry);
-                    if (hashed.size() != payload.getValue().size()
-                            || !hashed.sha256().equals(payload.getValue().sha256())) {
-                        throw new IOException("Backup payload " + payload.getKey() + " does not match its"
-                            + " recorded checksum; refused whole");
-                    }
-                }
+                });
             }
             keep = true;
             return new Opened(manifest, plainZip);
         } finally {
             if (!keep) {
                 Files.deleteIfExists(plainZip);
+            }
+        }
+    }
+
+    /**
+     * Verifies an archive's plaintext as it streams by ({@link BackupCipher#decrypting}), keeping none of it: the
+     * manifest parseable and every payload present with its recorded sha256 and size, as {@link #openVerified} does,
+     * then the stream drained to its end, where its tag is verified.
+     *
+     * AIDEV-NOTE: the check an in-place restore makes before it changes anything (R3: the backup was staged and
+     * unpacked twice, 5.35 GB on disk for a check). The zip is read entry by entry as written ({@link #create} puts
+     * the manifest first), so nothing of it lands on a disk; the restore itself still decrypts to a file.
+     *
+     * @return the verified manifest
+     * @throws IOException naming the corruption
+     */
+    public static @NonNull BackupManifest verifyStream(@NonNull InputStream plain) throws IOException {
+        byte[] manifestBytes = null;
+        Map<String, Hashed> hashed = new LinkedHashMap<>();
+        ZipInputStream zip = new ZipInputStream(plain);
+        for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+            if (MANIFEST_ENTRY.equals(entry.getName())) {
+                manifestBytes = zip.readAllBytes();
+            } else {
+                hashed.put(entry.getName(), hash(zip));
+            }
+        }
+        plain.transferTo(OutputStream.nullOutputStream());
+        if (manifestBytes == null) {
+            throw new IOException("Backup archive has no " + MANIFEST_ENTRY + " entry");
+        }
+        BackupManifest manifest = manifestOf(manifestBytes);
+        requireRecorded(manifest, hashed::get);
+        return manifest;
+    }
+
+    /** @throws IOException naming a manifest that does not parse */
+    private static @NonNull BackupManifest manifestOf(byte @NonNull [] bytes) throws IOException {
+        Object parsed;
+        try {
+            parsed = Zenit.DRY.parse(new String(bytes, StandardCharsets.UTF_8));
+        } catch (RuntimeException unparseable) {
+            throw new IOException("Backup archive manifest is unparseable", unparseable);
+        }
+        return BackupManifest.fromMap(parsed);
+    }
+
+    /** What an archive holds under an entry name, read as it is asked; null for an entry it does not hold. */
+    @FunctionalInterface
+    private interface Payloads {
+        @Nullable Hashed hashed(@NonNull String name) throws IOException;
+    }
+
+    /**
+     * Requires every payload the manifest records to be present with its recorded sha256 and size.
+     *
+     * @throws IOException naming the missing or differing payload; nothing was restored from the archive
+     */
+    private static void requireRecorded(@NonNull BackupManifest manifest, @NonNull Payloads payloads)
+            throws IOException {
+        for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
+            Hashed hashed = payloads.hashed(VOLUME_PREFIX + volume.file());
+            if (hashed == null) {
+                throw new IOException("Backup archive is missing payload " + VOLUME_PREFIX + volume.file());
+            }
+            if (hashed.size() != volume.size() || !hashed.sha256().equals(volume.sha256())) {
+                throw new IOException("Backup payload " + volume.file() + " does not match"
+                    + " its recorded checksum (expected sha256 " + volume.sha256() + ", "
+                    + volume.size() + " bytes; found " + hashed.sha256() + ", "
+                    + hashed.size() + " bytes). The backup is corrupt and is refused"
+                    + " whole -- nothing was restored from it");
+            }
+        }
+        for (Map.Entry<String, BackupManifest.PayloadEntry> payload : sidePayloads(manifest).entrySet()) {
+            Hashed hashed = payloads.hashed(payload.getKey());
+            if (hashed == null) {
+                throw new IOException("Backup payload " + payload.getKey() + " is missing");
+            }
+            if (hashed.size() != payload.getValue().size() || !hashed.sha256().equals(payload.getValue().sha256())) {
+                throw new IOException("Backup payload " + payload.getKey() + " does not match its"
+                    + " recorded checksum; refused whole");
             }
         }
     }
@@ -280,11 +341,10 @@ public final class BackupArchive {
 
     private record Hashed(@NonNull String sha256, long size) {}
 
-    /** The sha256 and the byte count of what the entry actually streams, not its header. */
-    private static Hashed hashEntry(ZipFile zip, ZipEntry entry) throws IOException {
+    /** The sha256 and the byte count of what a payload actually streams, not its header; the stream is not closed. */
+    private static Hashed hash(@NonNull InputStream payload) throws IOException {
         long[] size = new long[1];
-        String sha;
-        try (InputStream in = new FilterInputStream(zip.getInputStream(entry)) {
+        String sha = SecureTokens.sha256Hex(new FilterInputStream(payload) {
             @Override
             public int read() throws IOException {
                 int read = super.read();
@@ -302,9 +362,12 @@ public final class BackupArchive {
                 }
                 return read;
             }
-        }) {
-            sha = SecureTokens.sha256Hex(in);
-        }
+
+            @Override
+            public void close() {
+                // The payload is its caller's to close: a zip stream's entry ends where its next one begins.
+            }
+        });
         return new Hashed(sha, size[0]);
     }
 }

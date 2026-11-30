@@ -50,6 +50,8 @@ import be.elevenways.zenit.server.security.SecurityEvent;
 import be.elevenways.zenit.server.security.SecurityEventSink;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import org.apache.sshd.sftp.client.SftpClient;
+import org.apache.sshd.sftp.client.SftpClientFactory;
+import org.apache.sshd.sftp.client.SftpVersionSelector;
 import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
 import org.junit.jupiter.api.AfterAll;
@@ -85,6 +87,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPOutputStream;
 
@@ -464,6 +467,24 @@ class SftpJourneyTest {
             + "/data/world2/d /data/world2/e /data/world2/away 2>/dev/null | wc -l").trim())
             .as("step 5: nothing of a hostile archive landed")
             .isEqualTo("0");
+
+        // 5b. An SFTP client is told each file's owner and time as the container has them (R3: owner 0 and 1 Jan
+        //     1970 for a file that was 1000:1000 with a real date): a version 3 client (OpenSSH's) reads the owner's
+        //     ids off a listing, and the time off a stat, which reads a stopped app's files too.
+        String[] stamped = inContainer(docker, handle, "stat -c '%u %Y' /data/server.jar").trim().split(" ");
+        try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop);
+             SftpClient v3 = SftpClientFactory.instance().createSftpClient(keyed.session(),
+                 SftpVersionSelector.fixedVersionSelector(3))) {
+            SftpClient.Attributes listed = null;
+            for (SftpClient.DirEntry entry : v3.readDir("/data")) {
+                if ("server.jar".equals(entry.getFilename())) listed = entry.getAttributes();
+            }
+            assertThat(Objects.requireNonNull(listed, "step 5b: server.jar is listed").getUserId())
+                .as("step 5b: the listing names its owner as the container does").isEqualTo(Integer.parseInt(stamped[0]))
+                .isEqualTo(GAME_UID);
+            assertThat(v3.stat("/data/server.jar").getModifyTime().to(TimeUnit.SECONDS))
+                .as("step 5b: a stat states its modification time, never 1970").isEqualTo(Long.parseLong(stamped[1]));
+        }
         new InstanceService().destroy(id);
     }
 

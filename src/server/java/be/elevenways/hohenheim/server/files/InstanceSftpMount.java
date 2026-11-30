@@ -169,7 +169,7 @@ final class InstanceSftpMount implements SftpMount {
 
     private static @NonNull SftpEntry entryOf(InstanceFiles.@NonNull Entry entry) {
         return new SftpEntry(entry.name(), FilesystemNodeKind.valueOf(entry.kind()), entry.size(), entry.modified(),
-            entry.mode());
+            entry.mode(), entry.owner());
     }
 
 

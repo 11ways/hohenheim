@@ -71,7 +71,7 @@ public final class BackupCipher {
                                @NonNull EncryptionKeyring keyring) throws IOException {
         long size = Files.size(plainFile);
         if (size > MAX_PLAINTEXT_BYTES) {
-            throw tooLarge(plainFile, size, MAX_PLAINTEXT_BYTES);
+            throw tooLarge(plainFile.toString(), size, MAX_PLAINTEXT_BYTES);
         }
         try (InputStream in = Files.newInputStream(plainFile)) {
             encryptStream(magic, plainFile, outFile, keyring, plain -> pump(in, plain));
@@ -187,29 +187,7 @@ public final class BackupCipher {
         boolean verified = false;
         Inflater inflater = inflate ? new Inflater() : null;
         try (InputStream in = Files.newInputStream(encrypted)) {
-            byte[] found = in.readNBytes(magic.length);
-            if (found.length != magic.length || !MessageDigest.isEqual(found, magic)) {
-                throw new IOException("Backup artifact does not start with the "
-                    + new String(magic, StandardCharsets.US_ASCII) + " magic; not this kind of hohenheim backup"
-                    + " or truncated at byte zero");
-            }
-            byte[] lengthBytes = in.readNBytes(2);
-            if (lengthBytes.length != 2) {
-                throw new IOException("Backup artifact header is truncated");
-            }
-            int keyIdLength = ((lengthBytes[0] & 0xFF) << 8) | (lengthBytes[1] & 0xFF);
-            byte[] keyIdBytes = in.readNBytes(keyIdLength);
-            byte[] iv = in.readNBytes(IV_BYTES);
-            if (keyIdBytes.length != keyIdLength || iv.length != IV_BYTES) {
-                throw new IOException("Backup artifact header is truncated");
-            }
-            String keyId = new String(keyIdBytes, StandardCharsets.UTF_8);
-            if (!keyring.containsKey(keyId)) {
-                throw new IOException("Backup artifact was encrypted under key '" + keyId
-                    + "', which this controller's keyring does not contain; restore needs"
-                    + " the keyring the backup was written under");
-            }
-            GCMModeCipher cipher = gcm(false, magic, keyring.keyById(keyId).getEncoded(), iv, keyIdBytes);
+            GCMModeCipher cipher = opened(magic, in, keyring);
             OutputStream file = Files.newOutputStream(plainOut,
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
             InflaterOutputStream inflating = inflater == null ? null
@@ -219,9 +197,7 @@ public final class BackupCipher {
                 try {
                     finish(cipher, out);
                 } catch (InvalidCipherTextException tampered) {
-                    throw new IOException("Backup artifact fails authentication: the ciphertext"
-                        + " does not match its GCM tag. The backup is corrupt or tampered with"
-                        + " and is refused whole -- nothing was restored from it", tampered);
+                    throw tampered(tampered);
                 }
                 if (inflating != null && inflater != null) {
                     inflating.finish();
@@ -239,6 +215,140 @@ public final class BackupCipher {
             if (!verified) {
                 Files.deleteIfExists(plainOut);
             }
+        }
+    }
+
+    /**
+     * The plaintext of an artifact read as it streams in, for a CHECK that keeps nothing of it (an in-place restore's
+     * first look at its backup), never for a restore: its bytes are released before the tag at the end is verified.
+     *
+     * AIDEV-NOTE: the tag is verified when the stream reaches its end, which throws there; a reader that stops before
+     * the end has verified nothing, so a check drains it. A restore decrypts to a file ({@link #decrypt}), which is
+     * deleted unless the tag holds.
+     *
+     * @param source what the artifact is, named by a refusal
+     * @throws IOException naming the corruption of the header now, and of the tag at the end of the stream
+     */
+    public static @NonNull InputStream decrypting(byte @NonNull [] magic, @NonNull InputStream encrypted,
+                                                 @NonNull String source, @NonNull EncryptionKeyring keyring)
+            throws IOException {
+        return new Decrypting(opened(magic, encrypted, keyring), encrypted, source,
+            MAX_PLAINTEXT_BYTES + GCM_TAG_BITS / 8);
+    }
+
+    /**
+     * Reads an artifact's header and opens its cipher, for decryption.
+     *
+     * @throws IOException naming a wrong magic, a truncated header or a key this keyring does not hold
+     */
+    private static @NonNull GCMModeCipher opened(byte @NonNull [] magic, @NonNull InputStream in,
+                                                 @NonNull EncryptionKeyring keyring) throws IOException {
+        byte[] found = in.readNBytes(magic.length);
+        if (found.length != magic.length || !MessageDigest.isEqual(found, magic)) {
+            throw new IOException("Backup artifact does not start with the "
+                + new String(magic, StandardCharsets.US_ASCII) + " magic; not this kind of hohenheim backup"
+                + " or truncated at byte zero");
+        }
+        byte[] lengthBytes = in.readNBytes(2);
+        if (lengthBytes.length != 2) {
+            throw new IOException("Backup artifact header is truncated");
+        }
+        int keyIdLength = ((lengthBytes[0] & 0xFF) << 8) | (lengthBytes[1] & 0xFF);
+        byte[] keyIdBytes = in.readNBytes(keyIdLength);
+        byte[] iv = in.readNBytes(IV_BYTES);
+        if (keyIdBytes.length != keyIdLength || iv.length != IV_BYTES) {
+            throw new IOException("Backup artifact header is truncated");
+        }
+        String keyId = new String(keyIdBytes, StandardCharsets.UTF_8);
+        if (!keyring.containsKey(keyId)) {
+            throw new IOException("Backup artifact was encrypted under key '" + keyId
+                + "', which this controller's keyring does not contain; restore needs"
+                + " the keyring the backup was written under");
+        }
+        return gcm(false, magic, keyring.keyById(keyId).getEncoded(), iv, keyIdBytes);
+    }
+
+    /** @return the refusal of an artifact whose ciphertext does not match its tag */
+    private static @NonNull IOException tampered(@NonNull InvalidCipherTextException tampered) {
+        return new IOException("Backup artifact fails authentication: the ciphertext"
+            + " does not match its GCM tag. The backup is corrupt or tampered with"
+            + " and is refused whole -- nothing was restored from it", tampered);
+    }
+
+    /** The plaintext side of a decryption read as a stream: {@link #decrypting}. */
+    private static final class Decrypting extends InputStream {
+
+        private final @NonNull GCMModeCipher cipher;
+        private final @NonNull InputStream in;
+        private final @NonNull String source;
+        private final long maxInputBytes;
+        private final byte[] read = new byte[CHUNK_BYTES];
+        private byte[] plain = new byte[0];
+        private int position;
+        private int limit;
+        private long total;
+        private boolean ended;
+
+        Decrypting(@NonNull GCMModeCipher cipher, @NonNull InputStream in, @NonNull String source,
+                   long maxInputBytes) {
+            this.cipher = cipher;
+            this.in = in;
+            this.source = source;
+            this.maxInputBytes = maxInputBytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int count = this.read(one, 0, 1);
+            return count < 0 ? -1 : one[0] & 0xFF;
+        }
+
+        @Override
+        public int read(byte @NonNull [] bytes, int offset, int length) throws IOException {
+            if (length == 0) {
+                return 0;
+            }
+            while (this.position >= this.limit) {
+                if (this.ended) {
+                    return -1;
+                }
+                this.fill();
+            }
+            int count = Math.min(length, this.limit - this.position);
+            System.arraycopy(this.plain, this.position, bytes, offset, count);
+            this.position += count;
+            return count;
+        }
+
+        /** Decrypts the next chunk, or verifies the tag at the end of the ciphertext. */
+        private void fill() throws IOException {
+            int count = this.in.read(this.read);
+            this.position = 0;
+            if (count < 0) {
+                this.ended = true;
+                this.plain = new byte[this.cipher.getOutputSize(0)];
+                try {
+                    this.limit = this.cipher.doFinal(this.plain, 0);
+                } catch (InvalidCipherTextException failed) {
+                    throw tampered(failed);
+                }
+                return;
+            }
+            this.total += count;
+            if (this.total > this.maxInputBytes) {
+                throw tooLarge(this.source, this.total, this.maxInputBytes);
+            }
+            int needed = this.cipher.getUpdateOutputSize(count);
+            if (this.plain.length < needed) {
+                this.plain = new byte[needed];
+            }
+            this.limit = this.cipher.processBytes(this.read, 0, count, this.plain, 0);
+        }
+
+        @Override
+        public void close() throws IOException {
+            this.in.close();
         }
     }
 
@@ -304,7 +414,7 @@ public final class BackupCipher {
         public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
             this.total += length;
             if (this.total > this.maxInputBytes) {
-                throw tooLarge(this.source, this.total, this.maxInputBytes);
+                throw tooLarge(this.source.toString(), this.total, this.maxInputBytes);
             }
             int needed = this.cipher.getUpdateOutputSize(length);
             if (this.chunk.length < needed) {
@@ -333,7 +443,7 @@ public final class BackupCipher {
         out.write(tail, 0, produced);
     }
 
-    private static @NonNull IOException tooLarge(@NonNull Path source, long bytes, long limit) {
+    private static @NonNull IOException tooLarge(@NonNull String source, long bytes, long limit) {
         return new IOException("Backup input " + source + " is at least " + bytes + " bytes, over the " + limit
             + "-byte limit of one AES-GCM key and IV (" + MAX_PLAINTEXT_BYTES
             + " bytes of plaintext, plus the tag in an artifact); refused, and nothing of it is kept");

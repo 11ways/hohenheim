@@ -556,9 +556,11 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                         case SYMLINK -> 0120000;
                         case FILE -> 0100000;
                     };
+                    // The listing's line as the runtime's stat prints it: mode, size, time, owner's ids, path.
                     out.append(Integer.toHexString(type | node.mode)).append(' ')
                         .append(node.kind == Kind.FILE ? node.content.length : 0).append(' ')
-                        .append(0).append(' ').append(name).append('\n');
+                        .append(0).append(' ').append(node.owner.replace(':', ' ')).append(' ').append(name)
+                        .append('\n');
                 }
             }
             return new ExecOutcome(0, out.toString());

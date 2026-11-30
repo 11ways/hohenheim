@@ -130,6 +130,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 row.set(DatabaseDumpModel.DATABASE_ID, databaseId);
                 row.set(DatabaseDumpModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
                 row.set(DatabaseDumpModel.STATUS, "complete");
+                row.set(DatabaseDumpModel.SIZE_BYTES, 12_345_678L);
                 // A restorable dump names the committed key of its file (DatabaseDumpModel.isRestorable).
                 row.set(DatabaseDumpModel.REMOTE_KEY, PREFIX + "dump-" + tag + ".sql.gz");
             });
@@ -172,6 +173,14 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(notInPlace.error()).as("step 5c: refused " + notInPlace.text()).isTrue();
             assertThat(notInPlace.text()).as("step 5c: naming the choice").contains("in_place");
             assertThat(RUN_CODE.matcher(notInPlace.text()).find()).as("step 5c: no run started").isFalse();
+
+            //     In place, naming no file at all: refused at the call, by what it lacks, and no run starts (R3: it
+            //     became a run that failed).
+            McpHttpSession.Answer noSource = admin.call("database_dump_restore", Map.of("code", databaseCode,
+                "in_place", true));
+            assertThat(noSource.error()).as("step 5c: refused " + noSource.text()).isTrue();
+            assertThat(noSource.text()).as("step 5c: naming what it lacks").contains("Name where the dump file is");
+            assertThat(RUN_CODE.matcher(noSource.text()).find()).as("step 5c: no run started").isFalse();
 
             // 5d. An app without a backup target is told the tool and argument that set one, and the tool making a
             //     storage, never the panel's "Configuration, under Backups".
@@ -246,6 +255,9 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             }
             assertThat(admin.call("list", Map.of("kind", "database_dump", "of", databaseCode)).text())
                 .as("step 7b: the database's dump").contains(dumpCode);
+            assertThat(admin.call("read", Map.of("codes", List.of(dumpCode))).text())
+                .as("step 7b: a dump's read states its size, in words").containsPattern("(?m)^size: \\S")
+                .doesNotContain("12345678");
 
             // 7c. Taking a snapshot of an app is the write that must not run twice: request applies to it too.
             Map<?, ?> snapshotArguments = (Map<?, ?>) McpCoverage.offered(server, operator).stream()
@@ -270,6 +282,8 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(appRead.text()).as("step 8: the app's read says how files get in, here that SFTP is off")
                 .contains("files: SFTP is off on this server")
                 .contains(HohenheimSettings.Sftp.ENABLED.getPath());
+            assertThat(appRead.text()).as("step 8: what its host books for it, set no reserved memory (R3, H15)")
+                .contains("memory booked: ").contains("because no reserved memory is set");
             // 8b. A file past the tools' bound is refused in words that name the way it does go, SFTP, and who turns
             //     it on, never "here"; a managed file, a folder holding one and an archive entry landing on one name the
             //     tool that sets it, never a panel tab.

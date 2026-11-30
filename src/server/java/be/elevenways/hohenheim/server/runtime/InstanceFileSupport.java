@@ -2,8 +2,10 @@ package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.StreamRead;
+import be.elevenways.zenit.server.io.FileOwner;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -41,14 +43,21 @@ public interface InstanceFileSupport {
      * @param size      bytes for a file, the link text length for a symlink, 0 for a directory
      * @param modified  epoch seconds, or 0 when the driver could not tell
      * @param mode      permission bits as a 4-digit octal string, e.g. {@code 0644}
+     * @param owner     its numeric owner in the workload's own ids, null when the driver could not tell
      */
     record Entry(@NonNull String name, @NonNull FilesystemNodeKind kind, long size, long modified,
-                 @NonNull String mode) {
+                 @NonNull String mode, @Nullable FileOwner owner) {
 
         public Entry {
             if (kind == FilesystemNodeKind.DIRECTORY) {
                 size = 0;
             }
+        }
+
+        /** An entry whose owner the driver cannot tell (a stored tree has none). */
+        public Entry(@NonNull String name, @NonNull FilesystemNodeKind kind, long size, long modified,
+                     @NonNull String mode) {
+            this(name, kind, size, modified, mode, null);
         }
     }
 

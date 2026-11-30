@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.host.HostCapacityView;
@@ -278,6 +277,11 @@ public final class InstanceCapacity {
             : amountOf(instance, InstanceCapacity::maximumMbOf);
     }
 
+    /** Whether the app's own settings declare a reserved memory; without one its host books all of its maximum. */
+    static boolean reservesExplicitly(@NonNull Row instance) {
+        return ResourceLimits.fromSettings(InstanceModel.settingsOf(instance)).reservedMb() != null;
+    }
+
     /**
      * The sum of the maximums (MB) of the apps booked on a host: what they may all grow to together, shown beside
      * what is booked; nothing is booked against it and no ratio applies to it.
@@ -306,7 +310,7 @@ public final class InstanceCapacity {
             return;
         }
         Map<String, Object> settings = settingsAfterWrite(row, stored);
-        Integer reserved = RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB));
+        Integer reserved = ResourceLimits.fromSettings(settings).reservedMb();
         int maximum = maximumMbOf(handler, settings);
         if (reserved != null && maximum > 0 && reserved > maximum) {
             throw Violations.ofField(InstanceKindFields.MEMORY_RESERVED_MB, reserved,

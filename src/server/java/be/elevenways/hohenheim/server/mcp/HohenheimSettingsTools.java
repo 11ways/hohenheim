@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.cms.HohenheimSettingsSections;
+import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
@@ -81,9 +82,17 @@ final class HohenheimSettingsTools {
             HohenheimSources.OPERATOR, WRITES);
     }
 
+    /**
+     * The section as the settings page shows it, after the build this server runs: an administrator's read, so an
+     * assistant tells which code answers without a public version endpoint or a look inside the jar.
+     */
     private static @NonNull McpResponse read(@NonNull McpToolContext context,
                                              SettingsOperations.@Nullable Reading reading) {
-        return said(reading == null ? List.of() : reading.lines(context.access()));
+        List<String> lines = new ArrayList<>();
+        lines.add(context.access().text(HohenheimMicrocopy.HOHENHEIM.of("settings_read_build")
+            .withArg("version", HostPreflight.controllerVersion())));
+        if (reading != null) lines.addAll(reading.lines(context.access()));
+        return said(lines);
     }
 
     private static @NonNull McpResponse written(@NonNull McpToolContext context,

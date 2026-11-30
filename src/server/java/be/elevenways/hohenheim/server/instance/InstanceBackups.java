@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ImageIds;
 import be.elevenways.hohenheim.server.source.SiteSources;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupManifest.FileEntry;
 import be.elevenways.hohenheim.server.backup.BackupManifest.InstanceProfile;
@@ -53,6 +54,7 @@ import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.UtcStamp;
@@ -77,16 +79,21 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Portable, encrypted instance exports to a configured backup target, and their
@@ -185,11 +192,14 @@ public final class InstanceBackups {
      *
      * AIDEV-NOTE: the backup's activity row is written HERE, once, whichever surface asked (the API, the admin, a
      * schedule step); no surface writes one of its own. A failed attempt writes one too, carrying the failure's own
-     * reason: a scheduled backup that fails has no toast, so the log is where an operator reads why.
+     * reason: a scheduled backup that fails has no toast, so the log is where an operator reads why. A REFUSAL writes
+     * none: what refuses in words before the capture began (no room, an unusable storage, the app busy) changed
+     * nothing, and its caller is told (found 2026-11-30: a refused back_up left "You backed up" in the history).
      */
     public int backupNow(int instanceId, @Nullable Integer targetId, @NonNull StorageAdapter target) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.BACKUPS);
         Row owner = requireRow(instanceId);
+        AtomicBoolean began = new AtomicBoolean();
         int backupId;
         try {
             if (InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))) {
@@ -197,17 +207,19 @@ public final class InstanceBackups {
                 // serving release a backup captures must be the one a finished converge left.
                 backupId = this.instances.operations().exclusive(instanceId,
                     InstanceOperationLock.Contention.QUEUE,
-                    () -> backupApplication(instanceId, targetId, target));
+                    () -> backupApplication(instanceId, targetId, target, began));
             } else {
                 backupId = this.instances.operations().exclusive(instanceId,
                     InstanceOperationLock.Contention.REFUSE,
                     () -> backupResolved(instanceId, targetId, target, requireRow(instanceId),
-                        this.instances.resolve(instanceId), false));
+                        this.instances.resolve(instanceId), false, began));
             }
         } catch (RuntimeException failed) {
-            History.event(Models.get(InstanceModel.class), instanceId,
-                Change.fact(HohenheimActivityAction.BACKUP_FAILED, Map.of(HohenheimActivityAction.REASON_KEY,
-                    String.valueOf(HohenheimViolations.reasonOf(failed)))));
+            if (began.get() || !(failed instanceof Violations || failed instanceof DomainRefusal)) {
+                History.event(Models.get(InstanceModel.class), instanceId,
+                    Change.fact(HohenheimActivityAction.BACKUP_FAILED, Map.of(HohenheimActivityAction.REASON_KEY,
+                        String.valueOf(HohenheimViolations.reasonOf(failed)))));
+            }
             throw failed;
         }
         History.event(Models.get(InstanceModel.class), instanceId,
@@ -217,7 +229,7 @@ public final class InstanceBackups {
 
     /** The application lane of {@link #backupNow}; the caller holds the application's lock. */
     private int backupApplication(int instanceId, @Nullable Integer targetId,
-                                  @NonNull StorageAdapter target) {
+                                  @NonNull StorageAdapter target, @NonNull AtomicBoolean began) {
         Row owner = requireRow(instanceId);
         if (sourceUnreproducible(owner)) {
             throw Violations.ofForm(Objects.requireNonNull(backupRefusal(owner)));
@@ -230,13 +242,14 @@ public final class InstanceBackups {
         int[] result = new int[1];
         ApplicationReleases.inScopeUnchecked(instanceId, () -> result[0] =
             backupResolved(instanceId, targetId, target, owner,
-                this.instances.resolve(serving.get(InstanceModel.ID)), true));
+                this.instances.resolve(serving.get(InstanceModel.ID)), true, began));
         return result[0];
     }
 
+    /** @param began set once the capture begins: a throw before it is a refusal, one after it a failed backup */
     private int backupResolved(int instanceId, @Nullable Integer targetId,
                                StorageAdapter target, Row owner, Resolved resolved,
-                               boolean application) {
+                               boolean application, @NonNull AtomicBoolean began) {
         int runtimeId = resolved.row().get(InstanceModel.ID);
         InstanceOperationGuard.requireOperable(owner);
         InstanceOperationGuard.requireOperable(resolved.row());
@@ -268,6 +281,7 @@ public final class InstanceBackups {
             ? measuredData(instanceId, resolved, support, volumes, application) : null);
         // The backup's duration starts here, its capture next; every row it writes keeps it, failed ones too.
         Instant started = Now.instant();
+        began.set(true);
         BackupManifest.ApplicationEntry applicationEntry = null;
         ImageIdentity applicationImage = null;
         Map<String, Path> applicationFiles = new LinkedHashMap<>();
@@ -1007,14 +1021,7 @@ public final class InstanceBackups {
         Files.createDirectories(staging);
         try {
             BackupStorages.retrieve(target, backup.get(InstanceBackupModel.REMOTE_KEY), archive);
-            String recordedSha = backup.get(InstanceBackupModel.SHA256);
-            String actualSha = BackupArchive.sha256Of(archive);
-            if (recordedSha != null && !recordedSha.equals(actualSha)) {
-                throw new IOException("Retrieved artifact does not match the recorded"
-                    + " sha256 (recorded " + recordedSha + ", retrieved " + actualSha
-                    + "). The backup is corrupt and is refused whole -- nothing was"
-                    + " restored from it");
-            }
+            requireRecordedSha(backup, BackupArchive.sha256Of(archive));
             return BackupArchive.openVerified(archive, staging, keyring());
         } finally {
             try {
@@ -1027,9 +1034,40 @@ public final class InstanceBackups {
     }
 
     /**
-     * Restore a complete backup ONTO the instance it was taken from: the archive verified first, then a fresh backup
-     * of the instance taken, then its volumes replaced with the archive's (InstanceSnapshots.replaceVolumes).
+     * Reads the backup's artifact from its target as it streams, checking all of it as {@link #openVerified} does
+     * (its sha256, its tag, its manifest and every payload's checksum) and keeping nothing: no staging is written.
      *
+     * @return the verified manifest
+     * @throws IOException naming why the backup cannot be trusted
+     */
+    private static @NonNull BackupManifest checkReadable(@NonNull Row backup, @NonNull StorageAdapter target)
+            throws IOException {
+        String key = backup.get(InstanceBackupModel.REMOTE_KEY);
+        MessageDigest sha = DigestAlgorithm.SHA_256.digest();
+        BackupManifest manifest;
+        try (InputStream stored = new DigestInputStream(BackupStorages.open(target, key), sha);
+             InputStream plain = BackupCipher.decrypting(BackupArchive.MAGIC, stored, key, keyring())) {
+            manifest = BackupArchive.verifyStream(plain);
+        }
+        requireRecordedSha(backup, HexFormat.of().formatHex(sha.digest()));
+        return manifest;
+    }
+
+    /** @throws IOException when the artifact read is not the one the backup recorded */
+    private static void requireRecordedSha(@NonNull Row backup, @NonNull String actualSha) throws IOException {
+        String recordedSha = backup.get(InstanceBackupModel.SHA256);
+        if (recordedSha != null && !recordedSha.equals(actualSha)) {
+            throw new IOException("Retrieved artifact does not match the recorded"
+                + " sha256 (recorded " + recordedSha + ", retrieved " + actualSha
+                + "). The backup is corrupt and is refused whole -- nothing was"
+                + " restored from it");
+        }
+    }
+
+    /**
+     * Restore a complete backup ONTO the instance it was taken from: the archive checked first as it streams from its
+     * target ({@code checked} runs once it held), then a fresh backup of the instance taken, then its volumes replaced
+     * with the archive's (InstanceSnapshots.replaceVolumes).
      * AIDEV-NOTE: DATA only, as a snapshot restore is: settings, variables and config files stay as they are now, and
      * the confirmation says so. A whole-machine export, an application and a backup carrying host volumes are refused
      * with BACKUP_RESTORE_IN_PLACE_UNSUPPORTED (restore-to-new is their way back): the first two replace more than
@@ -1040,7 +1078,7 @@ public final class InstanceBackups {
      * @throws DomainRefusal BACKUP_SOURCE_GONE, BACKUP_RESTORE_IN_PLACE_UNSUPPORTED or INSTANCE_NOT_PERMITTED
      * @throws Violations naming the verification, pre-restore backup or restore failure
      */
-    public int restoreInPlace(int backupId) {
+    public int restoreInPlace(int backupId, @NonNull Runnable checked) {
         Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
         if (backup == null || !InstanceBackupModel.isRestorable(backup)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
@@ -1062,7 +1100,7 @@ public final class InstanceBackups {
         }
         StorageAdapter target = BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
         return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
-            () -> restoreInPlaceLocked(backup, instanceId, target));
+            () -> restoreInPlaceLocked(backup, instanceId, target, checked));
     }
 
     /**
@@ -1079,7 +1117,8 @@ public final class InstanceBackups {
     }
 
     /** {@link #restoreInPlace}'s body; the caller holds the instance's operation lock. */
-    private int restoreInPlaceLocked(@NonNull Row backup, int instanceId, @NonNull StorageAdapter target) {
+    private int restoreInPlaceLocked(@NonNull Row backup, int instanceId, @NonNull StorageAdapter target,
+                                     @NonNull Runnable checked) {
         int backupId = backup.get(InstanceBackupModel.ID);
         Resolved resolved = this.instances.resolve(instanceId);
         InstanceOperationGuard.requireOperable(resolved.row());
@@ -1095,16 +1134,14 @@ public final class InstanceBackups {
             requireRestoreInPlaceRoom(resolved.row(), backup,
                 measuredData(instanceId, resolved, support, volumes, false));
 
-            // -- verification, BEFORE any live state changes; nothing of it is kept --
+            // -- the check, BEFORE any live state changes: read as it streams, nothing of it is kept (R3: it was
+            //    staged and unpacked, 5.35 GB, only to be emptied again) --
             BackupManifest manifest;
             try {
-                BackupArchive.Opened verified = openVerified(backup, target, staging);
-                manifest = verified.manifest();
+                manifest = checkReadable(backup, target);
             } catch (IOException corrupt) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
                     .withArg("reason", HohenheimViolations.reasonOf(corrupt)));
-            } finally {
-                FileTrees.deleteQuietly(staging);
             }
             if (!kind.equals(manifest.kind()) || BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload())) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
@@ -1124,6 +1161,7 @@ public final class InstanceBackups {
             }
             RestoreCapacity.require(resolved.serverId(), manifest.totalVolumeBytes());
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
+            checked.run();
 
             // -- the fresh backup FIRST: its capture and archive are gone before the restore stages its own --------
             int before = backupNow(instanceId);

@@ -191,10 +191,15 @@ public final class InstanceBackupOperationHandlers {
                 .withArg("ports", restored.movedPorts());
     }
 
-    /** Backs the instance up, then restores the backup onto it; the step names the backup taken first. */
+    /**
+     * Checks the backup can be read, backs the instance up, then restores the backup onto it: the first step says the
+     * check held, the second names the backup taken first.
+     */
     private static @NonNull Integer restoreInPlace(@NonNull OperationCall<Row, Void> call) {
         Row backup = call.subject();
-        int before = new InstanceBackups().restoreInPlace(backup.get(InstanceBackupModel.ID));
+        int before = new InstanceBackups().restoreInPlace(backup.get(InstanceBackupModel.ID),
+            () -> call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_checked")
+                .withArg("at", InstanceBackupModel.title(backup))));
         Row taken = Models.get(InstanceBackupModel.class).findById(before);
         call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place")
             .withArg("at", InstanceBackupModel.title(backup))

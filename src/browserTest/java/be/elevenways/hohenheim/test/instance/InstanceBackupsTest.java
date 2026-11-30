@@ -79,6 +79,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -458,13 +459,15 @@ class InstanceBackupsTest {
 
                 // 2b. Its target set, but its data counted past the staging disk: the in-place restore is refused
                 //     before anything is retrieved or stops, naming the whole sum, and so is a plain backup, which
-                //     leaves no row (2026-11-30: three refusals each stopped the game and left a row with no cause).
+                //     leaves no row (2026-11-30: three refusals each stopped the game and left a row with no cause)
+                //     and no history line (R3: "You backed up april-r2" for a refused back_up).
                 Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
                     .assign(InstanceModel.BACKUP_TARGET_ID, targetId).updateAll();
                 FakeNativeDaemons.FakeVolume counted = FakeNativeDaemons.volumesOf(volumeHost)
                     .get(FakeNativeDaemons.handleOf(instanceId) + "-data");
                 Object statusBefore = Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS);
                 long rowsBefore = backupCountOf(instanceId);
+                int linesBefore = RecordedChanges.of(Models.get(InstanceModel.class), instanceId).size();
                 counted.countedBytes = 1L << 50;
                 try {
                     OperationRun roomless = restoreRun(inPlaceRequest(backup, TenantConduits.operator()), "step 2b");
@@ -482,6 +485,8 @@ class InstanceBackupsTest {
                 }
                 assertThat(backupCountOf(instanceId)).as("step 2b: no row for a refusal that wrote nothing")
                     .isEqualTo(rowsBefore);
+                assertThat(RecordedChanges.of(Models.get(InstanceModel.class), instanceId))
+                    .as("step 2b: and no history line: nothing happened").hasSize(linesBefore);
                 assertThat((Object) Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS))
                     .as("step 2b: nothing stopped").isEqualTo(statusBefore);
                 assertThat(data).as("step 2b: the data is untouched").containsEntry("note", "second");
@@ -493,6 +498,9 @@ class InstanceBackupsTest {
                 OperationRun run = restoreRun(inPlaceRequest(backup, TenantConduits.operator()), "step 3");
                 assertThat(run.status()).as("step 3: the restore succeeded (%s)", run.outcome())
                     .isEqualTo(OperationRunStatus.SUCCEEDED);
+                assertThat(Objects.requireNonNull(run.stepDetail(0), "step 3: the check's line").key())
+                    .as("step 3: the check of the backup is its own step, said as read without unpacking (R3, H9)")
+                    .isEqualTo("restore_in_place_checked");
                 Map<String, String> restoredData = FakeNativeDaemons.volumesOf(volumeHost)
                     .get(FakeNativeDaemons.handleOf(instanceId) + "-data").data;
                 assertThat(restoredData).as("step 3: the volume holds the backup's contents, replaced not merged")
@@ -515,7 +523,7 @@ class InstanceBackupsTest {
                 assertThat((Integer) fresh.get(InstanceBackupModel.ID)).as("step 4: a fresh backup was taken")
                     .isGreaterThan(backup.get(InstanceBackupModel.ID));
                 assertThat(InstanceBackupModel.isRestorable(fresh)).as("step 4: and it is complete").isTrue();
-                backups.restoreInPlace(fresh.get(InstanceBackupModel.ID));
+                backups.restoreInPlace(fresh.get(InstanceBackupModel.ID), () -> { });
                 assertThat(FakeNativeDaemons.volumesOf(volumeHost)
                         .get(FakeNativeDaemons.handleOf(instanceId) + "-data")
                         .data).as("step 4: restoring it brings back what the first restore replaced")
@@ -529,7 +537,7 @@ class InstanceBackupsTest {
                         TenantConduits.operator(), nativeBackup))
                     .as("step 5: not offered").isInstanceOf(OperationPipeline.Offer.Hidden.class);
                 Throwable unsupported = catchThrowable(() -> backups.restoreInPlace(
-                    nativeBackup.get(InstanceBackupModel.ID)));
+                    nativeBackup.get(InstanceBackupModel.ID), () -> { }));
                 assertThat(unsupported).as("step 5: refused").isInstanceOf(DomainRefusal.class);
                 assertThat(((DomainRefusal) unsupported).reason()).as("step 5: as unsupported in place")
                     .isEqualTo(HohenheimRefusalReason.BACKUP_RESTORE_IN_PLACE_UNSUPPORTED);

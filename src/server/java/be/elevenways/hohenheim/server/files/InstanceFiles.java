@@ -28,6 +28,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.io.FileOwner;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -131,9 +132,10 @@ public final class InstanceFiles {
      * @param managed whether a declared config-file row owns this path, which makes it
      *                read-only here (deploy re-stages it, so a hand edit would silently
      *                revert)
+     * @param owner   its numeric owner as the driver read it, null when it could not tell
      */
     public record Entry(@NonNull String name, @NonNull String path, @NonNull String kind,
-                        long size, long modified, @NonNull String mode, boolean managed) {}
+                        long size, long modified, @NonNull String mode, boolean managed, @Nullable FileOwner owner) {}
 
     /**
      * The instance whose files a caller OUTSIDE the panel (the automation API, SFTP) may
@@ -192,7 +194,7 @@ public final class InstanceFiles {
                 String childPath = target.absolute().equals("/")
                     ? "/" + entry.name() : target.absolute() + "/" + entry.name();
                 entries.add(new Entry(entry.name(), childPath, entry.kind().name(), entry.size(),
-                    entry.modified(), entry.mode(), managed.contains(childPath)));
+                    entry.modified(), entry.mode(), managed.contains(childPath), entry.owner()));
             }
         } catch (IOException e) {
             throw failure(e);
@@ -255,7 +257,7 @@ public final class InstanceFiles {
             return null;
         }
         return new Entry(target.name(), target.absolute(), leaf.kind().name(), leaf.size(),
-            leaf.modified(), leaf.mode(), managedPaths(root).contains(target.absolute()));
+            leaf.modified(), leaf.mode(), managedPaths(root).contains(target.absolute()), leaf.owner());
     }
 
     /**
