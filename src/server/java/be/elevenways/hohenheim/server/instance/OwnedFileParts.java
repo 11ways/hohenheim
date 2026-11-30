@@ -7,17 +7,23 @@ import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
+import be.elevenways.zenit.server.operation.OperationTold;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -45,14 +51,185 @@ import java.util.Set;
  * is its starting document. Found 2026-11-30: a Paper backend's config/paper-global.yml, which Paper rewrites with
  * every setting and its owner edits, came back as the template's six lines at every deploy.
  *
+ * AIDEV-NOTE: ONE content (brief F13, 2026-11-30): once the app's volume holds such a file, that file is the content
+ * and the row is Hohenheim's copy, the source of its keys and the starting document of a volume that lost the file.
+ * Every write of the owner's lands in the volume with Hohenheim's keys carried in ({@link #ownersWrite}): a file
+ * manager write (file_write, the Files tab, SFTP) that changes a key of Hohenheim's is refused naming it. A set of
+ * the row (config_file_set, the Provisioning tab) IS the change of Hohenheim's copy, a proxy's entries spliced into
+ * it again (GameDomains), and writes the volume at once from it ({@link #install}). Found on the fresh-install
+ * rehearsal: config_file_set answered "changed: content" for a velocity.toml whose row no staging ever wrote beyond
+ * Hohenheim's keys, and every other lane refused the file as managed.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public final class OwnedFileParts {
 
+    /** Set while a write of config-file rows is Hohenheim's own, which writes no app's file in its volume. */
+    private static final ThreadLocal<Boolean> HOHENHEIMS = ThreadLocal.withInitial(() -> false);
+
+    /** Context key a row the owner set hands to the write of the file in the app's volume. */
+    private static final String OWNERS_SET = "hohenheim.owned-file-parts.owners-set";
+
+    private static volatile boolean installed;
+
     private OwnedFileParts() {
     }
 
+    /**
+     * Installs the owner's set of a config-file row for a file with an owned part: the row is Hohenheim's copy, and the
+     * file in the app's volume is written from it at once, Hohenheim's keys carried, so the set does what it says;
+     * an app with no container yet takes it whole at its next start, which the set tells; a daemon that does not
+     * answer refuses it, nothing stored. Idempotent.
+     */
+    public static synchronized void install() {
+        if (installed) {
+            return;
+        }
+        installed = true;
+        InstanceFileModel.SCHEMA.addBeforeWriteHook(context -> {
+            Row row = context.getRow();
+            if (row == null || HOHENHEIMS.get() || !row.isWritten(InstanceFileModel.CONTENT)) {
+                return;
+            }
+            // A change posts the whole form, the stored content among it: only content other than the stored is set.
+            Row stored = StoredRows.of(Models.get(InstanceFileModel.class), row);
+            if (stored == null || row.changes(InstanceFileModel.CONTENT, stored)) {
+                context.setAttribute(OWNERS_SET, Boolean.TRUE);
+            }
+        });
+        InstanceFileModel.SCHEMA.addAfterSaveHook(OwnedFileParts::writeOwnersSet);
+    }
+
+    /** Runs a write of config-file rows that is Hohenheim's own: its staging writes the app's file, never the write. */
+    public static void byHohenheim(@NonNull Runnable write) {
+        boolean before = HOHENHEIMS.get();
+        HOHENHEIMS.set(true);
+        try {
+            write.run();
+        } finally {
+            HOHENHEIMS.set(before);
+        }
+    }
+
+    /** The file in the app's volume written from a row its owner set; see {@link #install}. */
+    private static void writeOwnersSet(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || !Boolean.TRUE.equals(context.getAttribute(OWNERS_SET))
+                || !(row.get(InstanceFileModel.INSTANCE_ID) instanceof Integer appId)
+                || !(row.get(InstanceFileModel.CONTAINER_PATH) instanceof String path)) {
+            return;
+        }
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        if (app == null || partAt(app, path) == null) {
+            return;
+        }
+        String name = String.valueOf((Object) app.get(InstanceModel.NAME));
+        ContainerState state;
+        try {
+            state = new InstanceService().resolve(appId).liveStatus().state();
+        } catch (RuntimeException unresolved) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_unreachable")
+                .withArg("name", name).withArg("path", path));
+        }
+        if (state == ContainerState.UNREACHABLE) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_unreachable")
+                .withArg("name", name).withArg("path", path));
+        }
+        if (state == ContainerState.ABSENT) {
+            OperationTold.tell(HohenheimMicrocopy.HOHENHEIM.of("told_config_file_at_start").withArg("name", name)
+                .withArg("path", path));
+            return;
+        }
+        String content = row.get(InstanceFileModel.CONTENT);
+        new InstanceFiles().write(FileRoot.app(appId), path, InstanceVariables.substitute(content == null ? ""
+            : content, new InstanceVariables().valuesFor(appId)).getBytes(StandardCharsets.UTF_8));
+        OperationTold.tell(HohenheimMicrocopy.HOHENHEIM.of("told_config_file_written").withArg("name", name)
+            .withArg("path", path));
+    }
+
+    /**
+     * @return the owned part of the app's file at the path while it is in force (its row there and its {@code when}
+     *         held), null for a path no part in force names
+     */
+    public static @Nullable OwnedFilePart partAt(@NonNull Row app, @NonNull String path) {
+        OwnedFilePart part = of(app).get(path.replaceAll("/+", "/"));
+        if (part == null || fileAt(app, path) == null) {
+            return null;
+        }
+        return part.when().holdsFor(new InstanceVariables().startEnvironment(app)) ? part : null;
+    }
+
+    /**
+     * The owner's new content of a file whose part Hohenheim owns, as it is written into the app's volume: Hohenheim's
+     * keys carried in from its rendered row, the owner's every other byte kept, as a deploy's staging would carry them;
+     * a key the content lacks is written and told.
+     *
+     * @return the bytes to write: the content itself for a path no part in force names
+     * @throws Violations the format's {@link FileFormat#ownedKeyRefusal} naming a key of Hohenheim's the content holds
+     *                    otherwise, {@code config_file_part_not_text}, {@code config_file_part_unreadable},
+     *                    {@code config_file_part_own_unreadable} or {@code config_file_part_key_taken}
+     */
+    public static byte @NonNull [] ownersWrite(@NonNull Row app, @NonNull String path, byte @NonNull [] content) {
+        OwnedFilePart part = partAt(app, path);
+        Row file = part == null ? null : fileAt(app, path);
+        if (part == null || file == null) {
+            return content;
+        }
+        String name = String.valueOf((Object) app.get(InstanceModel.NAME));
+        String written = text(name, path, content);
+        String own = file.get(InstanceFileModel.CONTENT);
+        String from = InstanceVariables.substitute(own == null ? "" : own,
+            new InstanceVariables().valuesFor(app.get(InstanceModel.ID)));
+        String carried;
+        List<String> changed;
+        try {
+            carried = part.format().carry(from, written, part.owns(), false);
+            changed = part.format().overridden(from, written, part.owns());
+        } catch (FileFormat.Unreadable | FileFormat.Taken refused) {
+            throw refusal(refused, name, path, part);
+        }
+        if (!changed.isEmpty()) {
+            throw Violations.ofForm(part.format().ownedKeyRefusal().withArg("name", name).withArg("path", path)
+                .withArg("key", changed.get(0)));
+        }
+        if (!carried.equals(written)) {
+            OperationTold.tell(HohenheimMicrocopy.HOHENHEIM.of("told_owned_keys_carried").withArg("name", name)
+                .withArg("path", path).withArg("keys", String.join(", ", part.owns())));
+        }
+        return carried.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** @return the app's config-file row at the path, null for none */
+    private static @Nullable Row fileAt(@NonNull Row app, @NonNull String path) {
+        return Models.get(InstanceFileModel.class).find()
+            .where(InstanceFileModel.INSTANCE_ID.eq(app.get(InstanceModel.ID)))
+            .and(InstanceFileModel.CONTAINER_PATH.eq(path)).first();
+    }
+
+    /** @throws Violations {@code config_file_part_not_text} for bytes that are no UTF-8 text */
+    private static @NonNull String text(@NonNull String name, @NonNull String path, byte @NonNull [] bytes) {
+        try {
+            // Strict: a byte that is no UTF-8 would come back as another, and every byte but Hohenheim's is the owner's.
+            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException notText) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_not_text")
+                .withArg("name", name).withArg("path", path));
+        }
+    }
+
+    /** @return the refusal of a carry that could not read a document, or met the owner's entry under a key */
+    private static @NonNull Violations refusal(@NonNull IllegalArgumentException refused, @NonNull String name,
+                                               @NonNull String path, @NonNull OwnedFilePart part) {
+        Microcopy words = refused instanceof FileFormat.Unreadable unreadable
+            ? HohenheimMicrocopy.VIOLATIONS.of(unreadable.own() ? "config_file_part_own_unreadable"
+                : "config_file_part_unreadable").withArg("keys", String.join(", ", part.owns()))
+                .withArg("line", unreadable.line()).withArg("column", unreadable.column())
+            : HohenheimMicrocopy.VIOLATIONS.of("config_file_part_key_taken")
+                .withArg("key", ((FileFormat.Taken) refused).key());
+        return Violations.ofForm(words.withArg("name", name).withArg("path", path));
+    }
     /** @return where the app mounts the named volume in its container, null when it declares no such volume */
     public static @Nullable String volumeRoot(@NonNull Row instance, @NonNull String volume) {
         return volumeRoot(InstanceModel.settingsOf(instance), volume);
@@ -104,7 +281,7 @@ public final class OwnedFileParts {
                     files.delete(row);
                 } else {
                     row.set(InstanceFileModel.CONTAINER_PATH, moved);
-                    files.save(row);
+                    byHohenheim(() -> files.save(row));
                 }
             }
         }
@@ -130,6 +307,35 @@ public final class OwnedFileParts {
     }
 
     /**
+     * The app's config-file rows in force: those whose part's {@code when} its environment holds, and every row no part
+     * names. Nothing is written: what the file manager guards as managed.
+     *
+     * @return those rows, in their order
+     */
+    public static @NonNull List<Row> inForce(@NonNull Row instance, @NonNull List<Row> files) {
+        Map<String, OwnedFilePart> parts = of(instance);
+        if (parts.isEmpty()) {
+            return files;
+        }
+        Map<String, String> environment = new InstanceVariables().startEnvironment(instance);
+        List<Row> kept = new ArrayList<>(files.size());
+        for (Row file : files) {
+            if (inForce(parts, environment, file)) {
+                kept.add(file);
+            }
+        }
+        return kept;
+    }
+
+    /** @return whether no part names the row's path, or the part that does is in force for the environment */
+    private static boolean inForce(@NonNull Map<String, OwnedFilePart> parts, @NonNull Map<String, String> environment,
+                                   @NonNull Row file) {
+        String path = file.get(InstanceFileModel.CONTAINER_PATH);
+        OwnedFilePart part = path == null ? null : parts.get(path.replaceAll("/+", "/"));
+        return part == null || part.when().holdsFor(environment);
+    }
+
+    /**
      * The app's config-file rows whose part's {@code when} its environment holds, every other one removed: a file only
      * some server types read is no record of an app of another type, so nothing stages it and nothing guards it as
      * managed (found 2026-11-30: a CUSTOM server kept the Paper-only paper-global.yml record, which file_delete then
@@ -149,8 +355,7 @@ public final class OwnedFileParts {
         Set<String> held = new HashSet<>();
         for (Row file : files) {
             String path = file.get(InstanceFileModel.CONTAINER_PATH);
-            OwnedFilePart part = path == null ? null : parts.get(path.replaceAll("/+", "/"));
-            if (part != null && !part.when().holdsFor(environment)) {
+            if (!inForce(parts, environment, file)) {
                 Models.get(InstanceFileModel.class).delete(file);
             } else {
                 kept.add(file);
@@ -200,7 +405,7 @@ public final class OwnedFileParts {
             file.set(InstanceFileModel.CONTAINER_PATH, path);
             file.set(InstanceFileModel.CONTENT, source.get(InstanceTemplateFileModel.CONTENT));
             file.set(InstanceFileModel.MODE, source.get(InstanceTemplateFileModel.MODE));
-            files.save(file);
+            byHohenheim(() -> files.save(file));
             made.add(file);
         });
         return made;
@@ -248,15 +453,8 @@ public final class OwnedFileParts {
             try {
                 staged.add(new FileStagingSupport.StagedFile(file.containerPath(),
                     part.format().carry(file.content(), held.text(), part.owns(), withdrawing), held.mode()));
-            } catch (FileFormat.Unreadable unreadable) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS
-                    .of(unreadable.own() ? "config_file_part_own_unreadable" : "config_file_part_unreadable")
-                    .withArg("name", name).withArg("path", file.containerPath())
-                    .withArg("keys", String.join(", ", part.owns()))
-                    .withArg("line", unreadable.line()).withArg("column", unreadable.column()));
-            } catch (FileFormat.Taken taken) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_key_taken")
-                    .withArg("name", name).withArg("path", file.containerPath()).withArg("key", taken.key()));
+            } catch (FileFormat.Unreadable | FileFormat.Taken refused) {
+                throw refusal(refused, name, file.containerPath(), part);
             }
         }
         return staged;
@@ -279,15 +477,6 @@ public final class OwnedFileParts {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_not_a_file")
                 .withArg("name", name).withArg("path", path));
         }
-        byte[] held = files.readFile(handle, path, InstanceFiles.maxFileBytes());
-        try {
-            // Strict: a byte that is no UTF-8 would come back as another, and every byte but Hohenheim's is the owner's.
-            return new Held(StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(held)).toString(),
-                entry.mode());
-        } catch (CharacterCodingException notText) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_not_text")
-                .withArg("name", name).withArg("path", path));
-        }
+        return new Held(text(name, path, files.readFile(handle, path, InstanceFiles.maxFileBytes())), entry.mode());
     }
 }

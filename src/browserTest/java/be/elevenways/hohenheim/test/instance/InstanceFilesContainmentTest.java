@@ -177,6 +177,21 @@ class InstanceFilesContainmentTest {
                 .as("step 5: a SIBLING whose name merely starts the same is not managed")
                 .isEqualTo("sibling");
 
+            // 5b. A managed FILE never blocks unpacking its FOLDER: the archive's own copy of it is left out and named,
+            //     everything else of that folder unpacks, and the file in place stays (found on the fresh-install
+            //     rehearsal: a world archive refused whole for its config/paper-global.yml).
+            daemon.file("/data/conf.tar", new TestTars().directory("conf")
+                .file("conf/app.conf", "from the archive".getBytes(StandardCharsets.UTF_8))
+                .file("conf/other.conf", "other".getBytes(StandardCharsets.UTF_8)).build());
+            InstanceFiles.Archived unpacked = files.extract(FileRoot.app(id), "/data/conf.tar", "/data",
+                new SpoolWatch());
+            assertThat(unpacked.managed()).as("step 5b: THE ASSERTION, the managed file left out by name")
+                .containsExactly("conf/app.conf");
+            assertThat(daemon.text("/data/conf/other.conf")).as("step 5b: the rest of its folder unpacked")
+                .isEqualTo("other");
+            assertThat(daemon.text("/data/conf/app.conf")).as("step 5b: the managed file as it was")
+                .isEqualTo("managed");
+
             // 6. A dash-leading name is a file like any other, owned like its directory by the daemon's extraction
             //    itself: no chown follows the write that could reach what the entry points at (515867d2a).
             files.write(FileRoot.app(id), "/data/-rf", "dash".getBytes(StandardCharsets.UTF_8));

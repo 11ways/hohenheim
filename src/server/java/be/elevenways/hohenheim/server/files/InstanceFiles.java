@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -288,9 +289,12 @@ public final class InstanceFiles {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_too_large").withArg("bytes", cap));
         }
         FileTarget target = fileTarget(resolveOpened(root), root, requestedPath, true);
+        Row owner = target.owner();
+        byte[] written = owner == null ? content
+            : OwnedFileParts.ownersWrite(owner, target.path().absolute(), content);
         try {
-            target.opened().admit(root, target.path(), content.length);
-            target.opened().files().writeFile(target.opened().handle(), target.path().absolute(), content,
+            target.opened().admit(root, target.path(), written.length);
+            target.opened().files().writeFile(target.opened().handle(), target.path().absolute(), written,
                 target.mode(), target.opened().ownerLabels());
         } catch (IOException e) {
             throw failure(e);
@@ -382,6 +386,18 @@ public final class InstanceFiles {
                            @NonNull Path source, boolean replace) {
         FileTarget target = fileTarget(opened, root, requestedPath, replace);
         try {
+            Row owner = target.owner();
+            if (owner != null) {
+                // A file Hohenheim owns a part of is the owner's text with Hohenheim's keys carried in: one file
+                // manager write of it, as small as a config file is.
+                requireWithin(source, maxFileBytes());
+                byte[] written = OwnedFileParts.ownersWrite(owner, target.path().absolute(),
+                    Files.readAllBytes(source));
+                opened.admit(root, target.path(), written.length);
+                opened.files().writeFile(opened.handle(), target.path().absolute(), written, target.mode(),
+                    opened.ownerLabels());
+                return;
+            }
             opened.admit(root, target.path(), Files.size(source));
             opened.files().writeFileFrom(opened.handle(), target.path().absolute(), source,
                 target.mode(), opened.ownerLabels());
@@ -492,8 +508,12 @@ public final class InstanceFiles {
 
     // -- archives -------------------------------------------------------------
 
-    /** What an unpack wrote or a pack kept, for its run's words. */
-    public record Archived(int files, int folders, int links, int leftOut, long bytes) {}
+    /**
+     * What an unpack wrote or a pack kept, for its run's words.
+     *
+     * @param managed the archive's entries an unpack left out because a managed configuration file is at their path
+     */
+    public record Archived(int files, int folders, int links, int leftOut, long bytes, @NonNull List<String> managed) {}
 
     /**
      * Unpacks an archive of the tree into one of its folders, the archive judged whole before a byte is written
@@ -577,7 +597,8 @@ public final class InstanceFiles {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_archive_partial")
                     .withArg("bytes", written[0]).withArg("cause", FileFailure.of(partWay).words()));
             }
-            return new Archived(plan.files(), plan.folders(), plan.links(), plan.leftOut(), plan.bytes());
+            return new Archived(plan.files(), plan.folders(), plan.links(), plan.leftOut(), plan.bytes(),
+                plan.managed());
         } catch (IOException e) {
             throw failure(e);
         } finally {
@@ -680,13 +701,14 @@ public final class InstanceFiles {
                     }
                     writer.finish();
                 }
-                return new Archived(files, folders, links, leftOut, 0);
+                return new Archived(files, folders, links, leftOut, 0, List.of());
             });
             requireWithin(spooled, cap);
             long size = Files.size(spooled);
             writeFrom(opened, root, archivePath, spooled, false);
             progress.reportProgress(1);
-            return new Archived(counted.files(), counted.folders(), counted.links(), counted.leftOut(), size);
+            return new Archived(counted.files(), counted.folders(), counted.links(), counted.leftOut(), size,
+                List.of());
         } catch (IOException e) {
             if (AsyncFailures.first(e, Http11.BodyCapExceededException.class) != null) {
                 // The folder holds more than one archive may: said as the cap it outgrew, never an unnamed failure.
@@ -791,22 +813,32 @@ public final class InstanceFiles {
         }
     }
 
-    /** Where a whole-file write lands: the contained target and the mode it keeps. */
-    private record FileTarget(@NonNull Opened opened, @NonNull InstanceFilePath path, @NonNull String mode) {}
+    /**
+     * Where a whole-file write lands: the contained target and the mode it keeps.
+     *
+     * @param owner the app whose file Hohenheim owns a part of at the path, null for any other file: the owner's write
+     *              of it carries Hohenheim's keys ({@link OwnedFileParts#ownersWrite})
+     */
+    private record FileTarget(@NonNull Opened opened, @NonNull InstanceFilePath path, @NonNull String mode,
+                              @Nullable Row owner) {}
 
     /**
-     * The shared preamble of both write lanes, the capability already asked: contained,
-     * not managed, and a regular file when something is there (whose mode it keeps).
+     * The shared preamble of both write lanes, the capability already asked: contained, not managed (a file
+     * Hohenheim owns only a part of is written, its keys carried), and a regular file when something is there (whose
+     * mode it keeps).
      *
      * @param replace false when an existing file refuses
      */
     private @NonNull FileTarget fileTarget(@NonNull Opened opened, @NonNull FileRoot root,
                                            @NonNull String requestedPath, boolean replace) {
         InstanceFilePath target = opened.parse(requestedPath);
-        requireNotManaged(root, target);
+        Row owner = ownerOfPart(root, target);
+        if (owner == null) {
+            requireNotManaged(root, target);
+        }
         InstanceFileSupport.Entry leaf = opened.walk(target);
         if (leaf == null) {
-            return new FileTarget(opened, target, "0644");
+            return new FileTarget(opened, target, "0644", owner);
         }
         if (leaf.kind() != FilesystemNodeKind.FILE) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_a_file"));
@@ -814,7 +846,16 @@ public final class InstanceFiles {
         if (!replace) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_exists"));
         }
-        return new FileTarget(opened, target, leaf.mode());
+        return new FileTarget(opened, target, leaf.mode(), owner);
+    }
+
+    /** @return the app whose file at the path Hohenheim owns a part of, null for any other path */
+    private static @Nullable Row ownerOfPart(@NonNull FileRoot root, @NonNull InstanceFilePath target) {
+        if (!(root instanceof FileRoot.App app)) {
+            return null;
+        }
+        Row instance = Models.get(InstanceModel.class).findById(app.instanceId());
+        return instance != null && OwnedFileParts.partAt(instance, target.absolute()) != null ? instance : null;
     }
 
     /** An existing entry a write changes: WRITE asked, contained, not managed, never a volume root. */
@@ -977,10 +1018,11 @@ public final class InstanceFiles {
     // -- the managed-config-file boundary -------------------------------------
 
     /**
-     * Container paths a declared {@link InstanceFileModel} row owns. Deploy re-stages every
-     * one of them from the database, so a hand edit here would be silently reverted at the
-     * next start -- the exact "a step does less than it claims" shape. They are surfaced
-     * read-only and edited through the Provisioning tab instead.
+     * Container paths a declared {@link InstanceFileModel} row in force owns ({@link OwnedFileParts#inForce}: a Paper
+     * file of a Fabric server is none). Deploy re-stages every one of them from the database, so a hand edit here
+     * would be silently reverted at the next start -- the exact "a step does less than it claims" shape. They are
+     * surfaced read-only and edited through the Provisioning tab instead; a file Hohenheim owns only a part of is
+     * the owner's to write ({@link #fileTarget}).
      */
     private static @NonNull Set<String> managedPaths(@NonNull FileRoot root) {
         Set<String> paths = new LinkedHashSet<>();
@@ -988,7 +1030,9 @@ public final class InstanceFiles {
             // A site's stored files carry no declared configuration file.
             return paths;
         }
-        for (Row file : Models.get(InstanceFileModel.class).findByInstanceId(app.instanceId())) {
+        List<Row> rows = Models.get(InstanceFileModel.class).findByInstanceId(app.instanceId());
+        Row instance = rows.isEmpty() ? null : Models.get(InstanceModel.class).findById(app.instanceId());
+        for (Row file : instance == null ? rows : OwnedFileParts.inForce(instance, rows)) {
             String path = file.get(InstanceFileModel.CONTAINER_PATH);
             if (path != null && !path.isEmpty()) {
                 paths.add(path);

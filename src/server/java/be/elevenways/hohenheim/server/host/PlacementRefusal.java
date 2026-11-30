@@ -34,23 +34,37 @@ public enum PlacementRefusal {
     /** Less memory free than the smallest new app books at its kind's default: no new app fits (the booking rule). */
     FULL(HohenheimMicrocopy.VIOLATIONS.of("host_full"), Remedy.OPEN_HOST);
 
-    /** What clears a refusal, as the operator does it on the host. */
+    /**
+     * What clears a refusal, as the operator does it on the host, each with its words (a tool variant names the tool
+     * that does it).
+     */
     public enum Remedy {
 
         /** The host waits for admission: Check and admit. */
-        CHECK_AND_ADMIT,
+        CHECK_AND_ADMIT(HohenheimMicrocopy.VIOLATIONS.of("placement_remedy_check_and_admit")),
 
         /** A fresh check re-measures or re-proves what is missing: Check again. */
-        CHECK_AGAIN,
+        CHECK_AGAIN(HohenheimMicrocopy.VIOLATIONS.of("placement_remedy_check_again")),
 
         /** Nobody confirmed the key the host offers: compare it on the host page and confirm it. */
-        CONFIRM_KEY,
+        CONFIRM_KEY(HohenheimMicrocopy.VIOLATIONS.of("placement_remedy_confirm_key")),
 
         /** The host offers a key other than the confirmed one: compare the new key and re-pin it deliberately. */
-        REVIEW_KEY,
+        REVIEW_KEY(HohenheimMicrocopy.VIOLATIONS.of("placement_remedy_review_key")),
 
         /** A decision on the host page (posture, trust, cordon, contact): open the host. */
-        OPEN_HOST
+        OPEN_HOST(HohenheimMicrocopy.VIOLATIONS.of("placement_remedy_open_host"));
+
+        private final Microcopy words;
+
+        Remedy(@NonNull Microcopy words) {
+            this.words = words;
+        }
+
+        /** @return what the operator does, on the host page or by tool */
+        public @NonNull Microcopy words() {
+            return this.words;
+        }
     }
 
     private final Microcopy text;
@@ -75,6 +89,12 @@ public enum PlacementRefusal {
     public static @NonNull Remedy remedyOf(@NonNull Microcopy words) {
         PlacementRefusal refusal = of(words);
         return refusal == null ? Remedy.OPEN_HOST : refusal.remedy;
+    }
+
+    /** @return a host's refusal of a new app followed by what clears it, as a refusal listing hosts says it */
+    public static @NonNull Microcopy withRemedy(@NonNull Microcopy words) {
+        return HohenheimMicrocopy.VIOLATIONS.of("placement_refusal_with_remedy").withArg("refusal", words)
+            .withArg("remedy", remedyOf(words).words());
     }
 
     /** @return the member whose words these are, null for a refusal this vocabulary does not declare */

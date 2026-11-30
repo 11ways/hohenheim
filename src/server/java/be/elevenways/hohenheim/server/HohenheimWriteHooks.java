@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.tls.CertificateCascades;
 import be.elevenways.hohenheim.server.instance.InstanceDeclarations;
 import be.elevenways.hohenheim.server.instance.InstanceImagePin;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
+import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.quota.ChargedModel;
 import be.elevenways.zenit.common.ZenitModule;
@@ -105,6 +106,9 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A game-domains mapping dies with its domain row, and its generated output
         // (forced-hosts config, DNS rows) dies with it.
         GameDomains.install();
+        // An owner's set of a config file Hohenheim owns a part of writes the file in the app's volume at once, after
+        // a proxy's splice above made the row Hohenheim's copy.
+        OwnedFileParts.install();
         // A site's upstream kind and its instance link agree, and a TLS passthrough site
         // carries no HTTP gate -- AFTER TenantWrites so a tenant writing one of those frozen
         // operator columns is refused as frozen, not by the shape rule.

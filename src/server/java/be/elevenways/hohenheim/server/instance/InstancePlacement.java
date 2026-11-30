@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.PlacementRefusal;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
@@ -21,6 +22,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -258,6 +260,9 @@ public final class InstancePlacement {
         // this image on that host), so it is kept rather than folded into a generic
         // "nothing accepts this workload".
         Violations kindRefusal = null;
+        // Why each host passed over by admission takes no app, with what changes it: the refusal an operator acts on
+        // when nothing accepts the app (found on the fresh-install rehearsal: the bare refusal named no host).
+        List<Microcopy> refusedHosts = new ArrayList<>();
         long largestFreeMb = -1;
         // The emptiest full host, whose holders the refusal names so the caller knows what to free.
         Integer emptiestFull = null;
@@ -270,7 +275,13 @@ public final class InstancePlacement {
                     || !workload.supportedRuntimes().contains(HostModel.runtimeOf(server))) {
                 continue;
             }
-            if (!acceptsTenantWorkload(serverId, bucket, workload)) {
+            // AIDEV-NOTE: this call IS the deploy gate, not a copy of it. Adding a refusal to
+            // HostAdmission.requireInstancePlacement automatically narrows the eligible set, which is the property
+            // this seam exists to hold -- do NOT re-inline admission, posture, isolation, dedication or identity
+            // checks here, however convenient the early exit looks.
+            Microcopy admission = HostAdmission.instancePlacementRefusal(serverId, workload.isolation(), bucket);
+            if (admission != null) {
+                refusedHosts.add(PlacementRefusal.withRemedy(admission));
                 continue;
             }
             KindGate gate = kindGateFor(serverId, workload);
@@ -327,7 +338,10 @@ public final class InstancePlacement {
             if (unmeasured != null) {
                 throw Violations.ofForm(capacityUnproven(unmeasured));
             }
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("no_placement_available"));
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("no_placement_available").withArg("hosts",
+                TenantWrites.isTenantOriginated() ? List.of(HohenheimMicrocopy.VIOLATIONS.of("placement_hosts_withheld"))
+                    : refusedHosts.isEmpty() ? List.of(HohenheimMicrocopy.VIOLATIONS.of("placement_no_host"))
+                    : refusedHosts));
         }
         return chosen;
     }
@@ -450,22 +464,6 @@ public final class InstancePlacement {
         Microcopy refusal = kindRefusalOn(serverId, kind, bucket, settings);
         return refusal != null ? refusal
             : InstanceCapacity.roomRefusal(serverId, Workload.of(kind, settings).footprintMb());
-    }
-
-    /**
-     * Whether this host may receive this workload owned by {@code bucket}, as far as
-     * ADMISSION is concerned.
-     *
-     * AIDEV-NOTE: this call IS the deploy gate, not a copy of it. Adding a refusal to
-     * HostAdmission.requireInstancePlacement automatically narrows the eligible set, which
-     * is the property this seam exists to hold -- do NOT re-inline admission, posture,
-     * isolation, dedication or identity checks here, however convenient the early exit
-     * looks. The dedication check was the last one still living outside it and moved into
-     * the gate on 2026-08-12; see the class docblock for why.
-     */
-    private static boolean acceptsTenantWorkload(int serverId, @NonNull String bucket,
-                                                 @NonNull Workload workload) {
-        return HostAdmission.instancePlacementRefusal(serverId, workload.isolation(), bucket) == null;
     }
 
     /**

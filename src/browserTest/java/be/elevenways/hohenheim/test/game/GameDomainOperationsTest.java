@@ -199,10 +199,18 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
     /** The secret file his velocity.toml names, beside it in the same volume. */
     private static final String HIS_SECRET = "/home/container/forwarding.secret";
 
-    /** The Fabric template's own package: the variable its server takes the proxy's secret in. */
+    /** Paper's own file under the Fabric template's data root, which a Fabric server never reads. */
+    private static final String PAPER_FILE = "/home/container/config/paper-global.yml";
+
+    /**
+     * The Fabric template's own package: the variable its server takes the proxy's secret in, and Paper's file, which
+     * only a Paper server reads.
+     */
     private static final String FABRIC_PACKAGE = """
         {"v": 1, "name": "Fabric behind Velocity", "proxy_secret": [
-          {"variable": "VELOCITY_FORWARDING_SECRET", "label": "FabricProxy-Lite reads it from its config file."}]}
+          {"variable": "VELOCITY_FORWARDING_SECRET", "label": "FabricProxy-Lite reads it from its config file."}],
+         "files": [{"volume": "data", "file": "config/paper-global.yml", "format": "hohenheim:yaml",
+                    "owns": ["proxies.velocity.secret"], "when": {"TYPE": ["PAPER"]}}]}
         """;
 
     @Test
@@ -255,7 +263,8 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 1: stored as he wrote it").isEqualTo(his);
 
             // 2. A "Fabric behind Velocity" template by tools alone: its image and data root, the mod's config file
-            //    naming the backend's forwarding secret variable, and an environment value naming it too.
+            //    naming the backend's forwarding secret variable, and an environment value naming it too; Paper's
+            //    own file beside it, for a server of that template running Paper.
             String template = HohenheimAppPartToolsTest.codeIn(called(admin, "template_set", Map.of(
                 "name", PREFIX + "fabric-" + tag, "kind", "docker_container", "readiness_kind", "console_line",
                 "readiness_line", ")! For help, type", "stop_command", "stop"), "step 2"), "TP");
@@ -266,14 +275,20 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             answers.add(called(admin, "config_file_set", Map.of("owner", template, "path", FABRIC_FILE,
                 "content", "hackOnlineMode = true\nsecret = \"{{VELOCITY_FORWARDING_SECRET}}\"\n"),
                 "step 2"));
+            answers.add(called(admin, "config_file_set", Map.of("owner", template, "path", PAPER_FILE,
+                "content", "proxies:\n  velocity:\n    secret: \"{{VELOCITY_FORWARDING_SECRET}}\"\n"), "step 2"));
             answers.add(called(admin, "variable_set", Map.of("owner", template, "set", List.of(Map.of(
-                "key", "FABRIC_PROXY_SECRET", "value", "{{VELOCITY_FORWARDING_SECRET}}"))), "step 2"));
+                "key", "FABRIC_PROXY_SECRET", "value", "{{VELOCITY_FORWARDING_SECRET}}"), Map.of("key", "TYPE",
+                "value", "FABRIC"))), "step 2"));
             answers.add(called(admin, "app_create_from_template", Map.of("template", template,
                 "name", PREFIX + "heliodor-" + tag), "step 2"));
             int templateId = HohenheimAppPartToolsTest.keyOf(InstanceTemplateModel.MODEL_ID, template);
             int fabric = Objects.requireNonNull(Models.get(InstanceModel.class).find()
                 .where(InstanceModel.TEMPLATE_ID.eq(templateId)).first(), "step 2: an app from the template")
                 .get(InstanceModel.ID);
+            assertThat(Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(fabric))
+                .and(InstanceFileModel.CONTAINER_PATH.eq(PAPER_FILE)).first())
+                .as("step 2: THE ASSERTION, a Fabric server keeps no record of Paper's file").isNull();
             String fabricCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, fabric, reader);
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, fabric);
 
@@ -447,8 +462,8 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 .contains("\"" + lobbyHost + "\" = [\"spawn\"]").doesNotContain("backend-" + lobby);
 
             // 3. His other backends by tool, under his names: heliodor on its own port, creative left out of the try
-            //    list, gypsum; then heliodor first in the proxy's order, so players are tried on his lobby, then
-            //    heliodor, gypsum.
+            //    list, gypsum. A position counts in the WHOLE try line: 0 puts heliodor before his lobby, 1 right
+            //    after it, so players are tried on his lobby, then heliodor, gypsum.
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
                 "backend_app", heliodorCode, "port", 25570), "step 3"));
             String plain = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
@@ -462,7 +477,13 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             String first = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
                 "position", 0), "step 3");
             answers.add(first);
-            assertThat(first).as("step 3: the answer says the try line as written, his name first")
+            assertThat(first).as("step 3: THE ASSERTION, position 0 is first of all, before his names")
+                .contains("The try line of " + PREFIX + "blackblock-" + tag
+                    + " now reads: try = [\"heliodor\", \"lobby\", \"gypsum\"]");
+            String second = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
+                "position", 1), "step 3");
+            answers.add(second);
+            assertThat(second).as("step 3: position 1 right after his lobby, the answer saying the line as written")
                 .contains("The try line of " + PREFIX + "blackblock-" + tag
                     + " now reads: try = [\"lobby\", \"heliodor\", \"gypsum\"]");
 
@@ -630,6 +651,24 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 assertThat(called(admin, "read", Map.of("codes", List.of(gypsumBackend)), "step 9b"))
                     .as("step 9b: none without it").doesNotContain("clash:");
 
+                //     His own edit by tool while the proxy runs: config_file_set writes his file in the container at
+                //     once (found on the fresh-install rehearsal: it answered "changed: content" and the file stayed);
+                //     a file_write that changes a line of Hohenheim's is refused naming it and the tools that change
+                //     it, nothing written.
+                String motd = held.replace("<#09add3>Blackblock", "Blackblock, edited by tool");
+                String set = called(admin, "config_file_set", Map.of("owner", proxyCode, "path", HIS_CONFIG,
+                    "content", motd), "step 9b");
+                answers.add(set);
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG))
+                    .as("step 9b: THE ASSERTION, his edit is in his file in the container").isEqualTo(motd);
+                assertThat(set).as("step 9b: and the answer says so").contains("Written into " + HIS_CONFIG);
+                String hohenheims = refusal(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
+                    "content", motd.replace(line("heliodor", heliodor, 25570), line("heliodor", heliodor, 25599))));
+                assertThat(hohenheims).as("step 9b: a line of Hohenheim's is refused naming it and its tools")
+                    .contains("heliodor in " + HIS_CONFIG).contains("proxy_backend_set or game_address_set");
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: nothing written")
+                    .isEqualTo(motd);
+
                 //     While its server does not answer, the address it is a forced host for is neither deleted nor
                 //     renamed, in words naming that server; nothing changed.
                 running.unreachable(proxyHandle);
@@ -664,6 +703,29 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 FakeDockerDaemon.restore();
                 running.close();
             }
+
+            // 9c. A backend whose removal would leave forced hosts of his own naming nothing is refused, naming them;
+            //     with_forced_hosts=true takes them along, each named, and a forced host naming another server beside
+            //     it only loses that one name, told.
+            String only = "g-" + tag + ".example";
+            String mixed = "mix-" + tag + ".example";
+            String withHosts = proxyFile(proxy).replace(HIS_TAIL, "\"" + only + "\" = [\"gypsum\"]\n\"" + mixed
+                + "\" = [\"gypsum\", \"lobby\"]\n" + HIS_TAIL);
+            answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode, "path", HIS_CONFIG,
+                "content", withHosts), "step 9c"));
+            assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "gypsum",
+                "remove", true))).as("step 9c: THE ASSERTION, refused naming his host that names nothing else")
+                .contains("gypsum cannot leave").contains(only).doesNotContain(mixed);
+            assertThat(proxyFile(proxy)).as("step 9c: nothing changed").isEqualTo(withHosts);
+            String along = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "gypsum",
+                "remove", true, "with_forced_hosts", true), "step 9c");
+            answers.add(along);
+            assertThat(along).as("step 9c: each host it took along, and the one that lost a name, named")
+                .contains("Also removed your forced host " + only)
+                .contains("Your forced host " + mixed + " in " + HIS_CONFIG);
+            assertThat(proxyFile(proxy)).as("step 9c: the file without gypsum and its host, his other host kept")
+                .doesNotContain(only).doesNotContain("gypsum =")
+                .contains("\"" + mixed + "\" = [\"lobby\"]").contains("try = [\"lobby\", \"heliodor\"]");
 
             // 10. The forwarding secret is in no stored proxy file, no recorded change and no tool answer.
             assertThat(proxyFile(proxy) + proxyFile(otherProxy, "/data/velocity.toml")).as("step 10: not in the files")

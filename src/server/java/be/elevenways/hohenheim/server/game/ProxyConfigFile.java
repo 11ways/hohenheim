@@ -1,10 +1,12 @@
 package be.elevenways.hohenheim.server.game;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.instance.EnvironmentWhen;
 import be.elevenways.hohenheim.server.instance.FileFormat;
 import be.elevenways.hohenheim.server.instance.OwnedFilePart;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.text.TomlTables;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -12,6 +14,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -35,15 +38,18 @@ import java.util.regex.Pattern;
  * rename or removal that reaches the file only at a later deploy still finds its old line: a backend is Hohenheim's
  * when its address is one of THIS install's app containers (a name only Hohenheim mints, ControllerScope), and a name
  * in the try list when it names one. A forced host is Hohenheim's only while an address of its declares it, or in the
- * write that withdraws it; one the operator wrote stays his even when it routes only to Hohenheim's backends, unless
- * the backend it routes to goes, when it goes too and the answer names it (coordinator's ruling 2026-11-30). A write
- * and its staging are one path ({@link #merged}): a write splices the file as the proxy holds it, and only the
- * staging that carries that write withdraws what it withdrew; a deploy's staging withdraws only a forced host naming
- * an address of this install that no address of the proxy declares ({@link #unstagedWithdrawals}: a write the file
- * never took), so a forced host he wrote into the file after the write stays his. A renamed backend keeps its line,
- * and the try list and his forced
- * hosts follow the new name. The operator's entries keep their lines, comments and places; his try names keep their
- * order, Hohenheim's tried backends standing as one run where its first one stood (after his, the first time). Found
+ * write that withdraws it; one the operator wrote stays his even when it routes only to Hohenheim's backends. A
+ * backend that leaves takes its name out of his forced hosts; one left naming nothing goes with it, named in the
+ * answer, and only when the removal asked for that (GameProxyBackends refuses it otherwise; coordinator's ruling
+ * 2026-11-30, replacing "it goes with the backend"). A write and its staging are one path ({@link #merged}): a write
+ * splices the file as the proxy holds it, and only the staging that carries that write withdraws what it withdrew; a
+ * deploy's staging withdraws only a forced host naming an address of this install that no address of the proxy
+ * declares ({@link #unstagedWithdrawals}: a write the file never took), so a forced host he wrote into the file after
+ * the write stays his. A renamed backend keeps its line, and the try list and his forced hosts follow the new name.
+ * The operator's entries keep their lines, comments and places. The try line is one line of his names and Hohenheim's
+ * tried backends: his keep their order, Hohenheim's take the places its names hold in it, in the proxy's order, one
+ * more standing after the last of them (after his names, the first time), and a backend placed at a position of the
+ * WHOLE line stands there ({@link Placed}; coordinator's ruling 2026-11-30, replacing one run after his). Found
  * 2026-11-30 on Daystrom: the whole-table write dropped an imported proxy's 20 backends, its try list and 13 forced
  * hosts.
  *
@@ -125,6 +131,25 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
                         own, unreadable);
                 }
             }
+
+            @Override
+            public @NonNull List<String> overridden(@NonNull String from, @NonNull String written,
+                                                    @NonNull List<String> owned) {
+                boolean own = true;
+                try {
+                    ProxyConfigFile.this.carry(from, from, false);
+                    own = false;
+                    return ProxyConfigFile.this.overridden(from, written);
+                } catch (TomlTables.FormatException unreadable) {
+                    throw new FileFormat.Unreadable(unreadable.getMessage(), unreadable.line(), unreadable.column(),
+                        own, unreadable);
+                }
+            }
+
+            @Override
+            public @NonNull Microcopy ownedKeyRefusal() {
+                return HohenheimMicrocopy.VIOLATIONS.of("config_file_part_owned_proxy");
+            }
         }, List.of(this.serversTable, this.forcedHostsTable), EnvironmentWhen.ALWAYS);
     }
 
@@ -137,25 +162,46 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
      * What one write of Hohenheim's entries made of the document.
      *
      * @param document     the document with those entries written
-     * @param droppedHosts the operator's forced hosts that routed only to Hohenheim's backends, one of which this write
-     *                     removed, and went with it, never left dangling; the write's answer names each one
+     * @param droppedHosts the operator's forced hosts that named nothing but a backend this write removed, and went
+     *                     with it, never left dangling; the write's answer names each one
+     * @param trimmedHosts the operator's forced hosts that named a backend this write removed beside others, and lost
+     *                     that one name; the write's answer names each one
      */
-    public record Written(@NonNull String document, @NonNull List<String> droppedHosts) {
+    public record Written(@NonNull String document, @NonNull List<String> droppedHosts,
+                          @NonNull List<String> trimmedHosts) {
 
         public Written {
             droppedHosts = List.copyOf(droppedHosts);
+            trimmedHosts = List.copyOf(trimmedHosts);
         }
+    }
+
+    /**
+     * One tried backend asked to stand at a position of the WHOLE try line, the operator's names counted.
+     *
+     * @param name  the backend's name on the proxy
+     * @param index its position from 0; past the end it stands last
+     */
+    public record Placed(@NonNull String name, int index) {
+    }
+
+    /** {@link #withBackends(String, List, List, Set, Placed)} without a backend placed. */
+    public @NonNull Written withBackends(@NonNull String document, @NonNull List<Backend> backends,
+                                         @NonNull List<ForcedHost> forcedHosts, @NonNull Set<String> withdrawn) {
+        return this.withBackends(document, backends, forcedHosts, withdrawn, null);
     }
 
     /**
      * @param withdrawn the hostnames whose forced host Hohenheim declared until this write (an address deleted,
      *                  disabled or moved), each removed when it routes only to Hohenheim's backends
+     * @param placed    the backend this write places at a position of the whole try line, null for none
      * @return the document with Hohenheim's entries written from the backends and forced hosts, every other byte kept
      * @throws TomlTables.FormatException when the document cannot be read without guessing
      * @throws FileFormat.Taken           when a backend's name or a forced host is the operator's entry already
      */
     public @NonNull Written withBackends(@NonNull String document, @NonNull List<Backend> backends,
-                                         @NonNull List<ForcedHost> forcedHosts, @NonNull Set<String> withdrawn) {
+                                         @NonNull List<ForcedHost> forcedHosts, @NonNull Set<String> withdrawn,
+                                         @Nullable Placed placed) {
         Map<String, String> servers = new LinkedHashMap<>();
         List<String> tried = new ArrayList<>();
         for (Backend backend : backends) {
@@ -169,13 +215,16 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
             hosts.put(host.hostname(), host.names());
         }
         List<String> dropped = new ArrayList<>();
-        return new Written(this.merged(document, servers, tried, hosts, withdrawn, dropped), dropped);
+        List<String> trimmed = new ArrayList<>();
+        return new Written(this.merged(document, servers, tried, placed, null, hosts, withdrawn, dropped, trimmed),
+            dropped, trimmed);
     }
 
     /**
      * Carry Hohenheim's entries from its own copy of the file into the one the proxy holds. The copy holds every
      * forced host that routes only to Hohenheim's backends as {@link #withBackends} left it, the operator's among
-     * them.
+     * them. While both files hold the operator's try names alike, the copy's try line is the line, its places kept;
+     * otherwise Hohenheim's names take the places they hold in the proxy's file.
      *
      * @param withdrawing whether the carry stages the write that made {@code from} from {@code into}: a forced host
      *                    routing only to Hohenheim's backends that {@code from} lacks was withdrawn by it and leaves;
@@ -186,24 +235,108 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
      * @throws FileFormat.Taken           when one of Hohenheim's names is the operator's entry in {@code into}
      */
     public @NonNull String carry(@NonNull String from, @NonNull String into, boolean withdrawing) {
+        Ours ours = this.oursIn(from);
+        List<String> tried = ours.line().stream().filter(ours.servers()::containsKey).toList();
+        List<String> line = this.theirs(ours.line(), ours.servers().keySet())
+            .equals(this.theirs(this.tryLine(into), this.oursIn(into).servers().keySet())) ? ours.line() : null;
+        return this.merged(into, ours.servers(), tried, null, line, ours.hosts(),
+            withdrawing ? null : this.unstagedWithdrawals(into, ours.servers().keySet(), ours.hosts().keySet()),
+            new ArrayList<>(), new ArrayList<>());
+    }
+
+    /**
+     * What Hohenheim's own copy holds of its part: its backends, the try line and the forced hosts routing only to
+     * its backends.
+     */
+    private record Ours(@NonNull Map<String, String> servers, @NonNull List<String> line,
+                        @NonNull Map<String, List<String>> hosts) {
+    }
+
+    /** @return Hohenheim's part of the document, each backend by its address */
+    private @NonNull Ours oursIn(@NonNull String document) {
         Map<String, String> servers = new LinkedHashMap<>();
-        List<String> tryList = List.of();
-        for (TomlTables.Entry entry : TomlTables.entries(from, this.serversTable)) {
-            if (entry.key().equals(this.tryKey)) {
-                tryList = entry.strings() == null ? List.of() : entry.strings();
-            } else if (isHohenheims(entry)) {
+        for (TomlTables.Entry entry : TomlTables.entries(document, this.serversTable)) {
+            if (!entry.key().equals(this.tryKey) && isHohenheims(entry)) {
                 servers.put(entry.key(), entry.string());
             }
         }
-        List<String> tried = tryList.stream().filter(servers::containsKey).toList();
         Map<String, List<String>> hosts = new LinkedHashMap<>();
-        for (TomlTables.Entry entry : TomlTables.entries(from, this.forcedHostsTable)) {
+        for (TomlTables.Entry entry : TomlTables.entries(document, this.forcedHostsTable)) {
             if (routesOnlyTo(entry, servers.keySet())) {
                 hosts.put(entry.key(), entry.strings());
             }
         }
-        return this.merged(into, servers, tried, hosts,
-            withdrawing ? null : this.unstagedWithdrawals(into, servers.keySet(), hosts.keySet()), new ArrayList<>());
+        return new Ours(servers, this.tryLine(document), hosts);
+    }
+
+    /** @return the try line of the document, empty when it holds none or no array of strings */
+    private @NonNull List<String> tryLine(@NonNull String document) {
+        for (TomlTables.Entry entry : TomlTables.entries(document, this.serversTable)) {
+            if (entry.key().equals(this.tryKey)) {
+                return entry.strings() == null ? List.of() : entry.strings();
+            }
+        }
+        return List.of();
+    }
+
+    /** @return the names of a try line that are no backend of Hohenheim's, in their order */
+    private @NonNull List<String> theirs(@NonNull List<String> line, @NonNull Set<String> ours) {
+        return line.stream().filter(name -> !ours.contains(name)).toList();
+    }
+
+    /**
+     * The entries of Hohenheim's part an owner's own document holds with other values than Hohenheim's copy: a
+     * backend's address, a forced host's names, or the order of Hohenheim's tried backends in the try line. An entry
+     * the document lacks is no change: the carry writes it.
+     *
+     * @return the changed keys: a backend's name, the try key, a forced host's hostname
+     * @throws TomlTables.FormatException when either document cannot be read without guessing
+     */
+    public @NonNull List<String> overridden(@NonNull String from, @NonNull String written) {
+        Ours ours = this.oursIn(from);
+        List<String> changed = new ArrayList<>();
+        Map<String, String> held = new LinkedHashMap<>();
+        for (TomlTables.Entry entry : TomlTables.entries(written, this.serversTable)) {
+            if (!entry.key().equals(this.tryKey)) {
+                held.put(entry.key(), entry.string());
+            }
+        }
+        ours.servers().forEach((name, address) -> {
+            if (held.containsKey(name) && !address.equals(held.get(name))) {
+                changed.add(name);
+            }
+        });
+        List<String> tried = ours.line().stream().filter(ours.servers()::containsKey).toList();
+        List<String> kept = this.tryLine(written).stream().filter(tried::contains).toList();
+        if (kept.size() == tried.size() && !kept.equals(tried)) {
+            changed.add(this.tryKey);
+        }
+        for (TomlTables.Entry entry : TomlTables.entries(written, this.forcedHostsTable)) {
+            List<String> names = ours.hosts().get(entry.key());
+            if (names != null && !names.equals(entry.strings())) {
+                changed.add(entry.key());
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * The operator's forced hosts that name nothing but one backend: what that backend's removal would leave naming
+     * nothing.
+     *
+     * @param declared the hostnames Hohenheim's own addresses declare, which are no operator's
+     * @return those hostnames, in the document's order
+     * @throws TomlTables.FormatException when the document cannot be read without guessing
+     */
+    public @NonNull List<String> hostsOnlyTo(@NonNull String document, @NonNull String name,
+                                             @NonNull Set<String> declared) {
+        List<String> only = new ArrayList<>();
+        for (TomlTables.Entry entry : TomlTables.entries(document, this.forcedHostsTable)) {
+            if (!declared.contains(entry.key()) && routesOnlyTo(entry, Set.of(name))) {
+                only.add(entry.key());
+            }
+        }
+        return only;
     }
 
     /**
@@ -226,32 +359,14 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
     }
 
     /**
-     * Hohenheim's copy with the forced hosts the proxy's own file holds that route only to Hohenheim's backends and
-     * the copy lacks: the operator's, written into the file after the last write. A write splices this copy, so the
-     * staging carrying it withdraws only what the write withdrew ({@link #carry} withdrawing).
+     * The forced hosts of the proxy's own file a write that splices it withdraws beside its own: those Hohenheim
+     * withdrew while the file could not take them ({@link #unstagedWithdrawals}).
      *
-     * @return the copy with those hosts added as the file writes them, the same copy when there are none
-     * @throws TomlTables.FormatException when either document cannot be read without guessing
+     * @param declared the forced hosts Hohenheim's addresses declare now
+     * @throws TomlTables.FormatException when the document cannot be read without guessing
      */
-    public @NonNull String withHostsOf(@NonNull String copy, @NonNull String held) {
-        Set<String> ours = new LinkedHashSet<>();
-        for (TomlTables.Entry entry : TomlTables.entries(held, this.serversTable)) {
-            if (!entry.key().equals(this.tryKey) && isHohenheims(entry)) {
-                ours.add(entry.key());
-            }
-        }
-        Set<String> known = new LinkedHashSet<>();
-        for (TomlTables.Entry entry : TomlTables.entries(copy, this.forcedHostsTable)) {
-            known.add(entry.key());
-        }
-        Set<String> recorded = this.unstagedWithdrawals(held, ours, known);
-        Map<String, @Nullable String> his = new LinkedHashMap<>();
-        for (TomlTables.Entry entry : TomlTables.entries(held, this.forcedHostsTable)) {
-            if (!known.contains(entry.key()) && !recorded.contains(entry.key()) && routesOnlyTo(entry, ours)) {
-                his.put(entry.key(), TomlTables.stringArray(entry.strings()));
-            }
-        }
-        return his.isEmpty() ? copy : TomlTables.withEntries(copy, this.forcedHostsTable, his, null);
+    public @NonNull Set<String> unstagedIn(@NonNull String held, @NonNull Set<String> declared) {
+        return this.unstagedWithdrawals(held, Set.of(), declared);
     }
 
     /**
@@ -290,14 +405,19 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
     /**
      * @param servers   Hohenheim's backends by name, each its address, in its order
      * @param tried     the names of those players are tried on, in order
+     * @param placed    the backend placed at a position of the whole try line, null for none
+     * @param line      the try line to write as it is (a carry whose copy names the operator's try names alike),
+     *                  null to place Hohenheim's names in the document's line
      * @param hosts     Hohenheim's forced hosts, each the names it routes to
      * @param withdrawn the hostnames Hohenheim stops declaring; null when {@code hosts} is every forced host that
      *                  routes only to Hohenheim's backends (a carry from its own copy), so any other such one goes
-     * @param dropped   gathers the operator's forced hosts removed with the backend they routed to
+     * @param dropped   gathers the operator's forced hosts removed with the only backend they named
+     * @param trimmed   gathers the operator's forced hosts that lost a removed backend's name beside others
      */
     private @NonNull String merged(@NonNull String document, @NonNull Map<String, String> servers,
-                                   @NonNull List<String> tried, @NonNull Map<String, List<String>> hosts,
-                                   @Nullable Set<String> withdrawn, @NonNull List<String> dropped) {
+                                   @NonNull List<String> tried, @Nullable Placed placed, @Nullable List<String> line,
+                                   @NonNull Map<String, List<String>> hosts, @Nullable Set<String> withdrawn,
+                                   @NonNull List<String> dropped, @NonNull List<String> trimmed) {
         document = this.renamed(document, servers);
         Set<String> ours = new LinkedHashSet<>(servers.keySet());
         TomlTables.Entry tryEntry = null;
@@ -326,17 +446,7 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
             serverValues.put(name, servers.containsKey(name) ? TomlTables.string(servers.get(name)) : null);
         }
         List<String> held = tryEntry == null ? List.of() : tryEntry.strings();
-        List<String> his = new ArrayList<>();
-        int at = -1;
-        for (String name : held) {
-            if (!ours.contains(name)) {
-                his.add(name);
-            } else if (at < 0) {
-                at = his.size();
-            }
-        }
-        List<String> order = new ArrayList<>(his);
-        order.addAll(at < 0 ? his.size() : at, tried);
+        List<String> order = line != null ? line : placedLine(held, ours, tried, placed);
         if (tryEntry != null ? !order.equals(held) : !order.isEmpty()) {
             serverValues.put(this.tryKey, TomlTables.stringArray(order));
         }
@@ -346,19 +456,60 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
         removed.removeAll(servers.keySet());
         Map<String, @Nullable String> hostValues = new LinkedHashMap<>();
         for (TomlTables.Entry entry : heldHosts) {
-            if (hosts.containsKey(entry.key()) || !routesOnlyTo(entry, ours)) {
+            if (hosts.containsKey(entry.key()) || entry.strings() == null) {
                 continue;
             }
-            if (withdrawn == null || withdrawn.contains(entry.key())) {
+            if (routesOnlyTo(entry, ours) && (withdrawn == null || withdrawn.contains(entry.key()))) {
                 hostValues.put(entry.key(), null);
-            } else if (entry.strings().stream().anyMatch(removed::contains)) {
-                // His, but it would route to a backend that is gone: it goes with it, and the answer says so.
-                hostValues.put(entry.key(), null);
-                dropped.add(entry.key());
+                continue;
             }
+            List<String> left = entry.strings().stream().filter(name -> !removed.contains(name)).toList();
+            if (left.size() == entry.strings().size()) {
+                continue;
+            }
+            // His, naming a backend that is gone: the name goes with it, and the host with its last name.
+            hostValues.put(entry.key(), left.isEmpty() ? null : TomlTables.stringArray(left));
+            (left.isEmpty() ? dropped : trimmed).add(entry.key());
         }
         hosts.forEach((host, names) -> hostValues.put(host, TomlTables.stringArray(names)));
         return TomlTables.withEntries(written, this.forcedHostsTable, hostValues, null);
+    }
+
+    /**
+     * The try line with Hohenheim's tried backends in it: the operator's names keep their order, Hohenheim's take the
+     * places its names hold in the held line, in its order, one more standing after the last of them (after his
+     * names when none holds a place), and the placed one stands at its position of the whole line.
+     *
+     * @param held  the line the document holds
+     * @param ours  the names of Hohenheim's backends, those leaving included
+     * @param tried Hohenheim's tried backends, in the proxy's order
+     */
+    private static @NonNull List<String> placedLine(@NonNull List<String> held, @NonNull Set<String> ours,
+                                                    @NonNull List<String> tried, @Nullable Placed placed) {
+        String moved = placed != null && tried.contains(placed.name()) ? placed.name() : null;
+        Iterator<String> next = tried.stream().filter(name -> !name.equals(moved)).iterator();
+        List<String> order = new ArrayList<>();
+        int after = -1;
+        // The placed one leaves its own place first: the others keep theirs, and it stands where it was asked.
+        for (String name : held) {
+            if (name.equals(moved)) {
+                continue;
+            }
+            if (!ours.contains(name)) {
+                order.add(name);
+            } else if (next.hasNext()) {
+                order.add(next.next());
+                after = order.size();
+            }
+        }
+        int at = after < 0 ? order.size() : after;
+        while (next.hasNext()) {
+            order.add(at++, next.next());
+        }
+        if (moved != null && placed != null) {
+            order.add(Math.min(Math.max(placed.index(), 0), order.size()), moved);
+        }
+        return order;
     }
 
     /**

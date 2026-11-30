@@ -175,9 +175,7 @@
             <pl-card-description>{{ t("sftp_running_hint", scope: "instance_files") }}</pl-card-description>
             {% else %}
             <pl-card-description>{{ t("sftp_off", scope: "instance_files") }}</pl-card-description>
-            {% if !sftpOperator %}
             <pl-card-description>{{ t("sftp_off_hint", scope: "instance_files") }}</pl-card-description>
-            {% /if %}
             {% /if %}
         </pl-card-header>
         {% if sftpEnabled %}

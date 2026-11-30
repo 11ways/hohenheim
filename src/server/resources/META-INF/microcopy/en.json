@@ -7512,6 +7512,9 @@
   "config_file_part_not_text": {"text": "{$path} in app {$name} is no UTF-8 text, so Hohenheim cannot write its part of it without changing the owner's bytes. Nothing was written.", "scope": "violations"},
   "config_file_part_own_unreadable": {"text": "The config file of app {$name} at {$path}, Hohenheim's own copy whose keys {$keys} it writes into the app's file, cannot be read at line {$line :integer}, column {$column :integer}. Nothing was written; fix that config file (config_file_set, or its template's).", "scope": "violations"},
   "config_file_part_key_taken": {"text": "{$path} of app {$name} already holds {$key} as its owner's own entry, which Hohenheim never changes. Nothing was written; give Hohenheim's entry another name, or take the owner's out of the file first.", "scope": "violations"},
+  "config_file_part_owned": [{"text": "{$key} in {$path} of app {$name} is Hohenheim's, as the app's config file sets it: nothing was written. Change it in that config file on the Provisioning tab, or keep the value the file holds now.", "scope": "violations"}, {"text": "{$key} in {$path} of app {$name} is Hohenheim's, as the app's config file sets it: nothing was written. Change it with config_file_set on that path, or keep the value the file holds now.", "scope": "violations", "target": "tool"}],
+  "config_file_part_owned_proxy": [{"text": "{$key} in {$path} of app {$name} is Hohenheim's: the proxy's backends and game addresses write it. Nothing was written; change it on the proxy's Backends tab or its game addresses, or keep it as the file holds it now.", "scope": "violations"}, {"text": "{$key} in {$path} of app {$name} is Hohenheim's: the proxy's backends and game addresses write it. Nothing was written; change it with proxy_backend_set or game_address_set, or keep it as the file holds it now.", "scope": "violations", "target": "tool"}],
+  "config_file_part_unreachable": {"text": "{$path} of app {$name} cannot be written now: the server it runs on does not answer. Nothing was changed; set it again once that server answers.", "scope": "violations"},
   "game_proxy_entry_taken": {"text": "{$key} is already in {$path} of {$proxy} as the proxy's own entry, which Hohenheim never changes. Nothing was written; pick another name, or take that entry out of the file first.", "scope": "violations"},
   "game_proxy_entry_also_ours": [
     {"text": "{$key} is the proxy's own entry in {$path} of {$proxy}, which Hohenheim never changes, and Hohenheim's backend {$code} has that name too. Nothing was written; rename {$code} on the proxy's Backends tab, or take the owner's entry out of the file first.", "scope": "violations"},
@@ -8419,14 +8422,19 @@
     "text": "You are not allowed to perform this action on this app",
     "scope": "violations"
   },
-  "no_placement_available": {
-    "text": "No admitted host currently accepts this app",
-    "scope": "violations"
-  },
+  "no_placement_available": {"text": "No admitted host currently accepts this app: {$hosts}", "scope": "violations"},
   "no_placement_capacity": {
     "text": "Every host that accepts this app is out of memory: it needs {$needed :bytes} and the emptiest one has {$free :bytes} free. {$held} Choose a smaller memory limit, delete or shrink an app that holds memory there, or admit another host.",
     "scope": "violations"
   },
+  "placement_refusal_with_remedy": {"text": "{$refusal} ({$remedy})", "scope": "violations"},
+  "placement_remedy_check_and_admit": {"text": "check and admit it on its host page, or with host_admission_set state=admitted", "scope": "violations"},
+  "placement_remedy_check_again": {"text": "check it again on its host page, or with host_admission_set state=admitted", "scope": "violations"},
+  "placement_remedy_confirm_key": {"text": "compare and confirm its key on its host page, or with host_trust", "scope": "violations"},
+  "placement_remedy_review_key": {"text": "compare its new key on its host page and confirm it there, or with host_trust", "scope": "violations"},
+  "placement_remedy_open_host": {"text": "change its posture or dedication on its host page, or with host_set", "scope": "violations"},
+  "placement_hosts_withheld": {"text": "your operator has to let a host take it", "scope": "violations"},
+  "placement_no_host": {"text": "no host runs this kind of app", "scope": "violations"},
   "host_help": {
     "text": "Leave it empty and an admitted host with room for it is picked.",
     "scope": "instance_from_template"
@@ -18955,10 +18963,7 @@
     "text": "SFTP is off on this server.",
     "scope": "instance_files"
   },
-  "sftp_off_hint": {
-    "text": "An administrator can turn it on in the settings.",
-    "scope": "instance_files"
-  },
+  "sftp_off_hint": {"text": "Only the host's operator turns it on: the host-only setting hohenheim.sftp.enabled in settings/local.dry on that machine, then a restart of Hohenheim.", "scope": "instance_files"},
   "sftp_not_running": {
     "text": "SFTP is on but its server is not running, so connecting fails for now.",
     "scope": "instance_files"
@@ -21178,7 +21183,7 @@
   "mcp_code_snapshot_set": {"text": "An app's code (AP12) to snapshot it, stopped while the copy is made; a snapshot's code (SN14) to change its note.", "scope": "hohenheim"},
   "mcp_tool_file_read": {"text": "Reads a file or lists a folder, as the Files tab does: an app's volumes (give its code, AP12) or the own files of a static-files site that serves them (its code, S27). An app's paths are absolute paths in its container under a volume's mount point (/data/config.yml), reached while the app runs or is stopped; a site's paths are the paths it serves them at (/releases/app.dmg). Left out, the first volume or the site's top is listed. A file over the installation's file limit (8 MiB unless changed) or a folder over its listing limit (2000 entries) is refused rather than cut. A binary file is answered by its size only. Nothing is changed.", "scope": "hohenheim"},
   "mcp_code_file_read": {"text": "The app (AP12) or site (S27) whose files to read.", "scope": "hohenheim"},
-  "mcp_tool_file_write": {"text": "Writes in an app's volumes or a site's own files, as the Files tab does: creates or replaces a file with the given text, or with folder makes a folder. A site serves what is written at that path at once, and its files together stay under the site files limit. A replaced file's old content cannot be got back. A managed configuration file of an app is refused; a stopped app is written too. Deleting is file_delete. Answers the path written.", "scope": "hohenheim"},
+  "mcp_tool_file_write": {"text": "Writes in an app's volumes or a site's own files, as the Files tab does: creates or replaces a file with the given text, or with folder makes a folder. A site serves what is written at that path at once, and its files together stay under the site files limit. A replaced file's old content cannot be got back. A managed configuration file of an app is refused, but one Hohenheim owns only a part of (a proxy's velocity.toml, a Paper server's paper-global.yml) is written with Hohenheim's keys kept in it, a write that changes one of them refused naming it; a stopped app is written too. Deleting is file_delete. Answers the path written.", "scope": "hohenheim"},
   "mcp_code_file_write": {"text": "The app (AP12) or site (S27) whose files to change.", "scope": "hohenheim"},
   "mcp_folder": {"text": "True makes a folder at the path instead of writing a file.", "scope": "hohenheim"},
   "mcp_tool_file_delete": {"text": "Deletes a file or whole folder tree in an app's volumes or a site's own files, as the Files tab's delete does. A volume's root or the site's top cannot be deleted, and an app's managed configuration file (or a folder holding one) is refused. This cannot be undone; for an app take a snapshot first with snapshot_set if the data may matter. Answers the path deleted.", "scope": "hohenheim"},
@@ -22261,16 +22266,21 @@
   "site_folder_pack_step": {"text": "Pack the folder", "scope": "hohenheim"},
   "archive_unpacked": {"text": "Unpacked {$files :integer} files, {$folders :integer} new folders and {$links :integer} links ({$bytes :bytes}) into {$folder}; {$left :integer} entries left out (device nodes, or links these files cannot hold).", "scope": "hohenheim"},
   "archive_packed": {"text": "Packed {$files :integer} files, {$folders :integer} folders and {$links :integer} links into {$archive} ({$bytes :bytes}); {$left :integer} entries left out (device nodes and hard links, or links a zip cannot hold).", "scope": "hohenheim"},
+  "archive_unpacked_managed": {"text": "Unpacked {$files :integer} files, {$folders :integer} new folders and {$links :integer} links ({$bytes :bytes}) into {$folder}; {$left :integer} entries left out (device nodes, or links these files cannot hold). Left out too: {$managed}, which Hohenheim manages; the file in place stays.", "scope": "hohenheim"},
+  "told_config_file_written": {"text": "Written into {$path} of {$name} now, Hohenheim's keys kept in it.", "scope": "hohenheim"},
+  "told_config_file_at_start": {"text": "{$name} has no container now: {$path} is written whole at its next start, unless its volume holds that file already, which then keeps its own content beside Hohenheim's keys; write that file with file_write to change it.", "scope": "hohenheim"},
+  "told_owned_keys_carried": {"text": "Hohenheim kept its keys ({$keys}) in {$path} of {$name}: the file you wrote lacked some of them.", "scope": "hohenheim"},
   "mcp_archive": {"text": "extract unpacks the archive at path into the folder to; pack packs the folder at path into a new archive to, of the format its name ends in (.tar, .tar.gz, .tgz, .zip). Left out, the file or folder is moved.", "scope": "hohenheim"},
   "extract_here": {"text": "Extract here", "scope": "instance_files"},
   "make_archive": {"text": "Make an archive", "scope": "instance_files"},
   "proxy_backend_name": [{"text": "Name on the proxy", "scope": "hohenheim_field"}, {"text": "What the proxy and its plugins call this backend: a letter or digit, then letters, digits, - and _ (64 at most). Left empty, it comes from the app's name.", "scope": "help"}],
   "proxy_backend_tried": [{"text": "Tried on join", "scope": "hohenheim_field"}, {"text": "Whether players who connect without a forced host are tried on it, in the proxy's order.", "scope": "help"}],
-  "proxy_backend_position": [{"text": "Place", "scope": "hohenheim_field"}, {"text": "Its place in the proxy's order, 0 first; players are tried in this order.", "scope": "help"}],
+  "proxy_backend_position": [{"text": "Place", "scope": "hohenheim_field"}, {"text": "Its place in the proxy's whole try line, 0 first, the proxy's own names counted; those keep their order.", "scope": "help"}],
   "game_address_fallbacks": [{"text": "Fallbacks", "scope": "hohenheim_field"}, {"text": "Backends of the same proxy, by name; a player is sent to them in this order when the address's own backend cannot take them.", "scope": "help"}],
   "proxy_backend_app": {"text": "The game app the proxy forwards players to; only when adding the backend.", "scope": "help"},
   "proxy_backend_new_name": {"text": "A new name for this backend; the proxy's plugins see the new name, and the addresses' fallbacks follow it.", "scope": "help"},
-  "proxy_backend_remove": {"text": "Takes this backend off the proxy; refused while a game address routes to it.", "scope": "help"},
+  "proxy_backend_remove": {"text": "Takes this backend off the proxy; refused while a game address routes to it, or while the proxy's own forced hosts name nothing but it.", "scope": "help"},
+  "proxy_backend_with_forced_hosts": {"text": "With remove: also takes the proxy's own forced hosts that name nothing but this backend out of its file, each named in the answer. Without it such a removal is refused, naming them.", "scope": "help"},
   "proxy_backend_parent": {"text": "A proxy's backends form one list; a backend has no parent", "scope": "violations"},
   "proxy_backend_apps_required": {"text": "A proxy backend needs its proxy app and its game app. Choose both a proxy app and a game app.", "scope": "violations"},
   "proxy_backend_pair_fixed": {"text": "A backend's proxy and app never change: remove it and add the app again", "scope": "violations"},
@@ -22279,6 +22289,7 @@
   "proxy_backend_name_taken": {"text": "This proxy already has a backend named {$name}", "scope": "violations"},
   "proxy_backend_port_range": {"text": "Give a port from 1 to 65535.", "scope": "violations"},
   "proxy_backend_routed": {"text": "The game address {$address} ({$hostname}) still routes to {$name}: remove that address or give it another app first", "scope": "violations"},
+  "proxy_backend_hosts_only": [{"text": "{$name} cannot leave {$proxy}: the forced hosts {$hosts} in {$path} name nothing but it. Point them at another server or remove them in that file on the Files tab first.", "scope": "violations"}, {"text": "{$name} cannot leave {$proxy}: the forced hosts {$hosts} in {$path} name nothing but it. Point them at another server or remove them in that file (file_write), or remove {$name} with with_forced_hosts=true to take them along.", "scope": "violations", "target": "tool"}],
   "game_address_delete_unanswered": {"text": "{$hostname} is not deleted: it is a forced host of the proxy {$proxy}, whose server {$server} does not answer now, so it would stay in the proxy's file with no address behind it. Nothing was changed; delete it again once {$server} answers.", "scope": "violations"},
   "game_address_rename_unanswered": {"text": "{$hostname} is not renamed: it is a forced host of the proxy {$proxy}, whose server {$server} does not answer now, so its old name would stay in the proxy's file with no address behind it. Nothing was changed; rename it again once {$server} answers.", "scope": "violations"},
   "game_address_fallback_unknown": {"text": "{$name} is no backend of this address's proxy. Choose one of its backends.", "scope": "violations"},
@@ -22286,7 +22297,7 @@
   "game_address_fallback_twice": {"text": "{$name} is named twice. Name each backend once.", "scope": "violations"},
   "set_proxy_backend": [{"text": "Set a proxy's backend", "scope": "hohenheim"}, {"text": "{$actor} set a backend of proxy {$subject}", "scope": "hohenheim", "target": "happened"}],
   "set_proxy_backend_description": {"text": "Adds, changes, renames or removes a backend of a proxy, named by its name, as its Backends tab does.", "scope": "hohenheim"},
-  "mcp_tool_proxy_backend_set": {"text": "Sets one backend of a proxy app (AP3): a game app under the name the proxy and its plugins know it by (lobby), its port, whether players without a forced host are tried on it, and its place in the proxy's order, which is the try order. proxy_app and name name it; backend_app only when adding it. new_name renames it and the addresses' fallbacks follow; remove takes it off, refused while a game address routes to it. Administrators only. Answers the backend's code (GB2) and what changed.", "scope": "hohenheim"},
+  "mcp_tool_proxy_backend_set": {"text": "Sets one backend of a proxy app (AP3): a game app under the name the proxy and its plugins know it by (lobby), its port, whether players without a forced host are tried on it, and its position in the proxy's whole try line, 0 first, the proxy's own names counted. proxy_app and name name it; backend_app only when adding it. new_name renames it and the addresses' fallbacks follow; remove takes it off, refused while a game address routes to it or while forced hosts of the proxy's own name nothing but it (with_forced_hosts=true takes those along). Administrators only. Answers the backend's code (GB2), what changed and the try line as written.", "scope": "hohenheim"},
   "mcp_code_proxy_backend_set": {"text": "The proxy app the backend is on, by its code (AP3).", "scope": "hohenheim"},
   "play_tab": {"text": "Play", "scope": "instance_play"},
   "play_connect_to": {"text": "Players connect to", "scope": "instance_play"},
@@ -22443,6 +22454,7 @@
   "told_secret_unnamed": {"text": "{$path} of {$proxy} names no forwarding secret file ({$key}), so no backend gets a secret from it.", "scope": "game_proxy_backend"},
   "told_secret_missing": {"text": "{$path} of {$proxy} names {$file} as its forwarding secret, which is not there or cannot be read now, so no backend gets a secret from it.", "scope": "game_proxy_backend"},
   "told_forced_host_dropped": {"text": "Also removed your forced host {$host} from {$path} of {$proxy}: it routed only to a backend that left it, and would have pointed at nothing.", "scope": "game_proxy_backend"},
+  "told_forced_host_trimmed": {"text": "Your forced host {$host} in {$path} of {$proxy} no longer names a backend that left it; its other servers stay.", "scope": "game_proxy_backend"},
   "told_try_line": {"text": "The try line of {$proxy} now reads: {$line}", "scope": "game_proxy_backend"},
   "read_owners_entry": {"text": "The proxy's own file {$path} also has an entry named {$name}, its owner's: every write to {$proxy} is refused until one of the two is renamed (proxy_backend_set new_name).", "scope": "game_proxy_backend"},
   "proxy_backend_written": [

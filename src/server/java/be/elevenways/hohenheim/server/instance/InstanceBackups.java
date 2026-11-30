@@ -1724,7 +1724,8 @@ public final class InstanceBackups {
             row.set(InstanceFileModel.CONTAINER_PATH, file.containerPath());
             row.set(InstanceFileModel.CONTENT, file.content());
             row.set(InstanceFileModel.MODE, file.mode());
-            files.save(row);
+            // A restored record of Hohenheim's copy, never an owner's set: the restored volume keeps its own file.
+            OwnedFileParts.byHohenheim(() -> files.save(row));
         }
     }
 

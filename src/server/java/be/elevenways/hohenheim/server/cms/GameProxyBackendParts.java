@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.game.GameDomains;
+import be.elevenways.hohenheim.server.game.GameProxyBackends;
 import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
@@ -25,6 +26,7 @@ import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.TreeOrderOperations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -54,6 +56,13 @@ public final class GameProxyBackendParts {
         GameProxyBackendModel.REF, HohenheimSources.OPERATOR, null);
 
     /**
+     * A removal's switch taking the operator's forced hosts that name nothing but the leaving backend out of the
+     * proxy's file with it; without it such a removal is refused, naming them.
+     */
+    public static final BooleanField WITH_FORCED_HOSTS = BooleanField.builder("with_forced_hosts").defaultValue(false)
+        .help(HohenheimMicrocopy.HELP.of("proxy_backend_with_forced_hosts")).build();
+
+    /**
      * A proxy's backend, named by its proxy and its name: one call adds it (with its app), changes its port, try
      * switch or place, renames it, or removes it, through the Backends tab's own form.
      */
@@ -65,7 +74,9 @@ public final class GameProxyBackendParts {
         .link("backend_app", HohenheimMicrocopy.HELP.of("proxy_backend_app"),
             GameProxyBackendModel.BACKEND_INSTANCE_ID, InstanceModel.MODEL_ID, true)
         .settings(List.of(GameProxyBackendModel.PORT, GameProxyBackendModel.TRIED, GameProxyBackendModel.POSITION))
-        .removable(HohenheimMicrocopy.HELP.of("proxy_backend_remove"))
+        .removable(HohenheimMicrocopy.HELP.of("proxy_backend_remove"), List.of(WITH_FORCED_HOSTS),
+            (input, delete) -> GameProxyBackends.removing(Boolean.TRUE.equals(input.get(WITH_FORCED_HOSTS.getName())),
+                delete))
         .build();
 
     private GameProxyBackendParts() {

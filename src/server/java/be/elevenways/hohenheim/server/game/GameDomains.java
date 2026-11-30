@@ -217,7 +217,7 @@ public final class GameDomains {
             }
             Object content = row.afterWrite(InstanceFileModel.CONTENT, stored);
             row.set(InstanceFileModel.CONTENT, spliced(place, parts, content == null ? "" : String.valueOf(content),
-                Set.of(), null, "content"));
+                Set.of(), null, "content", null));
         });
         // An app's config files follow the volume they are in when its mount moves; the proxy's own file is adopted
         // from the volume instead (OwnedFileParts.followVolumes).
@@ -589,7 +589,7 @@ public final class GameDomains {
         int backendId = mapping.get(GameDomainModel.BACKEND_INSTANCE_ID);
         if (!GameProxyBackends.ensureFor(proxyId, backendId)) {
             // The file is judged before the link: a refused write leaves the daemon as it was.
-            ProxyWrite write = writeProxyConfig(proxyId, withdrawn, backendId);
+            ProxyWrite write = writeProxyConfig(proxyId, withdrawn, backendId, null);
             ensureLink(proxyId, backendId);
             if (write != null) {
                 write.push(false);
@@ -606,9 +606,12 @@ public final class GameDomains {
      * A backend of the proxy was made or changed: the proxy's file is written and judged against the file the proxy
      * holds first, so a refusal changes nothing outside the database (found 2026-11-30: a refused write had already
      * made the link network and attached the running proxy); then its link, the push and the secret hand-off.
+     *
+     * @param placed the backend placed at a position of the whole try line by this change, null for none
      */
-    static void backendChanged(int proxyId, int backendId, boolean tolerateDaemonFailure) {
-        ProxyWrite write = writeProxyConfig(proxyId, Set.of(), backendId);
+    static void backendChanged(int proxyId, int backendId, boolean tolerateDaemonFailure,
+                               ProxyConfigFile.@Nullable Placed placed) {
+        ProxyWrite write = writeProxyConfig(proxyId, Set.of(), backendId, placed);
         ensureLink(proxyId, backendId);
         if (write != null) {
             write.push(tolerateDaemonFailure);
@@ -659,7 +662,7 @@ public final class GameDomains {
      * @throws Violations naming a proxy whose package declares no file, the volume it lacks, or a file not there
      */
     static void materializeProxyConfig(int proxyId, boolean tolerateDaemonFailure, @NonNull Set<String> withdrawn) {
-        ProxyWrite write = writeProxyConfig(proxyId, withdrawn, null);
+        ProxyWrite write = writeProxyConfig(proxyId, withdrawn, null, null);
         if (write != null) {
             write.push(tolerateDaemonFailure);
         }
@@ -688,15 +691,17 @@ public final class GameDomains {
      * @return the write to push, null when there is nothing to push (no file and nothing of Hohenheim's to write)
      */
     private static @Nullable ProxyWrite writeProxyConfig(int proxyId, @NonNull Set<String> withdrawn,
-                                                         @Nullable Integer writing) {
+                                                         @Nullable Integer writing,
+                                                         ProxyConfigFile.@Nullable Placed placed) {
         ProxyParts parts = partsOf(proxyId);
         ProxyPlace place = placeOf(proxyId, !parts.isEmpty());
         if (place == null) {
             return null;
         }
         Model files = Models.get(InstanceFileModel.class);
-        // The file as the proxy holds it, when it can be read now: the forced hosts he wrote there since the last
-        // write join Hohenheim's copy before it is spliced, so the push of this write withdraws only what it withdrew.
+        // The file as the proxy holds it, when it can be read now, is what the write splices: every byte but
+        // Hohenheim's is his there (one content, the file in the volume; brief F13), and the forced hosts Hohenheim
+        // withdrew while the file could not take them leave with this write's own withdrawals.
         String held = volumeText(proxyId, place.path());
         try {
             Row existing = proxyFile(proxyId, place);
@@ -707,17 +712,24 @@ public final class GameDomains {
                 if (parts.isEmpty()) {
                     return null;
                 }
-                adoptFromVolume(proxyId, place, parts, withdrawn, writing);
+                adoptFromVolume(proxyId, place, parts, withdrawn, writing, placed);
             } else {
-                String copy;
-                try {
-                    copy = held == null ? contentOf(existing) : place.config().withHostsOf(contentOf(existing), held);
-                } catch (TomlTables.FormatException unreadable) {
-                    throw unreadable(place, unreadable, null);
+                Set<String> withdrawing = withdrawn;
+                if (held != null) {
+                    Set<String> declared = new LinkedHashSet<>();
+                    parts.forcedHosts().forEach(host -> declared.add(host.hostname()));
+                    try {
+                        withdrawing = new LinkedHashSet<>(withdrawn);
+                        withdrawing.addAll(place.config().unstagedIn(held, declared));
+                    } catch (TomlTables.FormatException unreadable) {
+                        throw unreadable(place, unreadable, null);
+                    }
                 }
-                String spliced = spliced(place, parts, copy, withdrawn, writing, null);
+                String spliced = spliced(place, parts, held != null ? held : contentOf(existing), withdrawing,
+                    writing, null, placed);
                 if (existing.setIfChanged(InstanceFileModel.CONTENT, spliced)) {
-                    files.save(existing);
+                    Row changed = existing;
+                    OwnedFileParts.byHohenheim(() -> files.save(changed));
                 }
             }
         } catch (Violations refused) {
@@ -948,17 +960,19 @@ public final class GameDomains {
      * @param withdrawn the hostnames this write stops declaring a forced host for
      * @param writing   the app whose backend this write is for, null for none ({@link #taken})
      * @param field     the input a refusal is anchored on, or null for a refusal of the whole write
+     * @param placed    the backend this write places at a position of the whole try line, null for none
      * @return the document with Hohenheim's entries written; each forced host of the operator's that went with its
-     *         backend is told to the write's caller
+     *         backend, or lost a gone backend's name, is told to the write's caller
      * @throws Violations {@code game_file_unreadable} naming the line Hohenheim cannot read past,
      *                    {@code game_proxy_entry_taken} naming the operator's entry a name or hostname would replace
      */
     private static @NonNull String spliced(@NonNull ProxyPlace place, @NonNull ProxyParts parts,
                                            @NonNull String document, @NonNull Set<String> withdrawn,
-                                           @Nullable Integer writing, @Nullable String field) {
+                                           @Nullable Integer writing, @Nullable String field,
+                                           ProxyConfigFile.@Nullable Placed placed) {
         ProxyConfigFile.Written written;
         try {
-            written = place.config().withBackends(document, parts.backends(), parts.forcedHosts(), withdrawn);
+            written = place.config().withBackends(document, parts.backends(), parts.forcedHosts(), withdrawn, placed);
         } catch (TomlTables.FormatException unreadable) {
             throw unreadable(place, unreadable, field);
         } catch (FileFormat.Taken taken) {
@@ -968,7 +982,60 @@ public final class GameDomains {
             tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_forced_host_dropped").withArg("host", host)
                 .withArg("proxy", place.name()).withArg("path", place.path()));
         }
+        for (String host : written.trimmedHosts()) {
+            tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_forced_host_trimmed").withArg("host", host)
+                .withArg("proxy", place.name()).withArg("path", place.path()));
+        }
         return written.document();
+    }
+
+    /**
+     * The proxy's file as it is now (the one in its volume, else Hohenheim's copy): what a change of one backend asks
+     * about before it is written.
+     *
+     * @return the document and its place, null for an app that is no proxy, lacks its volume or has no file yet
+     */
+    static @Nullable ProxyFileNow fileNow(int proxyId) {
+        ProxyPlace place = placeOf(proxyId, false);
+        if (place == null) {
+            return null;
+        }
+        String held = volumeText(proxyId, place.path());
+        Row row = held == null ? proxyFile(proxyId, place) : null;
+        String document = held != null ? held : row == null ? null : contentOf(row);
+        return document == null ? null : new ProxyFileNow(place, document);
+    }
+
+    /** One proxy's file as it is now, and where it is. */
+    record ProxyFileNow(@NonNull ProxyPlace place, @NonNull String document) {
+
+        /**
+         * @return the operator's forced hosts naming nothing but the backend {@code name}
+         * @throws Violations {@code game_file_unreadable} naming the line Hohenheim cannot read past
+         */
+        @NonNull List<String> hostsOnlyTo(@NonNull String name) {
+            Set<String> declared = new LinkedHashSet<>();
+            partsOf(this.place.proxyId()).forcedHosts().forEach(host -> declared.add(host.hostname()));
+            try {
+                return this.place.config().hostsOnlyTo(this.document, name, declared);
+            } catch (TomlTables.FormatException unreadable) {
+                throw unreadable(this.place, unreadable, null);
+            }
+        }
+
+        /** @return the try line the file holds, empty when it holds none or cannot be read */
+        @NonNull List<String> tryLine() {
+            try {
+                for (TomlTables.Entry entry : TomlTables.entries(this.document, this.place.config().serversTable())) {
+                    if (entry.key().equals(this.place.config().tryKey()) && entry.strings() != null) {
+                        return entry.strings();
+                    }
+                }
+            } catch (TomlTables.FormatException unreadable) {
+                return List.of();
+            }
+            return List.of();
+        }
     }
 
     private static @NonNull Violations unreadable(@NonNull ProxyPlace place,
@@ -1037,20 +1104,22 @@ public final class GameDomains {
         adopted.set(InstanceFileModel.CONTAINER_PATH, place.path());
         String mode = generated.get(InstanceFileModel.MODE);
         adopted.set(InstanceFileModel.MODE, mode == null || mode.isBlank() ? "0644" : mode);
-        adopted.set(InstanceFileModel.CONTENT, spliced(place, partsOf(proxyId), own, Set.of(), null, null));
-        files.save(adopted);
+        adopted.set(InstanceFileModel.CONTENT, spliced(place, partsOf(proxyId), own, Set.of(), null, null, null));
+        OwnedFileParts.byHohenheim(() -> files.save(adopted));
         return adopted;
     }
 
     /**
      * The proxy's own file, read from its volume, becomes its config-file row with Hohenheim's tables written into it,
-     * every other byte as the proxy had it; from then on the row is the file, staged at every deploy.
+     * every other byte as the proxy had it; the row is Hohenheim's copy, whose entries every staging carries into the
+     * file the volume holds.
      *
      * @throws Violations {@code game_proxy_file_missing} when the volume holds no such file; the file manager's
      *         refusal when it cannot be read now
      */
     private static void adoptFromVolume(int proxyId, @NonNull ProxyPlace place, @NonNull ProxyParts parts,
-                                        @NonNull Set<String> withdrawn, @Nullable Integer writing) {
+                                        @NonNull Set<String> withdrawn, @Nullable Integer writing,
+                                        ProxyConfigFile.@Nullable Placed placed) {
         InstanceFiles volume = new InstanceFiles();
         FileRoot root = FileRoot.app(proxyId);
         InstanceFiles.Entry found = volume.stat(root, place.path());
@@ -1064,8 +1133,8 @@ public final class GameDomains {
         adopted.set(InstanceFileModel.INSTANCE_ID, proxyId);
         adopted.set(InstanceFileModel.CONTAINER_PATH, place.path());
         adopted.set(InstanceFileModel.MODE, found.mode().matches("0?[0-7]{3}") ? found.mode() : "0644");
-        adopted.set(InstanceFileModel.CONTENT, spliced(place, parts, real, withdrawn, writing, null));
-        files.save(adopted);
+        adopted.set(InstanceFileModel.CONTENT, spliced(place, parts, real, withdrawn, writing, null, placed));
+        OwnedFileParts.byHohenheim(() -> files.save(adopted));
     }
 
     /**

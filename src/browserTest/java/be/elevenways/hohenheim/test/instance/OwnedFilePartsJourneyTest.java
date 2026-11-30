@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
@@ -31,6 +33,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -314,8 +319,8 @@ class OwnedFilePartsJourneyTest {
             assertThat(((FileFormat.Taken) taken).key()).as("step 6: naming it").isEqualTo("lobby");
 
             // 7. A forced host he wrote into the file itself after Hohenheim's last write is his, byte for byte: a
-            //    deploy's staging keeps it, and the next write takes it into Hohenheim's copy, its own withdrawal
-            //    the only forced host it takes out.
+            //    deploy's staging keeps it, and the next write splices the file as the proxy holds it, its own
+            //    withdrawal the only forced host it takes out.
             String copy = config.withBackends(OPERATORS, List.of(new ProxyConfigFile.Backend("april", craftmine,
                 8200, true)), List.of(new ProxyConfigFile.ForcedHost("mine.example.com", List.of("april"))), Set.of())
                 .document();
@@ -327,8 +332,8 @@ class OwnedFilePartsJourneyTest {
                 WorkloadNetworkPolicy.forHost("local"));
             assertThat(staged(proxy, holding, held, handle, copy, false)).as("step 7: THE ASSERTION, a deploy keeps it")
                 .isEqualTo(his7);
-            String written = config.withBackends(config.withHostsOf(copy, his7), List.of(new ProxyConfigFile.Backend(
-                "april", craftmine, 8200, true)), List.of(), Set.of("mine.example.com")).document();
+            String written = config.withBackends(his7, List.of(new ProxyConfigFile.Backend("april", craftmine, 8200,
+                true)), List.of(), Set.of("mine.example.com")).document();
             assertThat(staged(proxy, holding, held, handle, written, true)).as("step 7: the write withdraws its own")
                 .isEqualTo(his7.replace("\"mine.example.com\" = [\"april\"]\n", ""));
 
@@ -340,9 +345,12 @@ class OwnedFilePartsJourneyTest {
                 "\"gone.owned-parts.test\" = [\"april\"]\n\"lan.example.com\""));
             assertThat(staged(proxy, holding, held, handle, copy, false))
                 .as("step 7b: THE ASSERTION, the unstaged withdrawal lands, his host stays").isEqualTo(his7);
-            String rewritten = config.withHostsOf(copy, his7.replace("\"lan.example.com\"",
-                "\"gone.owned-parts.test\" = [\"april\"]\n\"lan.example.com\""));
-            assertThat(rewritten).as("step 7b: the next write never takes it into Hohenheim's copy as his")
+            String withGone = his7.replace("\"lan.example.com\"", "\"gone.owned-parts.test\" = [\"april\"]\n"
+                + "\"lan.example.com\"");
+            String rewritten = config.withBackends(withGone, List.of(new ProxyConfigFile.Backend("april", craftmine,
+                8200, true)), List.of(new ProxyConfigFile.ForcedHost("mine.example.com", List.of("april"))),
+                config.unstagedIn(withGone, Set.of("mine.example.com"))).document();
+            assertThat(rewritten).as("step 7b: the next write never keeps it as his")
                 .doesNotContain("gone.owned-parts.test").contains("lan.example.com");
 
             // 8. A renamed backend keeps its line where his entries put it, and the try list keeps its comments.
@@ -357,12 +365,7 @@ class OwnedFilePartsJourneyTest {
             //    template's leftover proxy file goes, the one in the volume being the proxy's own; nothing is left to
             //    land in the container's layer at /data.
             for (String path : List.of("/data/velocity.toml", "/data/forwarding.secret")) {
-                Row file = Models.get(InstanceFileModel.class).createEmptyRow();
-                file.set(InstanceFileModel.INSTANCE_ID, id);
-                file.set(InstanceFileModel.CONTAINER_PATH, path);
-                file.set(InstanceFileModel.CONTENT, "left by the template\n");
-                file.set(InstanceFileModel.MODE, "0644");
-                Models.get(InstanceFileModel.class).save(file);
+                templateCopy(id, path);
             }
             Map<String, Object> moved = new LinkedHashMap<>(InstanceModel.settingsOf(proxy));
             moved.put("volumes", Map.of("data", "/home/container"));
@@ -390,12 +393,7 @@ class OwnedFilePartsJourneyTest {
             importedRow.set(InstanceModel.TEMPLATE_ID, template.get(InstanceTemplateModel.ID));
             Models.get(InstanceModel.class).save(importedRow);
             for (String path : List.of("/data/velocity.toml", "/data/forwarding.secret")) {
-                Row file = Models.get(InstanceFileModel.class).createEmptyRow();
-                file.set(InstanceFileModel.INSTANCE_ID, imported);
-                file.set(InstanceFileModel.CONTAINER_PATH, path);
-                file.set(InstanceFileModel.CONTENT, "left by the template\n");
-                file.set(InstanceFileModel.MODE, "0644");
-                Models.get(InstanceFileModel.class).save(file);
+                templateCopy(imported, path);
             }
             GameDomains.followTemplateVolumes();
             assertThat(Models.get(InstanceFileModel.class).findByInstanceId(imported))
@@ -403,6 +401,129 @@ class OwnedFilePartsJourneyTest {
                 .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
                 .containsExactly("/home/container/forwarding.secret");
         });
+    }
+
+    /**
+     * The owner's writes of a file Hohenheim owns a part of, through every lane that writes it (the file manager,
+     * SFTP's spool, a set of its config-file row): his bytes land in his file, Hohenheim's keys carried in, and a
+     * write that changes one of Hohenheim's keys is refused naming it.
+     */
+    @Test
+    void anOwnersWriteOfHisFileLandsWithHohenheimsKeysKept() {
+        Db.run(APP.database(), () -> {
+            int id = app("owned-parts-owners-proxy", GameTemplateSeeder.VELOCITY_PACKAGE, null);
+            Row proxy = Models.get(InstanceModel.class).findById(id);
+            ProxyConfigFile config = GamePackages.of(proxy).proxy();
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            String craftmine = ControllerScope.handle(ControllerScope.KIND_INSTANCE, 9001);
+            String beta = ControllerScope.handle(ControllerScope.KIND_INSTANCE, 9002);
+            String ours = config.withBackends(OPERATORS, List.of(
+                    new ProxyConfigFile.Backend("craftmine", craftmine, 8200, true),
+                    new ProxyConfigFile.Backend("beta", beta, 25565, true)),
+                List.of(new ProxyConfigFile.ForcedHost("mine.example.com", List.of("craftmine"))), Set.of())
+                .document();
+            FakeContainerFiles daemon = new FakeContainerFiles(handle, OwnerLabels.of(InstanceModel.MODEL_ID, id))
+                .directory("/").directory("/data", "1001:1001").file("/data/velocity.toml", ours)
+                .owned("/data/velocity.toml", "1001:1001", 0640);
+            templateCopy(id, "/data/velocity.toml", ours);
+            String path = "/data/velocity.toml";
+            InstanceFiles files = new InstanceFiles();
+            DockerClient.overrideLocalTransportForTest(() -> daemon);
+            try {
+                // 1. His edit of the file as the proxy holds it (motd, online mode) lands byte for byte, his owner
+                //    and mode kept: Hohenheim's lines in it are as Hohenheim wrote them.
+                String edited = ours.replace("bind = \"0.0.0.0:25577\"\n",
+                    "bind = \"0.0.0.0:25577\"\nmotd = \"Feeny\"\nonline-mode = false\n");
+                files.write(FileRoot.app(id), path, edited.getBytes(StandardCharsets.UTF_8));
+                assertThat(daemon.text(path)).as("step 1: THE ASSERTION, his edit as he wrote it").isEqualTo(edited);
+                assertThat(daemon.ownerOf(path)).as("step 1: his owner kept").isEqualTo("1001:1001");
+                assertThat(daemon.modeOf(path)).as("step 1: his mode kept").isEqualTo(0640);
+
+                // 2. His old file, from before Hohenheim wrote into it: Hohenheim's lines are carried in at once,
+                //    his own kept, as a deploy's staging would carry them.
+                String old = OPERATORS.replace("bind = \"0.0.0.0:25577\"\n",
+                    "bind = \"0.0.0.0:25577\"\nmotd = \"Old\"\n");
+                files.write(FileRoot.app(id), path, old.getBytes(StandardCharsets.UTF_8));
+                assertThat(daemon.text(path)).as("step 2: Hohenheim's lines carried into his old file")
+                    .isEqualTo(ours.replace("bind = \"0.0.0.0:25577\"\n",
+                        "bind = \"0.0.0.0:25577\"\nmotd = \"Old\"\n"));
+
+                // 3. A write that changes Hohenheim's part is refused naming it, nothing written: the order of its
+                //    tried backends, and one of its names given his own address.
+                String held = daemon.text(path);
+                assertThat(keyOf(catchThrowable(() -> files.write(FileRoot.app(id), path,
+                        held.replace("\"craftmine\", \"beta\"", "\"beta\", \"craftmine\"")
+                            .getBytes(StandardCharsets.UTF_8)))))
+                    .as("step 3: Hohenheim's try order is its own").isEqualTo("config_file_part_owned_proxy");
+                assertThat(keyOf(catchThrowable(() -> files.write(FileRoot.app(id), path,
+                        held.replace(craftmine + ":8200", "10.0.0.9:8200").getBytes(StandardCharsets.UTF_8)))))
+                    .as("step 3: a name of Hohenheim's at his own address").isEqualTo("config_file_part_key_taken");
+                assertThat(daemon.text(path)).as("step 3: nothing written").isEqualTo(held);
+
+                // 4. An SFTP upload is spooled and lands the same way.
+                Path spool = Files.createTempFile("owned-parts", ".toml");
+                try {
+                    Files.writeString(spool, OPERATORS);
+                    files.writeFrom(FileRoot.app(id), path, spool, true, 1024 * 1024);
+                } finally {
+                    Files.deleteIfExists(spool);
+                }
+                assertThat(daemon.text(path)).as("step 4: over SFTP, Hohenheim's lines carried in").isEqualTo(ours);
+
+                // 5. His set of the config-file row (config_file_set, the Provisioning tab) writes the file in the
+                //    volume at once: the call does what it says (found on the fresh-install rehearsal: it answered
+                //    "changed: content" while the file stayed as it was).
+                Row row = Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(id))
+                    .and(InstanceFileModel.CONTAINER_PATH.eq(path)).first();
+                String set = ours.replace("bind = \"0.0.0.0:25577\"\n", "bind = \"0.0.0.0:25577\"\nmotd = \"Set\"\n");
+                row.set(InstanceFileModel.CONTENT, set);
+                Models.get(InstanceFileModel.class).save(row);
+                assertThat(daemon.text(path)).as("step 5: THE ASSERTION, the file in the volume is what was set")
+                    .isEqualTo(set);
+            } catch (IOException failed) {
+                throw new UncheckedIOException(failed);
+            } finally {
+                DockerClient.overrideLocalTransportForTest(null);
+            }
+
+            // 6. Paper's own file: the quotes Paper writes its file again without are no change of Hohenheim's keys,
+            //    which keep Hohenheim's spelling; another secret is refused naming its key.
+            int paperId = app("owned-parts-owners-paper", BACKEND, "PAPER");
+            String paperHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, paperId);
+            String paperPath = "/data/config/paper-global.yml";
+            String papers = PAPERS.replace("enabled: false", "enabled: true")
+                .replace("    online-mode: false", "    online-mode: true").replace("secret: ''", "secret: s3cr3t");
+            FakeContainerFiles paper = new FakeContainerFiles(paperHandle,
+                OwnerLabels.of(InstanceModel.MODEL_ID, paperId)).directory("/").directory("/data")
+                .directory("/data/config").file(paperPath, papers);
+            templateCopy(paperId, paperPath, RENDERED);
+            DockerClient.overrideLocalTransportForTest(() -> paper);
+            try {
+                String faster = papers.replace("75.0", "80.0");
+                files.write(FileRoot.app(paperId), paperPath, faster.getBytes(StandardCharsets.UTF_8));
+                assertThat(paper.text(paperPath)).as("step 6: his change kept, Hohenheim's secret in its spelling")
+                    .isEqualTo(faster.replace("secret: s3cr3t", "secret: \"s3cr3t\""));
+                assertThat(keyOf(catchThrowable(() -> files.write(FileRoot.app(paperId), paperPath,
+                        faster.replace("secret: s3cr3t", "secret: other").getBytes(StandardCharsets.UTF_8)))))
+                    .as("step 6: THE ASSERTION, another secret is refused").isEqualTo("config_file_part_owned");
+            } finally {
+                DockerClient.overrideLocalTransportForTest(null);
+            }
+        });
+    }
+
+    /** Gives the app a config file as its template's copy, Hohenheim's own write. */
+    private static void templateCopy(int app, String path) {
+        templateCopy(app, path, "left by the template\n");
+    }
+
+    private static void templateCopy(int app, String path, String content) {
+        Row file = Models.get(InstanceFileModel.class).createEmptyRow();
+        file.set(InstanceFileModel.INSTANCE_ID, app);
+        file.set(InstanceFileModel.CONTAINER_PATH, path);
+        file.set(InstanceFileModel.CONTENT, content);
+        file.set(InstanceFileModel.MODE, "0644");
+        OwnedFileParts.byHohenheim(() -> Models.get(InstanceFileModel.class).save(file));
     }
 
     /** @return the proxy's file as the container holds it after Hohenheim's copy is staged into it */

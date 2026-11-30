@@ -383,9 +383,12 @@ public final class InstanceFileOperations {
             String folder = Objects.requireNonNull(input.to());
             InstanceFiles.Archived unpacked = new FileVerbs().extract(rootOf.apply(call.subject()),
                 Objects.requireNonNull(input.path()), folder, call.progress());
-            call.reportOutcome(HohenheimMicrocopy.HOHENHEIM.of("archive_unpacked").withArg("files", unpacked.files())
+            // The archive's own copy of a managed file is named: the rest of its folder unpacked, that file left out.
+            call.reportOutcome(HohenheimMicrocopy.HOHENHEIM.of(unpacked.managed().isEmpty() ? "archive_unpacked"
+                    : "archive_unpacked_managed").withArg("files", unpacked.files())
                 .withArg("folders", unpacked.folders()).withArg("links", unpacked.links())
-                .withArg("left", unpacked.leftOut()).withArg("bytes", unpacked.bytes()).withArg("folder", folder));
+                .withArg("left", unpacked.leftOut()).withArg("bytes", unpacked.bytes()).withArg("folder", folder)
+                .withArg("managed", String.join(", ", unpacked.managed())));
             return folder;
         });
         OperationHandlers.attach(pack).applies(offered::test).handle(call -> {

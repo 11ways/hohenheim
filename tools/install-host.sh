@@ -1347,7 +1347,18 @@ cat <<NEXT
         sudo -u $SERVICE_USER $JAVA_BIN -jar $JAR_TARGET --set-password --email <address>
    2. Verify the build that is installed:
         cd $PREFIX && sudo -u $SERVICE_USER $JAVA_BIN -jar $JAR_TARGET --build-info
-   3. Roles that need more than this script:
+   3. Let this host take apps. A fresh install's local host takes none: it waits for
+      admission and its posture is "Trusted only". Signed in as the administrator:
+        - Hosts > local > Check and admit (tool: host_admission_set state=admitted)
+        - set its posture (tool: host_set posture=...): "Trusted only" takes no
+          app made from a template or image, "Shared containers" takes them
+      app_create_from_template's refusal names each host and why it takes no app.
+   4. SFTP for app files is off. Only this host's operator turns it on, here:
+        "hohenheim": { "sftp": { "enabled": true } } in $PREFIX/settings/local.dry,
+        then: systemctl restart $SERVICE_NAME
+      Accounts then sign in with an SFTP password (an API key) or their SSH key, with
+      the files.read / files.write rights they hold on an app.
+   5. Roles that need more than this script:
       - registrar glue / NS delegation for any zone this host serves
       - the provider firewall panel (open 53 udp+tcp, 80, 443; keep $PANEL_PORT closed)
       - adding this host as a DNS peer on the existing primary

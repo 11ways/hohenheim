@@ -1,8 +1,11 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -86,4 +89,46 @@ public interface FileFormat {
      * @throws Unreadable when the document cannot be read
      */
     @NonNull List<String> placeless(@NonNull String document, @NonNull List<String> owned);
+
+    /**
+     * The owned keys an owner's own document holds with another value than Hohenheim's: what a write of that document
+     * into the app's file would change of Hohenheim's part. A key the document lacks is no change: the carry writes it.
+     *
+     * AIDEV-NOTE: each key is carried back from the owner's document into the carried one; a key whose node comes
+     * back other than Hohenheim's, in the format's {@link #spelling}, is the owner's change. The proxy's file overrides
+     * it: its owned part is entries of two tables, named one by one.
+     *
+     * @param from    Hohenheim's own document, rendered
+     * @param written the owner's document
+     * @return those keys, in {@code owned}'s order
+     * @throws Unreadable when either document cannot be read without guessing
+     * @throws Taken      when a key Hohenheim writes is the owner's entry in {@code written}
+     */
+    default @NonNull List<String> overridden(@NonNull String from, @NonNull String written,
+                                             @NonNull List<String> owned) {
+        String carried = this.carry(from, written, owned, false);
+        List<String> changed = new ArrayList<>();
+        for (String key : owned) {
+            if (!this.spelling(this.carry(written, carried, List.of(key), false)).equals(this.spelling(carried))) {
+                changed.add(key);
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * @return the document as the format reads it, a spelling that means nothing in it evened out (YAML's quotes
+     *         around a plain scalar), so a program that rewrites its own file is no owner changing a key
+     */
+    default @NonNull String spelling(@NonNull String document) {
+        return document;
+    }
+
+    /**
+     * @return the refusal of an owner's write that changes one of Hohenheim's keys, before its {@code name},
+     *         {@code path} and {@code key}: it names what changes that key instead
+     */
+    default @NonNull Microcopy ownedKeyRefusal() {
+        return HohenheimMicrocopy.VIOLATIONS.of("config_file_part_owned");
+    }
 }

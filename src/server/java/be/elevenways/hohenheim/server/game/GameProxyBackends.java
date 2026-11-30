@@ -48,9 +48,13 @@ public final class GameProxyBackends {
 
     private static final String RENAMED = "hohenheim.game.backend-renamed";
     private static final String DOOMED = "hohenheim.game.backends-doomed";
+    private static final String PLACED = "hohenheim.game.backend-placed";
 
     /** Set while an app's teardown removes its backends: a daemon it cannot reach is logged, not refused. */
     private static final ThreadLocal<Boolean> SWEEPING = ThreadLocal.withInitial(() -> false);
+
+    /** Set while a removal takes the operator's forced hosts that name nothing but the leaving backend along. */
+    private static final ThreadLocal<Boolean> TAKING_HOSTS = ThreadLocal.withInitial(() -> false);
 
     private static volatile boolean installed;
 
@@ -63,6 +67,7 @@ public final class GameProxyBackends {
             return;
         }
         installed = true;
+        GameProxyBackendModel.SCHEMA.addBeforeValidateHook(GameProxyBackends::placeInTryLine);
         GameProxyBackendModel.SCHEMA.addBeforeWriteHook(GameProxyBackends::beforeWrite);
         GameProxyBackendModel.SCHEMA.addAfterSaveHook(GameProxyBackends::afterSave);
         GameProxyBackendModel.SCHEMA.addBeforeRemoveHook(GameProxyBackends::beforeRemove);
@@ -110,6 +115,80 @@ public final class GameProxyBackends {
         } finally {
             SWEEPING.remove();
         }
+    }
+
+    /**
+     * Runs a removal of backends that takes the operator's forced hosts naming nothing but a leaving backend along,
+     * each named in the answer, instead of being refused for them.
+     *
+     * @param taking whether the removal asked for that
+     */
+    public static void removing(boolean taking, @NonNull Runnable removal) {
+        boolean before = TAKING_HOSTS.get();
+        TAKING_HOSTS.set(taking);
+        try {
+            removal.run();
+        } finally {
+            TAKING_HOSTS.set(before);
+        }
+    }
+
+    /**
+     * A position written by a backend's form or its keyed write is a place in the WHOLE try line of the proxy's file,
+     * the operator's names counted (coordinator's ruling 2026-11-30): it is kept for the write that places the
+     * backend there, and the stored position becomes the place among Hohenheim's own backends that keeps it there,
+     * before the tree order reads it. A move up or down (core's tree move writes the parent too) is a place among
+     * Hohenheim's backends and passes untouched.
+     *
+     * AIDEV-NOTE: a change posts the whole form, the stored position among it, so only a position other than the
+     * stored one is a place asked for; asking for the whole-line place that equals the stored rank therefore moves
+     * nothing (the answer's try line shows where it stands).
+     */
+    private static void placeInTryLine(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || !row.isWritten(GameProxyBackendModel.POSITION)
+                || row.isWritten(GameProxyBackendModel.PARENT_ID)
+                || !(row.get(GameProxyBackendModel.POSITION) instanceof Integer index) || index < 0) {
+            return;
+        }
+        GameProxyBackendModel model = Models.get(GameProxyBackendModel.class);
+        Row stored = StoredRows.of(model, row);
+        if (stored != null && !row.changes(GameProxyBackendModel.POSITION, stored)) {
+            return;
+        }
+        Integer proxyId = row.afterWrite(GameProxyBackendModel.PROXY_INSTANCE_ID, stored);
+        String name = row.afterWrite(GameProxyBackendModel.NAME, stored);
+        GameDomains.ProxyFileNow file = proxyId == null ? null : GameDomains.fileNow(proxyId);
+        if (file == null || name == null) {
+            return;
+        }
+        Object id = row.get(GameProxyBackendModel.ID);
+        String old = stored == null ? null : stored.get(GameProxyBackendModel.NAME);
+        List<String> others = new ArrayList<>();
+        for (Row other : model.findByProxyId(proxyId)) {
+            if (!Objects.equals(other.get(GameProxyBackendModel.ID), id)) {
+                others.add(other.get(GameProxyBackendModel.NAME));
+            }
+        }
+        List<String> line = new ArrayList<>(file.tryLine());
+        line.remove(name);
+        if (old != null) {
+            line.remove(old);
+        }
+        // The first of Hohenheim's names at or after the place stands right after this backend in the proxy's order;
+        // none there, it follows the last of them that the line holds.
+        int rank = -1;
+        for (int at = Math.min(index, line.size()); at < line.size() && rank < 0; at++) {
+            rank = others.indexOf(line.get(at));
+        }
+        if (rank < 0) {
+            for (int at = Math.min(index, line.size()) - 1; at >= 0 && rank < 0; at--) {
+                int before = others.indexOf(line.get(at));
+                rank = before < 0 ? -1 : before + 1;
+            }
+        }
+        row.set(GameProxyBackendModel.POSITION, rank < 0 ? (line.isEmpty() ? index : others.size()) : rank);
+        context.setAttribute(PLACED, index);
     }
 
     // -- the rules ------------------------------------------------------------
@@ -235,7 +314,9 @@ public final class GameProxyBackends {
         if (context.getAttribute(RENAMED) instanceof String old) {
             rewriteFallbacks(proxyId, old, row.get(GameProxyBackendModel.NAME));
         }
-        GameDomains.backendChanged(proxyId, backendId, false);
+        ProxyConfigFile.Placed placed = context.getAttribute(PLACED) instanceof Integer index
+            ? new ProxyConfigFile.Placed(row.get(GameProxyBackendModel.NAME), index) : null;
+        GameDomains.backendChanged(proxyId, backendId, false, placed);
         Row app = Models.get(InstanceModel.class).findById(backendId);
         Integer port = row.get(GameProxyBackendModel.PORT);
         History.event(Models.get(InstanceModel.class), proxyId, Change.fact(HohenheimActivityAction.PROXY_BACKEND_WRITTEN,
@@ -270,9 +351,33 @@ public final class GameProxyBackends {
                             SiteDomainModel.HOSTNAME))));
                 }
             }
+            refuseLeavingHosts(proxyId, name);
             doomed.add(new Gone(proxyId, backendId, name));
         });
         context.setAttribute(DOOMED, List.copyOf(doomed));
+    }
+
+    /**
+     * Refuses a backend's removal while the operator's own forced hosts name nothing but it, each one named, unless
+     * the removal takes them along or an app's teardown sweeps it; a forced host naming another backend beside it
+     * only loses that name at the write.
+     *
+     * @throws Violations {@code proxy_backend_hosts_only}, naming the hosts and the proxy's file
+     */
+    private static void refuseLeavingHosts(int proxyId, @NonNull String name) {
+        if (SWEEPING.get() || TAKING_HOSTS.get()) {
+            return;
+        }
+        GameDomains.ProxyFileNow file = GameDomains.fileNow(proxyId);
+        if (file == null) {
+            return;
+        }
+        List<String> hosts = file.hostsOnlyTo(name);
+        if (!hosts.isEmpty()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_hosts_only")
+                .withArg("name", name).withArg("hosts", String.join(", ", hosts))
+                .withArg("path", file.place().path()).withArg("proxy", file.place().name()));
+        }
     }
 
     /** One backend a removal takes, kept from before its statement to after it. */

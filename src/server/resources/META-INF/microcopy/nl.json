@@ -7512,6 +7512,9 @@
   "config_file_part_not_text": {"text": "{$path} in app {$name} is geen UTF-8-tekst, dus Hohenheim kan zijn deel ervan niet schrijven zonder de bytes van de eigenaar te veranderen. Er is niets geschreven.", "scope": "violations"},
   "config_file_part_own_unreadable": {"text": "Het configuratiebestand van app {$name} op {$path}, de eigen kopie van Hohenheim waarvan het de sleutels {$keys} in het bestand van de app schrijft, is onleesbaar op regel {$line :integer}, kolom {$column :integer}. Er is niets geschreven; herstel dat configuratiebestand (config_file_set, of dat van zijn sjabloon).", "scope": "violations"},
   "config_file_part_key_taken": {"text": "{$path} van app {$name} heeft {$key} al als eigen regel van de eigenaar, die Hohenheim nooit verandert. Er is niets geschreven; geef de regel van Hohenheim een andere naam, of haal die van de eigenaar eerst uit het bestand.", "scope": "violations"},
+  "config_file_part_owned": [{"text": "{$key} in {$path} van app {$name} is van Hohenheim, zoals het configuratiebestand van de app het zet: er is niets geschreven. Wijzig het in dat configuratiebestand op het tabblad Provisioning, of houd de waarde die het bestand nu heeft.", "scope": "violations"}, {"text": "{$key} in {$path} van app {$name} is van Hohenheim, zoals het configuratiebestand van de app het zet: er is niets geschreven. Wijzig het met config_file_set op dat pad, of houd de waarde die het bestand nu heeft.", "scope": "violations", "target": "tool"}],
+  "config_file_part_owned_proxy": [{"text": "{$key} in {$path} van app {$name} is van Hohenheim: de backends en game-adressen van de proxy schrijven het. Er is niets geschreven; wijzig het op het tabblad Backends van de proxy of bij haar game-adressen, of houd het zoals het bestand het nu heeft.", "scope": "violations"}, {"text": "{$key} in {$path} van app {$name} is van Hohenheim: de backends en game-adressen van de proxy schrijven het. Er is niets geschreven; wijzig het met proxy_backend_set of game_address_set, of houd het zoals het bestand het nu heeft.", "scope": "violations", "target": "tool"}],
+  "config_file_part_unreachable": {"text": "{$path} van app {$name} kan nu niet geschreven worden: de server waarop ze draait antwoordt niet. Er is niets veranderd; stel het opnieuw in zodra die server antwoordt.", "scope": "violations"},
   "game_proxy_entry_taken": {"text": "{$key} staat al in {$path} van {$proxy} als eigen regel van de proxy, die Hohenheim nooit verandert. Er is niets geschreven; kies een andere naam, of haal die regel eerst uit het bestand.", "scope": "violations"},
   "game_proxy_entry_also_ours": [
     {"text": "{$key} is een eigen regel van de proxy in {$path} van {$proxy}, die Hohenheim nooit verandert, en Hohenheims backend {$code} heeft die naam ook. Er is niets geschreven; hernoem {$code} op het tabblad Backends van de proxy, of haal de regel van de eigenaar eerst uit het bestand.", "scope": "violations"},
@@ -8419,14 +8422,19 @@
     "text": "Je mag deze actie niet uitvoeren op deze app",
     "scope": "violations"
   },
-  "no_placement_available": {
-    "text": "Geen enkele toegelaten host aanvaardt deze app op dit moment",
-    "scope": "violations"
-  },
+  "no_placement_available": {"text": "Geen enkele toegelaten host aanvaardt deze app op dit moment: {$hosts}", "scope": "violations"},
   "no_placement_capacity": {
     "text": "Elke host die deze app aanvaardt zit vol: er is {$needed :bytes} nodig en de leegste heeft {$free :bytes} vrij. {$held} Kies een kleinere geheugenlimiet, verwijder of verklein een app die er geheugen inneemt, of laat een extra host toe.",
     "scope": "violations"
   },
+  "placement_refusal_with_remedy": {"text": "{$refusal} ({$remedy})", "scope": "violations"},
+  "placement_remedy_check_and_admit": {"text": "controleer en laat hem toe op zijn hostpagina, of met host_admission_set state=admitted", "scope": "violations"},
+  "placement_remedy_check_again": {"text": "controleer hem opnieuw op zijn hostpagina, of met host_admission_set state=admitted", "scope": "violations"},
+  "placement_remedy_confirm_key": {"text": "vergelijk en bevestig zijn sleutel op zijn hostpagina, of met host_trust", "scope": "violations"},
+  "placement_remedy_review_key": {"text": "vergelijk zijn nieuwe sleutel op zijn hostpagina en bevestig hem daar, of met host_trust", "scope": "violations"},
+  "placement_remedy_open_host": {"text": "wijzig zijn houding of toewijzing op zijn hostpagina, of met host_set", "scope": "violations"},
+  "placement_hosts_withheld": {"text": "uw beheerder moet een host haar laten aannemen", "scope": "violations"},
+  "placement_no_host": {"text": "geen enkele host draait dit soort app", "scope": "violations"},
   "host_help": {
     "text": "Laat het leeg en er wordt een toegelaten host met plaats gekozen.",
     "scope": "instance_from_template"
@@ -18955,10 +18963,7 @@
     "text": "SFTP staat uit op deze server.",
     "scope": "instance_files"
   },
-  "sftp_off_hint": {
-    "text": "Een beheerder kan het aanzetten in de instellingen.",
-    "scope": "instance_files"
-  },
+  "sftp_off_hint": {"text": "Alleen de beheerder van de host zet het aan: de host-instelling hohenheim.sftp.enabled in settings/local.dry op die machine, en daarna een herstart van Hohenheim.", "scope": "instance_files"},
   "sftp_not_running": {
     "text": "SFTP staat aan maar de server draait niet, dus verbinden lukt voorlopig niet.",
     "scope": "instance_files"
@@ -21178,7 +21183,7 @@
   "mcp_code_snapshot_set": {"text": "De code van een app (AP12) om er een snapshot van te maken, gestopt terwijl de kopie gemaakt wordt; de code van een snapshot (SN14) om zijn notitie te wijzigen.", "scope": "hohenheim"},
   "mcp_tool_file_read": {"text": "Leest een bestand of toont een map, zoals het tabblad Bestanden: de volumes van een app (geef haar code, AP12) of de eigen bestanden van een site met statische bestanden die ze serveert (haar code, S27). De paden van een app zijn absolute paden in haar container onder een koppelpunt van een volume (/data/config.yml), bereikt terwijl de app draait of gestopt is; de paden van een site zijn de paden waarop ze ze serveert (/releases/app.dmg). Weggelaten, wordt het eerste volume of de top van de site getoond. Een bestand boven de bestandslimiet van de installatie (8 MiB tenzij gewijzigd) of een map boven haar limiet (2000 items) wordt geweigerd in plaats van afgekapt. Een binair bestand wordt alleen met zijn grootte beantwoord. Er wordt niets gewijzigd.", "scope": "hohenheim"},
   "mcp_code_file_read": {"text": "De app (AP12) of site (S27) waarvan u de bestanden leest.", "scope": "hohenheim"},
-  "mcp_tool_file_write": {"text": "Schrijft in de volumes van een app of de eigen bestanden van een site, zoals het tabblad Bestanden: maakt of vervangt een bestand met de gegeven tekst, of maakt met folder een map. Een site serveert wat geschreven is meteen op dat pad, en haar bestanden blijven samen onder de limiet voor sitebestanden. De oude inhoud van een vervangen bestand is niet terug te halen. Een beheerd configuratiebestand van een app wordt geweigerd; een gestopte app wordt ook beschreven. Verwijderen is file_delete. Antwoordt met het geschreven pad.", "scope": "hohenheim"},
+  "mcp_tool_file_write": {"text": "Schrijft in de volumes van een app of de eigen bestanden van een site, zoals het tabblad Bestanden: maakt of vervangt een bestand met de gegeven tekst, of maakt met folder een map. Een site serveert wat geschreven is meteen op dat pad, en haar bestanden blijven samen onder de limiet voor sitebestanden. De oude inhoud van een vervangen bestand is niet terug te halen. Een beheerd configuratiebestand van een app wordt geweigerd, maar een waarvan Hohenheim maar een deel bezit (de velocity.toml van een proxy, de paper-global.yml van een Paper-server) wordt geschreven met de sleutels van Hohenheim erin, en een schrijfactie die er een wijzigt wordt geweigerd met haar naam; een gestopte app wordt ook beschreven. Verwijderen is file_delete. Antwoordt met het geschreven pad.", "scope": "hohenheim"},
   "mcp_code_file_write": {"text": "De app (AP12) of site (S27) waarvan u de bestanden wijzigt.", "scope": "hohenheim"},
   "mcp_folder": {"text": "Waar maakt een map op het pad in plaats van een bestand te schrijven.", "scope": "hohenheim"},
   "mcp_tool_file_delete": {"text": "Verwijdert een bestand of hele mappenboom in de volumes van een app of de eigen bestanden van een site, zoals verwijderen op het tabblad Bestanden. De wortel van een volume of de top van de site kan niet verwijderd worden, en een beheerd configuratiebestand van een app (of een map die er een bevat) wordt geweigerd. Dit kan niet ongedaan worden; maak voor een app eerst een snapshot met snapshot_set als de gegevens ertoe doen. Antwoordt met het verwijderde pad.", "scope": "hohenheim"},
@@ -22261,16 +22266,21 @@
   "site_folder_pack_step": {"text": "De map inpakken", "scope": "hohenheim"},
   "archive_unpacked": {"text": "{$files :integer} bestanden, {$folders :integer} nieuwe mappen en {$links :integer} koppelingen ({$bytes :bytes}) uitgepakt in {$folder}; {$left :integer} items weggelaten (apparaatbestanden, of koppelingen die deze bestanden niet kunnen bevatten).", "scope": "hohenheim"},
   "archive_packed": {"text": "{$files :integer} bestanden, {$folders :integer} mappen en {$links :integer} koppelingen ingepakt in {$archive} ({$bytes :bytes}); {$left :integer} items weggelaten (apparaatbestanden en harde koppelingen, of koppelingen die een zip niet kan bevatten).", "scope": "hohenheim"},
+  "archive_unpacked_managed": {"text": "{$files :integer} bestanden, {$folders :integer} nieuwe mappen en {$links :integer} koppelingen ({$bytes :bytes}) uitgepakt in {$folder}; {$left :integer} items weggelaten (apparaatbestanden, of koppelingen die deze bestanden niet kunnen bevatten). Ook weggelaten: {$managed}, dat Hohenheim beheert; het bestand dat er staat blijft.", "scope": "hohenheim"},
+  "told_config_file_written": {"text": "Nu geschreven in {$path} van {$name}, met de sleutels van Hohenheim erin.", "scope": "hohenheim"},
+  "told_config_file_at_start": {"text": "{$name} heeft nu geen container: {$path} wordt bij de volgende start in zijn geheel geschreven, tenzij het volume dat bestand al heeft, dat dan zijn eigen inhoud houdt naast de sleutels van Hohenheim; schrijf dat bestand met file_write om het te wijzigen.", "scope": "hohenheim"},
+  "told_owned_keys_carried": {"text": "Hohenheim hield zijn sleutels ({$keys}) in {$path} van {$name}: het bestand dat u schreef miste er enkele.", "scope": "hohenheim"},
   "mcp_archive": {"text": "extract pakt het archief op path uit in de map to; pack pakt de map op path in tot een nieuw archief to, van het formaat waarop de naam eindigt (.tar, .tar.gz, .tgz, .zip). Weggelaten, wordt het bestand of de map verplaatst.", "scope": "hohenheim"},
   "extract_here": {"text": "Hier uitpakken", "scope": "instance_files"},
   "make_archive": {"text": "Archief maken", "scope": "instance_files"},
   "proxy_backend_name": [{"text": "Naam op de proxy", "scope": "hohenheim_field"}, {"text": "Hoe de proxy en zijn plugins deze backend noemen: een letter of cijfer, dan letters, cijfers, - en _ (hoogstens 64). Leeg genomen uit de naam van de app.", "scope": "help"}],
   "proxy_backend_tried": [{"text": "Geprobeerd bij verbinden", "scope": "hohenheim_field"}, {"text": "Of spelers die zonder forced host verbinden erop geprobeerd worden, in de volgorde van de proxy.", "scope": "help"}],
-  "proxy_backend_position": [{"text": "Plaats", "scope": "hohenheim_field"}, {"text": "Haar plaats in de volgorde van de proxy, 0 eerst; spelers worden in deze volgorde geprobeerd.", "scope": "help"}],
+  "proxy_backend_position": [{"text": "Plaats", "scope": "hohenheim_field"}, {"text": "Haar plaats in de hele probeerlijn van de proxy, 0 eerst, de eigen namen van de proxy meegeteld; die houden hun volgorde.", "scope": "help"}],
   "game_address_fallbacks": [{"text": "Terugval", "scope": "hohenheim_field"}, {"text": "Backends van dezelfde proxy, op naam; een speler gaat in deze volgorde naar hen als de eigen backend van het adres hem niet kan opnemen.", "scope": "help"}],
   "proxy_backend_app": {"text": "De game-app waarnaar de proxy spelers doorstuurt; alleen bij het toevoegen van de backend.", "scope": "help"},
   "proxy_backend_new_name": {"text": "Een nieuwe naam voor deze backend; de plugins van de proxy zien de nieuwe naam, en de terugval van de adressen volgt.", "scope": "help"},
-  "proxy_backend_remove": {"text": "Haalt deze backend van de proxy; geweigerd zolang een game-adres ernaar leidt.", "scope": "help"},
+  "proxy_backend_remove": {"text": "Haalt deze backend van de proxy; geweigerd zolang een game-adres ernaar leidt, of zolang eigen forced hosts van de proxy naar niets anders wijzen.", "scope": "help"},
+  "proxy_backend_with_forced_hosts": {"text": "Met remove: haalt ook de eigen forced hosts van de proxy die naar niets anders dan deze backend wijzen uit haar bestand, elk genoemd in het antwoord. Zonder dit wordt zo'n verwijdering geweigerd, met hun namen.", "scope": "help"},
   "proxy_backend_parent": {"text": "De backends van een proxy vormen één lijst; een backend heeft geen ouder", "scope": "violations"},
   "proxy_backend_apps_required": {"text": "Een proxy-backend heeft zijn proxy-app en zijn game-app nodig. Kies zowel een proxy-app als een game-app.", "scope": "violations"},
   "proxy_backend_pair_fixed": {"text": "De proxy en de app van een backend veranderen nooit: verwijder hem en voeg de app opnieuw toe", "scope": "violations"},
@@ -22279,6 +22289,7 @@
   "proxy_backend_name_taken": {"text": "Deze proxy heeft al een backend met de naam {$name}", "scope": "violations"},
   "proxy_backend_port_range": {"text": "Geef een poort van 1 tot 65535.", "scope": "violations"},
   "proxy_backend_routed": {"text": "Het game-adres {$address} ({$hostname}) leidt nog naar {$name}: verwijder dat adres of geef het eerst een andere app", "scope": "violations"},
+  "proxy_backend_hosts_only": [{"text": "{$name} kan {$proxy} niet verlaten: de forced hosts {$hosts} in {$path} wijzen naar niets anders. Laat ze eerst naar een andere server wijzen of haal ze uit dat bestand op het tabblad Bestanden.", "scope": "violations"}, {"text": "{$name} kan {$proxy} niet verlaten: de forced hosts {$hosts} in {$path} wijzen naar niets anders. Laat ze naar een andere server wijzen of haal ze uit dat bestand (file_write), of verwijder {$name} met with_forced_hosts=true om ze mee te nemen.", "scope": "violations", "target": "tool"}],
   "game_address_delete_unanswered": {"text": "{$hostname} is niet verwijderd: het is een forced host van de proxy {$proxy}, waarvan de server {$server} nu niet antwoordt, dus het zou in het bestand van de proxy blijven staan zonder adres erachter. Er is niets veranderd; verwijder het opnieuw zodra {$server} antwoordt.", "scope": "violations"},
   "game_address_rename_unanswered": {"text": "{$hostname} is niet hernoemd: het is een forced host van de proxy {$proxy}, waarvan de server {$server} nu niet antwoordt, dus de oude naam zou in het bestand van de proxy blijven staan zonder adres erachter. Er is niets veranderd; hernoem het opnieuw zodra {$server} antwoordt.", "scope": "violations"},
   "game_address_fallback_unknown": {"text": "{$name} is geen backend van de proxy van dit adres. Kies een van de backends van die proxy.", "scope": "violations"},
@@ -22286,7 +22297,7 @@
   "game_address_fallback_twice": {"text": "{$name} staat er twee keer in. Noem elke backend één keer.", "scope": "violations"},
   "set_proxy_backend": [{"text": "Een backend van een proxy instellen", "scope": "hohenheim"}, {"text": "{$actor} stelde een backend van proxy {$subject} in", "scope": "hohenheim", "target": "happened"}],
   "set_proxy_backend_description": {"text": "Voegt een backend van een proxy toe, wijzigt, hernoemt of verwijdert hem, genoemd naar zijn naam, zoals het tabblad Backends dat doet.", "scope": "hohenheim"},
-  "mcp_tool_proxy_backend_set": {"text": "Stelt één backend van een proxy-app (AP3) in: een game-app onder de naam waaronder de proxy en zijn plugins haar kennen (lobby), haar poort, of spelers zonder forced host erop geprobeerd worden, en haar plaats in de volgorde van de proxy, die de probeervolgorde is. proxy_app en name noemen haar; backend_app alleen bij het toevoegen. new_name hernoemt haar en de terugval van de adressen volgt; remove haalt haar weg, geweigerd zolang een game-adres ernaar leidt. Alleen beheerders. Antwoordt de code van de backend (GB2) en wat er veranderde.", "scope": "hohenheim"},
+  "mcp_tool_proxy_backend_set": {"text": "Stelt één backend van een proxy-app (AP3) in: een game-app onder de naam waaronder de proxy en zijn plugins haar kennen (lobby), haar poort, of spelers zonder forced host erop geprobeerd worden, en haar plaats in de hele probeerlijn van de proxy, 0 eerst, de eigen namen van de proxy meegeteld. proxy_app en name noemen haar; backend_app alleen bij het toevoegen. new_name hernoemt haar en de terugval van de adressen volgt; remove haalt haar weg, geweigerd zolang een game-adres ernaar leidt of zolang eigen forced hosts van de proxy naar niets anders wijzen (with_forced_hosts=true neemt die mee). Alleen beheerders. Antwoordt de code van de backend (GB2), wat er veranderde en de probeerlijn zoals geschreven.", "scope": "hohenheim"},
   "mcp_code_proxy_backend_set": {"text": "De proxy-app waarop de backend staat, op haar code (AP3).", "scope": "hohenheim"},
   "play_tab": {"text": "Spelen", "scope": "instance_play"},
   "play_connect_to": {"text": "Spelers verbinden met", "scope": "instance_play"},
@@ -22443,6 +22454,7 @@
   "told_secret_unnamed": {"text": "{$path} van {$proxy} noemt geen bestand voor het doorstuurgeheim ({$key}), dus geen backend krijgt er een geheim uit.", "scope": "game_proxy_backend"},
   "told_secret_missing": {"text": "{$path} van {$proxy} noemt {$file} als zijn doorstuurgeheim, dat er niet is of nu niet te lezen is, dus geen backend krijgt er een geheim uit.", "scope": "game_proxy_backend"},
   "told_forced_host_dropped": {"text": "Ook je forced host {$host} is uit {$path} van {$proxy} gehaald: die leidde alleen naar een backend die er vertrok, en zou naar niets wijzen.", "scope": "game_proxy_backend"},
+  "told_forced_host_trimmed": {"text": "Je forced host {$host} in {$path} van {$proxy} noemt geen backend meer die vertrok; zijn andere servers blijven.", "scope": "game_proxy_backend"},
   "told_try_line": {"text": "De try-regel van {$proxy} luidt nu: {$line}", "scope": "game_proxy_backend"},
   "read_owners_entry": {"text": "Het eigen bestand {$path} van de proxy heeft ook een regel met de naam {$name}, van zijn eigenaar: elke schrijfactie naar {$proxy} wordt geweigerd tot een van beide hernoemd is (proxy_backend_set new_name).", "scope": "game_proxy_backend"},
   "proxy_backend_written": [

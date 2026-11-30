@@ -385,7 +385,7 @@ public final class InstanceTemplates {
         // funnel reads that one derivation; operator creates plant nothing.
         HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, instanceId, ctx);
         this.variables.writeForInstance(instanceId, declaredVariables(templateId), coerced);
-        copyFiles(templateId, instanceId);
+        copyFiles(templateId, instance);
         completeOrDestroy(instanceId, () -> {
             copyVolumes(instanceId, templateVolumes);
             attachDeclaredDatabases(template, instance, placement, ctx);
@@ -627,20 +627,26 @@ public final class InstanceTemplates {
             instance.get(InstanceModel.NAME), serverId, ctx));
     }
 
-    /** Copy the template's config files onto the instance (placeholders intact). */
-    private static void copyFiles(int templateId, int instanceId) {
+    /**
+     * Copy the template's config files onto the instance (placeholders intact), but a file whose owned part is not in
+     * force for the instance's environment (a Paper file of a Fabric server): no record of a file its server never
+     * reads.
+     */
+    private static void copyFiles(int templateId, @NonNull Row instance) {
         InstanceFileModel files = Models.get(InstanceFileModel.class);
         for (Row templateFile : Models.get(InstanceTemplateFileModel.class)
                 .findByTemplateId(templateId)) {
             Row file = files.createEmptyRow();
-            file.set(InstanceFileModel.INSTANCE_ID, instanceId);
+            file.set(InstanceFileModel.INSTANCE_ID, instance.get(InstanceModel.ID));
             file.set(InstanceFileModel.CONTAINER_PATH,
                 templateFile.get(InstanceTemplateFileModel.CONTAINER_PATH));
             file.set(InstanceFileModel.CONTENT,
                 templateFile.get(InstanceTemplateFileModel.CONTENT));
             file.set(InstanceFileModel.MODE,
                 templateFile.get(InstanceTemplateFileModel.MODE));
-            files.save(file);
+            if (!OwnedFileParts.inForce(instance, List.of(file)).isEmpty()) {
+                OwnedFileParts.byHohenheim(() -> files.save(file));
+            }
         }
     }
 

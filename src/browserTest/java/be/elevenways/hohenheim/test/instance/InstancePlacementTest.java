@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -21,6 +22,7 @@ import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TestAccessContexts;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
@@ -275,11 +277,18 @@ class InstancePlacementTest {
                 HostModel.POSTURE_SHARED_CONTAINER, 4096L);
             int trustedOnly = host("trusted-only", HostModel.ADMISSION_ADMITTED,
                 HostModel.POSTURE_TRUSTED_ONLY, 4096L);
-            assertThat(keyOf(catchThrowable(() -> InstancePlacement.chooseForBucket(
-                    BUCKET, workload(512), null))))
+            Throwable none = catchThrowable(() -> InstancePlacement.chooseForBucket(BUCKET, workload(512), null));
+            assertThat(keyOf(none))
                 .as("step 1: a blocked host and a trusted-only host leave nothing eligible,"
                     + " and that is a refusal by name")
                 .isEqualTo("no_placement_available");
+            // 1b. The refusal names each host, why it takes no app and the tool that changes it (found on the
+            //     fresh-install rehearsal: the bare refusal named no host).
+            assertThat(TenantConduits.operator().text(McpToolSurface.forTool(
+                    ((Violations) none).all().get(0).message())))
+                .as("step 1b: THE ASSERTION, each host by its reason and the tool")
+                .contains("blocked is not admitted to run apps yet").contains("host_admission_set state=admitted")
+                .contains("trusted-only is set to Trusted only").contains("or with host_set");
 
             // 2. One admitted shared host: it is chosen, and neither ineligible host is.
             int alpha = host("alpha", HostModel.ADMISSION_ADMITTED,

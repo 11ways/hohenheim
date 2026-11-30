@@ -132,6 +132,17 @@ public final class PanelRecordWrites {
                                          @NonNull AccessContext caller);
     }
 
+    /** How a keyed set's removal runs with the options it takes beside {@code remove}. */
+    @FunctionalInterface
+    public interface Removal {
+
+        /**
+         * @param input  the call's values, the removal's options among them
+         * @param delete the delete the removal runs, once
+         */
+        void around(OperationInput.@NonNull Values input, @NonNull Runnable delete);
+    }
+
     /** When a call takes an entry: on every write, only when it creates the record, or only when it changes one. */
     private enum Takes { ALWAYS, CREATE, CHANGE }
 
@@ -299,6 +310,8 @@ public final class PanelRecordWrites {
     private final @Nullable Field<?, ?> keyedColumn;
     private final List<Field<?, ?>> keys;
     private final @Nullable BooleanField remove;
+    private final @NonNull List<BooleanField> removeOptions;
+    private final @Nullable Removal removal;
 
     private PanelRecordWrites(@NonNull Builder builder) {
         this.model = builder.model;
@@ -315,6 +328,8 @@ public final class PanelRecordWrites {
         this.keyedColumn = builder.keyedColumn;
         this.keys = List.copyOf(builder.keys);
         this.remove = builder.remove;
+        this.removeOptions = List.copyOf(builder.removeOptions);
+        this.removal = builder.removal;
         if (this.keyedUnder != null) {
             this.create = null;
             this.change = null;
@@ -463,6 +478,7 @@ public final class PanelRecordWrites {
         FormSpec.Builder form = FormSpec.builder();
         for (Part part : this.parts) form.add(part.entry());
         if (this.remove != null) form.add(Plain.of(this.remove));
+        for (BooleanField option : this.removeOptions) form.add(Plain.of(option));
         return form.build();
     }
 
@@ -481,7 +497,14 @@ public final class PanelRecordWrites {
         if (this.remove != null && Boolean.TRUE.equals(input.get(this.remove.getName()))) {
             if (found == null) return this.word + " absent: nothing removed";
             Panel panel = panelOf(caller);
-            ResourceWrites.delete(panel, offering(resourceOf(panel, this.slug), ResourceVerb.DELETE), found, caller);
+            Row doomed = found;
+            Runnable delete = () -> ResourceWrites.delete(panel, offering(resourceOf(panel, this.slug),
+                ResourceVerb.DELETE), doomed, caller);
+            if (this.removal != null) {
+                this.removal.around(input, delete);
+            } else {
+                delete.run();
+            }
             return this.label(found.get(this.idField.getName())) + " removed";
         }
         if (found == null) {
@@ -497,6 +520,7 @@ public final class PanelRecordWrites {
         }
         Set<String> sent = new LinkedHashSet<>(patched != null ? patched : input.coerced().keySet());
         if (this.remove != null) sent.remove(this.remove.getName());
+        for (BooleanField option : this.removeOptions) sent.remove(option.getName());
         // The keys named the record; only a part renaming one writes it.
         for (Field<?, ?> key : this.keys) sent.remove(key.getInputName());
         return this.changed(found, input, sent, caller);
@@ -1005,6 +1029,8 @@ public final class PanelRecordWrites {
         private @Nullable Field<?, ?> keyedColumn;
         private final List<Field<?, ?>> keys = new ArrayList<>();
         private @Nullable BooleanField remove;
+        private final List<BooleanField> removeOptions = new ArrayList<>();
+        private @Nullable Removal removal;
 
         private Builder(@NonNull String word, @NonNull Identifier model, @NonNull SubjectType<Row> subject,
                         @NonNull Field<?, ?> idField, @NonNull String slug) {
@@ -1227,6 +1253,20 @@ public final class PanelRecordWrites {
         public @NonNull Builder removable(@NonNull Microcopy help) {
             this.remove = BooleanField.builder("remove").defaultValue(false).help(help).build();
             return this;
+        }
+
+        /**
+         * {@link #removable(Microcopy)}, with options a removal takes beside {@code remove} that the removal's own
+         * rules read while its delete runs.
+         *
+         * @param options each a switch the call may give with {@code remove}
+         * @param removal runs the delete with them
+         */
+        public @NonNull Builder removable(@NonNull Microcopy help, @NonNull List<BooleanField> options,
+                                          @NonNull Removal removal) {
+            this.removeOptions.addAll(options);
+            this.removal = removal;
+            return this.removable(help);
         }
 
         /** @return the declared operations, their handlers attached */

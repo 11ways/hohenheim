@@ -29,9 +29,12 @@ import java.util.function.Predicate;
  * AIDEV-NOTE: what the first pass refuses, the whole archive with it: an entry naming an absolute path or a
  * {@code ..} part (or a NUL), a link that is absolute, climbs at all or names its target through a link (the archive's
  * or the folder's), an entry passing through a link the archive made or through anything in the folder that is not a
- * real directory, a hard link, a name the tree cannot hold, a managed configuration path, and past the declared
- * limits (entries, one entry's bytes, all of them together, counted as the archive is read: a zip as it inflates, a
- * tar's every byte, headers included). What it leaves out and counts: device nodes, FIFOs and sockets, and every link
+ * real directory, a hard link, a name the tree cannot hold, a file or link where a managed configuration file's folder
+ * is, and past the declared limits (entries, one entry's bytes, all of them together, counted as the archive is read:
+ * a zip as it inflates, a tar's every byte, headers included). What it leaves out and counts: device nodes, FIFOs and
+ * sockets, and every link where the tree keeps none; the archive's own copy of a managed configuration file is left
+ * out and NAMED, so a world archive whose config folder holds one unpacks the rest of that folder (found on the
+ * fresh-install rehearsal 2026-11-30: a Fabric world refused whole for config/paper-global.yml).
  * where the tree keeps none. A setuid, setgid or sticky bit is never written. A directory the folder holds already
  * gets no entry, so it keeps its owner and mode; one the archive makes is given before anything inside it. A FILE
  * entry replaces a file or link at its path; one meeting a folder there fails the write at that entry instead of
@@ -43,9 +46,14 @@ import java.util.function.Predicate;
  */
 final class ArchiveUnpack {
 
-    /** What the first pass found: what the second pass writes. */
+    /**
+     * What the first pass found: what the second pass writes.
+     *
+     * @param managed the archive's entries left out because a managed configuration file is at their path, below the
+     *                folder
+     */
     record Plan(@NonNull ArchiveFormat format, @NonNull String folder, int files, int folders, int links,
-                int leftOut, long bytes, @NonNull Set<String> createdFolders) {
+                int leftOut, long bytes, @NonNull Set<String> createdFolders, @NonNull List<String> managed) {
     }
 
     /** Asks what the folder's tree holds at an absolute path: lstat, never through a link. */
@@ -96,6 +104,7 @@ final class ArchiveUnpack {
         int files = 0;
         int linked = 0;
         int leftOut = 0;
+        List<String> managedLeft = new ArrayList<>();
         int entries = 0;
         long bytes = 0;
         try (ArchiveTree.Reader reader = pass.open(this.limits)) {
@@ -116,7 +125,11 @@ final class ArchiveUnpack {
                 if (entry.kind() == Tar.Kind.HARDLINK) {
                     throw refused("files_archive_hard_link", path);
                 }
-                this.requireAdmitted(path, links);
+                if (entry.kind() != Tar.Kind.DIRECTORY && this.managed.contains(this.absolute(path))) {
+                    managedLeft.add(path);
+                    continue;
+                }
+                this.requireAdmitted(path, links, entry.kind() == Tar.Kind.DIRECTORY);
                 for (String parent = parentOf(path); parent != null; parent = parentOf(parent)) {
                     folders.add(parent);
                 }
@@ -178,7 +191,8 @@ final class ArchiveUnpack {
                 throw refused("files_archive_escapes", path);
             }
         }
-        return new Plan(this.format, this.folder, files, created.size(), linked, leftOut, bytes, created);
+        return new Plan(this.format, this.folder, files, created.size(), linked, leftOut, bytes, created,
+            List.copyOf(managedLeft));
     }
 
     /** @return the folders the archive makes; one the tree holds as anything but a real directory refuses */
@@ -231,7 +245,8 @@ final class ArchiveUnpack {
                     }
                     String path = relative(entry.path());
                     if (path == null || entry.kind() == Tar.Kind.OTHER
-                            || (entry.kind() == Tar.Kind.SYMLINK && !ArchiveUnpack.this.keepsLinks)) {
+                            || (entry.kind() == Tar.Kind.SYMLINK && !ArchiveUnpack.this.keepsLinks)
+                            || plan.managed().contains(path)) {
                         continue;
                     }
                     List<String> parents = new ArrayList<>();
@@ -290,8 +305,11 @@ final class ArchiveUnpack {
         }
     }
 
-    /** Refuses a path below a link the archive made, a name the tree cannot hold, or a managed path. */
-    private void requireAdmitted(@NonNull String path, @NonNull Set<String> links) {
+    /**
+     * Refuses a path below a link the archive made, a name the tree cannot hold, or a file or link where a managed
+     * file's folder is (a directory there is that folder itself, written into as any other).
+     */
+    private void requireAdmitted(@NonNull String path, @NonNull Set<String> links, boolean directory) {
         for (String parent = parentOf(path); parent != null; parent = parentOf(parent)) {
             if (links.contains(parent)) {
                 throw refused("files_archive_escapes", path);
@@ -302,9 +320,12 @@ final class ArchiveUnpack {
                 throw refused("files_archive_name_refused", path);
             }
         }
+        if (directory) {
+            return;
+        }
         String absolute = this.absolute(path);
         for (String held : this.managed) {
-            if (held.equals(absolute) || held.startsWith(absolute + "/")) {
+            if (held.startsWith(absolute + "/")) {
                 throw refused("files_archive_managed", path);
             }
         }
