@@ -347,13 +347,15 @@ class DnsCentralEditTest extends HohenheimTestBase {
                 assertThat(refusal.getMessage()).isEqualTo("Delete refused");
             });
 
-        // An unknown local action is refused before any request reaches the owner.
+        // An unknown local action is refused before any request reaches the owner; the refused form is drawn again on
+        // the zone's records tab, which reads the owner's records to show them (a GET), and nothing else is sent.
         stub.calls.clear();
         var unknownAction = adminPostForm(remoteSubmit(zoneId), invocation() + "action=unsupported&record_id=6");
         assertThat(unknownAction.statusCode()).as("an unknown DNS action is a field refusal").isEqualTo(422);
         assertThat(unknownAction.body()).as("the DNS-owned refusal resolves locally")
                 .contains("Unknown DNS record action");
-        assertThat(stub.calls).as("a refused action never reaches the peer").isEmpty();
+        assertThat(stub.calls).as("a refused action never reaches the peer, only the tab's read of its records")
+            .allSatisfy(call -> assertThat(call.method()).isEqualTo("GET"));
 
         // The owner's validation refusal (by microcopy key) resolves locally.
         stub.calls.clear();
