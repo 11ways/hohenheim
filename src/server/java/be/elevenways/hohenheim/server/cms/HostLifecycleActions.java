@@ -10,7 +10,6 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
-import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.incus.IncusReaper;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -27,8 +26,6 @@ import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.history.Change;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationHandlers;
@@ -125,15 +122,16 @@ final class HostLifecycleActions {
                 .inlineOnRecord(false).build(),
             place("check_host", HohenheimMicrocopy.SERVER.of("check_and_admit"), verb(HohenheimVerbs.ADMIT,
                 HohenheimMicrocopy.SERVER.of("check_and_admit_hint")),
-                HostLifecycleActions::checkHost,
+                HostAdmission::checkAndAdmit,
                 row -> true)
-                .dynamicLabel(row -> HohenheimMicrocopy.SERVER.of(awaitsAdmission(row) ? "check_and_admit"
-                    : "check_again"))
+                .dynamicLabel(row -> HohenheimMicrocopy.SERVER.of(HostAdmission.awaitsAdmission(row)
+                    ? "check_and_admit" : "check_again"))
                 // The first inline verb leads by position, not by a filled style (InstanceActions' deploy note).
                 .icon(Icon.of("stethoscope")).build(),
             place("cordon_server", HohenheimMicrocopy.SERVER.of("cordon"), verb(OperationVerb.PAUSE,
                 HohenheimMicrocopy.HOHENHEIM.of("cordon_server_description")), row -> {
-                setAdmission(row, HostModel.ADMISSION_CORDONED, HohenheimActivityAction.ADMISSION_CORDONED);
+                HostAdmission.setAdmission(row, HostModel.ADMISSION_CORDONED,
+                    HohenheimActivityAction.ADMISSION_CORDONED);
                 return HohenheimMicrocopy.SERVER.of("host_cordoned").withArg("name", row.get(HostModel.NAME));
             }, row -> HostModel.ADMISSION_ADMITTED.equals(row.get(HostModel.ADMISSION)))
                 .icon(Icon.of("circle-pause")).style(ActionStyle.DESTRUCTIVE)
@@ -143,7 +141,8 @@ final class HostLifecycleActions {
                 HohenheimMicrocopy.HOHENHEIM.of("drain_server_description")), row -> {
                 // An admitted host is paused first, so no new app lands on it while the others leave.
                 if (HostModel.ADMISSION_ADMITTED.equals(row.get(HostModel.ADMISSION))) {
-                    setAdmission(row, HostModel.ADMISSION_CORDONED, HohenheimActivityAction.ADMISSION_CORDONED);
+                    HostAdmission.setAdmission(row, HostModel.ADMISSION_CORDONED,
+                        HohenheimActivityAction.ADMISSION_CORDONED);
                 }
                 // AIDEV-NOTE: fenced updateAll writes fire no hook; InstanceMigrations records the moves explicitly.
                 InstanceMigrations.DrainReport report = new InstanceMigrations().drain(row.get(HostModel.ID));
@@ -162,7 +161,8 @@ final class HostLifecycleActions {
             place("uncordon_server", HohenheimMicrocopy.SERVER.of("uncordon"), verb(OperationVerb.RESUME,
                 HohenheimMicrocopy.HOHENHEIM.of("uncordon_server_description")), row -> {
                 HostAdmission.requireAdmittable(row);
-                setAdmission(row, HostModel.ADMISSION_ADMITTED, HohenheimActivityAction.ADMISSION_UNCORDONED);
+                HostAdmission.setAdmission(row, HostModel.ADMISSION_ADMITTED,
+                    HohenheimActivityAction.ADMISSION_UNCORDONED);
                 return HohenheimMicrocopy.SERVER.of("host_admitted").withArg("name", row.get(HostModel.NAME));
             }, row -> HostModel.ADMISSION_CORDONED.equals(row.get(HostModel.ADMISSION)))
                 .icon(Icon.of("circle-play")).build(),
@@ -204,51 +204,6 @@ final class HostLifecycleActions {
     /** @return the declaration keeping the operation from assistants, and why */
     static UnaryOperator<Operation.Builder<Row, Void, Microcopy>> kept(String why) {
         return builder -> builder.notForAssistants(why);
-    }
-
-    /**
-     * Preflight, then, on a host waiting for admission whose required checks all pass, admission: one operator
-     * verb where there used to be two buttons offered in the wrong order. An admitted or cordoned host is only
-     * re-checked; uncordoning stays its own decision.
-     *
-     * AIDEV-NOTE: the command runs outside a transaction (CmsCommands.EXTERNAL), so the refusal below keeps the
-     * report preflight stored: the host page's Must pass section shows exactly what failed.
-     *
-     * @throws Violations {@code host_check_failed} naming the failed required checks, or admission's own refusal
-     */
-    private static Microcopy checkHost(Row row) {
-        String name = row.get(HostModel.NAME);
-        HostPreflight.Report[] report = new HostPreflight.Report[1];
-        report[0] = HostPreflight.runAndStore(name);
-        List<Microcopy> failed = report[0].checks().stream()
-            .filter(check -> check.required() && check.failed())
-            .map(check -> HostPreflight.checkLabel(check.name()))
-            .toList();
-        if (!awaitsAdmission(row)) {
-            return failed.isEmpty() ? HohenheimMicrocopy.SERVER.of("host_checked").withArg("name", name)
-                : HohenheimMicrocopy.SERVER.of("host_checked_failing").withArg("name", name).withArg("checks", failed);
-        }
-        if (!failed.isEmpty() || !report[0].passed()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("host_check_failed").withArg("name", name)
-                .withArg("checks", failed.isEmpty() ? List.of(Microcopy.literal("-")) : failed));
-        }
-        // Admission reads what preflight just stored, never the subject loaded before it ran.
-        Row stored = Models.get(HostModel.class).findById(row.get(HostModel.ID));
-        HostAdmission.requireAdmittable(stored);
-        setAdmission(stored, HostModel.ADMISSION_ADMITTED, HohenheimActivityAction.ADMISSION_ADMITTED);
-        return HohenheimMicrocopy.SERVER.of("host_checked_admitted").withArg("name", name);
-    }
-
-    /** @return whether the host is neither admitted nor cordoned: checking it may admit it */
-    private static boolean awaitsAdmission(Row row) {
-        return !HostModel.ADMISSION_ADMITTED.equals(row.get(HostModel.ADMISSION))
-            && !HostModel.ADMISSION_CORDONED.equals(row.get(HostModel.ADMISSION));
-    }
-
-    /** Writes the admission with the typed act that changed it: a security audit fact the column alone does not name. */
-    private static void setAdmission(Row row, String admission, HohenheimActivityAction act) {
-        row.set(HostModel.ADMISSION, admission);
-        Models.get(HostModel.class).save(row, Change.fact(act));
     }
 
     private static Microcopy formatSummary(HostService.Summary summary, String label) {

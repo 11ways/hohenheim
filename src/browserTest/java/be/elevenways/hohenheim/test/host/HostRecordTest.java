@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.host;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.docker.HostService;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -83,14 +85,25 @@ class HostRecordTest {
                 .as("step 1: and the record is untouched -- nothing pretended to deploy")
                 .isEqualTo(InstanceModel.STATUS_CREATED);
 
-            // 2. Admitted but trusted-only: the POSTURE refuses a tenant instance.
+            // 2. Admitted but trusted-only ("operator-owned workloads only"): the operator's own instance passes the
+            //    posture, and a tenant's is refused by it. Whose it is is the bucket it is charged to.
             local.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
             Models.get(HostModel.class).save(local);
-            assertThat(catchThrowable(() -> service.deploy(id)))
-                .as("step 2: a trusted-only posture refuses tenant instances")
+            String charged = Models.get(InstanceModel.class).findById(id).get(InstanceModel.QUOTA_BUCKET);
+            assertThat(charged).as("step 2: the operator's create is charged to the operator")
+                .isEqualTo(OwnerBudget.INSTANCES.operatorBucket());
+            assertThat(HostAdmission.instancePlacementRefusal(localId, WorkloadIsolation.SHARED_KERNEL, charged))
+                .as("step 2: THE ASSERTION, a fresh trusted-only local host takes its operator's own app").isNull();
+            assertThat(catchThrowable(() -> HostAdmission.requireInstancePlacement(localId,
+                    WorkloadIsolation.SHARED_KERNEL, OwnerBudget.INSTANCES.bucketOf("user:hostrecord-tenant"))))
+                .as("step 2: and refuses a tenant's for its posture")
                 .isInstanceOfSatisfying(Violations.class, violations ->
                     assertThat(violations.all()).anySatisfy(violation ->
                         assertThat(violation.message().key()).isEqualTo("host_posture_refuses")));
+            assertThat(catchThrowable(() -> HostAdmission.requireInstancePlacement(localId,
+                    WorkloadIsolation.SHARED_KERNEL, null)))
+                .as("step 2: as it refuses a workload whose owner nobody can name")
+                .isInstanceOf(Violations.class);
 
             // 3. Cordoning an admitted host refuses NEW placement again.
             local.set(HostModel.POSTURE, HostModel.POSTURE_SHARED_CONTAINER);

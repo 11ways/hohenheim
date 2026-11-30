@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
@@ -8,10 +9,12 @@ import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
@@ -46,7 +49,8 @@ public final class HostAdmission {
      * @param isolation the boundary the workload's kind provides
      *        ({@code InstanceKindHandler.isolation()})
      * @param ownerBucket the quota bucket the workload is (or will be) charged to; null
-     *        means the caller cannot name an owner, which a dedicated host refuses
+     *        means the caller cannot name an owner, which a dedicated host refuses and a
+     *        trusted-only host refuses too (only the operator's own bucket passes there)
      * @throws Violations {@code host_not_admitted}, {@code host_posture_refuses},
      *         {@code host_posture_requires_vm}, {@code host_posture_unacknowledged},
      *         {@code host_dedicated_to_other}, {@code host_contact_lapsed},
@@ -88,7 +92,12 @@ public final class HostAdmission {
                 .withArg("name", String.valueOf((Object) server.get(HostModel.NAME))));
         }
         requireVerifiedIdentity(server);
-        if (!HostModel.acceptsTenantWorkloads(server)) {
+        // AIDEV-NOTE: "Trusted only" is "operator-owned workloads only" (HostModel.POSTURE_TRUSTED_ONLY), so the
+        // operator's own workload passes and every tenant's is refused. Whose it is is ONE fact, the bucket it is
+        // charged to (RecordOwners.creationOwnerSubjects: the empty set is the operator; a project's app is the
+        // project group's), the same fact dedication judges by below. A fresh install's local host is trusted only,
+        // and refusing its own administrator's first app was the fresh-install rehearsal's stumble.
+        if (!HostModel.acceptsTenantWorkloads(server) && !OwnerBudget.INSTANCES.operatorBucket().equals(ownerBucket)) {
             throw Violations.ofForm(PlacementRefusal.POSTURE_REFUSES.text()
                 .withArg("name", String.valueOf((Object) server.get(HostModel.NAME))));
         }
@@ -390,6 +399,54 @@ public final class HostAdmission {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("admit_needs_preflight")
                 .withArg("name", String.valueOf((Object) server.get(HostModel.NAME))));
         }
+    }
+
+    /**
+     * Preflight, then, on a host waiting for admission whose required checks all pass, admission: one operator
+     * verb where there used to be two buttons offered in the wrong order. An admitted or cordoned host is only
+     * re-checked; uncordoning stays its own decision.
+     *
+     * AIDEV-NOTE: the panel's Check and admit and the installer's offline --check-local-host both run THIS, so a
+     * fresh install's local host is admitted by the same verdict an operator's click gives. The caller runs it
+     * outside a transaction (CmsCommands.EXTERNAL; the offline lane has none), so the refusal below keeps the
+     * report preflight stored: the host page's Must pass section shows exactly what failed.
+     *
+     * @return what was done, in words
+     * @throws Violations {@code host_check_failed} naming the failed required checks, or admission's own refusal
+     */
+    public static @NonNull Microcopy checkAndAdmit(@NonNull Row row) {
+        String name = row.get(HostModel.NAME);
+        HostPreflight.Report report = HostPreflight.runAndStore(name);
+        List<Microcopy> failed = report.checks().stream()
+            .filter(check -> check.required() && check.failed())
+            .map(check -> HostPreflight.checkLabel(check.name()))
+            .toList();
+        if (!awaitsAdmission(row)) {
+            return failed.isEmpty() ? HohenheimMicrocopy.SERVER.of("host_checked").withArg("name", name)
+                : HohenheimMicrocopy.SERVER.of("host_checked_failing").withArg("name", name).withArg("checks", failed);
+        }
+        if (!failed.isEmpty() || !report.passed()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("host_check_failed").withArg("name", name)
+                .withArg("checks", failed.isEmpty() ? List.of(Microcopy.literal("-")) : failed));
+        }
+        // Admission reads what preflight just stored, never the subject loaded before it ran.
+        Row stored = Models.get(HostModel.class).findById(row.get(HostModel.ID));
+        requireAdmittable(stored);
+        setAdmission(stored, HostModel.ADMISSION_ADMITTED, HohenheimActivityAction.ADMISSION_ADMITTED);
+        return HohenheimMicrocopy.SERVER.of("host_checked_admitted").withArg("name", name);
+    }
+
+    /** @return whether the host is neither admitted nor cordoned: checking it may admit it */
+    public static boolean awaitsAdmission(@NonNull Row row) {
+        return !HostModel.ADMISSION_ADMITTED.equals(row.get(HostModel.ADMISSION))
+            && !HostModel.ADMISSION_CORDONED.equals(row.get(HostModel.ADMISSION));
+    }
+
+    /** Writes the admission with the typed act that changed it: a security audit fact the column alone lacks. */
+    public static void setAdmission(@NonNull Row row, @NonNull String admission,
+                                    @NonNull HohenheimActivityAction act) {
+        row.set(HostModel.ADMISSION, admission);
+        Models.get(HostModel.class).save(row, Change.fact(act));
     }
 
     /**

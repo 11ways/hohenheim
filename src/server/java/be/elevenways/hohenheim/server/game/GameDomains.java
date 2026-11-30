@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
@@ -281,6 +282,71 @@ public final class GameDomains {
             if (before != null && !before.isEmpty() && !before.equals(after)) {
                 OwnedFileParts.followVolumes(app.get(InstanceModel.ID), before, after, adoptedUnder(app, after));
             }
+        }
+    }
+
+    /**
+     * The forwarding-secret file a proxy app took from its template, and whether the proxy reads it.
+     *
+     * @param path         the file's container path in the app
+     * @param templateFile the template's config-file row it is made from
+     * @param named        whether the proxy's own config, as the proxy reads it now, names this file as its secret's
+     */
+    public record StarterSecret(@NonNull String path, @NonNull Row templateFile, boolean named) {
+    }
+
+    /**
+     * The secret file the app's template ships beside its proxy config (the file the template's config names under
+     * the package's secret key), at the app's own mount of that volume, and whether the proxy's config names it now:
+     * its file in the volume, else Hohenheim's copy.
+     *
+     * AIDEV-NOTE: rehearsal R4's K4: an operator's own velocity.toml names forwardingsecret.txt, and Hohenheim wrote
+     * its template's 43-byte forwarding.secret beside it at every writing call, read by nothing. A proxy whose own
+     * file names its secret file needs no second secret from Hohenheim, so the starter's row applies only while the
+     * proxy's config names it ({@link OwnedFileParts#applicable}); the secret handed to backends is always the file
+     * the proxy names ({@link #syncBackendSecret}).
+     *
+     * @return null for an app that is no proxy, has no template, whose template ships no secret file its config names,
+     *         or whose own config cannot be read without guessing (nothing is then judged); a proxy whose config is
+     *         neither in its volume nor recorded reads as naming it (nothing contradicts the template)
+     */
+    public static @Nullable StarterSecret starterSecret(@NonNull Row app) {
+        Integer appId = app.get(InstanceModel.ID);
+        ProxyPlace place = appId == null ? null : placeOf(appId, false);
+        Row template = app.get(InstanceModel.TEMPLATE_ID) instanceof Integer templateId
+            ? Models.get(InstanceTemplateModel.class).findById(templateId) : null;
+        if (place == null || template == null || place.config().secretKey() == null) {
+            return null;
+        }
+        String templateRoot = OwnedFileParts.volumeRoot(RawValues.map(template.get(InstanceTemplateModel.SETTINGS)),
+            place.config().volume());
+        String appRoot = OwnedFileParts.volumeRoot(app, place.config().volume());
+        if (templateRoot == null || appRoot == null) {
+            return null;
+        }
+        Map<String, Row> shipped = OwnedFileParts.templateFiles(template);
+        String templateConfigPath = place.config().pathUnder(templateRoot);
+        Row templateConfig = shipped.get(templateConfigPath.replaceAll("/+", "/"));
+        if (templateConfig == null) {
+            return null;
+        }
+        String folder = templateRoot.replaceAll("/+$", "") + "/";
+        try {
+            String content = templateConfig.get(InstanceTemplateFileModel.CONTENT);
+            String starter = place.config().secretPathIn(content == null ? "" : content, templateConfigPath);
+            Row templateSecret = starter == null ? null : shipped.get(starter.replaceAll("/+", "/"));
+            if (templateSecret == null || !starter.startsWith(folder)) {
+                return null;
+            }
+            String path = (appRoot.replaceAll("/+$", "") + "/" + starter.substring(folder.length()))
+                .replaceAll("/+", "/");
+            String held = volumeText(appId, place.path());
+            Row own = held != null ? null : proxyFile(appId, place);
+            String document = held != null ? held : own != null ? contentOf(own) : null;
+            return new StarterSecret(path, templateSecret,
+                document == null || path.equals(place.config().secretPathIn(document, place.path())));
+        } catch (TomlTables.FormatException unreadable) {
+            return null;
         }
     }
 
@@ -784,16 +850,30 @@ public final class GameDomains {
      */
     private static @NonNull Violations taken(@NonNull ProxyPlace place, @NonNull String key,
                                              @Nullable Integer writing, @Nullable String field) {
+        Microcopy words = takenWords(place, key, writing);
+        return field == null ? Violations.ofForm(words) : Violations.ofField(field, null, words);
+    }
+
+    /**
+     * @return the words of a write of the proxy's file meeting its owner's entry under {@code key}, as {@link #taken}
+     *         says them; null for an app that is no proxy
+     */
+    static @Nullable Microcopy takenWords(int proxyId, @NonNull String key) {
+        ProxyPlace place = placeOf(proxyId, false);
+        return place == null ? null : takenWords(place, key, null);
+    }
+
+    private static @NonNull Microcopy takenWords(@NonNull ProxyPlace place, @NonNull String key,
+                                                 @Nullable Integer writing) {
         Row holder = Models.get(GameProxyBackendModel.class).find()
             .where(GameProxyBackendModel.PROXY_INSTANCE_ID.eq(place.proxyId()))
             .and(GameProxyBackendModel.NAME.eq(key)).first();
         String code = holder == null || Objects.equals(holder.get(GameProxyBackendModel.BACKEND_INSTANCE_ID), writing)
             ? null : RecordCodes.codeUnjudged(GameProxyBackendModel.MODEL_ID,
                 String.valueOf((Object) holder.get(GameProxyBackendModel.ID)));
-        var words = (code == null ? HohenheimMicrocopy.VIOLATIONS.of("game_proxy_entry_taken")
+        return (code == null ? HohenheimMicrocopy.VIOLATIONS.of("game_proxy_entry_taken")
             : HohenheimMicrocopy.VIOLATIONS.of("game_proxy_entry_also_ours").withArg("code", code))
             .withArg("key", key).withArg("proxy", place.name()).withArg("path", place.path());
-        return field == null ? Violations.ofForm(words) : Violations.ofField(field, null, words);
     }
 
     /**

@@ -56,6 +56,9 @@ public final class GameProxyBackends {
     /** Set while a removal takes the operator's forced hosts that name nothing but the leaving backend along. */
     private static final ThreadLocal<Boolean> TAKING_HOSTS = ThreadLocal.withInitial(() -> false);
 
+    /** Set while a change runs whose caller GAVE a position: placed even when it equals the stored one. */
+    private static final ThreadLocal<Boolean> POSITION_GIVEN = ThreadLocal.withInitial(() -> false);
+
     private static volatile boolean installed;
 
     private GameProxyBackends() {
@@ -134,6 +137,22 @@ public final class GameProxyBackends {
     }
 
     /**
+     * Runs a change of a backend whose caller gave its position or did not: a given whole-line place is applied even
+     * when it equals the stored rank, which the form re-sends with every change.
+     *
+     * @param given whether the call gave a position
+     */
+    public static void changing(boolean given, @NonNull Runnable change) {
+        boolean before = POSITION_GIVEN.get();
+        POSITION_GIVEN.set(given);
+        try {
+            change.run();
+        } finally {
+            POSITION_GIVEN.set(before);
+        }
+    }
+
+    /**
      * A position written by a backend's form or its keyed write is a place in the WHOLE try line of the proxy's file,
      * the operator's names counted (coordinator's ruling 2026-11-30): it is kept for the write that places the
      * backend there, and the stored position becomes the place among Hohenheim's own backends that keeps it there,
@@ -141,8 +160,8 @@ public final class GameProxyBackends {
      * Hohenheim's backends and passes untouched.
      *
      * AIDEV-NOTE: a change posts the whole form, the stored position among it, so only a position other than the
-     * stored one is a place asked for; asking for the whole-line place that equals the stored rank therefore moves
-     * nothing (the answer's try line shows where it stands).
+     * stored one is a place asked for, unless the call GAVE it ({@link #changing}): a tool's whole-line place equal to
+     * the stored rank moves the backend there too (found after brief F13: it moved nothing).
      */
     private static void placeInTryLine(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
@@ -153,7 +172,7 @@ public final class GameProxyBackends {
         }
         GameProxyBackendModel model = Models.get(GameProxyBackendModel.class);
         Row stored = StoredRows.of(model, row);
-        if (stored != null && !row.changes(GameProxyBackendModel.POSITION, stored)) {
+        if (stored != null && !row.changes(GameProxyBackendModel.POSITION, stored) && !POSITION_GIVEN.get()) {
             return;
         }
         Integer proxyId = row.afterWrite(GameProxyBackendModel.PROXY_INSTANCE_ID, stored);

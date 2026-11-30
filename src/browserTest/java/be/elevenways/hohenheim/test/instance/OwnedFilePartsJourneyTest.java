@@ -44,6 +44,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.groups.Tuple.tuple;
 
 /**
  * An app's config files as they are staged when its package owns a part of them, over the real
@@ -400,6 +401,58 @@ class OwnedFilePartsJourneyTest {
                 .as("step 10: THE ASSERTION, followed at boot as a mount change would have")
                 .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
                 .containsExactly("/home/container/forwarding.secret");
+
+            // 11. K4: the template ships velocity.toml naming forwarding.secret, and the forwarding.secret beside it;
+            //     the proxy's own file in the volume names forwardingsecret.txt. The starter's secret row no longer
+            //     applies: it goes, and the copy Hohenheim wrote from it goes from the volume (exactly its bytes); the
+            //     proxy's own secret file is never touched.
+            for (String[] shipped : List.of(new String[] {"/data/velocity.toml", GameTemplateSeeder.VELOCITY_CONFIG},
+                    new String[] {"/data/forwarding.secret", "{{FORWARDING_SECRET}}"})) {
+                Row file = Models.get(InstanceTemplateFileModel.class).createEmptyRow();
+                file.set(InstanceTemplateFileModel.TEMPLATE_ID, template.get(InstanceTemplateModel.ID));
+                file.set(InstanceTemplateFileModel.CONTAINER_PATH, shipped[0]);
+                file.set(InstanceTemplateFileModel.CONTENT, shipped[1]);
+                file.set(InstanceTemplateFileModel.MODE, "0644");
+                Models.get(InstanceTemplateFileModel.class).save(file);
+            }
+            String importedHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, imported);
+            String ownSecretFile = "forwarding-secret-file = \"forwardingsecret.txt\"\n" + OPERATORS;
+            FakeContainerFiles volume = new FakeContainerFiles(importedHandle,
+                OwnerLabels.of(InstanceModel.MODEL_ID, imported)).directory("/").directory("/home")
+                .directory("/home/container", "1001:1001").file("/home/container/velocity.toml", ownSecretFile)
+                .file("/home/container/forwardingsecret.txt", "his own secret")
+                .file("/home/container/forwarding.secret", "left by the template\n");
+            DockerClient.overrideLocalTransportForTest(() -> volume);
+            try {
+                Row importedApp = Models.get(InstanceModel.class).findById(imported);
+                GameDomains.StarterSecret starter = GameDomains.starterSecret(importedApp);
+                assertThat(starter).as("step 11: the template's secret file, at the app's mount").isNotNull();
+                assertThat(starter.path()).isEqualTo("/home/container/forwarding.secret");
+                assertThat(starter.named()).as("step 11: which his own file does not name").isFalse();
+                assertThat(OwnedFileParts.applicable(importedApp,
+                        Models.get(InstanceFileModel.class).findByInstanceId(imported)))
+                    .as("step 11: THE ASSERTION, nothing left to stage beside his own file").isEmpty();
+                assertThat(Models.get(InstanceFileModel.class).findByInstanceId(imported))
+                    .as("step 11: and no record of it left").isEmpty();
+                assertThat(volume.exists("/home/container/forwarding.secret"))
+                    .as("step 11: the copy Hohenheim wrote is gone from his volume").isFalse();
+                assertThat(volume.text("/home/container/forwardingsecret.txt"))
+                    .as("step 11: his own secret file untouched").isEqualTo("his own secret");
+
+                // 11b. His file names forwarding.secret again: the starter's row is made again from the template, so
+                //      the next staging writes the file his proxy reads.
+                volume.file("/home/container/velocity.toml",
+                    ownSecretFile.replace("forwardingsecret.txt", "forwarding.secret"));
+                assertThat(OwnedFileParts.applicable(importedApp,
+                        Models.get(InstanceFileModel.class).findByInstanceId(imported)))
+                    .as("step 11b: the starter's secret file applies again, made from the template")
+                    .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH),
+                        row -> (String) row.get(InstanceFileModel.CONTENT))
+                    .containsExactly(tuple("/home/container/forwarding.secret",
+                        "{{FORWARDING_SECRET}}"));
+            } finally {
+                DockerClient.overrideLocalTransportForTest(null);
+            }
         });
     }
 
@@ -457,7 +510,8 @@ class OwnedFilePartsJourneyTest {
                     .as("step 3: Hohenheim's try order is its own").isEqualTo("config_file_part_owned_proxy");
                 assertThat(keyOf(catchThrowable(() -> files.write(FileRoot.app(id), path,
                         held.replace(craftmine + ":8200", "10.0.0.9:8200").getBytes(StandardCharsets.UTF_8)))))
-                    .as("step 3: a name of Hohenheim's at his own address").isEqualTo("config_file_part_key_taken");
+                    .as("step 3: a name of Hohenheim's at his own address, in the proxy's own words")
+                    .isEqualTo("game_proxy_entry_taken");
                 assertThat(daemon.text(path)).as("step 3: nothing written").isEqualTo(held);
 
                 // 4. An SFTP upload is spooled and lands the same way.
@@ -480,6 +534,20 @@ class OwnedFilePartsJourneyTest {
                 Models.get(InstanceFileModel.class).save(row);
                 assertThat(daemon.text(path)).as("step 5: THE ASSERTION, the file in the volume is what was set")
                     .isEqualTo(set);
+
+                // 5b. A set of the row that changes a key of Hohenheim's is refused by the same judgement as his write
+                //     of the file, naming it and the tools that change it; the row and the file stay as they were
+                //     (found after brief F13: a proxy's splice wrote Hohenheim's entries back without a word).
+                Row again = Models.get(InstanceFileModel.class).findById(row.get(InstanceFileModel.ID));
+                again.set(InstanceFileModel.CONTENT, set.replace("\"craftmine\", \"beta\"", "\"beta\", \"craftmine\""));
+                assertThat(keyOf(catchThrowable(() -> Models.get(InstanceFileModel.class).save(again))))
+                    .as("step 5b: THE ASSERTION, Hohenheim's try order refused as file_write refuses it")
+                    .isEqualTo("config_file_part_owned_proxy");
+                assertThat((String) Models.get(InstanceFileModel.class).find().noCache()
+                        .where(InstanceFileModel.ID.eq(row.get(InstanceFileModel.ID))).first()
+                        .get(InstanceFileModel.CONTENT))
+                    .as("step 5b: the row unchanged").isEqualTo(set);
+                assertThat(daemon.text(path)).as("step 5b: and the file").isEqualTo(set);
             } catch (IOException failed) {
                 throw new UncheckedIOException(failed);
             } finally {

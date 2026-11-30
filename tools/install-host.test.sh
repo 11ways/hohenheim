@@ -51,6 +51,8 @@ expect "no swap without the flag" "$PLAN" "--swap not given"
 expect "the panel listener is loopback by default" "$PLAN" "panel listener: 127.0.0.1:3000"
 expect "no public-port warning on the default" "$PLAN" "answer on a public port" no
 expect "the seeded settings are declared write-once" "$PLAN" "never rewritten"
+expect "no app role, so the local host is not checked" "$PLAN" "no role runs apps here"
+expect "and the next steps say so" "$PLAN" "The local host was not checked by this run"
 
 # 1c. --panel-bind is the escape hatch, and it says so out loud.
 PLAN="$(plan_of --roles proxy --panel-bind 0.0.0.0)"
@@ -84,6 +86,8 @@ expect "creates the btrfs loop file" "$PLAN" "truncate -s 8G"
 expect "makes the btrfs filesystem" "$PLAN" "mkfs.btrfs"
 expect "adds the nofail fstab entry" "$PLAN" "loop,defaults,nofail"
 expect "no dns work without the dns role" "$PLAN" "dns role not requested"
+expect "an app role checks and admits the local host after migrating" "$PLAN" "--check-local-host"
+expect "the next steps answer the check's outcome" "$PLAN" "--check-local-host runs every check on the local host"
 PLAN="$(plan_of --roles instances --volume-root /srv/volumes)"
 expect "--volume-root is baked into the helper plan" "$PLAN" "write /usr/local/libexec/hohenheim/hohenheim-helper"
 if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --volume-root "/srv/it's" 2>&1)"; then

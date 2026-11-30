@@ -103,12 +103,13 @@ public final class HohenheimWriteHooks implements ZenitModule {
         ContainerFileRules.install(InstanceTemplateFileModel.SCHEMA, InstanceTemplateFileModel.CONTAINER_PATH,
                 InstanceTemplateFileModel.MODE);
         TemplateDeclarationGuards.init();
+        // An owner's set of a config file Hohenheim owns a part of is judged as his write of the file is (a changed key
+        // of Hohenheim's refused), BEFORE a proxy's splice below writes Hohenheim's tables into the row, and writes the
+        // file in the app's volume at once after the save.
+        OwnedFileParts.install();
         // A game-domains mapping dies with its domain row, and its generated output
         // (forced-hosts config, DNS rows) dies with it.
         GameDomains.install();
-        // An owner's set of a config file Hohenheim owns a part of writes the file in the app's volume at once, after
-        // a proxy's splice above made the row Hohenheim's copy.
-        OwnedFileParts.install();
         // A site's upstream kind and its instance link agree, and a TLS passthrough site
         // carries no HTTP gate -- AFTER TenantWrites so a tenant writing one of those frozen
         // operator columns is refused as frozen, not by the shape rule.

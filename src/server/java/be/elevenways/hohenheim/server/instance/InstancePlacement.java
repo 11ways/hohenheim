@@ -358,7 +358,8 @@ public final class InstancePlacement {
      * AIDEV-NOTE: it asks what {@link #chooseForBucket} asks of every host, minus the one workload-specific question
      * (the kind's own placeability): the admission gate for every isolation a kind on this runtime provides (refused
      * only when all refuse, so a VM-isolated Incus host that takes VMs reads as taking apps), with the owner of a
-     * workload already there (a dedicated host takes its owner's apps), then the memory budget the chooser rations
+     * workload already there (a dedicated host takes its owner's apps), else the operator, whose own new app a
+     * trusted-only host takes, then the memory budget the chooser rations
      * against: an unmeasured host, and a host without room for the smallest new app (the booking rule,
      * {@link InstanceCapacity#fullRefusal}), take none. An admitted host the chooser never picks (a stale memory reading)
      * therefore never reads "Takes new apps" (as Starfleet's local host once did, measured 2026-08-29), nor does a
@@ -373,7 +374,8 @@ public final class InstancePlacement {
                 .withArg("name", String.valueOf((Object) server.get(HostModel.NAME)));
         }
         Row resident = Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(serverId)).first();
-        String owner = resident == null ? null : resident.get(InstanceModel.QUOTA_BUCKET);
+        String owner = resident == null ? OwnerBudget.INSTANCES.operatorBucket()
+            : resident.get(InstanceModel.QUOTA_BUCKET);
         Microcopy first = null;
         String runtime = HostModel.runtimeOf(server);
         for (WorkloadIsolation isolation : InstanceKinds.isolationsOn(runtime)) {

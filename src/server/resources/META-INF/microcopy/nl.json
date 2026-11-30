@@ -22270,6 +22270,8 @@
   "told_config_file_written": {"text": "Nu geschreven in {$path} van {$name}, met de sleutels van Hohenheim erin.", "scope": "hohenheim"},
   "told_config_file_at_start": {"text": "{$name} heeft nu geen container: {$path} wordt bij de volgende start in zijn geheel geschreven, tenzij het volume dat bestand al heeft, dat dan zijn eigen inhoud houdt naast de sleutels van Hohenheim; schrijf dat bestand met file_write om het te wijzigen.", "scope": "hohenheim"},
   "told_owned_keys_carried": {"text": "Hohenheim hield zijn sleutels ({$keys}) in {$path} van {$name}: het bestand dat u schreef miste er enkele.", "scope": "hohenheim"},
+  "told_starter_secret_removed": {"text": "{$path} van {$name} wordt niet meer geschreven: de eigen configuratie van de proxy noemt een ander geheim bestand. Hohenheim verwijderde de kopie die het daar had geschreven; ook het record is weg.", "scope": "hohenheim"},
+  "told_starter_secret_unstaged": {"text": "{$path} van {$name} wordt niet meer geschreven: de eigen configuratie van de proxy noemt een ander geheim bestand. Het record is weg; een bestand op dat pad is van de eigenaar en blijft.", "scope": "hohenheim"},
   "mcp_archive": {"text": "extract pakt het archief op path uit in de map to; pack pakt de map op path in tot een nieuw archief to, van het formaat waarop de naam eindigt (.tar, .tar.gz, .tgz, .zip). Weggelaten, wordt het bestand of de map verplaatst.", "scope": "hohenheim"},
   "extract_here": {"text": "Hier uitpakken", "scope": "instance_files"},
   "make_archive": {"text": "Archief maken", "scope": "instance_files"},

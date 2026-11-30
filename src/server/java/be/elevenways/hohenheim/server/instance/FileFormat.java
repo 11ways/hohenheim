@@ -131,4 +131,14 @@ public interface FileFormat {
     default @NonNull Microcopy ownedKeyRefusal() {
         return HohenheimMicrocopy.VIOLATIONS.of("config_file_part_owned");
     }
+
+    /**
+     * @param appId the app whose file holds the owner's entry
+     * @param key   the key the owner's entry holds that Hohenheim writes too
+     * @return the refusal of a write meeting the owner's entry under a key Hohenheim writes, before its {@code name}
+     *         and {@code path}: it names who else holds that key where the format knows it
+     */
+    default @NonNull Microcopy takenRefusal(int appId, @NonNull String key) {
+        return HohenheimMicrocopy.VIOLATIONS.of("config_file_part_key_taken").withArg("key", key);
+    }
 }

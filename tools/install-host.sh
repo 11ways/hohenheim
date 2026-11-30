@@ -1268,6 +1268,7 @@ fi
 
 step "Database migrations"
 DB_PATH="$PREFIX/hohenheim.db"
+MIGRATED="no"
 if [ ! -f "$DB_PATH" ] || [ "$CHANGED_JAR" = "yes" ] || [ "$DRY_RUN" = "yes" ]; then
     # Never migrate under a running service: stop it first, the deploy runbook's rule.
     if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
@@ -1275,6 +1276,7 @@ if [ ! -f "$DB_PATH" ] || [ "$CHANGED_JAR" = "yes" ] || [ "$DRY_RUN" = "yes" ]; 
         run systemctl stop "$SERVICE_NAME"
     fi
     run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --run-migrations"
+    MIGRATED="yes"
 else
     skip "database exists and the jar did not change"
 fi
@@ -1286,6 +1288,41 @@ for db_file in "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm"; do
         run chmod 0640 "$db_file"
     fi
 done
+
+# --- 14b. the local host's admission ------------------------------------------
+
+# The host page's Check and admit, run offline on this machine's own host while the
+# service is still stopped: every check, then admission when the required ones pass.
+# A refusal names the failed checks and the install goes on; the host then waits.
+step "Local host admission"
+LOCAL_HOST="not-checked"
+if [ "$WITH_DOCKER" != "yes" ]; then
+    skip "no role runs apps here, so the local host is not checked"
+elif [ "$MIGRATED" != "yes" ]; then
+    skip "database existed and the jar did not change: the local host keeps its admission"
+elif [ "$DRY_RUN" = "yes" ]; then
+    run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-host"
+    LOCAL_HOST="planned"
+elif run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-host"; then
+    LOCAL_HOST="admitted"
+else
+    LOCAL_HOST="refused"
+    info "the local host is not admitted; the line above says why (a failed check names itself)"
+fi
+case "$LOCAL_HOST" in
+    admitted) LOCAL_HOST_NEXT="   3. The local host passed its checks and is admitted (--check-local-host above). Its
+      posture is \"Trusted only\": it takes your own apps and refuses other people's. To
+      host other accounts' or projects' apps too: host_set posture=shared_container, then
+      acknowledge that posture on the host page." ;;
+    planned) LOCAL_HOST_NEXT="   3. --check-local-host runs every check on the local host after migrating and admits
+      it when the required ones pass; \"Trusted only\" then takes your own apps and refuses
+      other people's. A refusal names each check that failed." ;;
+    refused) LOCAL_HOST_NEXT="   3. The local host is NOT admitted (why is named above). Fix it, then
+      Hosts > local > Check and admit (tool: host_admission_set state=admitted).
+      Once admitted, \"Trusted only\" takes your own apps and refuses other people's." ;;
+    *) LOCAL_HOST_NEXT="   3. The local host was not checked by this run. Hosts > local shows whether it takes
+      apps; Check and admit there (tool: host_admission_set state=admitted) admits it." ;;
+esac
 
 # --- 15. service ------------------------------------------------------------
 
@@ -1347,11 +1384,7 @@ cat <<NEXT
         sudo -u $SERVICE_USER $JAVA_BIN -jar $JAR_TARGET --set-password --email <address>
    2. Verify the build that is installed:
         cd $PREFIX && sudo -u $SERVICE_USER $JAVA_BIN -jar $JAR_TARGET --build-info
-   3. Let this host take apps. A fresh install's local host takes none: it waits for
-      admission and its posture is "Trusted only". Signed in as the administrator:
-        - Hosts > local > Check and admit (tool: host_admission_set state=admitted)
-        - set its posture (tool: host_set posture=...): "Trusted only" takes no
-          app made from a template or image, "Shared containers" takes them
+$LOCAL_HOST_NEXT
       app_create_from_template's refusal names each host and why it takes no app.
    4. SFTP for app files is off. Only this host's operator turns it on, here:
         "hohenheim": { "sftp": { "enabled": true } } in $PREFIX/settings/local.dry,

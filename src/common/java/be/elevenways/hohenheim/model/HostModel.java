@@ -812,9 +812,9 @@ public class HostModel extends Model {
      * whole machine is still a tenant).
      *
      * AIDEV-NOTE: THE single predicate behind every "does hostile code run here" gate, so
-     * two gates cannot drift apart over the same question: placement refuses a
-     * trusted_only host outright, and kernel-truth isolation verification is REQUIRED
-     * exactly when this answers true. A null posture folds to trusted_only, the column's
+     * two gates cannot drift apart over the same question: placement on a trusted_only
+     * host refuses every workload not charged to the operator, and kernel-truth isolation
+     * verification is REQUIRED exactly when this answers true. A null posture folds to trusted_only, the column's
      * own default.
      */
     public static boolean acceptsTenantWorkloads(@NonNull Row server) {

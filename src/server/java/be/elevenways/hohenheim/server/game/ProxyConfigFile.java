@@ -150,6 +150,14 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
             public @NonNull Microcopy ownedKeyRefusal() {
                 return HohenheimMicrocopy.VIOLATIONS.of("config_file_part_owned_proxy");
             }
+
+            @Override
+            public @NonNull Microcopy takenRefusal(int appId, @NonNull String key) {
+                // The proxy's own words for its owner's entry under a name of Hohenheim's: which backend holds it too
+                // and the tool that renames it, as a write through the proxy's backends says.
+                Microcopy words = GameDomains.takenWords(appId, key);
+                return words != null ? words : FileFormat.super.takenRefusal(appId, key);
+            }
         }, List.of(this.serversTable, this.forcedHostsTable), EnvironmentWhen.ALWAYS);
     }
 

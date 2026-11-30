@@ -22270,6 +22270,8 @@
   "told_config_file_written": {"text": "Written into {$path} of {$name} now, Hohenheim's keys kept in it.", "scope": "hohenheim"},
   "told_config_file_at_start": {"text": "{$name} has no container now: {$path} is written whole at its next start, unless its volume holds that file already, which then keeps its own content beside Hohenheim's keys; write that file with file_write to change it.", "scope": "hohenheim"},
   "told_owned_keys_carried": {"text": "Hohenheim kept its keys ({$keys}) in {$path} of {$name}: the file you wrote lacked some of them.", "scope": "hohenheim"},
+  "told_starter_secret_removed": {"text": "{$path} of {$name} is no longer written: the proxy's own config names another secret file. Hohenheim removed the copy it had written there; its record is gone too.", "scope": "hohenheim"},
+  "told_starter_secret_unstaged": {"text": "{$path} of {$name} is no longer written: the proxy's own config names another secret file. Its record is gone; a file at that path is the owner's and stays.", "scope": "hohenheim"},
   "mcp_archive": {"text": "extract unpacks the archive at path into the folder to; pack packs the folder at path into a new archive to, of the format its name ends in (.tar, .tar.gz, .tgz, .zip). Left out, the file or folder is moved.", "scope": "hohenheim"},
   "extract_here": {"text": "Extract here", "scope": "instance_files"},
   "make_archive": {"text": "Make an archive", "scope": "instance_files"},

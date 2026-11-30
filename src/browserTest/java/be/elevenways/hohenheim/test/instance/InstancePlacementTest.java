@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstancePlacement;
+import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TestAccessContexts;
@@ -289,6 +290,10 @@ class InstancePlacementTest {
                 .as("step 1b: THE ASSERTION, each host by its reason and the tool")
                 .contains("blocked is not admitted to run apps yet").contains("host_admission_set state=admitted")
                 .contains("trusted-only is set to Trusted only").contains("or with host_set");
+            // 1c. The same trusted-only host takes the OPERATOR's own app ("operator-owned workloads only"): the
+            //     chooser lands it there while the tenant above was refused.
+            assertThat(InstancePlacement.chooseForBucket(OwnerBudget.INSTANCES.operatorBucket(), workload(512), null))
+                .as("step 1c: the operator's app lands on the trusted-only host").isEqualTo(trustedOnly);
 
             // 2. One admitted shared host: it is chosen, and neither ineligible host is.
             int alpha = host("alpha", HostModel.ADMISSION_ADMITTED,

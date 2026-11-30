@@ -143,6 +143,21 @@ public final class PanelRecordWrites {
         void around(OperationInput.@NonNull Values input, @NonNull Runnable delete);
     }
 
+    /**
+     * How a change of an existing record runs with the arguments the call GAVE: the record's form posts every entry,
+     * the stored ones among them, so a model rule that must tell an argument given equal to its stored value from one
+     * the form re-sent reads it from the write this wraps.
+     */
+    @FunctionalInterface
+    public interface Changing {
+
+        /**
+         * @param sent  the arguments the call gave
+         * @param write the change's write, run once
+         */
+        void around(@NonNull Set<String> sent, @NonNull Runnable write);
+    }
+
     /** When a call takes an entry: on every write, only when it creates the record, or only when it changes one. */
     private enum Takes { ALWAYS, CREATE, CHANGE }
 
@@ -312,6 +327,7 @@ public final class PanelRecordWrites {
     private final @Nullable BooleanField remove;
     private final @NonNull List<BooleanField> removeOptions;
     private final @Nullable Removal removal;
+    private final @Nullable Changing changing;
 
     private PanelRecordWrites(@NonNull Builder builder) {
         this.model = builder.model;
@@ -330,6 +346,7 @@ public final class PanelRecordWrites {
         this.remove = builder.remove;
         this.removeOptions = List.copyOf(builder.removeOptions);
         this.removal = builder.removal;
+        this.changing = builder.changing;
         if (this.keyedUnder != null) {
             this.create = null;
             this.change = null;
@@ -858,11 +875,16 @@ public final class PanelRecordWrites {
         if (!raw.isEmpty()) {
             offering(resource, ResourceVerb.UPDATE);
             Map<String, Object> posted = edited(resource, record, this.posted(resource, raw));
-            KindSettingsWrites.speaking(() -> {
+            Runnable write = () -> KindSettingsWrites.speaking(() -> {
                 ResourceWrites.update(panel, resource, Objects.requireNonNull(record.get(this.idField.getName())),
                     record, posted, caller);
                 return null;
             }, this.named(sent));
+            if (this.changing != null) {
+                this.changing.around(sent, write);
+            } else {
+                write.run();
+            }
         }
         if (after != null) after.run();
         return KindSettingsWrites.changedLine(code, String.join(", ", sent));
@@ -1031,6 +1053,7 @@ public final class PanelRecordWrites {
         private @Nullable BooleanField remove;
         private final List<BooleanField> removeOptions = new ArrayList<>();
         private @Nullable Removal removal;
+        private @Nullable Changing changing;
 
         private Builder(@NonNull String word, @NonNull Identifier model, @NonNull SubjectType<Row> subject,
                         @NonNull Field<?, ?> idField, @NonNull String slug) {
@@ -1267,6 +1290,12 @@ public final class PanelRecordWrites {
             this.removeOptions.addAll(options);
             this.removal = removal;
             return this.removable(help);
+        }
+
+        /** Runs every change of an existing record through {@code changing}, which reads the arguments it was given. */
+        public @NonNull Builder changing(@NonNull Changing changing) {
+            this.changing = changing;
+            return this;
         }
 
         /** @return the declared operations, their handlers attached */

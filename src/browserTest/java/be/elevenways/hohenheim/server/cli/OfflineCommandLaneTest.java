@@ -4,18 +4,24 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimHost;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.migration.InstallsAt;
 import be.elevenways.zenit.auth.server.PasswordService;
 import be.elevenways.zenit.auth.server.SetPasswordOfflineCommand;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.migration.Migration;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.cli.BuildInfoCommand;
 import be.elevenways.zenit.server.cli.EncryptionKeySurveyCommand;
@@ -37,6 +43,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -128,7 +135,8 @@ class OfflineCommandLaneTest {
             .contains(EncryptionKeySurveyCommand.FLAG)
             .contains(RetireEncryptionKeyCommand.FLAG)
             .contains(HistorySecretSurveyCommand.FLAG)
-            .contains(PurgeHistorySecretsCommand.FLAG);
+            .contains(PurgeHistorySecretsCommand.FLAG)
+            .contains(CheckLocalHostCommand.FLAG);
 
         // 3. THE recovery path this whole lane exists for: an installation whose only
         //    administrator password is lost, with no HTTP server and no mail lane.
@@ -373,6 +381,75 @@ class OfflineCommandLaneTest {
             });
         } finally {
             HohenheimRoles.capture();
+        }
+    }
+
+    /**
+     * The installer runs the host page's Check and admit on the local host from the command line: a host whose required
+     * check fails is refused in words naming that check and stays waiting; an admitted host is only checked again.
+     */
+    @Test
+    void theLocalHostIsCheckedFromTheCommandLineAndAdmittedOnlyWhenItsChecksPass() {
+        // Another journey of this class may have run the lane before, which closed the datasource it opened for good.
+        if (HohenheimDatabase.datasource().isClosed()) {
+            HohenheimDatabase.openDatasource();
+        }
+        HostFixtures.LocalHostState before = HostFixtures.captureLocal();
+        // A daemon that never answers: the required daemon check fails, as on a host without a container engine.
+        DockerClient.overrideLocalTransportForTest(() -> new DockerTransport() {
+            @Override
+            public byte[] roundTrip(byte[] request, long timeoutMs) throws IOException {
+                throw new ConnectException("fixture: no daemon");
+            }
+
+            @Override
+            public byte[] roundTrip(byte[] request, long timeoutMs, long maxResponseBytes) throws IOException {
+                throw new ConnectException("fixture: no daemon");
+            }
+        });
+        try {
+            HostFixtures.blockLocal();
+
+            // 1. A waiting local host whose daemon check fails is refused, the check named in words, exit status 1.
+            assertThatThrownBy(() -> checkLocalHost(line -> { }))
+                .as("step 1: the refusal names the failed required check in words")
+                .isInstanceOfSatisfying(OfflineCommandException.class, refused -> {
+                    assertThat(refused.exitStatus()).isEqualTo(OfflineCommandException.REFUSED);
+                    assertThat(refused.getMessage()).contains("Host local is not admitted yet")
+                        .contains("Container daemon reachable").doesNotContain("check_daemon");
+                });
+            Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
+            assertThat((String) local.get(HostModel.ADMISSION)).as("step 1: the host still waits")
+                .isEqualTo(HostModel.ADMISSION_BLOCKED);
+            assertThat((Object) local.get(HostModel.PROBED_AT)).as("step 1: and its report was stored").isNotNull();
+
+            // 2. An admitted local host is only checked again: the answer names the failing check, and the command
+            //    never takes the admission away (that is cordoning, an operator's own decision).
+            local.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
+            Models.get(HostModel.class).save(local);
+            List<String> out = new ArrayList<>();
+            assertThat(checkLocalHost(out::add))
+                .as("step 2: the command claims the run").isTrue();
+            assertThat(String.join("\n", out)).as("step 2: checked, the failing check named")
+                .contains("Host local checked; these required checks fail: Container daemon reachable");
+            assertThat((String) Models.get(HostModel.class).findById(HostModel.localHostId())
+                    .get(HostModel.ADMISSION))
+                .as("step 2: and it stays admitted").isEqualTo(HostModel.ADMISSION_ADMITTED);
+        } finally {
+            DockerClient.overrideLocalTransportForTest(null);
+            before.restore();
+        }
+    }
+
+    /**
+     * {@code --check-local-host} through the lane, then a live control-plane datasource again: the lane closes the one
+     * it opened for good, and this journey reads the host it wrote afterwards, as the next boot would.
+     */
+    private static boolean checkLocalHost(Consumer<String> out) {
+        try {
+            return offline(new String[] {CheckLocalHostCommand.FLAG}, out);
+        } finally {
+            HohenheimDatabase.openDatasource();
         }
     }
 

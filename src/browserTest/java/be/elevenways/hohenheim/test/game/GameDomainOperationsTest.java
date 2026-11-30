@@ -486,6 +486,24 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             assertThat(second).as("step 3: position 1 right after his lobby, the answer saying the line as written")
                 .contains("The try line of " + PREFIX + "blackblock-" + tag
                     + " now reads: try = [\"lobby\", \"heliodor\", \"gypsum\"]");
+            // 3b. A position GIVEN equal to the stored one is a place asked for all the same (it moved nothing after
+            //     brief F13: the form re-sends the stored position, so equal read as not asked). Heliodor's stored rank
+            //     among Hohenheim's backends is not its whole-line place, so asking for that number moves it there.
+            Integer storedPlace = backends.findPair(proxy, heliodor).get(GameProxyBackendModel.POSITION);
+            assertThat(storedPlace).as("fixture: its stored rank is not its whole-line place").isNotNull()
+                .isNotEqualTo(1);
+            List<String> asked = new ArrayList<>(List.of("\"lobby\"", "\"gypsum\""));
+            asked.add(Math.min(storedPlace, 2), "\"heliodor\"");
+            String same = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
+                "position", storedPlace), "step 3b");
+            answers.add(same);
+            assertThat(same).as("step 3b: THE ASSERTION, the given place is applied")
+                .contains("The try line of " + PREFIX + "blackblock-" + tag + " now reads: try = ["
+                    + String.join(", ", asked) + "]");
+            assertThat(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
+                "position", 1), "step 3b"))
+                .as("step 3b: and back right after his lobby").contains("now reads: try = [\"lobby\", \"heliodor\", "
+                    + "\"gypsum\"]");
 
             // 4. His creative address, forced onto creative with spawn to fall back on: the file is his real shape,
             //    his own server, try name, forced host, settings and comments untouched.
