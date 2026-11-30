@@ -53,6 +53,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -240,20 +241,10 @@ final class AppOverview {
      * terminates HTTP here (a TLS passthrough site protects nothing).
      */
     static @Nullable WidgetInstance protection(@NonNull List<Row> sites, @NonNull AccessContext access) {
-        Conduit conduit = access.conduit();
-        String panelSlug = CmsSupport.panelSlug(conduit);
-        LocaleChain locales = conduit.getLocales();
-        MessageResolver resolver = conduit.getMessageResolver();
-        List<Row> served = new ArrayList<>();
-        for (Row site : sites) {
-            if (SiteParts.servesHttp(site)) {
-                served.add(site);
-            }
-        }
+        List<Row> served = servingHttp(sites);
         if (served.isEmpty()) {
             return null;
         }
-        boolean prefix = served.size() > 1;
         List<Integer> siteIds = new ArrayList<>();
         for (Row site : served) {
             siteIds.add(site.get(SiteModel.ID));
@@ -261,9 +252,69 @@ final class AppOverview {
         // Every served site's paths, their lists and rules: the same reads for one path as for many.
         List<Row> allPaths = Models.get(ProtectedPathModel.class).find()
             .where(ProtectedPathModel.SITE_ID.in(siteIds)).all();
-        AccessListRules read = AccessListRules.ofPaths(allPaths);
-        Set<String> openPaths = CmsSupport.openable(access, HohenheimSlugs.PROTECTED_PATHS,
-            allPaths.stream().map(path -> path.get(ProtectedPathModel.ID)).toList(), null);
+        return protectionCard(served, allPaths, AccessListRules.of(listIds(served, allPaths)), true, access);
+    }
+
+    /**
+     * {@link #protection} of a linked server's app: its kept sites' kept paths, read against the lists and rules
+     * kept of that server, linking nowhere here (those records' pages are that server's).
+     *
+     * @param sites the sites that server keeps of the app
+     */
+    static @Nullable WidgetInstance heldProtection(@NonNull String peer, @NonNull List<KeptRow> sites,
+                                                   @NonNull AccessContext access) {
+        List<Row> served = servingHttp(sites);
+        if (served.isEmpty()) {
+            return null;
+        }
+        Map<String, List<KeptRow>> kept = ClusterLists.grouped(Models.get(ProtectedPathModel.class),
+            ProtectedPathModel.MODEL_ID, ProtectedPathModel.SITE_ID.getName());
+        List<Row> allPaths = new ArrayList<>();
+        for (Row site : served) {
+            allPaths.addAll(kept.getOrDefault(peer + "-" + site.get(SiteModel.ID), List.of()));
+        }
+        allPaths.sort(Comparator.comparing((Row path) -> path.get(ProtectedPathModel.ID),
+            Comparator.nullsLast(Comparator.<Integer>naturalOrder())));
+        return protectionCard(served, allPaths, AccessListRules.held(peer, listIds(served, allPaths)), false, access);
+    }
+
+    private static @NonNull List<Row> servingHttp(@NonNull List<? extends Row> sites) {
+        List<Row> served = new ArrayList<>();
+        for (Row site : sites) {
+            if (SiteParts.servesHttp(site)) {
+                served.add(site);
+            }
+        }
+        return served;
+    }
+
+    /** @return the lists the sites and their paths follow */
+    private static @NonNull List<Integer> listIds(@NonNull List<Row> sites, @NonNull List<Row> paths) {
+        List<Integer> ids = new ArrayList<>();
+        for (Row site : sites) {
+            ids.add(site.get(SiteModel.ACCESS_LIST_ID));
+        }
+        for (Row path : paths) {
+            ids.add(path.get(ProtectedPathModel.ACCESS_LIST_ID));
+        }
+        return ids;
+    }
+
+    /**
+     * THE Protection card ("Who reaches it" on board FO119) of served sites and their paths, read against {@code read}.
+     *
+     * @param linksHere whether its rows and its Protect a path door lead to this server's pages of those records
+     */
+    private static @NonNull WidgetInstance protectionCard(@NonNull List<Row> served, @NonNull List<Row> allPaths,
+                                                          @NonNull AccessListRules read, boolean linksHere,
+                                                          @NonNull AccessContext access) {
+        Conduit conduit = access.conduit();
+        String panelSlug = CmsSupport.panelSlug(conduit);
+        LocaleChain locales = conduit.getLocales();
+        MessageResolver resolver = conduit.getMessageResolver();
+        boolean prefix = served.size() > 1;
+        Set<String> openPaths = linksHere ? CmsSupport.openable(access, HohenheimSlugs.PROTECTED_PATHS,
+            allPaths.stream().map(path -> path.get(ProtectedPathModel.ID)).toList(), null) : Set.of();
         List<AppProtection> rows = new ArrayList<>();
         for (Row site : served) {
             String lead = prefix ? site.get(SiteModel.NAME) + " " : "";
@@ -275,7 +326,7 @@ final class AppOverview {
                 Integer listId = path.get(ProtectedPathModel.ACCESS_LIST_ID);
                 // How visitors get in, in words, when the list is plain; otherwise the list it follows, by name.
                 Microcopy how = open ? null
-                    : AccessRuleSummaries.protectionOf(AccessRuleSummaries.wayOf(read.rulesOf(listId)));
+                    : AccessRuleSummaries.protectionOf(AccessRuleSummaries.wayOf(read.rulesOf(listId)), read);
                 Integer pathId = path.get(ProtectedPathModel.ID);
                 rows.add(new AppProtection(lead + path.get(ProtectedPathModel.PATH),
                     openPaths.contains(String.valueOf(pathId))
@@ -286,10 +337,10 @@ final class AppOverview {
                     open, true));
             }
             rows.add(wholeApp(site, lead + text(paths.isEmpty() ? "whole_app" : "everything_else", locales,
-                resolver), access));
+                resolver), read, linksHere, access));
         }
         Integer siteId = served.size() == 1 ? served.get(0).get(SiteModel.ID) : null;
-        String protectUrl = siteId != null && opens(access, HohenheimSlugs.SITES, siteId,
+        String protectUrl = linksHere && siteId != null && opens(access, HohenheimSlugs.SITES, siteId,
             HohenheimSlugs.PROTECTED_PATHS)
             ? CmsRoutes.subpage(panelSlug, HohenheimSlugs.SITES, siteId, HohenheimSlugs.PROTECTED_PATHS).toUrl()
             : null;
@@ -334,11 +385,22 @@ final class AppOverview {
      * THE whole-app line of one site, on its overview's Protection card and atop its Protection tab: the access list
      * every visitor passes on every address, linked to that list's rules for a viewer who may open them, with how it
      * lets visitors in; "Open to everyone" without one. A list that lets everyone through reads as open, never as
-     * protected, by the gate's own reading ({@link ProtectedPathInvariant#listAdmitsEveryone}).
+     * protected, by the gate's own reading ({@link AccessListRules#admitsEveryone}).
      *
      * @param label the line's own words ("Whole app" on the overview), null to lead with the list's name (the tab)
      */
     static @NonNull AppProtection wholeApp(@NonNull Row site, @Nullable String label, @NonNull AccessContext access) {
+        Integer listId = site.get(SiteModel.ACCESS_LIST_ID);
+        return wholeApp(site, label, AccessListRules.of(listId == null ? List.of() : List.of(listId)), true, access);
+    }
+
+    /**
+     * @param read      the lists and rules the site's own list is read from
+     * @param linksHere whether the line leads to this server's page of its list
+     */
+    private static @NonNull AppProtection wholeApp(@NonNull Row site, @Nullable String label,
+                                                   @NonNull AccessListRules read, boolean linksHere,
+                                                   @NonNull AccessContext access) {
         Conduit conduit = access.conduit();
         LocaleChain locales = conduit.getLocales();
         MessageResolver resolver = conduit.getMessageResolver();
@@ -348,16 +410,16 @@ final class AppOverview {
                 : HohenheimMicrocopy.PROTECTED_PATH.of("open_to_everyone").resolve(locales, resolver), null,
                 text("whole_app_anyone", locales, resolver), false, false);
         }
-        boolean open = ProtectedPathInvariant.listAdmitsEveryone(listId);
-        Microcopy list = HohenheimMicrocopy.APP_OVERVIEW.of("by_list").withArg("list", listName(listId));
-        Microcopy letsIn = AccessRuleSummaries.letsInOf(listId);
-        String url = rulesUrl(access, listId);
+        boolean open = read.admitsEveryone(listId);
+        Microcopy list = HohenheimMicrocopy.APP_OVERVIEW.of("by_list").withArg("list", read.nameOf(listId));
+        Microcopy letsIn = AccessRuleSummaries.letsInOf(listId, read);
+        String url = linksHere ? rulesUrl(access, listId) : null;
         if (label == null) {
             return new AppProtection(list.resolve(locales, resolver), url, letsIn.resolve(locales, resolver), open,
                 true);
         }
         Microcopy summary = open
-            ? HohenheimMicrocopy.APP_OVERVIEW.of("list_admits_everyone").withArg("list", listName(listId))
+            ? HohenheimMicrocopy.APP_OVERVIEW.of("list_admits_everyone").withArg("list", read.nameOf(listId))
             : HohenheimMicrocopy.APP_OVERVIEW.of("whole_app_list").withArg("list", list).withArg("lets_in", letsIn);
         return new AppProtection(label, url, summary.resolve(locales, resolver), open, true);
     }
@@ -549,10 +611,27 @@ final class AppOverview {
         Wording words = Wording.of(access);
         HeldApp app = facts == null ? HeldApp.unreadable(row.key(), row.title(), server, words)
             : HeldApp.of(facts, server, words);
-        List<WidgetInstance> resources = source == Source.WORKLOAD ? List.of(resources(InstanceOverview.heldGauges(row,
-            access.conduit().getLocales(), access.conduit().getMessageResolver()))) : List.of();
-        return heldWidgets(app, domains, facts == null ? null : facts.open(),
+        LocaleChain locales = access.conduit().getLocales();
+        MessageResolver resolver = access.conduit().getMessageResolver();
+        boolean workload = source == Source.WORKLOAD;
+        List<WidgetInstance> resources = workload ? List.of(resources(InstanceOverview.heldResourceGauges(row,
+            ClusterLists.grouped(Models.get(InstanceVolumeModel.class), InstanceVolumeModel.MODEL_ID,
+                InstanceVolumeModel.INSTANCE_ID.getName()).getOrDefault(ClusterLists.sibling(row, row.key()),
+                List.of()), locales, resolver))) : List.of();
+        return heldWidgets(app, domains, heldProtection(row.peer(), keptSites(row, source), access),
+            workload ? InstanceOverview.heldDetailFacts(row, locales, resolver) : List.of(),
+            facts == null ? null : facts.open(),
             facts == null || facts.address() == null ? null : facts.address().primary(), resources, access);
+    }
+
+    /** @return the sites a linked server keeps of its app: a website itself, every site serving a workload, none */
+    private static @NonNull List<KeptRow> keptSites(@NonNull KeptRow row, @NonNull Source source) {
+        return switch (source) {
+            case WEBSITE -> List.of(row);
+            case WORKLOAD -> ClusterLists.grouped(Models.get(SiteModel.class), SiteModel.MODEL_ID,
+                SiteModel.INSTANCE_ID.getName()).getOrDefault(ClusterLists.sibling(row, row.key()), List.of());
+            case STACK -> List.of();
+        };
     }
 
     /**
@@ -560,14 +639,8 @@ final class AppOverview {
      *         every site serving a workload, none of a stack; read with the kept rows of the request
      */
     private static @NonNull List<KeptRow> keptDomains(@NonNull KeptRow row, @NonNull Source source) {
-        List<KeptRow> sites = switch (source) {
-            case WEBSITE -> List.of(row);
-            case WORKLOAD -> ClusterLists.grouped(Models.get(SiteModel.class), SiteModel.MODEL_ID,
-                SiteModel.INSTANCE_ID.getName()).getOrDefault(ClusterLists.sibling(row, row.key()), List.of());
-            case STACK -> List.of();
-        };
         List<KeptRow> domains = new ArrayList<>();
-        for (KeptRow site : sites) {
+        for (KeptRow site : keptSites(row, source)) {
             for (Row domain : SiteParts.keptDomainsOf(site)) {
                 domains.add((KeptRow) domain);
             }
@@ -672,23 +745,32 @@ final class AppOverview {
      * an app not online yet) draws no Addresses card: its empty card here could only ask for an address this server
      * cannot add. Its Details then take the wide column, as a local stack's do, unless its live Resources card does.
      *
-     * @param open      where its Open site goes, as its server told it; null for none
-     * @param main      the address its server's own page marks as its main one (the told primary), null for none
-     * @param resources its live Resources card, a workload's: the gauges whose link that server streams, none else
+     * @param protection its Protection card (who reaches it), from the paths and lists that server keeps; null for an
+     *                   app none of whose sites serves HTTP
+     * @param open       where its Open site goes, as its server told it; null for none
+     * @param main       the address its server's own page marks as its main one (the told primary), null for none
+     * @param resources  its live Resources card, a workload's: the gauges whose link that server streams, the disk
+     *                   and volumes it measured, none else
+     * @param more       the Details lines its kind adds after the facts every app page leads with
      */
     private static @NonNull WidgetTree heldWidgets(@NonNull HeldApp app, @NonNull List<KeptRow> domains,
-                                                   @Nullable String open, @Nullable String main,
-                                                   @NonNull List<WidgetInstance> resources,
+                                                   @Nullable WidgetInstance protection,
+                                                   @NonNull List<WidgetFact> more, @Nullable String open,
+                                                   @Nullable String main, @NonNull List<WidgetInstance> resources,
                                                    @NonNull AccessContext access) {
         Cells cells = app.cells();
         String server = app.held().name();
         List<WidgetInstance> top = new ArrayList<>();
         top.add(notice(AlertVariant.INFO, access.text(HohenheimMicrocopy.HELD_APP.of("held_app_waiting_tabs_title")),
             access.text(HohenheimMicrocopy.HELD_APP.of("held_app_waiting_tabs").withArg("server", server))));
-        WidgetInstance details = details(identity(cells, null, server, access));
+        List<WidgetFact> facts = new ArrayList<>(identity(cells, null, server, access));
+        facts.addAll(more);
+        WidgetInstance details = details(facts);
         if (domains.isEmpty()) {
-            return resources.isEmpty() ? compose(top, List.of(details), List.of())
-                : compose(top, resources, List.of(details));
+            List<WidgetInstance> wide = new ArrayList<>();
+            addIfPresent(wide, protection);
+            wide.addAll(resources);
+            return wide.isEmpty() ? compose(top, List.of(details), List.of()) : compose(top, wide, List.of(details));
         }
         List<AppAddress> rows = new ArrayList<>();
         for (KeptRow domain : domains) {
@@ -699,6 +781,7 @@ final class AppOverview {
         wide.add(card(HohenheimMicrocopy.APP_OVERVIEW.of("addresses"),
             new WidgetInstance(HohenheimWidgets.APP_ADDRESSES.id(), Map.of()).withData(rows),
             HohenheimMicrocopy.APP_OVERVIEW.of("open_site"), open, "up-right-from-square"));
+        addIfPresent(wide, protection);
         wide.addAll(resources);
         return compose(top, wide, List.of(details));
     }
@@ -737,12 +820,8 @@ final class AppOverview {
         return new WidgetInstance(AlertWidget.ID, Map.of("variant", variant.token())).withData(NoticeData.of(title,
             body));
     }
-    // -- helpers ----------------------------------------------------------------------
 
-    private static @NonNull String listName(@Nullable Integer accessListId) {
-        Row list = Models.get(AccessListModel.class).findById(accessListId);
-        return list == null ? "#" + accessListId : String.valueOf((Object) list.get(AccessListModel.NAME));
-    }
+    // -- helpers ----------------------------------------------------------------------
 
     private static void addIfPresent(@NonNull List<WidgetInstance> widgets, @Nullable WidgetInstance widget) {
         if (widget != null) {

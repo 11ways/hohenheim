@@ -16,6 +16,7 @@ import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.HeldRecords.Holder;
 import be.elevenways.zenit.cms.common.resource.PlacedCreates;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
+import be.elevenways.zenit.cms.common.resource.ResourceList;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -98,6 +99,16 @@ final class ClusterLists {
         return declare(id, records, ClusterLists::holderOf,
             row -> row instanceof KeptRow kept ? kept.listKey() : String.valueOf((Object) row.get("id")), things,
             count);
+    }
+
+    /**
+     * @param held what of the servers this one manages the list shows beside its own rows, null for none (a /manage
+     *             twin's)
+     * @return the list showing those under its Server column, its notice saying while one of them does not answer
+     */
+    static <T> ResourceList.@NonNull Builder<T> listing(ResourceList.@NonNull Builder<T> list,
+                                                       @Nullable HeldRecords<T> held) {
+        return held == null ? list : list.held(held).notice(held::notice);
     }
 
     /**

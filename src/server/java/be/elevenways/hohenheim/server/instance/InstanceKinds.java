@@ -17,8 +17,10 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.peer.PeerRecords;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -338,11 +340,32 @@ public final class InstanceKinds {
         return isolations.isEmpty() ? EnumSet.of(WorkloadIsolation.SHARED_KERNEL) : isolations;
     }
 
-    /** @return the runtime of the host this record names (a missing host reads as the local Docker daemon) */
+    /**
+     * @return the runtime of the host this record names (a missing host reads as the local Docker daemon); a linked
+     *         server's record names a host of that server, read from the hosts this server keeps of it (its own
+     *         local host for none), never this server's host of that id
+     */
     public static @NonNull String hostRuntimeOf(@NonNull Row instance) {
-        Row server = Models.get(HostModel.class).findById(
-            HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID)));
+        Row server;
+        if (instance instanceof HeldRow held) {
+            Integer hostId = instance.get(InstanceModel.HOST_ID);
+            server = hostId != null ? PeerRecords.heldRow(Models.get(HostModel.class), held.peer() + "-" + hostId)
+                : keptLocalHost(held.peer());
+        } else {
+            server = Models.get(HostModel.class).findById(
+                HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID)));
+        }
         return server == null ? HostModel.RUNTIME_DOCKER : HostModel.runtimeOf(server);
+    }
+
+    /** @return the local daemon's host a linked server keeps of its own, by its reserved name; null for none kept */
+    private static @Nullable Row keptLocalHost(@NonNull String peer) {
+        for (Row host : PeerRecords.rowsOf(peer, Models.get(HostModel.class))) {
+            if (HostModel.LOCAL_HOST_NAME.equals(host.get(HostModel.NAME))) {
+                return host;
+            }
+        }
+        return null;
     }
 
     /**

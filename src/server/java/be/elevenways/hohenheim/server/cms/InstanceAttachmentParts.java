@@ -39,6 +39,7 @@ import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceAuthority;
@@ -69,6 +70,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -371,7 +373,7 @@ public final class InstanceAttachmentParts {
 
     /** @return the operator's instance-database attachments */
     public static @NonNull PanelResource<Row> databasesAdmin() {
-        return databases(HohenheimIds.id("instance_database"))
+        return databases(HohenheimIds.id("instance_database"), HELD_LINKS)
             .scope(DATABASE_ROWS)
             .tabs(ResourceTabs.<Row>none().withHistory().withContributions())
             .build();
@@ -379,7 +381,7 @@ public final class InstanceAttachmentParts {
 
     /** @return the tenant's attachments: those of instances it may view; the contributed tabs only */
     public static @NonNull PanelResource<Row> databasesManage() {
-        return ManageTwin.reached(databases(ManageTwin.id("instance_database")), TenantScopes.INSTANCE_DATABASES,
+        return ManageTwin.reached(databases(ManageTwin.id("instance_database"), null), TenantScopes.INSTANCE_DATABASES,
                 ResourceTabs.<Row>none().withContributions())
             .build();
     }
@@ -387,7 +389,8 @@ public final class InstanceAttachmentParts {
     /**
      * The Attached databases tab of an instance on a Docker daemon (injection rides the link network, which an Incus
      * container or VM has none of): the attachment list of the hosting panel narrowed to it, where an operator
-     * attaches and detaches.
+     * attaches and detaches. A linked server's workload opens it too: it lists the attachments that server keeps of
+     * it ({@link #HELD_LINKS}), and offers no attach, change or detach.
      *
      * @param operator whether the tab is the operator's, over {@link #databasesAdmin}, or a delegate's
      */
@@ -397,7 +400,36 @@ public final class InstanceAttachmentParts {
             .secondary()
             .lead(HohenheimMicrocopy.INSTANCE_DATABASE.of("lead"))
             .visibleWhen((instance, access) -> injectsDatabases(instance))
-            .hide(HohenheimSlugs.INSTANCE_DATABASES, InstanceDatabaseModel.INSTANCE_ID.getName());
+            .hide(HohenheimSlugs.INSTANCE_DATABASES, InstanceDatabaseModel.INSTANCE_ID.getName())
+            .servingHeld();
+    }
+
+    /**
+     * The attachments of every server this one manages, as each keeps them: the database a relation the framework
+     * titles from the databases kept of that server, its engine its kept value and its state as that server told it
+     * (DatabaseStates); a held attachment opens nothing and offers no action.
+     */
+    private static final HeldRecords<Row> HELD_LINKS = ClusterLists.declareRows(HohenheimIds.id("instance_database"),
+            access -> List.copyOf(ClusterLists.rows(Models.get(InstanceDatabaseModel.class),
+                InstanceDatabaseModel.MODEL_ID)),
+            "held_band_attached_databases", "list_attached_database_count")
+        .cells(InstanceAttachmentParts::heldLinkCell)
+        .build();
+
+    /** @return a held attachment's cell: its database's engine and state as kept and told, else its own value */
+    private static @Nullable Object heldLinkCell(@NonNull Row row, @NonNull ColumnSpec column) {
+        KeptRow link = (KeptRow) row;
+        if (!ENGINE_COLUMN.equals(column.name()) && !STATE_COLUMN.equals(column.name())) {
+            return column.source() == null ? null : link.get(column.source().getName());
+        }
+        KeptRow database = ClusterLists.byKey(Models.get(DatabaseModel.class), DatabaseStates.KIND)
+            .get(ClusterLists.sibling(link, link.get(InstanceDatabaseModel.DATABASE_ID)));
+        if (database == null) {
+            return null;
+        }
+        return ENGINE_COLUMN.equals(column.name())
+            ? EnumBadgeState.ofNullable(DatabaseModel.ENGINE, database.get(DatabaseModel.ENGINE))
+            : ClusterLists.toldState(database);
     }
 
     /** @return whether the instance runs on a Docker daemon, the one runtime a database is injected into */
@@ -410,8 +442,11 @@ public final class InstanceAttachmentParts {
      * An attachment is its two sides: the instance is its fixed parent (attached from that instance's tab, never
      * re-pointed), the database is chosen once and frozen after. The picker offers only databases not attached yet,
      * each with its engine and state; the save keeps its own refusal of a duplicate.
+     *
+     * @param held the attachments of the servers this one manages its list shows beside its own, null for none
      */
-    private static PanelResource.@NonNull Builder<Row> databases(@NonNull Identifier id) {
+    private static PanelResource.@NonNull Builder<Row> databases(@NonNull Identifier id,
+                                                                @Nullable HeldRecords<Row> held) {
         FormSpec form = FormSpec.builder()
             .createTitle(HohenheimMicrocopy.INSTANCE_DATABASE.of("add"))
             .add(RelationPick.of(InstanceDatabaseModel.INSTANCE_ID, InstanceModel.MODEL_ID).build())
@@ -462,9 +497,10 @@ public final class InstanceAttachmentParts {
                 .build())
             // The env prefix names the injected variable family; nothing else here is text. A row opens the database
             // it attaches; the attachment's own form is its Edit.
-            .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL).search(InstanceDatabaseModel.ENV_PREFIX)
+            .list(ClusterLists.listing(ResourceList.rows(table).chrome(ListChrome.MINIMAL)
+                .search(InstanceDatabaseModel.ENV_PREFIX)
                 .rowLink((link, request) -> CmsRoutes.open(request.panelSlug(), HohenheimSlugs.DATABASES,
-                    link.get(InstanceDatabaseModel.DATABASE_ID)))
+                    link.get(InstanceDatabaseModel.DATABASE_ID))), held)
                 .build())
             .writes(ResourceMutations.rows()
                 .create()

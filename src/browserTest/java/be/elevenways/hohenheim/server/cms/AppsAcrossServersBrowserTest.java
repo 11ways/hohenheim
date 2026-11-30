@@ -8,14 +8,20 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StackModel;
@@ -28,6 +34,7 @@ import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -171,23 +178,59 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 .setFullPage(true));
 
             // 6. A linked server's workload opens the SAME page a workload of this server opens, under the key the
-            //    master keeps it by, drawn from what its server told: its name, kind, host and server, the waiting
-            //    tabs said in words, its power verbs (they run where it lives), and no other tab.
+            //    master keeps it by, drawn from what its server told and what the master keeps of it: its name, kind,
+            //    host and server, the tabs that still wait said in words, its power verbs (they run where it lives).
             String heldWorkloadPage = "/admin/" + HohenheimSlugs.INSTANCES + "/" + peerOf(kuifje) + "-103";
             navigateToApp(heldWorkloadPage + "/page/" + RecordOverview.SLUG);
             waitForHydration();
             String held = page.locator("body").textContent();
             assertThat(held).as("step 6: Kuifje's workload by its told facts").contains("kuifje-api")
                 .contains("Kuifje").contains("kuifje").contains("Restart")
-                .contains("Logs, console, files, stats, backups, volumes, databases and history wait");
+                .contains("Logs, console, files, backups and history wait");
+            //    Who reaches it, as board FO119 draws it: the path its site protects by the list Kuifje keeps (its one
+            //    network rule, as Kuifje keeps it), and everything else open to anyone; no door to this server's pages.
+            String main = page.locator("main").innerText();
+            assertThat(main).as("step 6: who reaches it, from Kuifje's kept paths and lists").contains("/admin")
+                .contains("1 rule").contains("Everything else").contains("Anyone who has the address can open")
+                .doesNotContain("Protect a path");
+            //    Resources: its live gauges, the disk Kuifje measured and its volume against its limit; Details: its
+            //    database by the name Kuifje shows and its last backup, as Kuifje keeps them.
+            assertThat(main).as("step 6: the kept disk, volume, database and backup").contains("Volume uploads")
+                .contains("kuifje-api-db (").contains("Last one");
+            //    Its tabs: the overview, the live Stats Kuifje streams, and the Volumes and Databases Kuifje keeps of
+            //    it; no tab that shows what only runs on Kuifje (deploys, console, files, history).
             Object linked = page.locator("a[href*='" + heldWorkloadPage + "/page/']").evaluateAll(
                 "links => [...new Set(links.map(link => link.getAttribute('href').split('/page/')[1]"
                     + ".split(/[?#]/)[0]))]");
             assertThat(linked).as("step 6: the page's tab links read").isInstanceOf(List.class);
             assertThat(((List<?>) linked).stream().map(String::valueOf).toList())
-                .as("step 6: no tab beside the overview (a strip of one is not drawn)")
-                .isSubsetOf(RecordOverview.SLUG);
-            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("held-app-page.png")).setFullPage(true));
+                .as("step 6: the served tabs and no other").containsExactlyInAnyOrder(RecordOverview.SLUG,
+                    HohenheimSlugs.Tab.STATS, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES);
+            shots("held-app-page");
+            assertThat(page.navigate(baseUrl() + heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.CONSOLE).status())
+                .as("step 6: a tab of what runs on Kuifje is not served").isEqualTo(404);
+            //    Stats opens Kuifje's live readings by the app's key among every server's (relayed from Kuifje).
+            navigateToApp(heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.STATS);
+            waitForHydration();
+            assertThat(page.locator("hh-instance-stats").count()).as("step 6: Kuifje's running app's live charts")
+                .isEqualTo(1);
+            assertThat(page.content()).as("step 6: they follow Kuifje's app by its key")
+                .contains(peerOf(kuifje) + "-103");
+            shots("held-app-stats");
+            //    Volumes and Databases list what Kuifje keeps of the app, under no Server column, offering no add.
+            for (String[] tab : new String[][] {{HohenheimSlugs.Tab.VOLUMES, "uploads", "held-app-volumes"},
+                    {HohenheimSlugs.Tab.DATABASES, "kuifje-api-db", "held-app-databases"}}) {
+                navigateToApp(heldWorkloadPage + "/page/" + tab[0]);
+                waitForHydration();
+                BoundedAssertions.assertThat(page.locator("pl-table-body pl-table-row")
+                    .filter(new Locator.FilterOptions().setHasText(tab[1]))).isVisible();
+                assertThat(page.locator("pl-table-cell[data-column='server']").count())
+                    .as("step 6: %s under no Server column", tab[0]).isZero();
+                assertThat(page.locator("main a[href*='/create']").count()).as("step 6: no add on Kuifje's app")
+                    .isZero();
+                shots(tab[2]);
+            }
+            page.setViewportSize(1440, 900);
             //    This server's own workload opens the same page, for the board's comparison of the two.
             navigateToApp("/admin/" + HohenheimSlugs.INSTANCES + "/" + ownApp.get(InstanceModel.ID) + "/page/"
                 + RecordOverview.SLUG);
@@ -524,19 +567,122 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
 
     /**
      * Keeps one workload of a linked server as its sync keeps it: the portable document of a row never stored here,
-     * and what that server tells it offers (a running workload: Restart and Stop).
+     * on a host of that server's, what that server tells it offers (a running workload: Restart and Stop), and the
+     * records its page draws beside it: a volume with a limit, a database it uses with the state that server told,
+     * its newest backup, and a site serving it whose /admin path a network list protects.
      */
     private static void heldWorkload(UUID server, int id, String name) {
+        HostModel hosts = Models.get(HostModel.class);
+        Row host = hosts.createEmptyRow();
+        host.set(HostModel.ID, 510);
+        host.set(HostModel.NAME, "kuifje");
+        host.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
+        keep(server, HostModel.MODEL_ID, "510", "kuifje", portable(hosts, host));
         InstanceModel instances = Models.get(InstanceModel.class);
         Row instance = instances.createEmptyRow();
         instance.set(InstanceModel.ID, id);
         instance.set(InstanceModel.NAME, name);
-        instance.set(InstanceModel.KIND, "hohenheim:docker_container");
+        // A workspace: a kind that mounts declared volumes and takes injected databases on Docker.
+        instance.set(InstanceModel.KIND, WorkspaceKind.ID.toString());
         instance.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
+        instance.set(InstanceModel.HOST_ID, 510);
+        instance.set(InstanceModel.BACKUP_TARGET_ID, 511);
+        instance.set(InstanceModel.DISK_USED_BYTES, 3L << 30);
+        instance.set(InstanceModel.DISK_LIMIT_BYTES, 10L << 30);
+        instance.set(InstanceModel.DISK_OBSERVED_AT, Now.instant());
         keep(server, InstanceModel.MODEL_ID, String.valueOf(id), name, portable(instances, instance));
         keep(server, CarriedOperations.OFFERS, CarriedOperations.offerKey(InstanceModel.MODEL_ID, String.valueOf(id)),
             String.valueOf(id), Zenit.DRY.toJson(Map.of(InstanceOperations.RESTART.id().toString(), Map.of(),
                 InstanceOperations.STOP.id().toString(), Map.of())));
+        InstanceVolumeModel volumes = Models.get(InstanceVolumeModel.class);
+        Row volume = volumes.createEmptyRow();
+        volume.set(InstanceVolumeModel.ID, 512);
+        volume.set(InstanceVolumeModel.INSTANCE_ID, id);
+        volume.set(InstanceVolumeModel.NAME, "uploads");
+        volume.set(InstanceVolumeModel.CONTAINER_PATH, "/srv/uploads");
+        volume.set(InstanceVolumeModel.QUOTA_BYTES, 2L << 30);
+        volume.set(InstanceVolumeModel.USED_BYTES, 1L << 30);
+        volume.set(InstanceVolumeModel.OBSERVED_AT, Now.instant());
+        keep(server, InstanceVolumeModel.MODEL_ID, "512", "uploads", portable(volumes, volume));
+        DatabaseModel databases = Models.get(DatabaseModel.class);
+        Row database = databases.createEmptyRow();
+        database.set(DatabaseModel.ID, 513);
+        database.set(DatabaseModel.NAME, "kuifje-api-db");
+        database.set(DatabaseModel.ENGINE, "postgres");
+        database.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED);
+        database.set(DatabaseModel.HOST_ID, 510);
+        database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        keep(server, DatabaseModel.MODEL_ID, "513", "kuifje-api-db", portable(databases, database));
+        DatabaseVerdict running = new DatabaseVerdict(DatabaseVerdict.State.RUNNING, null);
+        Map<String, Object> told = new LinkedHashMap<>(StoredDocumentValues.portableDocument(databases, database,
+            databases.getResolvedDatasource()));
+        told.put("shown_name", "kuifje-api-db");
+        told.put("used_by", List.of(name));
+        told.put("state", ToldFacts.line(running.cell()));
+        told.put("health", ToldFacts.health(running.health()));
+        keep(server, DatabaseStates.KIND, "513", "kuifje-api-db", Zenit.DRY.toJson(told));
+        InstanceDatabaseModel links = Models.get(InstanceDatabaseModel.class);
+        Row link = links.createEmptyRow();
+        link.set(InstanceDatabaseModel.ID, 514);
+        link.set(InstanceDatabaseModel.INSTANCE_ID, id);
+        link.set(InstanceDatabaseModel.DATABASE_ID, 513);
+        link.set(InstanceDatabaseModel.ENV_PREFIX, "DB");
+        keep(server, InstanceDatabaseModel.MODEL_ID, "514", "DB", portable(links, link));
+        InstanceBackupModel backups = Models.get(InstanceBackupModel.class);
+        Row backup = backups.createEmptyRow();
+        backup.set(InstanceBackupModel.ID, 515);
+        backup.set(InstanceBackupModel.INSTANCE_ID, id);
+        backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+        backup.set(InstanceBackupModel.SIZE_BYTES, 212L << 20);
+        backup.set(InstanceBackupModel.CREATED_AT, Now.instant().minus(Duration.ofHours(6)));
+        keep(server, InstanceBackupModel.MODEL_ID, "515", "backup", portable(backups, backup));
+        SiteModel sites = Models.get(SiteModel.class);
+        Row site = sites.createEmptyRow();
+        site.set(SiteModel.ID, 516);
+        site.set(SiteModel.NAME, name + "-site");
+        site.set(SiteModel.SLUG, name + "-site");
+        site.set(SiteModel.STATUS, SiteModel.STATUS_ACTIVE);
+        site.set(SiteModel.UPSTREAM_KIND, "hohenheim:instance");
+        site.set(SiteModel.INSTANCE_ID, id);
+        site.set(SiteModel.ENABLED, true);
+        keep(server, SiteModel.MODEL_ID, "516", name + "-site", portable(sites, site));
+        SiteDomainModel domains = Models.get(SiteDomainModel.class);
+        Row domain = domains.createEmptyRow();
+        domain.set(SiteDomainModel.ID, 517);
+        domain.set(SiteDomainModel.SITE_ID, 516);
+        domain.set(SiteDomainModel.HOSTNAME, "api.kuifje.test");
+        domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
+        keep(server, SiteDomainModel.MODEL_ID, "517", "api.kuifje.test", portable(domains, domain));
+        AccessListModel lists = Models.get(AccessListModel.class);
+        Row list = lists.createEmptyRow();
+        list.set(AccessListModel.ID, 518);
+        list.set(AccessListModel.NAME, "production");
+        keep(server, AccessListModel.MODEL_ID, "518", "production", portable(lists, list));
+        AccessRuleModel rules = Models.get(AccessRuleModel.class);
+        Row rule = rules.createEmptyRow();
+        rule.set(AccessRuleModel.ID, 519);
+        rule.set(AccessRuleModel.ACCESS_LIST_ID, 518);
+        rule.set(AccessRuleModel.TYPE, AccessRuleModel.TYPE_IP_ALLOW);
+        rule.set(AccessRuleModel.ENABLED, true);
+        rule.set(AccessRuleModel.SORT, 0);
+        keep(server, AccessRuleModel.MODEL_ID, "519", "office", portable(rules, rule));
+        ProtectedPathModel paths = Models.get(ProtectedPathModel.class);
+        Row path = paths.createEmptyRow();
+        path.set(ProtectedPathModel.ID, 520);
+        path.set(ProtectedPathModel.SITE_ID, 516);
+        path.set(ProtectedPathModel.PATH, "/admin");
+        path.set(ProtectedPathModel.ACCESS_LIST_ID, 518);
+        keep(server, ProtectedPathModel.MODEL_ID, "520", "/admin", portable(paths, path));
+    }
+
+    /** Saves the page as it stands at 1440 and at 390 wide, for the board's comparison; then 1440 wide again. */
+    private void shots(String name) {
+        for (int width : new int[] {1440, 390}) {
+            page.setViewportSize(width, 900);
+            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve(name + "-" + width + ".png"))
+                .setFullPage(true));
+        }
+        page.setViewportSize(1440, 900);
     }
 
     /**

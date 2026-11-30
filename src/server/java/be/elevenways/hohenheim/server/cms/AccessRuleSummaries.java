@@ -18,6 +18,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * THE localized rendering of one access rule: what the node decides, in one line, plus
@@ -102,7 +103,8 @@ final class AccessRuleSummaries {
         return enabledBadge(Boolean.TRUE.equals(rule.get(AccessRuleModel.ENABLED)));
     }
 
-    private static @NonNull String providerName(@Nullable Object providerId) {
+    /** @return this server's sign-in provider's name, empty for none */
+    static @NonNull String providerName(@Nullable Object providerId) {
         if (!(providerId instanceof Number number)) {
             return "";
         }
@@ -200,6 +202,16 @@ final class AccessRuleSummaries {
      * @return the words, or null for no way
      */
     static @Nullable Microcopy protectionOf(@Nullable Way way) {
+        return protectionOf(way, AccessRuleSummaries::providerName);
+    }
+
+    /** {@link #protectionOf(Way)}, its sign-in provider named as {@code read}'s server holds it. */
+    static @Nullable Microcopy protectionOf(@Nullable Way way, @NonNull AccessListRules read) {
+        return protectionOf(way, read::providerName);
+    }
+
+    private static @Nullable Microcopy protectionOf(@Nullable Way way,
+                                                    @NonNull Function<@Nullable Object, String> providers) {
         if (way == null) {
             return null;
         }
@@ -210,7 +222,7 @@ final class AccessRuleSummaries {
             case ProtectPath.METHOD_NETWORK -> HohenheimMicrocopy.ACCESS_RULE.of("protection_network")
                 .withArg("way", label).withArg("count", way.count());
             case ProtectPath.METHOD_SIGN_IN -> HohenheimMicrocopy.ACCESS_RULE.of("protection_sign_in")
-                .withArg("way", label).withArg("provider", providerName(way.provider()));
+                .withArg("way", label).withArg("provider", providers.apply(way.provider()));
             default -> label;
         };
     }
@@ -247,5 +259,16 @@ final class AccessRuleSummaries {
         long rules = DeleteImpact.rulesOfAccessList(listId);
         return rules == 0 ? HohenheimMicrocopy.ACCESS_RULE.of("lets_in_nothing")
             : HohenheimMicrocopy.ACCESS_RULE.of("lets_in_rules").withArg("count", rules);
+    }
+
+    /** {@link #letsInOf(Integer)} of a list {@code read} holds, as its server holds it. */
+    static @NonNull Microcopy letsInOf(@NonNull Integer listId, @NonNull AccessListRules read) {
+        List<Row> rules = read.rulesOf(listId);
+        Microcopy plain = protectionOf(wayOf(rules), read);
+        if (plain != null) {
+            return plain;
+        }
+        return rules.isEmpty() ? HohenheimMicrocopy.ACCESS_RULE.of("lets_in_nothing")
+            : HohenheimMicrocopy.ACCESS_RULE.of("lets_in_rules").withArg("count", rules.size());
     }
 }

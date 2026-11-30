@@ -22,6 +22,7 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.ChildList;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
@@ -39,6 +40,7 @@ import be.elevenways.zenit.common.data.RowScope;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.widget.common.WidgetInstance;
@@ -81,7 +83,7 @@ public final class VolumeParts {
     /** @return the operator's volumes: declare, change and delete with data, under an instance that mounts them */
     public static @NonNull PanelResource<Row> admin() {
         VolumeDeclarationOperations.init();
-        return base(HohenheimIds.id("instance_volume"))
+        return base(HohenheimIds.id("instance_volume"), HELD)
             .scope(ROWS)
             .writes(ResourceMutations.rows().create(VolumeOperations.CREATE)
                 .update(VolumeOperations.UPDATE, row -> row.get(InstanceVolumeModel.VERSION)).build())
@@ -97,14 +99,16 @@ public final class VolumeParts {
 
     /** @return the tenant's volumes: those of instances it may view, read-only */
     public static @NonNull PanelResource<Row> manage() {
-        return ManageTwin.reached(base(ManageTwin.id("instance_volume")), TenantScopes.INSTANCE_VOLUMES,
+        return ManageTwin.reached(base(ManageTwin.id("instance_volume"), null), TenantScopes.INSTANCE_VOLUMES,
                 ResourceTabs.<Row>of(List.of(overview())).withContributions())
             .build();
     }
 
     /**
      * The Volumes tab of an instance whose kind mounts declared volumes: the volume list of the hosting panel narrowed
-     * to it; for any other kind a declared row would ride no deploy, so the tab is absent.
+     * to it; for any other kind a declared row would ride no deploy, so the tab is absent. A linked server's workload
+     * opens it too: it lists the volumes that server keeps of it ({@link #HELD}), as that server measured them, and
+     * offers no declare, change or delete.
      *
      * @param operator whether the tab is the operator's, over {@link #admin}, or a delegate's
      */
@@ -114,8 +118,22 @@ public final class VolumeParts {
             .secondary()
             .lead(HohenheimMicrocopy.INSTANCE_VOLUME.of("lead"))
             .visibleWhen((instance, access) -> mountsVolumes(instance))
-            .hide(HohenheimSlugs.INSTANCE_VOLUMES, InstanceVolumeModel.INSTANCE_ID.getName());
+            .hide(HohenheimSlugs.INSTANCE_VOLUMES, InstanceVolumeModel.INSTANCE_ID.getName())
+            .servingHeld();
     }
+
+    /**
+     * The volumes of every server this one manages, as each keeps them: each drawn from its kept values alone (its
+     * use as that server measured it), its instance a relation the framework titles from the workloads kept of that
+     * server; a held volume opens nothing and offers no action.
+     */
+    private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("instance_volume"),
+            access -> List.copyOf(ClusterLists.rows(Models.get(InstanceVolumeModel.class),
+                InstanceVolumeModel.MODEL_ID)),
+            "held_band_volumes", "list_volume_count")
+        .cells((volume, column) -> USAGE_COLUMN.equals(column.name()) ? usageCell(volume)
+            : column.source() == null ? null : volume.get(column.source().getName()))
+        .build();
 
     /** @return whether the instance's kind mounts declared volumes */
     static boolean mountsVolumes(@NonNull Row instance) {
@@ -123,9 +141,16 @@ public final class VolumeParts {
         return handler != null && handler.supportsVolumes();
     }
 
-    /** The parts both twins share: identity, the fixed parent, the form, the list and its reads. */
-    private static PanelResource.@NonNull Builder<Row> base(@NonNull Identifier id) {
+    /**
+     * The parts both twins share: identity, the fixed parent, the form, the list and its reads.
+     *
+     * @param held the volumes of the servers this one manages its list shows beside its own, null for none
+     */
+    private static PanelResource.@NonNull Builder<Row> base(@NonNull Identifier id, @Nullable HeldRecords<Row> held) {
         TableSpec<Row> table = tableSpec();
+        ResourceList.Builder<Row> list = ClusterLists.listing(ResourceList.rows(table).chrome(ListChrome.MINIMAL)
+            .computed(Objects.requireNonNull(table.column(USAGE_COLUMN)), (volume, request) -> usageCell(volume)),
+            held);
         return PanelResource.builder(id, HohenheimSlugs.INSTANCE_VOLUMES,
                 SubjectType.record(InstanceVolumeModel.REF))
             .label(HohenheimMicrocopy.INSTANCE_VOLUME.of("plural"))
@@ -140,9 +165,7 @@ public final class VolumeParts {
                 .createdRecordUrl((volume, request) -> CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.INSTANCES,
                     volume.get(InstanceVolumeModel.INSTANCE_ID), HohenheimSlugs.Tab.VOLUMES))
                 .build())
-            .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL)
-                .computed(Objects.requireNonNull(table.column(USAGE_COLUMN)), (volume, request) -> usageCell(volume))
-                .build())
+            .list(list.build())
             .reads(ResourceReads.rows().mapValues(Set.of(VolumeOperations.QUOTA_MB.getInputName()), (row, base) -> {
                 Map<String, Object> values = new LinkedHashMap<>(base);
                 values.put(VolumeOperations.QUOTA_MB.getInputName(), VolumeDeclarationOperations.declaration(row)

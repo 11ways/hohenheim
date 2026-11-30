@@ -33,6 +33,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -50,6 +51,7 @@ import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.auth.server.GrantAdministration;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.render.table.HealthCellState;
+import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -83,6 +85,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Overview tab on an instance, and the record's own front door: the app composition ({@link AppOverview}) over the
@@ -183,14 +186,7 @@ public final class InstanceOverview {
         // An application's three are its serving release's, the container that runs (ApplicationReleases.runtimeRows).
         Row runtime = ApplicationReleases.runtimeRowOf(instance);
         List<WidgetInstance> gauges = new ArrayList<>(resourceGauges(runtime, locales, resolver));
-        // Each declared volume with a size limit, measured against it ("uploads: 3 GB of 10 GB"), one read.
-        for (Row volume : InstanceVolumes.declaredFor(instanceId)) {
-            UsageData usage = VolumeParts.usageData(volume);
-            if (usage != null) {
-                gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_gauge")
-                    .withArg("name", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME))), usage));
-            }
-        }
+        gauges.addAll(volumeGauges(InstanceVolumes.declaredFor(instanceId)));
         main.add(AppOverview.resources(gauges));
 
         List<WidgetInstance> side = new ArrayList<>();
@@ -257,7 +253,8 @@ public final class InstanceOverview {
         }
         facts.addAll(databaseFacts(instance.get(InstanceModel.ID), panelSlug, delegated, locales, resolver));
         facts.addAll(imageAppFacts(instance, panelSlug, delegated, locales, resolver));
-        facts.add(backupFact(instance, locales, resolver));
+        facts.add(backupFact(instance, () -> Models.get(InstanceBackupModel.class)
+            .newestOf(instance.get(InstanceModel.ID)), locales, resolver));
         return facts;
     }
 
@@ -317,15 +314,8 @@ public final class InstanceOverview {
             Row database = databases.get(i);
             Integer databaseId = database.get(DatabaseModel.ID);
             DatabaseVerdict verdict = DatabaseVerdict.ofDatabase(database);
-            Microcopy state = verdict.state().label().withFilter("case", "sentence");
-            Microcopy value = (verdict.state().serves()
-                    ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("database_value")
-                    : HohenheimMicrocopy.INSTANCE_OVERVIEW.of("database_value_state")
-                        .withArg("state", state))
-                .withArg("name", names.get(i))
-                .withArg("engine", WidgetBadge.of(DatabaseModel.ENGINE, database.get(DatabaseModel.ENGINE), locales,
-                    resolver).label());
-            String words = value.resolve(locales, resolver);
+            String words = databaseLine(names.get(i), database, verdict.state().serves() ? null
+                : verdict.state().label(), locales, resolver);
             facts.add(delegated ? WidgetFact.of(label, words)
                 : WidgetFact.link(label, words, CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASES, databaseId)
                 .toUrl()));
@@ -394,17 +384,80 @@ public final class InstanceOverview {
     }
 
     /**
+     * The Details lines a linked server's workload adds to the facts every app page leads with, as its own server's
+     * overview draws them, from what this server keeps of that server: one Database line per database it uses (by the
+     * name that server shows it under, with the state that server told while it does not serve) and its Backups line
+     * from its newest kept backup. Linked nowhere here: those records' pages are that server's.
+     */
+    static @NonNull List<WidgetFact> heldDetailFacts(@NonNull KeptRow app, @NonNull LocaleChain locales,
+                                                     @Nullable MessageResolver resolver) {
+        List<WidgetFact> facts = new ArrayList<>();
+        String label = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("database").resolve(locales, resolver);
+        String sibling = app.peer() + "-" + app.key();
+        Map<String, KeptRow> databases = ClusterLists.byKey(Models.get(DatabaseModel.class), DatabaseStates.KIND);
+        for (KeptRow link : ClusterLists.grouped(Models.get(InstanceDatabaseModel.class),
+                InstanceDatabaseModel.MODEL_ID, InstanceDatabaseModel.INSTANCE_ID.getName())
+                .getOrDefault(sibling, List.of())) {
+            KeptRow database = databases.get(app.peer() + "-" + link.get(InstanceDatabaseModel.DATABASE_ID));
+            if (database == null) {
+                continue;
+            }
+            // Its state as that server told it, said only while that server's verdict is not that it works.
+            StateLineCell told = ClusterLists.toldState(database);
+            RecordHealth health = ClusterLists.toldHealth(database);
+            facts.add(WidgetFact.of(label, databaseLine(DatabaseStates.shownName(database), database,
+                health == null || health.tone() == HealthTone.OK || told == null ? null : told.label(), locales,
+                resolver)));
+        }
+        // Its newest backup by the owner's own rule (InstanceBackupModel.newestOf): the highest id.
+        Row newest = null;
+        for (KeptRow backup : ClusterLists.grouped(Models.get(InstanceBackupModel.class),
+                InstanceBackupModel.MODEL_ID, InstanceBackupModel.INSTANCE_ID.getName())
+                .getOrDefault(sibling, List.of())) {
+            Integer id = backup.get(InstanceBackupModel.ID);
+            Integer before = newest == null ? null : newest.get(InstanceBackupModel.ID);
+            if (id != null && (before == null || id > before)) {
+                newest = backup;
+            }
+        }
+        Row found = newest;
+        facts.add(backupFact(app, () -> found, locales, resolver));
+        return facts;
+    }
+
+    /**
+     * One Database line's words ("shop (MySQL)"), with the database's state when it does not serve.
+     *
+     * @param name  the database as it is shown
+     * @param state its state's words, null while it serves
+     */
+    private static @NonNull String databaseLine(@Nullable String name, @NonNull Row database,
+                                                @Nullable Microcopy state, @NonNull LocaleChain locales,
+                                                @Nullable MessageResolver resolver) {
+        return (state == null ? HohenheimMicrocopy.INSTANCE_OVERVIEW.of("database_value")
+                : HohenheimMicrocopy.INSTANCE_OVERVIEW.of("database_value_state")
+                    .withArg("state", state.withFilter("case", "sentence")))
+            .withArg("name", name)
+            .withArg("engine", WidgetBadge.of(DatabaseModel.ENGINE, database.get(DatabaseModel.ENGINE), locales,
+                resolver).label())
+            .resolve(locales, resolver);
+    }
+
+    /**
      * The Backups line ("last one 03:00, 212 MB"): its newest backup, failed or made, or that
      * none is made because it has no backup target.
+     *
+     * @param newestOf the record's newest backup, null for none; asked only for a record with a target
      */
-    private static @NonNull WidgetFact backupFact(@NonNull Row instance, @NonNull LocaleChain locales,
+    private static @NonNull WidgetFact backupFact(@NonNull Row instance, @NonNull Supplier<@Nullable Row> newestOf,
+                                                  @NonNull LocaleChain locales,
                                                   @Nullable MessageResolver resolver) {
         String label = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups").resolve(locales, resolver);
         if (instance.get(InstanceModel.BACKUP_TARGET_ID) == null) {
             return WidgetFact.of(label, HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_no_target")
                 .resolve(locales, resolver));
         }
-        Row newest = Models.get(InstanceBackupModel.class).newestOf(instance.get(InstanceModel.ID));
+        Row newest = newestOf.get();
         Instant at = newest == null ? null : newest.get(InstanceBackupModel.CREATED_AT);
         if (newest == null || at == null) {
             return WidgetFact.of(label, HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_none_yet")
@@ -462,6 +515,36 @@ public final class InstanceOverview {
     }
 
     /**
+     * The Resources card's gauges of a linked server's app, as its own server's overview draws them: its live memory
+     * and CPU ({@link #heldGauges}), the disk its kept record holds as that server measured it, and each kept volume
+     * with a size limit against it.
+     *
+     * @param volumes the volumes that server keeps of the app
+     */
+    static @NonNull List<WidgetInstance> heldResourceGauges(@NonNull KeptRow app, @NonNull List<? extends Row> volumes,
+                                                           @NonNull LocaleChain locales,
+                                                           @Nullable MessageResolver resolver) {
+        List<WidgetInstance> gauges = new ArrayList<>(heldGauges(app, locales, resolver));
+        gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_OVERVIEW.of("disk"), diskUsage(app, locales,
+            resolver)));
+        gauges.addAll(volumeGauges(volumes));
+        return gauges;
+    }
+
+    /** Each declared volume with a size limit, measured against it ("uploads: 3 GB of 10 GB"). */
+    private static @NonNull List<WidgetInstance> volumeGauges(@NonNull List<? extends Row> volumes) {
+        List<WidgetInstance> gauges = new ArrayList<>();
+        for (Row volume : volumes) {
+            UsageData usage = VolumeParts.usageData(volume);
+            if (usage != null) {
+                gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_gauge")
+                    .withArg("name", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME))), usage));
+            }
+        }
+        return gauges;
+    }
+
+    /**
      * @param subject    the key the element's link names the record by
      * @param held       the readings the gauges are seeded with, oldest first
      * @param judgesLane whether this server judges the record's live stats lane (its host is this server's)
@@ -501,7 +584,7 @@ public final class InstanceOverview {
                                                         @Nullable MessageResolver resolver) {
         List<WidgetInstance> gauges = new ArrayList<>(liveGauges(runtime, locales, resolver));
         gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_OVERVIEW.of("disk"),
-            diskUsage(runtime, HostModel.canonicalHostId(runtime.get(InstanceModel.HOST_ID)), locales, resolver)));
+            diskUsage(runtime, locales, resolver)));
         return gauges;
     }
 
@@ -519,7 +602,7 @@ public final class InstanceOverview {
                 && InstanceKinds.offers(runtime, WorkloadLane.LIVE_STATS)) {
             gauges.addAll(liveGauges(runtime, locales, resolver, true));
         }
-        InstanceDiskView disk = diskOf(runtime, HostModel.canonicalHostId(runtime.get(InstanceModel.HOST_ID)));
+        InstanceDiskView disk = diskOf(runtime);
         if (disk.measured() && disk.enforced()) {
             gauges.add(AppOverview.gauge(HohenheimMicrocopy.INSTANCE_PLAY.of("play_disk"),
                 UsageData.bytes(disk.usedBytes(), disk.limitBytes(), disk.observedAtIso()), true));
@@ -565,10 +648,9 @@ public final class InstanceOverview {
      * the reasoning lives on {@code ResourceLimits}.
      * Read it before changing this branch.
      */
-    private static @NonNull UsageData diskUsage(@NonNull Row instance, int serverId,
-                                                @NonNull LocaleChain locales,
+    private static @NonNull UsageData diskUsage(@NonNull Row instance, @NonNull LocaleChain locales,
                                                 @Nullable MessageResolver resolver) {
-        InstanceDiskView disk = diskOf(instance, serverId);
+        InstanceDiskView disk = diskOf(instance);
         if (!disk.measured() || !disk.enforced()) {
             return UsageData.unmeasured(
                 HohenheimMicrocopy.INSTANCE_OVERVIEW.of("not_measured_body").resolve(locales, resolver));
@@ -578,17 +660,14 @@ public final class InstanceOverview {
 
     /** The stored disk observation as a view, for the attention collector and this page. */
     static @NonNull InstanceDiskView diskViewOf(@NonNull Row instance) {
-        return diskOf(instance,
-            HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID)));
+        return diskOf(instance);
     }
 
-    private static @NonNull InstanceDiskView diskOf(@NonNull Row instance, int serverId) {
+    /** @param instance this server's record, or a linked server's as kept here: its own stored observation either way */
+    private static @NonNull InstanceDiskView diskOf(@NonNull Row instance) {
         Long used = instance.get(InstanceModel.DISK_USED_BYTES);
         Long limit = instance.get(InstanceModel.DISK_LIMIT_BYTES);
         Instant observedAt = instance.get(InstanceModel.DISK_OBSERVED_AT);
-        Row server = Models.get(HostModel.class).findById(serverId);
-        String runtime = server != null ? HostModel.runtimeOf(server)
-            : HostModel.RUNTIME_DOCKER;
         boolean measured = observedAt != null && used != null;
         return new InstanceDiskView(
             measured,
@@ -596,7 +675,7 @@ public final class InstanceOverview {
             used != null ? used : 0L,
             limit != null ? limit : 0L,
             observedAt != null ? observedAt.toString() : null,
-            runtime);
+            InstanceKinds.hostRuntimeOf(instance));
     }
 
     // -- endpoints -------------------------------------------------------------------

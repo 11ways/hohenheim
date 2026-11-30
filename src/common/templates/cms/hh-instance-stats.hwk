@@ -6,8 +6,9 @@
        so a render-time subscription simply does not exist after a hard load.
        Received and sent are running totals on the wire: they plot, and read, as a rate per
        second taken between consecutive samples. The hub hands a new link the readings it
-       holds, the seed among them: only a sample newer than the newest held one is folded. */
-    public required instanceId: Integer
+       holds, the seed among them: only a sample newer than the newest held one is folded. The subject is the
+       instance's key: its id here, a linked server's app's key among every server's (InstanceStats.connect). */
+    public required subject: String
     public cpuSeed: List = null
     public memorySeed: List = null
     public rxSeed: List = null
@@ -43,7 +44,7 @@
 
     @mount
     function connect() {
-        InstanceStats.connect(this, instanceId, (sample) => { apply(sample) })
+        InstanceStats.connect(this, subject, (sample) => { apply(sample) })
     }
 
     function apply(sample: Map) {

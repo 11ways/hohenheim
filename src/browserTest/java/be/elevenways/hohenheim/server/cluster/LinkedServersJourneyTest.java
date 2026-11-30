@@ -352,7 +352,7 @@ class LinkedServersJourneyTest {
             assertThat(typed.statusCode()).as("step 2: the master's page of Kuifje's app").isEqualTo(200);
             assertThat(typed.body()).as("step 2: Kuifje's app, by Kuifje's facts").contains("later-site")
                 .contains("Kuifje").doesNotContain(OWN_SITE)
-                .contains("Logs, console, files, stats, backups, volumes, databases and history wait");
+                .contains("Logs, console, files, backups and history wait");
             assertThat(pagesLinked(typed.body(), "/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made))
                 .as("step 2: the overview and the Addresses tab, no other")
                 .containsExactlyInAnyOrder(RecordOverview.SLUG, SiteParts.DOMAINS_TAB);
@@ -906,12 +906,13 @@ class LinkedServersJourneyTest {
             assertThat(shown.statusCode()).as("step 8: the master's page of Kuifje's app").isEqualTo(200);
             assertThat(shown.body()).as("step 8: by Kuifje's facts").contains("carried-app")
                 .contains(ForkedHohenheim.FAKE_HOST).contains("Kuifje")
-                .contains("Logs, console, files, stats, backups, volumes, databases and history wait")
+                .contains("Logs, console, files, backups and history wait")
                 .contains("restart_instance").contains("stop_instance").doesNotContain("rollback_instance")
                 .doesNotContain(InstanceOperations.APP_UPDATE.id().getPath());
             assertThat(pagesLinked(shown.body(), appBase))
-                .as("step 8: no tab beside the overview (a strip of one is not drawn)")
-                .isSubsetOf(RecordOverview.SLUG);
+                .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps")
+                .contains(HohenheimSlugs.Tab.STATS).isSubsetOf(RecordOverview.SLUG, HohenheimSlugs.Tab.STATS,
+                    HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES);
             assertThat(asAdministrator(appBase + "/page/deployments").statusCode())
                 .as("step 8: a tab that shows what runs on Kuifje is not served").isEqualTo(404);
             assertThat(asAdministrator(appBase).statusCode()).as("step 8: nor is a form of it").isEqualTo(404);
@@ -1463,6 +1464,12 @@ class LinkedServersJourneyTest {
             assertThat(asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + gaugedList + "/page/"
                 + RecordOverview.SLUG).body()).as("step 11r: a running app's page draws the live gauges")
                 .contains("hh-instance-gauges");
+            //      Its Stats tab is served on the master too: the live charts of Kuifje's app, by the same key.
+            HttpResponse<String> stats = asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + gaugedList
+                + "/page/" + HohenheimSlugs.Tab.STATS);
+            assertThat(stats.statusCode()).as("step 11r: the master serves Kuifje's app's Stats tab").isEqualTo(200);
+            assertThat(stats.body()).as("step 11r: its charts follow Kuifje's app by its key")
+                .contains("hh-instance-stats").contains(gaugedList);
             int beforeGauges = relay.accepted();
             FakeChannelLink<Object, Object> gauges = new FakeChannelLink<>(HohenheimChannels.INSTANCE_STATS,
                 "held-gauges").principal(TenantConduits.operator().principal());

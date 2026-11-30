@@ -19,6 +19,7 @@ import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -56,19 +57,31 @@ public final class InstanceStatsPage implements RecordTab.Rendered<Row> {
         return InstanceKinds.offers(record, WorkloadLane.LIVE_STATS);
     }
 
+    /**
+     * A linked server's app opens it too: its samples are that server's hub's, relayed over the same channel by the
+     * app's key among every server's (core RelayedChannels), which hands the link the readings that hub holds; its
+     * limits and disk are the kept record's.
+     */
+    @Override
+    public boolean servesHeld() {
+        return true;
+    }
+
     @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row instance) {
         Conduit conduit = request.conduit();
-        Integer instanceId = instance.get(InstanceModel.ID);
-        // An application runs nothing itself: its samples, limits and disk are its serving release's container's.
-        Row runtime = ApplicationReleases.runtimeRowOf(instance);
+        HeldRow held = instance instanceof HeldRow kept ? kept : null;
+        // An application runs nothing itself: its samples, limits and disk are its serving release's container's. A
+        // linked server's app is its kept record: this server holds none of its releases nor of its hub's readings.
+        Row runtime = held != null ? instance : ApplicationReleases.runtimeRowOf(instance);
         String status = runtime.get(InstanceModel.STATUS);
-        List<InstanceStats.Sample> history = InstanceStats.history(runtime.get(InstanceModel.ID));
+        List<InstanceStats.Sample> history = held != null ? List.of()
+            : InstanceStats.history(runtime.get(InstanceModel.ID));
 
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", instance.get(InstanceModel.NAME));
         vars.put("instanceName", instance.get(InstanceModel.NAME));
-        vars.put("instanceId", instanceId);
+        vars.put("subject", held != null ? held.listKey() : String.valueOf((Object) instance.get(InstanceModel.ID)));
         vars.put("running", InstanceModel.STATUS_RUNNING.equals(status)
             || InstanceModel.STATUS_STARTING.equals(status));
         // Scaled through the SAME Metric divisors the browser folds live samples with, so

@@ -3,7 +3,7 @@
     hh-instance-stats element. No script tag anywhere. -#}
 {% declare title: String %}
 {% declare instanceName: String %}
-{% declare instanceId: Integer %}
+{% declare subject: String %}
 {% declare running: Boolean = false %}
 {% declare cpuSeed: List %}
 {% declare memorySeed: List %}
@@ -35,7 +35,7 @@
     {#- The element owns the whole live half: seeds render server-side, the channel link
         is opened in its @mount and closed by its Cleanup.on, so hard loads, soft
         navigations and navigations AWAY all do the right thing with no script tag. -#}
-    <hh-instance-stats instanceId={% instanceId %}
+    <hh-instance-stats subject={% subject %}
                        cpuSeed={% cpuSeed %}
                        memorySeed={% memorySeed %}
                        rxSeed={% rxSeed %}
