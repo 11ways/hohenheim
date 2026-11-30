@@ -102,7 +102,8 @@ import java.util.function.Supplier;
 public final class DomainParts {
 
     /** Domains of live sites; the /manage scope narrows this same base per principal. */
-    public static final RowScope ROWS = RowScope.within(DomainParts::liveSiteScope);
+    public static final RowScope ROWS = RowScope.within(HohenheimIds.id("site_domain_rows"),
+        DomainParts::liveSiteScope);
 
     /** The "Points here" column: whether the name resolves to this proxy. */
     static final String REACH_COLUMN = "points_here";
@@ -796,7 +797,7 @@ public final class DomainParts {
      * because a relation hop runs no find hook.
      */
     private static @NonNull Criteria liveSiteScope() {
-        // The rule the holder serves its addresses by too, so a linked master lists every one it keeps (LinkedServers).
+        // The rule the holder serves its addresses by too (servedWhile), so a kept address is in this named base.
         return Objects.requireNonNull(SiteDomainModel.KEPT_BY_MASTER.living(), "addresses live with their site");
     }
 }

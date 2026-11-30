@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
@@ -705,6 +706,15 @@ final class ForkedHohenheim implements AutoCloseable {
                         }
                     }
                     yield "left " + left;
+                }
+                // "sftp HOST": this server's SFTP listener, on a free port, reached at HOST from outside.
+                case "sftp" -> {
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.ENABLED, true);
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, 0);
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PUBLIC_HOST, words[1]);
+                    HohenheimSftp.startIfEnabled();
+                    yield HohenheimSftp.server() == null ? "sftp failed " + HohenheimSftp.failure()
+                        : "sftp " + HohenheimSftp.server().port();
                 }
                 case "rows" -> rows();
                 case "offset" -> {

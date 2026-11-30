@@ -20,6 +20,8 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.server.security.SignedPathTokens;
+import be.elevenways.zenit.server.peer.CodeHomes;
+import be.elevenways.zenit.server.peer.SharedStates;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -90,12 +92,31 @@ public final class ClusterCodes {
     /** How many codes one transaction of the follow-up renumbers: short enough that allocations wait little. */
     static final int FOLLOW_UP_BATCH = 2_000;
 
+    /** Whether this process's follow-up found nothing left; until then what is left is read from the codes. */
+    private static volatile boolean settled;
+
     private ClusterCodes() {
     }
 
-    /** Makes this server's linked-ness decide where its code numbers come from; once per process. */
+    /**
+     * Makes this server's linked-ness decide where its code numbers come from, and tells its master which prefixes
+     * it still renumbers after a join (core's CodeHomes refuses their old numbers there); once per process.
+     */
     static void install() {
         CodeNumbering.SEAM.installSole(NUMBERING);
+        CodeHomes.tellRenumbering(ClusterCodes.class, ClusterCodes::renumbering);
+    }
+
+    /**
+     * @return per prefix this server still renumbers after its join, the lowest number its master granted; empty on
+     *         a server without a master and, without a read, once this process's follow-up found nothing left
+     */
+    private static @NonNull Map<String, Long> renumbering() {
+        if (settled) {
+            return Map.of();
+        }
+        Row master = LinkedServers.master();
+        return master == null ? Map.of() : CodeBlocks.renumbering(datasource(), peerKey(master));
     }
 
     // --- Where numbers come from ---
@@ -171,6 +192,7 @@ public final class ClusterCodes {
 
     /** Starts, after a join committed, giving the codes it left their new numbers in the background. */
     static void followJoin() {
+        settled = false;
         FOLLOW_UP.ask();
     }
 
@@ -208,14 +230,23 @@ public final class ClusterCodes {
         try {
             while (true) {
                 int[] moved = {0};
+                boolean[] granted = {false};
                 datasource.withTransaction(transaction -> {
                     fence(datasource);
                     Row master = LinkedServers.master();
                     if (master != null && grantingMaster(datasource) != null) {
+                        granted[0] = true;
                         moved[0] = CodeBlocks.renumberLeft(datasource, peerKey(master), FOLLOW_UP_BATCH);
                     }
                 });
                 if (moved[0] == 0) {
+                    // Nothing is left under a master's blocks: the master stops refusing this server's old numbers at
+                    // its next read, told once (every later minute's follow-up finds nothing and tells nothing). Without
+                    // a master's blocks nothing is settled: a join's own follow-up decides.
+                    if (granted[0] && !settled) {
+                        settled = true;
+                        SharedStates.changed(CodeHomes.RENUMBERING, datasource);
+                    }
                     return;
                 }
             }

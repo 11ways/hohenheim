@@ -6,15 +6,12 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkRole;
-import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.HohenheimPrincipalKind;
 import be.elevenways.hohenheim.model.LinkedServerCodeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
-import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.server.cms.InstallationCounts;
-import be.elevenways.hohenheim.server.cms.InstanceParts;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -28,13 +25,11 @@ import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
-import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.lease.Leases;
-import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -48,7 +43,6 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.server.peer.HeldRows;
-import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.orm.command.CommandPayloads;
 import be.elevenways.zenit.server.security.OneTimeCodes;
 import be.elevenways.zenit.server.security.SecureTokens;
@@ -275,20 +269,6 @@ public final class LinkedServers {
         @Override
         public @NonNull String ownName() {
             return LinkedServers.ownName();
-        }
-
-        /**
-         * An app list lists the held apps its own operator scope would ({@link InstanceParts#listedByOperatorRow}); an
-         * address list's base is the very rule the holder serves its addresses by (live sites,
-         * {@code SiteDomainModel.KEPT_BY_MASTER}), so every kept one is listed; any other base fails closed.
-         */
-        @Override
-        public boolean listed(@NonNull RecordSource<?> source, @NonNull KeptRow row) {
-            Model model = source.model();
-            if (model instanceof InstanceModel) {
-                return InstanceParts.listedByOperatorRow(row);
-            }
-            return model instanceof SiteDomainModel || HeldRows.Shown.super.listed(source, row);
         }
     };
 

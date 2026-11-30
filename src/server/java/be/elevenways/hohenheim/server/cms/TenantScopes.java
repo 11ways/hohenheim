@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.BackupTargetModel;
@@ -144,8 +145,8 @@ public final class TenantScopes {
      * through their owning record's surface and never through a picker or the /manage
      * list -- THE {@link InstanceModel#liveAuthored} clause the instance and file APIs read too.
      */
-    public static final RowScope INSTANCES = RowScope.within(InstanceModel::liveAuthored).andPerPrincipal(
-        TenantScopes::viewableInstances);
+    public static final RowScope INSTANCES = RowScope.within(HohenheimIds.id("live_authored_instances"),
+        InstanceModel::liveAuthored).andPerPrincipal(TenantScopes::viewableInstances);
 
     /**
      * Who may READ an instance in any archived lane: {@link #INSTANCES} without its trash half, the instance model
@@ -155,8 +156,8 @@ public final class TenantScopes {
      * rows only), while a stored reference reads both lanes under this scope: a backup of a trashed instance names
      * it, marked deleted, to whoever may read it, and never by a bare id.
      */
-    public static final RowScope INSTANCE_READERS = RowScope.within(InstanceModel::authored).andPerPrincipal(
-        TenantScopes::viewableInstances);
+    public static final RowScope INSTANCE_READERS = RowScope.within(HohenheimIds.id("authored_instances"),
+        InstanceModel::authored).andPerPrincipal(TenantScopes::viewableInstances);
 
     private static @Nullable Criteria viewableInstances(@NonNull AccessContext ctx) {
         return HohenheimAccess.instanceScope(ctx, HohenheimCapabilities.VIEW);

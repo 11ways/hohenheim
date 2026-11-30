@@ -97,10 +97,12 @@ import java.util.function.Predicate;
 public final class InstanceAttachmentParts {
 
     /** Devices attached to an instance; the /manage scope narrows this same base per principal. */
-    public static final RowScope DEVICE_ROWS = RowScope.within(() -> InstanceDeviceModel.INSTANCE_ID.isNotNull());
+    public static final RowScope DEVICE_ROWS = RowScope.within(HohenheimIds.id("instance_device_rows"),
+        () -> InstanceDeviceModel.INSTANCE_ID.isNotNull());
 
     /** Attachments to an instance; the /manage scope narrows this same base per principal. */
-    public static final RowScope DATABASE_ROWS = RowScope.within(() -> InstanceDatabaseModel.INSTANCE_ID.isNotNull());
+    public static final RowScope DATABASE_ROWS = RowScope.within(HohenheimIds.id("instance_database_rows"),
+        () -> InstanceDatabaseModel.INSTANCE_ID.isNotNull());
 
     private InstanceAttachmentParts() {
     }

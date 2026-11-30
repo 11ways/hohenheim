@@ -190,7 +190,7 @@ public final class InstanceParts {
             // source, so a default-filter-only exclusion would put release rows into every instance picker of the
             // panel. Because the rows 404 here, nothing may link to one directly: recordRoute is the one way a
             // surface links an instance row. Kind-filtering on "release" yields the framework's empty state.
-            .scope(RowScope.within(InstanceParts::listedByOperator))
+            .scope(RowScope.within(HohenheimIds.id("operator_instances"), InstanceParts::listedByOperator))
             .reads(runtimeReads(InstanceParts::filterVocabulary))
             // Same shape as sites: an instance fleet outgrows a filter row, so it keeps the rule builder and
             // per-operator saved views.
@@ -1045,16 +1045,11 @@ public final class InstanceParts {
     /**
      * Which instances the operator's Instances list and its record source hold: every one but release rows, whose
      * application's Deploys tab is their surface. The installation's own app count reads the same rows.
-     * AIDEV-NOTE: {@link #listedByOperatorRow} is the same rule over a row read without the query (another server's
-     * kept row): change both together.
+     * AIDEV-NOTE: the list's base is named ("operator_instances"), so a linked server tells its master which of its
+     * apps it holds (core's SharedRows) and the master lists a held app by that, never by a copy of this rule.
      */
     static @NonNull Criteria listedByOperator() {
         return InstanceModel.KIND.ne(ReleaseKind.ID.toString());
-    }
-
-    /** @return whether the operator's Instances list holds this row ({@link #listedByOperator}, read from the row) */
-    public static boolean listedByOperatorRow(@NonNull Row row) {
-        return !ReleaseKind.ID.toString().equals(row.get(InstanceModel.KIND));
     }
 
     /**

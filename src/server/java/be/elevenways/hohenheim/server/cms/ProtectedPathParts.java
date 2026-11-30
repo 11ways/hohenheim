@@ -61,7 +61,8 @@ public final class ProtectedPathParts {
         HohenheimSlugs.PROTECTED_PATHS);
 
     /** Protected paths of live sites; the /manage scope narrows this same base per principal. */
-    public static final RowScope ROWS = RowScope.within(() -> SiteModel.ofLiveSite(ProtectedPathModel.SITE));
+    public static final RowScope ROWS = RowScope.within(HohenheimIds.id("protected_path_rows"),
+        () -> SiteModel.ofLiveSite(ProtectedPathModel.SITE));
 
     private ProtectedPathParts() {
     }

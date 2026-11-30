@@ -70,7 +70,8 @@ import java.util.Set;
 public final class VolumeParts {
 
     /** The volumes of some instance; the /manage scope narrows this same base per principal. */
-    public static final RowScope ROWS = RowScope.within(() -> InstanceVolumeModel.INSTANCE_ID.isNotNull());
+    public static final RowScope ROWS = RowScope.within(HohenheimIds.id("instance_volume_rows"),
+        () -> InstanceVolumeModel.INSTANCE_ID.isNotNull());
 
     /** The virtual column drawing a volume's use against its size limit. */
     private static final String USAGE_COLUMN = "usage";

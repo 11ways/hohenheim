@@ -42,7 +42,8 @@ public final class InstanceVariableParts {
     public static final String VALUE_COLUMN = "value";
 
     /** Instance-owned values only: an environment's value is never shown as an instance's. */
-    public static final RowScope ROWS = RowScope.within(() -> InstanceVariableModel.INSTANCE_ID.isNotNull());
+    public static final RowScope ROWS = RowScope.within(HohenheimIds.id("instance_variable_rows"),
+        () -> InstanceVariableModel.INSTANCE_ID.isNotNull());
 
     /** The Provisioning tab's embedded section over this entry. */
     public static final ChildList<Row> PROVISIONING = ChildList.sections(HohenheimSlugs.Tab.PROVISIONING,

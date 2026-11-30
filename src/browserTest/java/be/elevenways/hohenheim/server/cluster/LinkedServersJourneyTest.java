@@ -813,6 +813,22 @@ class LinkedServersJourneyTest {
                 .contains("carried.kuifje.test").contains("server: Kuifje");
             assertThat(master.call("list", Map.of("kind", "site", "search", "carried-addressed")).text())
                 .as("step 3b: Kuifje's live site").contains("server: Kuifje");
+            //     A base the master cannot judge is told by the holder: Kuifje tells which of its variables the
+            //     variables list's base keeps (its own query of an app's variables), and the master lists that one
+            //     under Kuifje by what it was told, never by a copy of the rule.
+            McpHttpSession.Answer variables = master.call("list", Map.of("kind", "variable", "search", "GREETING"));
+            assertThat(variables.error()).as("step 3b: list variables " + variables.text()).isFalse();
+            assertThat(variables.text()).as("step 3b: Kuifje's variable, as Kuifje told it against the list's base")
+                .contains("GREETING").contains("server: Kuifje");
+            //     Kuifje runs its SFTP listener: a read of its app on the master says its files live on Kuifje and go
+            //     in by SFTP at Kuifje's address and port, never at "this server's own address", the master's.
+            String sftpPort = after("sftp ", kuifje.ask("sftp sftp.kuifje.test"));
+            McpHttpSession.Answer filesWay = master.call("read", Map.of("codes", List.of(appCode)));
+            assertThat(filesWay.error()).as("step 3b: read " + filesWay.text()).isFalse();
+            assertThat(filesWay.text()).as("step 3b: the SFTP words name Kuifje")
+                .contains("This app's files live on Kuifje, not on the server you asked: large files go in by SFTP"
+                    + " there, at sftp.kuifje.test, port " + sftpPort + ",")
+                .doesNotContain("own address");
 
             // 4. A code of the master's own site is read on the master: nothing is sent to Kuifje. A read naming that
             //    site and Kuifje's app is refused in words, and nothing is sent either.

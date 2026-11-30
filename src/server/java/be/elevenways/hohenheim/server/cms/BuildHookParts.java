@@ -85,7 +85,8 @@ import java.util.UUID;
 public final class BuildHookParts {
 
     /** The hooks of some application; the /manage scope narrows this same base per principal. */
-    public static final RowScope ROWS = RowScope.within(() -> BuildHookModel.INSTANCE_ID.isNotNull());
+    public static final RowScope ROWS = RowScope.within(HohenheimIds.id("build_hook_rows"),
+        () -> BuildHookModel.INSTANCE_ID.isNotNull());
 
     /** The virtual column drawing the outcome of the newest release the hook started. */
     private static final String LAST_DEPLOY_COLUMN = "last_deploy";
