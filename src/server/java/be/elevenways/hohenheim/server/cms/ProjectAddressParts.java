@@ -39,6 +39,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.text.Texts;
@@ -206,18 +207,26 @@ public final class ProjectAddressParts {
 
     /**
      * Adds the address to the project's address site, making that site with it, the operator's and naming the
-     * project, when the project has none yet.
+     * project, when the project has none yet; its certificate is ordered as any new address's is
+     * ({@link AddressWrites#orderOnceCommitted}), so the address answers over HTTPS without a hand-made order.
      */
     static void add(@NonNull Row project, @NonNull String hostname, @NonNull AccessContext caller) {
         List<Row> sites = ProjectDoors.addressSitesOf(project);
+        int siteId;
         if (!sites.isEmpty()) {
-            SiteOperationHandlers.createFirstDomain(sites.getFirst().get(SiteModel.ID), hostname);
-            return;
+            siteId = sites.getFirst().get(SiteModel.ID);
+            SiteOperationHandlers.createFirstDomain(siteId, hostname);
+        } else {
+            String name = String.valueOf((Object) project.get(ProjectModel.NAME));
+            siteId = SiteOperationHandlers.createSite(new SiteWrites.CreateInput(name, hostname,
+                PanelUpstreamKind.ID.toString(), null, Map.of(PanelUpstreamKind.PROJECT.getName(),
+                    project.get(ProjectModel.ID)), null, true, null, null, null), caller);
         }
-        String name = String.valueOf((Object) project.get(ProjectModel.NAME));
-        SiteOperationHandlers.createSite(new SiteWrites.CreateInput(name, hostname, PanelUpstreamKind.ID.toString(),
-            null, Map.of(PanelUpstreamKind.PROJECT.getName(), project.get(ProjectModel.ID)), null, true, null, null,
-            null), caller);
+        // The site's newest address is the one just made, as its model canonicalized the hostname.
+        Row address = Objects.requireNonNull(Models.get(SiteDomainModel.class).find()
+            .where(SiteDomainModel.SITE_ID.eq(siteId))
+            .orderBy(SiteDomainModel.ID, SortOrder.DESC).first(), "the address was just made");
+        AddressWrites.orderOnceCommitted(address.get(SiteDomainModel.ID), null, caller);
     }
 
     /** The tab on a project's operator page, with the add action in its header. */
@@ -228,7 +237,10 @@ public final class ProjectAddressParts {
             .lead(HohenheimMicrocopy.PROJECT.of("project_addresses_lead"));
     }
 
-    /** The project page's action that gives it an address. */
+    /**
+     * The project page's action that adds an address: named "Add an address" whether the project has one yet, so its
+     * label says what it does without reading the project's addresses per row.
+     */
     static @NonNull PanelAction<Row> addAction() {
         return PanelAction.<Row, String>places(ADD, ActionPlacement.ROW,
                 (request, hostname) -> CmsActionResult.refreshWithToast(

@@ -390,20 +390,24 @@ public final class ProjectPeople {
      */
     public static void removeByAddress(@NonNull AccessContext actor, @NonNull Row project, @Nullable String email) {
         fenced(project, () -> {
-            String address = EmailAddresses.normalize(email);
-            Row account = address == null ? null : Models.get(UserModel.class).findFirst(UserModel.EMAIL, address);
-            SubjectTag subject = account == null ? null
-                : new SubjectTag(GrantSubjectType.USER, account.get(UserModel.ID));
-            boolean listed = false;
-            for (Person person : peopleOf(List.of(project)).getFirst()) {
-                listed |= person.subject().equals(subject);
-            }
-            if (!listed) {
+            Person listed = personByAddress(project, email);
+            if (listed == null) {
                 throw Violations.ofField("email", email, HohenheimMicrocopy.PROJECT.of("person_not_in"));
             }
-            writeRemoval(actor, project, Objects.requireNonNull(subject));
+            writeRemoval(actor, project, listed.subject());
             return null;
         });
+    }
+
+    /** @return the person of the project an address names, as People lists him; null when he is none of them */
+    public static @Nullable Person personByAddress(@NonNull Row project, @Nullable String email) {
+        String address = EmailAddresses.normalize(email);
+        Row account = address == null ? null : Models.get(UserModel.class).findFirst(UserModel.EMAIL, address);
+        SubjectTag subject = account == null ? null : new SubjectTag(GrantSubjectType.USER, account.get(UserModel.ID));
+        for (Person person : peopleOf(List.of(project)).getFirst()) {
+            if (person.subject().equals(subject)) return person;
+        }
+        return null;
     }
 
     /**

@@ -92,11 +92,13 @@ public final class DatabaseRecordWrites {
 
     /**
      * The database server a new database of the /manage twin goes on: no column of its form, since a database's server
-     * is a host-naming field a tenant never selects by (HostFields); written as the record's engine by the funnel.
+     * is a host-naming field a tenant never selects by (HostFields); written as the record's engine by the funnel. A
+     * create's question alone: a database's own page never says where it lives (board FO135 Databases).
      */
     public static final IntegerField DATABASE_SERVER = IntegerField.builder().name("database_server")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("database_server"))
         .help(HohenheimMicrocopy.HELP.of("database_server_pick"))
+        .attribute(FieldAttributes.VISIBLE_IN, Set.of(EditView.CREATE))
         .build();
 
     /** The project a new database is made into: no column, its owner (TenantDatabases.allocate), so a create's alone. */

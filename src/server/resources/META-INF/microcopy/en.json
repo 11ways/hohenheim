@@ -16576,6 +16576,7 @@
     {"text": "servers and sites", "scope": "app_list", "case": "sentence"}
   ],
   "lead_at_door": {"text": "The project's servers and sites, and whether they work.", "scope": "app_list"},
+  "empty_at_door": {"text": "Nothing of the project is online yet.", "scope": "app_list"},
   "band": {"text": "What it is doing", "scope": "app_list"},
   "band_running": {"text": "Running", "scope": "app_list"},
   "band_stopped": {"text": "Stopped", "scope": "app_list"},
@@ -18669,15 +18670,11 @@
     "scope": "database_list"
   },
   "engines_lead": {
-    "text": "Shared database servers hold many databases, each with its own user. Hohenheim starts one per host and kind when the first database needs it.",
-    "scope": "database_list"
-  },
-  "engine_on_host": {
-    "text": "{$engine} on {$host}",
+    "text": "A database server holds many databases, each with its own user.",
     "scope": "database_list"
   },
   "engine_holds": {
-    "text": "{$databases}, {$state}",
+    "text": "{$engine} on {$host}, {$databases}, {$state}",
     "scope": "database_list"
   },
   "https_certificate_unserved": {
@@ -20030,7 +20027,7 @@
   "project_address_and_look": {"scope": "project", "text": "Address and look"},
   "project_addresses_lead": {"scope": "project", "text": "Whoever opens one of these addresses gets this project's own sign-in page, then this project's things and nothing else. They carry the project's name."},
   "project_address_help": {"scope": "project", "text": "A name that points at this server, such as feeny.example.com."},
-  "project_address_add": [{"text": "Give it an address", "scope": "project"}, {"text": "{$actor} gave a project an address", "scope": "hohenheim", "target": "happened"}],
+  "project_address_add": [{"text": "Add an address", "scope": "project"}, {"text": "{$actor} gave a project an address", "scope": "hohenheim", "target": "happened"}],
   "project_address_added": {"scope": "project", "text": "{$address} is now this project's address."},
   "project_look": [{"text": "Name and mark", "scope": "project"}, {"text": "{$actor} changed the name and mark of a project's addresses", "scope": "hohenheim", "target": "happened"}],
   "allowance": {"scope": "project", "text": "What it may use"},
@@ -22339,6 +22336,8 @@
   "lives_shared_hint": {"text": "Beside {$project}'s other databases.", "scope": "database"},
   "lives_own": {"text": "On a server of its own", "scope": "database"},
   "lives_own_hint": {"text": "Alone on it. Takes memory of {$project}'s.", "scope": "database"},
+  "memory_help": {"text": "{$lead} Left blank, it gets what its kind needs.", "scope": "database"},
+  "memory_project_unlimited": {"text": "{$project} has no memory limit.", "scope": "database"},
   "who_may_use": {"text": "Who may use it", "scope": "database_engine"},
   "for_operator": {"text": "Only administrators", "scope": "database_engine"},
   "for_project": {"text": "Only for {$project}", "scope": "database_engine"},

@@ -690,9 +690,11 @@ public final class DatabaseParts {
             String kind = CmsSupport.enumValueLabel(DatabaseModel.ENGINE,
                 String.valueOf((Object) database.get(DatabaseModel.ENGINE))).asString(conduit);
             String apps = DeleteImpact.workloadsHolding(database.get(DatabaseModel.ID));
+            // Used by is said even when nothing uses it yet, as the Databases list says it ("No app").
             items.add(new WidgetItem(String.valueOf(names.get(i)),
                 CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASES, database.get(DatabaseModel.ID)).toUrl(),
-                List.of()).withFacts(apps.isEmpty() ? List.of(kind) : List.of(kind, apps)));
+                List.of()).withFacts(List.of(kind, apps.isEmpty()
+                    ? HohenheimMicrocopy.DATABASE_OVERVIEW.of("used_by_none").asString(conduit) : apps)));
         }
         WidgetInstance card = CardWidget.of(HohenheimMicrocopy.DATABASE.of("plural"),
             new WidgetTree(List.of(ItemListWidget.withTitleLinks(items, null))));
@@ -1145,8 +1147,8 @@ public final class DatabaseParts {
     }
 
     /**
-     * The Engines card under the list: every shared engine as "MySQL on daystrom", how many databases
-     * it holds and its state, each opening its engine. Nothing while no engine exists.
+     * The Database servers card under the list: every database server by its name, its kind on its host, how many
+     * databases it holds and its state, each opening it. Nothing while none exists.
      */
     private static @NonNull WidgetTree enginesCard(@NonNull ListScope scope) {
         List<Row> engines = Models.get(DatabaseEngineModel.class).find()
@@ -1162,14 +1164,13 @@ public final class DatabaseParts {
         for (Row engine : engines) {
             Integer id = engine.get(DatabaseEngineModel.ID);
             String host = HostModel.canonicalNameOf(engine.get(DatabaseEngineModel.HOST_ID));
+            // Several of one kind on one host are told apart by their names (board FO135 Database servers).
             Microcopy holds = HohenheimMicrocopy.DATABASE_LIST.of("engine_holds")
+                .withArg("engine", CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
+                    String.valueOf((Object) engine.get(DatabaseEngineModel.ENGINE)))).withArg("host", host)
                 .withArg("databases", HohenheimCounts.of("databases", counts.getOrDefault(id, 0L)))
                 .withArg("state", Labels.inSentence(verdicts.apply(engine).state().label()));
-            facts.add(WidgetFact.link(
-                HohenheimMicrocopy.DATABASE_LIST.of("engine_on_host")
-                    .withArg("engine", CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
-                        String.valueOf((Object) engine.get(DatabaseEngineModel.ENGINE)))).withArg("host", host)
-                    .asString(conduit),
+            facts.add(WidgetFact.link(String.valueOf((Object) engine.get(DatabaseEngineModel.NAME)),
                 holds.asString(conduit),
                 CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASE_ENGINES, id).toUrl()));
         }

@@ -171,8 +171,8 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(list.body()).as("step 7: Used by links the app to that overview")
                 .contains("class=\"cms-record-link\" href=\"" + appOverview + "\">" + PREFIX + "app</a>");
 
-            // 8. The Engines card under the list: each shared engine by its kind and host, how
-            //    many databases it holds and its state, opening the engine; after the rows, never above them.
+            // 8. The Database servers card under the list: each database server by its name, its kind and host, how
+            //    many databases it holds and its state, opening it; after the rows, never above them.
             Row engine = row(cleanup, Models.get(DatabaseEngineModel.class), Map.of(
                 DatabaseEngineModel.NAME.getName(), PREFIX + "engine", DatabaseEngineModel.ENGINE.getName(), "mysql",
                 DatabaseEngineModel.ROOT_USER.getName(), "root", DatabaseEngineModel.ROOT_PASSWORD.getName(), "rootpw",
@@ -193,10 +193,13 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             String below = withEngine.substring(engines);
             assertThat(below).as("step 8: titled and explained")
                 .contains("Database servers")
-                .contains("Shared database servers hold many databases, each with its own user.")
-                .as("step 8: the engine by its kind and host").contains("MySQL on " + host)
-                .as("step 8: how many databases it holds and what its engine does, never the stored \"active\"")
-                .contains("1 database, not running")
+                .contains("A database server holds many databases, each with its own user.")
+                .doesNotContain("per host and kind")
+                .as("step 8: THE ASSERTION -- each by its name, several of a kind on a host told apart")
+                .contains(PREFIX + "engine")
+                .as("step 8: its kind and host, how many databases it holds and what its engine does, never the "
+                    + "stored \"active\"")
+                .contains("MySQL on " + host + ", 1 database, not running")
                 .as("step 8: opening the engine")
                 .contains("/admin/" + HohenheimSlugs.DATABASE_ENGINES + "/" + engine.get(DatabaseEngineModel.ID)
                 + "/open");

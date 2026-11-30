@@ -129,13 +129,22 @@ public final class AddressWrites {
     static @NonNull Object created(@NonNull RowWriteCall call, @NonNull RowWriter framework) {
         Map<String, Object> staged = new LinkedHashMap<>(call.values());
         Object chosen = staged.remove(HTTPS.getName());
-        HttpsChoice choice = HttpsChoice.ofToken(String.valueOf(chosen != null ? chosen : HTTPS.getDefaultValue()));
         Object key = Objects.requireNonNull(framework.write(new RowWriteCall(call.verb(), null, staged,
             call.access())), "the create answers its key");
-        int addressId = Integer.parseInt(String.valueOf(key));
-        Models.get(SiteDomainModel.class).getResolvedDatasource()
-            .afterCommit(() -> order(addressId, choice, call.access()));
+        orderOnceCommitted(Integer.parseInt(String.valueOf(key)), chosen, call.access());
         return key;
+    }
+
+    /**
+     * Orders a new address's certificate as chosen, else as the wizard's default, once the write that made it is
+     * committed: THE way every new address of an administrator gets its certificate by itself, a project's included.
+     *
+     * @param chosen the HTTPS choice's token, null for the default
+     */
+    public static void orderOnceCommitted(int addressId, @Nullable Object chosen, @NonNull AccessContext caller) {
+        HttpsChoice choice = HttpsChoice.ofToken(String.valueOf(chosen != null ? chosen : HTTPS.getDefaultValue()));
+        Models.get(SiteDomainModel.class).getResolvedDatasource()
+            .afterCommit(() -> order(addressId, choice, caller));
     }
 
     /**

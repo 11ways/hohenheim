@@ -284,9 +284,14 @@ public final class ProjectMembershipParts {
                     ProjectPeople.removeByAddress(access, project, input.email());
                     return HohenheimMicrocopy.PROJECT.of("person_removed").withArg("name", email);
                 }
-                ProjectRoles.Role role = roleOf(input.role());
-                boolean invited = ProjectPeople.set(access, project, input.email(), role, picks(input.console_power(),
-                    input.files(), input.backups(), input.config(), input.shell()));
+                // A patch for someone already listed: a role or a right the call does not name stays as it is.
+                ProjectPeople.Person listed = ProjectPeople.personByAddress(project, input.email());
+                ProjectRoles.Role role = input.role() == null && listed != null && listed.role() != null
+                    ? listed.role() : roleOf(input.role());
+                List<ProjectRoles.Right> held = listed == null ? List.of() : listed.picks();
+                boolean invited = ProjectPeople.set(access, project, input.email(), role, picks(
+                    kept(input.console_power(), 0, held), kept(input.files(), 1, held),
+                    kept(input.backups(), 2, held), kept(input.config(), 3, held), kept(input.shell(), 4, held)));
                 return HohenheimMicrocopy.PROJECT.of(invited ? "person_invited" : "person_set").withArg("email", email)
                     .withArg("role", role.label());
             });
@@ -613,6 +618,24 @@ public final class ProjectMembershipParts {
 
     private static @Nullable String chosen(OperationInput.@NonNull Values values, @NonNull String key) {
         return values.coerced().get(key) instanceof String chosen ? chosen : null;
+    }
+
+    /**
+     * @param answer the call's answer to the choice at {@code index} of {@link ProjectRoles#CHOICES}, null when it
+     *               names none
+     * @param held   the rights the person holds now
+     * @return the answer, else what the person holds of that choice now: a tick, or the key of the option held, else
+     *         {@link #NO_RIGHT}
+     */
+    private static @NonNull Object kept(@Nullable Object answer, int index, @NonNull List<ProjectRoles.Right> held) {
+        if (answer != null) {
+            return answer;
+        }
+        ProjectRoles.Choice choice = ProjectRoles.CHOICES.get(index);
+        for (ProjectRoles.Right option : choice.options()) {
+            if (held.contains(option)) return choice.single() ? Boolean.TRUE : option.key();
+        }
+        return choice.single() ? Boolean.FALSE : NO_RIGHT;
     }
 
     /**

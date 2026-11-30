@@ -171,16 +171,12 @@ public final class AppParts {
     static @NonNull PanelResource<Listed> manage(@NonNull List<String> related, @NonNull List<String> shown,
                                               @Nullable String putOnline) {
         // A tenant granted nothing an app is made of sees no empty entry; the list stays scoped. Through a project's
-        // address it is the project's one home page (servers and sites), with "New server" for whoever may create
-        // there: a Creator of a project that has nothing yet still lands on it, and so does a reader whose databases
-        // are on Home there (DatabaseParts.onHome).
+        // address it is the project's one home page (servers and sites), listed for everyone of the project whatever
+        // he holds there, so the address always lands on it (board FO135 Home) and never on My account.
         return ManageTwin.listed(onward(entry(ManageTwin.id("app"), HohenheimSlugs.MANAGE, false), related, shown,
                     putOnline, InstanceTemplateParts::offersTenantCatalog),
-                access -> HohenheimAccess.managesAnySite(access)
-                    || HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW)
-                    || Projects.mayCreateAtDoor(access)
-                    || DatabaseParts.onHome(access)
-                        && HohenheimAccess.reachesAny(access, DatabaseModel.MODEL_ID, HohenheimCapabilities.VIEW))
+                access -> Projects.doorProjectId(access) != null || HohenheimAccess.managesAnySite(access)
+                    || HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW))
             .shownAtDoors()
             .build();
     }
@@ -246,7 +242,8 @@ public final class AppParts {
         ResourceList.Builder<Listed> list = ResourceList.store(table(held), pages, APPS_FEED)
             // The notice about a silent server stands over the rows it speaks of (board FO119).
             .chrome(ListChrome.MINIMAL.withNoticeOverRows(true))
-            .emptyDescription(HohenheimMicrocopy.APP_LIST.of("empty"))
+            .emptyDescription(access -> HohenheimMicrocopy.APP_LIST.of(
+                Projects.doorProjectId(access) != null ? "empty_at_door" : "empty"))
             // At a project's address the lead speaks of what its label names there (board FO135); elsewhere the
             // resource's description stays the lead.
             .lead(access -> {

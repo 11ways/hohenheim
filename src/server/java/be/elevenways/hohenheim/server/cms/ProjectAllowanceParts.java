@@ -177,11 +177,14 @@ public final class ProjectAllowanceParts {
         values.put(HOSTS, texts(allowance.hosts()));
         values.put(DATABASES, allowance.databases().mayMake());
         Map<Integer, String> kinds = kindsOf(project);
+        // Where new ones go is the effective default of each kind (Offer.defaultOf): the pick shows where the create
+        // and the tools put a database, never "Choose..." while they already put it somewhere.
+        ProjectAllowances.Offer offer = ProjectAllowances.offerOf(project);
         for (ManagedDatabase.Engine kind : SHARED_KINDS) {
             values.put(serversOf(kind), texts(ofKind(allowance.databases().servers(), kinds, kind)));
-            Set<Integer> chosen = ofKind(allowance.databases().defaults(), kinds, kind);
-            if (!chosen.isEmpty()) {
-                values.put(defaultOf(kind), String.valueOf(chosen.iterator().next()));
+            Row effective = offer.defaultOf(kind.token());
+            if (effective != null) {
+                values.put(defaultOf(kind), String.valueOf((Object) effective.get(DatabaseEngineModel.ID)));
             }
         }
         values.put(ProjectModel.OWN_DATABASE_SERVERS.getName(), allowance.databases().ownServers());
@@ -246,8 +249,9 @@ public final class ProjectAllowanceParts {
                         .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null));
         for (ManagedDatabase.Engine kind : SHARED_KINDS) {
             // Per kind a table's line under the card's heads: the kind's name, its servers as a checklist, each
-            // saying whose it is, and where new databases go, asked only once two of the kind are ticked (one is no
-            // choice); a kind no server holds draws no line, and with the switch off the card says nothing more.
+            // saying whose it is, and where new databases go, the one ticked server's name or a pick among the
+            // ticked ones (board FO135 Project-May-Use); a kind no server holds draws no line, and with the switch
+            // off the card says nothing more.
             Microcopy named = CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind.token());
             form.add(choice(serversOf(kind), DATABASES,
                     HohenheimMicrocopy.PROJECT.of("allowance_servers_help").withArg("kind", named), null,
@@ -255,7 +259,7 @@ public final class ProjectAllowanceParts {
                 .add(defaultPick(kind, named))
                 .row(FormRow.of(serversOf(kind), defaultOf(kind)).weights(3, 2).titled(named, 1).under(KIND_COLUMNS))
                 .showWhen(serversOf(kind), DATABASES, "true")
-                .showWhenHolding(defaultOf(kind), serversOf(kind), 2);
+                .showWhenHolding(defaultOf(kind), serversOf(kind), 1);
         }
         form.add(Plain.of(ProjectModel.OWN_DATABASE_SERVERS).inGroup(DATABASES)
                 .withHelp(record -> record instanceof Row project
@@ -322,7 +326,8 @@ public final class ProjectAllowanceParts {
 
     /**
      * @return where new databases of the kind go, one pick among the kind's servers ticked beside it (FieldOption
-     *         offeredWhen), named by its code in a tool; none picked: the project's own server of it, else the first
+     *         offeredWhen), named by its code in a tool; opened on the effective default ({@link #currentValues}), so
+     *         it is never cleared: none picked, the project's own server of it goes, else the first
      */
     private static @NonNull Select<String> defaultPick(ManagedDatabase.@NonNull Engine kind, @NonNull Microcopy named) {
         StringField field = StringField.builder(defaultOf(kind))
@@ -340,7 +345,7 @@ public final class ProjectAllowanceParts {
             return options;
         }))
             // Its label says it on screen; the field's help is a tool's, naming codes.
-            .help(record -> Microcopy.literal("")).clearable(true).build();
+            .help(record -> Microcopy.literal("")).build();
     }
 
     /**
@@ -436,6 +441,20 @@ public final class ProjectAllowanceParts {
                 defaults.removeAll(ofKind(databases.defaults(), kinds, kind));
                 Object chosen = input.get(defaultOf(kind));
                 defaults.addAll(ids(chosen == null ? List.of() : List.of(chosen)));
+            }
+        }
+        // A default the pick showed as where new ones go anyway (currentValues' effective default) is no choice made:
+        // stored, it would keep a server later made the project's own from taking over unsaid (Offer.defaultOf).
+        List<Row> kept = new ArrayList<>();
+        for (Row server : ProjectAllowances.offeredTo(project)) {
+            if (servers.contains(server.get(DatabaseEngineModel.ID))) kept.add(server);
+        }
+        ProjectAllowances.Offer unpicked = new ProjectAllowances.Offer(project, kept,
+            new ProjectAllowances.Databases(servers, Set.of(), databases.ownServers()));
+        for (ManagedDatabase.Engine kind : SHARED_KINDS) {
+            Row fallback = unpicked.defaultOf(kind.token());
+            if (given.contains(defaultOf(kind)) && fallback != null) {
+                defaults.remove((Integer) fallback.get(DatabaseEngineModel.ID));
             }
         }
         String own = ProjectModel.OWN_DATABASE_SERVERS.getName();

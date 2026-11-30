@@ -130,9 +130,9 @@ final class DatabaseCreateChoices {
             .add(nameEntry())
             .add(usedByEntry())
             .add(kindEntry())
+            // Opened on the project's default of the kind (defaults), never cleared: blank would mean that same default.
             .add(Select.of(DatabaseRecordWrites.DATABASE_SERVER)
                 .options(OptionSource.dynamic(DatabaseCreateChoices::servers))
-                .clearable(true)
                 .judgedBySibling(KIND, (context, kind, server) -> kind.equals(kindOf(context, server)) ? null
                     : HohenheimMicrocopy.DATABASE.of("server_other_kind"))
                 .contextHelp(DatabaseCreateChoices::serverHelp)
@@ -466,10 +466,20 @@ final class DatabaseCreateChoices {
         return options;
     }
 
-    /** @return the memory's line at a project's address: how much of the project's is left (board New-Database-Own) */
+    /**
+     * @return the memory's line at a project's address: how much of the project's is left, or that it has no limit,
+     *         and that left blank it gets what its kind needs (board New-Database-Own)
+     */
     private static @Nullable Microcopy memoryHelp(@NonNull EditContext context) {
         List<ProjectAllowances.Offer> offers = offersOf(context.accessContext());
-        return offers.size() == 1 ? ProjectAllowanceParts.memoryLead(offers.getFirst().project()) : null;
+        if (offers.size() != 1) {
+            return null;
+        }
+        Row project = offers.getFirst().project();
+        Microcopy lead = ProjectAllowanceParts.memoryLead(project);
+        return HohenheimMicrocopy.DATABASE.of("memory_help").withArg("lead", lead != null ? lead
+            : HohenheimMicrocopy.DATABASE.of("memory_project_unlimited")
+                .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))));
     }
 
     /**

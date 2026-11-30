@@ -16576,6 +16576,7 @@
     {"text": "servers en sites", "scope": "app_list", "case": "sentence"}
   ],
   "lead_at_door": {"text": "De servers en sites van het project, en of ze werken.", "scope": "app_list"},
+  "empty_at_door": {"text": "Er staat nog niets van het project online.", "scope": "app_list"},
   "band": {"text": "Wat het doet", "scope": "app_list"},
   "band_running": {"text": "Draait", "scope": "app_list"},
   "band_stopped": {"text": "Gestopt", "scope": "app_list"},
@@ -18669,15 +18670,11 @@
     "scope": "database_list"
   },
   "engines_lead": {
-    "text": "Gedeelde databaseservers bevatten veel databanken, elk met een eigen gebruiker. Hohenheim start er een per host en soort zodra de eerste databank er een nodig heeft.",
-    "scope": "database_list"
-  },
-  "engine_on_host": {
-    "text": "{$engine} op {$host}",
+    "text": "Een databaseserver bevat veel databanken, elk met een eigen gebruiker.",
     "scope": "database_list"
   },
   "engine_holds": {
-    "text": "{$databases}, {$state}",
+    "text": "{$engine} op {$host}, {$databases}, {$state}",
     "scope": "database_list"
   },
   "https_certificate_unserved": {
@@ -20030,7 +20027,7 @@
   "project_address_and_look": {"scope": "project", "text": "Adres en uiterlijk"},
   "project_addresses_lead": {"scope": "project", "text": "Wie een van deze adressen opent, krijgt de eigen aanmeldpagina van dit project en daarna de dingen van dit project en niets anders. Ze dragen de naam van het project."},
   "project_address_help": {"scope": "project", "text": "Een naam die naar deze server wijst, zoals feeny.example.com."},
-  "project_address_add": [{"text": "Een adres geven", "scope": "project"}, {"text": "{$actor} gaf een project een adres", "scope": "hohenheim", "target": "happened"}],
+  "project_address_add": [{"text": "Een adres toevoegen", "scope": "project"}, {"text": "{$actor} gaf een project een adres", "scope": "hohenheim", "target": "happened"}],
   "project_address_added": {"scope": "project", "text": "{$address} is nu het adres van dit project."},
   "project_look": [{"text": "Naam en teken", "scope": "project"}, {"text": "{$actor} wijzigde de naam en het teken van de adressen van een project", "scope": "hohenheim", "target": "happened"}],
   "allowance": {"scope": "project", "text": "Wat het mag gebruiken"},
@@ -22339,6 +22336,8 @@
   "lives_shared_hint": {"text": "Naast de andere databases van {$project}.", "scope": "database"},
   "lives_own": {"text": "Op een eigen server", "scope": "database"},
   "lives_own_hint": {"text": "Alleen erop. Neemt geheugen van {$project}.", "scope": "database"},
+  "memory_help": {"text": "{$lead} Leeg gelaten krijgt hij wat zijn soort nodig heeft.", "scope": "database"},
+  "memory_project_unlimited": {"text": "{$project} heeft geen geheugenlimiet.", "scope": "database"},
   "who_may_use": {"text": "Wie mag hem gebruiken", "scope": "database_engine"},
   "for_operator": {"text": "Alleen beheerders", "scope": "database_engine"},
   "for_project": {"text": "Alleen voor {$project}", "scope": "database_engine"},

@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.cms.InstancePlayPage;
@@ -59,6 +60,7 @@ import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeMinecraftServer;
 import be.elevenways.hohenheim.test.instance.GameServerPutOnlineJourneyTest;
+import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -231,11 +233,43 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             CapabilityScopes.format(SiteModel.MODEL_ID, HohenheimCapabilities.MANAGE)), null).plaintext();
 
         // 1. The operator gives Feeny an address on its page: one action, the address site made unseen, the
-        //    operator's own and naming the project, held by nobody.
-        OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD, ZenitPlacementSurface.HTTP_API)
-            .caller(TenantConduits.operator())
-            .subjects(List.of(feeny))
-            .form(Map.of("hostname", DOOR))).value();
+        //    operator's own and naming the project, held by nobody; with Let's Encrypt on, its certificate is ordered
+        //    by itself, as any new address's is, through the running proxy's ACME service as on a host.
+        ProxyServer ordering = ProxyTestSupport.startProxy();
+        ProxyServer previousProxy = ServerMain.getProxyServer();
+        Boolean letsEncryptWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED);
+        String directoryWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL);
+        Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+        String ipv4 = local.get(HostModel.PUBLIC_IPV4);
+        String ipv6 = local.get(HostModel.PUBLIC_IPV6);
+        ServerMain.adoptProxyServer(ordering);
+        try (FakeAcmeServer ca = new FakeAcmeServer()) {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, true);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, ca.directoryUrl());
+            RateLimitMiddleware.limiter().clear();
+            // The local host declares no public address, so the name is not refused for where it points.
+            local.set(HostModel.PUBLIC_IPV4, null);
+            local.set(HostModel.PUBLIC_IPV6, null);
+            Models.get(HostModel.class).save(local);
+            OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD, ZenitPlacementSurface.HTTP_API)
+                .caller(TenantConduits.operator())
+                .subjects(List.of(feeny))
+                .form(Map.of("hostname", DOOR))).value();
+            assertThat(ca.requestCount("/new-order"))
+                .as("step 1: THE ASSERTION -- its certificate is ordered by itself").isEqualTo(1);
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, letsEncryptWas);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, directoryWas);
+            Row stored = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+            stored.set(HostModel.PUBLIC_IPV4, ipv4);
+            stored.set(HostModel.PUBLIC_IPV6, ipv6);
+            Models.get(HostModel.class).save(stored);
+            ServerMain.adoptProxyServer(previousProxy);
+            ordering.stop();
+        }
+        // The address is routed by a proxy started after it exists, as a restarted host would route it.
+        proxy = ProxyTestSupport.startProxy();
+        int port = ProxyTestSupport.httpPort(proxy);
         assertThat(ProjectDoors.addressesOf(feeny)).as("step 1: the project has the address")
             .extracting(row -> String.valueOf((Object) row.get(SiteDomainModel.HOSTNAME)))
             .containsExactly(DOOR);
@@ -245,8 +279,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
                 + HohenheimSlugs.Tab.ADDRESS).body())
             .as("step 1: and its Address and look tab lists it").contains(DOOR);
-        proxy = ProxyTestSupport.startProxy();
-        int port = ProxyTestSupport.httpPort(proxy);
+        assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID)).body())
+            .as("step 1: having one, its page offers another, never \"Give it an address\" again")
+            .contains("Add an address").doesNotContain("Give it an address");
 
         // 2. Anyone opening the address gets the sign-in page under the project's name, asking the email address.
         String signIn = ProxyTestSupport.rawRequest(port, DOOR, "/login");
@@ -263,7 +298,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .as("step 3: the other project's site is not found by its address").startsWith("HTTP/1.1 404");
 
         // 5. Guessing reaches nothing else: the operator panel, the API, the assistant tools, the account's own pages
-        //    (its Account page leads to the main address: step 13).
+        //    beyond what its Account page offers there (step 13).
         for (String guessed : List.of("/admin", "/admin/sites/" + otherSite, "/api/v1/projects", "/zn/mcp/hohenheim",
                 "/account/sessions")) {
             assertThat(door(port, guessed, member)).as("step 5: " + guessed + " is not found there")
@@ -363,7 +398,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains(PREFIX + "Feeny");
 
         // 13. Through the address the rail holds the project's one home (servers and sites) and My account, and the
-        //     panel lands on that home; the main address's rail is as it was. My account leads to the main address.
+        //     panel lands on that home; the main address's rail is as it was. My account opens at the address itself,
+        //     its name and preferences there, its sign-in and security withheld; a refusal there speaks the door's words.
         Panel manage = PanelRegistry.getBySlug(HohenheimSlugs.MANAGE);
         AccessContext doorReader = doorOf(memberId, feeny, through);
         assertThat(railOf(manage, doorReader)).as("step 13: the rail at the address, People for its Manager")
@@ -418,9 +454,19 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 PREFIX + "Member"))))).as("step 13: the main address's rail")
             .contains(HohenheimSlugs.APPS).doesNotContain("my-account");
         String account = door(port, "/account", member);
-        assertThat(account).as("step 13: My account opens at the main address").matches("(?s)HTTP/1.1 30\\d.*");
-        assertThat(ProxyTestSupport.headerValue(account, "Location")).as("step 13: its account page")
-            .isEqualTo(MAIN_URL + "/account");
+        assertThat(account).as("step 13: THE ASSERTION -- My account opens at the address").startsWith("HTTP/1.1 200")
+            .contains(PREFIX + "Member").contains("changed on the main address, not here")
+            .as("step 13: no key, browser or picture of the whole account is read there")
+            .doesNotContain("data-account-api-keys-none").doesNotContain("data-account-password");
+        String refused = door(port, "/manage/" + HohenheimSlugs.DATABASES + "/new", member);
+        assertThat(refused).as("step 13: a page the member may not open is refused at the address")
+            .startsWith("HTTP/1.1 403")
+            .as("step 13: in the door's words: its home by its name there, never the main panel's")
+            .contains("Servers and sites").doesNotContain("Your services");
+        screens(port, DOOR, "/account", member, "f2-account-at-address");
+        screens(port, DOOR, "/manage/" + HohenheimSlugs.DATABASES + "/new", member, "f2-refused-at-address");
+        screens(port, DOOR, "/manage", member, "f2-home-at-address");
+        screens(null, "", "/admin/projects/" + feeny.get(ProjectModel.ID), sessionToken, "f2-project-page");
 
         // 14. Live updates come through the address: the channel socket opens there for a member, as the project's
         //     member alone (the door admits no other principal), the machines' socket, opened by a key minted
@@ -555,6 +601,14 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         }
         assertThat(door(port, "/manage/apps", sessionFor(rolelessId).token()))
             .as("step 19: its pages list nothing of the project").doesNotContain(PREFIX + "feeny-game-page");
+        // A Helper of a project that holds nothing yet still lands on its home there, never on My account (which
+        // led him out to the main address's sign-in).
+        Row bare = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Bare"));
+        ProjectPeople.setRole(TenantConduits.operator(), bare, user(rolelessId), ProjectRoles.HELPER,
+            List.of(Objects.requireNonNull(ProjectRoles.right("backups"))));
+        assertThat(PanelNav.landingEntry(manage, doorOf(rolelessId, bare, through)))
+            .as("step 19: THE ASSERTION -- a Helper of a project holding nothing lands on its home")
+            .extracting(PanelEntry::slug).isEqualTo(HohenheimSlugs.APPS);
         assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
                 + HohenheimSlugs.Tab.MEMBERS).body())
             .as("step 19: the operator finds him on People, with no role and nothing it holds")
@@ -685,6 +739,21 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         McpHttpSession.Answer read = admin.call("read", Map.of("codes", List.of(feenyCode)));
         assertThat(read.text()).as("step 23: read of the project lists its people with their roles")
             .contains(PREFIX + "Tooled: Helper (Shell)").contains(PREFIX + "Member: Manager");
+        // A second call is a patch: a right it does not name stays as it is; a value no choice takes is refused by
+        // the values the choice takes.
+        McpHttpSession.Answer patch = admin.call("project_person_set", Map.of("project", feenyCode,
+            "email", PREFIX + "tool@door.test", "role", ProjectRoles.HELPER.key(), "files", "files_read",
+            "request", UUID.randomUUID().toString()));
+        assertThat(patch.error()).as("step 23: " + patch.text()).isFalse();
+        assertThat(Objects.requireNonNull(ProjectPeople.personByAddress(feeny, PREFIX + "tool@door.test")).picks())
+            .as("step 23: THE ASSERTION -- Shell stays beside the files right the second call named")
+            .extracting(ProjectRoles.Right::key).containsExactlyInAnyOrder("shell", "files_read");
+        McpHttpSession.Answer unfit = admin.call("project_person_set", Map.of("project", feenyCode,
+            "email", PREFIX + "tool@door.test", "role", ProjectRoles.HELPER.key(), "files", true,
+            "request", UUID.randomUUID().toString()));
+        assertThat(unfit.error()).as("step 23: files true is refused").isTrue();
+        assertThat(unfit.text()).as("step 23: in the values Files takes, never \"any value\"")
+            .contains("none").contains("files_read").contains("files_change").doesNotContain("any value");
         McpHttpSession.Answer out = admin.call("project_person_set", Map.of("project", feenyCode,
             "email", PREFIX + "tool@door.test", "remove", true, "request", UUID.randomUUID().toString()));
         assertThat(out.error()).as("step 23: " + out.text()).isFalse();
@@ -1514,8 +1583,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .doesNotContain(PREFIX + "mysql-rival")
             .as("step 3: per kind its servers as a checklist, each saying whose it is under its name")
             .contains("class=\"zf-array-checklist\"").contains("Everyone may use it")
-            .as("step 3: one MySQL server ticked is no choice of where new ones go")
-            .containsPattern("data-conditional-entry=\"database_default_mysql\"[^>]*hidden");
+            .as("step 3: one MySQL server ticked says it is where new ones go (board FO135 Project-May-Use)")
+            .containsPattern("data-conditional-entry=\"database_default_mysql\"(?![^>]*hidden)[^>]*>");
         assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_servers_mysql",
                 List.of(serverCode(general), serverCode(rivals)), "request", UUID.randomUUID().toString())).error())
             .as("step 3: nor by tool").isTrue();
@@ -1631,9 +1700,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("New databases go to " + PREFIX + "mysql-second unless you pick another.");
         assertThat(adminGet("/admin/projects/" + mine.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.USE)
                 .body())
-            .as("step 4: THE ASSERTION -- the tab asks where new MySQL ones go, two being ticked, never PostgreSQL's")
+            .as("step 4: THE ASSERTION -- the tab says where new ones go of each kind ticked, the default picked")
             .containsPattern("data-conditional-entry=\"database_default_mysql\"(?![^>]*hidden)[^>]*>")
-            .containsPattern("data-conditional-entry=\"database_default_postgres\"[^>]*hidden");
+            .containsPattern("data-conditional-entry=\"database_default_postgres\"(?![^>]*hidden)[^>]*>");
         screens(port, MINE, newDatabase, creatorSession, "db5-new-database-two");
         screens(null, "", "/admin/projects/" + mine.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.USE,
             sessionToken, "db5-project-may-use");
@@ -1676,7 +1745,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .as("step 5: opened on MySQL, whose two servers are the pick's to name: no server in its words")
             .contains("On a shared database server")
             .as("step 5: no help of its own, never the kind's sentence twice")
-            .doesNotContain("engine container");
+            .doesNotContain("engine container")
+            .as("step 5: its memory says the project's and what a blank gives (board FO135 New-Database-Own)")
+            .contains("Left blank, it gets what its kind needs.");
         // A server named for a Redis database is refused by name, never left out unsaid: beside Redis the form holds
         // where it lives on a server of its own (the shared choice is MySQL's), where no server is picked.
         McpHttpSession.Answer otherKind = creatorTools.call("database_set", Map.of("name", PREFIX + "own-redis",
@@ -1764,6 +1835,16 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE).forEach(kept::set);
         Models.get(DatabaseModel.class).save(kept);
         Projects.adoptRecord(mine, DatabaseModel.MODEL_ID, kept.get(DatabaseModel.ID));
+        assertThat(atDoor(port, MINE, "/manage/" + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID),
+                creatorSession))
+            .as("step 5c: THE ASSERTION -- at the address a database's own page never says where it lives")
+            .startsWith("HTTP/1.1 200").doesNotContain("name=\"database_server\"")
+            .doesNotContain("unless you pick another");
+        screens(port, MINE, "/manage/" + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID), creatorSession,
+            "f2-database-at-address");
+        screens(null, "", "/admin/" + HohenheimSlugs.DATABASES, sessionToken, "f2-databases-list");
+        screens(null, "", "/admin/projects/" + mine.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.USE,
+            sessionToken, "f2-may-use");
         // 5c. Its edit page, made for Mine, still says how to connect: the database name and user stand, since only a
         //     create asks for a project.
         String keptEdit = "/admin/" + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID);
@@ -1828,8 +1909,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 .isTrue();
             shown.click(secondBox);
             waitForReactiveIdle(shown, "step 6: one MySQL server");
-            assertThat(shown.locator(defaultPick).isVisible()).as("step 6: one ticked is no choice, " + width)
-                .isFalse();
+            assertThat(shown.locator(defaultPick).isVisible()).as("step 6: one ticked still says where, " + width)
+                .isTrue();
             shot(shown, "db5-may-use-one");
             shown.click(secondBox);
             waitForReactiveIdle(shown, "step 6: two MySQL servers");
@@ -1860,7 +1941,10 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID) + "[/\"][^>]*>\\s*"
                 + Pattern.quote(PREFIX + "mine_site") + "\\s*</a>")
             .as("step 8: a link of its own, drawn as a link: not the row's").doesNotContainPattern("/manage/"
-                + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID) + "\"[^>]*data-row-link");
+                + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID) + "\"[^>]*data-row-link")
+            .as("step 8: used by nothing, it says so, as the Databases list does").contains("No app")
+            .as("step 8: THE ASSERTION -- nothing it may put online is offered, not even in words")
+            .doesNotContain("Put something online");
         screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db5-home-no-databases");
         HardDeletes.row(Models.get(DatabaseModel.class), kept);
     }
@@ -2138,7 +2222,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Screenshots of one page at a project's address, at 1280x800 and 390 wide, into {@code build/screens/}: only
+     * Screenshots of one page at a project's address, at 1440x900 and 390 wide, into {@code build/screens/}: only
      * when the run declares {@code hohenheim.screens}, so a design pass can look at the pages the journey draws.
      *
      * @param port the proxy's port, null for the main address itself
@@ -2156,7 +2240,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Walks steps in a browser of its own signed in with the session, once at 1280x800 and once 390 wide, each width
+     * Walks steps in a browser of its own signed in with the session, once at 1440x900 and once 390 wide, each width
      * a page of its own laid out from the start at that width, as a phone would load it.
      *
      * AIDEV-NOTE: the browser reaches the address through the hermetic proxy as its HTTP proxy, so the request carries
@@ -2166,17 +2250,17 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
      * @param port the proxy's port, null for the main address itself
      */
     private void inBrowser(@Nullable Integer port, String host, String session, PageSteps steps) throws Exception {
-        Browser.NewContextOptions options = new Browser.NewContextOptions().setViewportSize(1280, 800);
+        Browser.NewContextOptions options = new Browser.NewContextOptions().setViewportSize(1440, 900);
         try (Playwright playwright = Playwright.create();
              Browser own = PlaywrightEngine.declared().launch(playwright);
              BrowserContext context = own.newContext(port == null ? options
                  : options.setProxy(new Proxy("http://127.0.0.1:" + port)))) {
             context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
                 ? URI.create(baseUrl()).getHost() : host).setPath("/")));
-            for (int width : new int[] {1280, 390}) {
+            for (int width : new int[] {1440, 390}) {
                 Page shown = context.newPage();
                 try {
-                    shown.setViewportSize(width, width == 390 ? 844 : 800);
+                    shown.setViewportSize(width, width == 390 ? 844 : 900);
                     steps.walk(shown, width);
                 } finally {
                     shown.close();
