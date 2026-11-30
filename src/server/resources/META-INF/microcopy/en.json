@@ -6394,6 +6394,11 @@
       "scope": "hohenheim_field"
     },
     {
+      "text": "kind",
+      "scope": "hohenheim_field",
+      "case": "sentence"
+    },
+    {
       "text": "Kind",
       "scope": "app_overview"
     },
@@ -17888,7 +17893,7 @@
   "kept": {"text": "Kept", "scope": "database_overview"},
   "kept_value": {"text": ".match {$count :integer}\none {{The newest dump, on {$target}}}\n* {{The newest {$count :integer} dumps, on {$target}}}", "scope": "database_overview"},
   "runs_on_dedicated": {"text": "Own container on {$host}", "scope": "database_overview"},
-  "runs_on_shared": {"text": "Shared database server {$engine} on {$host}", "scope": "database_overview"},
+  "runs_on_shared": {"text": "{$engine}, a shared database server on {$host}", "scope": "database_overview"},
   "memory_column": {"text": "Memory", "scope": "host_list"},
   "disk_column": {"text": "Disk", "scope": "host_list"},
   "disk_used": {"text": "{$used :bytes} of {$total :bytes} used", "scope": "host_list"},
@@ -20106,7 +20111,8 @@
   "person_add": {"scope": "project", "text": "Add a person"},
   "person_add_confirm": {"scope": "project", "text": "Add"},
   "person_set": {"scope": "project", "text": "{$email} is in the project as {$role}."},
-  "person_invited": {"scope": "project", "text": "{$email} is invited to the project as {$role}: they hold nothing of it until they accept."},
+  "person_invited": {"scope": "project", "text": "{$email} is invited to the project as {$role}: an invitation was mailed to that address, the way in for them. They hold nothing of it until they accept."},
+  "person_invited_unmailed": {"scope": "project", "text": "{$email} is invited to the project as {$role}, but no mail can reach that address from here: an administrator resends the invitation from the person's page in the panel. They hold nothing of it until they accept."},
   "may_invited": {"scope": "project", "text": "Invited: nothing until they accept."},
   "invitation": {"scope": "project", "text": "Invitation"},
   "invitations": [{"scope": "project", "text": "Invitations"}, {"scope": "project", "text": "invitations", "case": "sentence"}],
@@ -22304,8 +22310,8 @@
   "allowance_databases": {"text": "Databases", "scope": "project"},
   "allowance_databases_lead": {"text": "The project's people see and can pick only what is ticked here.", "scope": "project"},
   "allowance_databases_may": {"text": "May make databases", "scope": "project"},
-  "allowance_databases_may_help": {"text": "Whether the project's people may make databases at all; false lets them make none, whatever else is named.", "scope": "project"},
-  "allowance_databases_may_screen": {"text": "Off, nothing about making a database is offered at {$project}'s addresses. Its people still see the databases you make for it.", "scope": "project"},
+  "allowance_databases_may_help": {"text": "Whether the project's people may make databases at all; false lets them make none and keeps its database servers, where new ones go and a server of its own as they are, for when it is true again.", "scope": "project"},
+  "allowance_databases_may_screen": {"text": "Off, nothing about making a database is offered at {$project}'s addresses. Its people still see the databases you make for it, and what you chose below stays for when it is on again.", "scope": "project"},
   "allowance_servers_help": {"text": "The {$kind} database servers the project's new databases may go to, by their codes. Another project's own server is unknown here.", "scope": "project"},
   "allowance_defaults_help": {"text": "Of the allowed {$kind} database servers, the one new {$kind} databases go to unless another is picked, by its code. None: the project's own server of it, else the first.", "scope": "project"},
   "allowance_defaults_choose": {"text": "New databases go to", "scope": "project"},

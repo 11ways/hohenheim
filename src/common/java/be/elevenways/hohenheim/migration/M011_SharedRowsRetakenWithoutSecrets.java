@@ -6,11 +6,10 @@ import be.elevenways.zenit.common.orm.migration.PeerRecordSchema;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
- * The schema and data changes of the round after M010, which is published (applied on two test servers on
- * 2026-11-29), so every later need of the round goes into this one file.
+ * The schema and data changes of the round after M010: published (applied on two test servers on 2026-11-29 with
+ * M010), so it never changes again; later needs of the round go into M012_ProjectDatabaseSwitch.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane of the round adds its own block to up() and down(), kept
- * separable. Shared records (lane unified-4): a shared row leaves its owner without its secrets
+ * AIDEV-NOTE: shared records (lane unified-4): a shared row leaves its owner without its secrets
  * (StoredDocumentValues.withoutSecrets), and the master keeps none, so every kept model in step is taken again at the
  * next sync (PeerRecordSchema.retakeStep), which drops each secret kept before the rule; a model marked went back
  * keeps its rows until a person decides. Down has every model taken again as well, under whichever rule then runs:

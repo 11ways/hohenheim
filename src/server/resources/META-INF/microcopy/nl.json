@@ -6394,6 +6394,11 @@
       "scope": "hohenheim_field"
     },
     {
+      "text": "soort",
+      "scope": "hohenheim_field",
+      "case": "sentence"
+    },
+    {
       "text": "Soort",
       "scope": "app_overview"
     },
@@ -17888,7 +17893,7 @@
   "kept": {"text": "Bewaard", "scope": "database_overview"},
   "kept_value": {"text": ".match {$count :integer}\none {{De nieuwste dump, op {$target}}}\n* {{De nieuwste {$count :integer} dumps, op {$target}}}", "scope": "database_overview"},
   "runs_on_dedicated": {"text": "Eigen container op {$host}", "scope": "database_overview"},
-  "runs_on_shared": {"text": "Gedeelde databaseserver {$engine} op {$host}", "scope": "database_overview"},
+  "runs_on_shared": {"text": "{$engine}, een gedeelde databaseserver op {$host}", "scope": "database_overview"},
   "memory_column": {"text": "Geheugen", "scope": "host_list"},
   "disk_column": {"text": "Schijf", "scope": "host_list"},
   "disk_used": {"text": "{$used :bytes} van {$total :bytes} gebruikt", "scope": "host_list"},
@@ -20106,7 +20111,8 @@
   "person_add": {"scope": "project", "text": "Iemand toevoegen"},
   "person_add_confirm": {"scope": "project", "text": "Toevoegen"},
   "person_set": {"scope": "project", "text": "{$email} zit in het project als {$role}."},
-  "person_invited": {"scope": "project", "text": "{$email} is uitgenodigd in het project als {$role}: tot de uitnodiging aanvaard is, krijgt die er niets van."},
+  "person_invited": {"scope": "project", "text": "{$email} is uitgenodigd in het project als {$role}: er werd een uitnodiging naar dat adres gemaild, de weg naar binnen. Tot de uitnodiging aanvaard is, krijgt die er niets van."},
+  "person_invited_unmailed": {"scope": "project", "text": "{$email} is uitgenodigd in het project als {$role}, maar geen mail bereikt dat adres van hieruit: een beheerder verstuurt de uitnodiging opnieuw vanaf de pagina van de persoon in het paneel. Tot de uitnodiging aanvaard is, krijgt die er niets van."},
   "may_invited": {"scope": "project", "text": "Uitgenodigd: niets tot de uitnodiging aanvaard is."},
   "invitation": {"scope": "project", "text": "Uitnodiging"},
   "invitations": [{"scope": "project", "text": "Uitnodigingen"}, {"scope": "project", "text": "uitnodigingen", "case": "sentence"}],
@@ -22304,8 +22310,8 @@
   "allowance_databases": {"text": "Databases", "scope": "project"},
   "allowance_databases_lead": {"text": "De mensen van het project zien en kiezen alleen wat hier aangevinkt is.", "scope": "project"},
   "allowance_databases_may": {"text": "Mag databases maken", "scope": "project"},
-  "allowance_databases_may_help": {"text": "Of de mensen van het project databases mogen maken; false laat ze er geen maken, wat er verder ook genoemd wordt.", "scope": "project"},
-  "allowance_databases_may_screen": {"text": "Uit, dan wordt op de adressen van {$project} niets aangeboden om een database te maken. De mensen ervan zien wel de databases die u ervoor maakt.", "scope": "project"},
+  "allowance_databases_may_help": {"text": "Of de mensen van het project databases mogen maken; false laat ze er geen maken en houdt de databaseservers, waar nieuwe heen gaan en een eigen server zoals ze zijn, voor wanneer het weer true is.", "scope": "project"},
+  "allowance_databases_may_screen": {"text": "Uit, dan wordt op de adressen van {$project} niets aangeboden om een database te maken. De mensen ervan zien wel de databases die u ervoor maakt, en wat u hieronder koos blijft voor wanneer het weer aan staat.", "scope": "project"},
   "allowance_servers_help": {"text": "De {$kind}-databaseservers waarop de nieuwe databases van het project mogen komen, op hun code. De eigen server van een ander project is hier onbekend.", "scope": "project"},
   "allowance_defaults_help": {"text": "Van de toegestane {$kind}-databaseservers die waarop nieuwe {$kind}-databases komen, tenzij er een andere gekozen wordt, op zijn code. Geen: de eigen server van het project ervan, anders de eerste.", "scope": "project"},
   "allowance_defaults_choose": {"text": "Nieuwe databases gaan naar", "scope": "project"},

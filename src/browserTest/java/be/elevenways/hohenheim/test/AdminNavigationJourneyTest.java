@@ -66,7 +66,7 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
         HohenheimSlugs.Cluster.ACCESS, List.of("access-lists", "bans", "users", "auth-providers", "spamservice"),
         HohenheimSlugs.Cluster.LOG, List.of("activity", "inbox", "deliveries"),
         HohenheimSlugs.Cluster.CONFIGURE, List.of("settings", "instance-templates", "runtime-images", "git-providers",
-            "database-engines", "task-schedules", "task-runs", "build-info"));
+            "task-schedules", "task-runs", "build-info"));
 
     /**
      * Every peer demoted out of the sidebar, with the surface that adopted it. showInNav(false) removes an ENTRY,
@@ -90,7 +90,9 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
         "spamservice-installation", "spamservice-clients", "spamservice-samples",
         "spamservice-security-events", "spamservice-words", "spamservice-reputation",
         // Traffic: the Traffic page's Activity tab, the live picture.
-        HohenheimSlugs.TRAFFIC_ACTIVITY);
+        HohenheimSlugs.TRAFFIC_ACTIVITY,
+        // Databases: its toolbar and its Database servers card (board FO135 Database-Servers).
+        HohenheimSlugs.DATABASE_ENGINES);
 
     /** The sub-surfaces the abuse-protection front door must link, now that nav does not. */
     private static final List<String> SPAMSERVICE_SECTIONS = List.of(
@@ -193,6 +195,9 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
             .contains("/admin/game-domains")
             .contains("/admin/builds")
             .contains("/admin/releases");
+        assertThat(adminGet("/admin/databases").body())
+            .as("step 6: THE ASSERTION -- Databases heads to its database servers, beside it, not under Settings")
+            .contains("/admin/" + HohenheimSlugs.DATABASE_ENGINES);
         assertThat(adminGet("/admin/sites").body())
             .as("step 6: the Sites list heads to its sibling catalogs")
             .contains("/admin/auth-providers")

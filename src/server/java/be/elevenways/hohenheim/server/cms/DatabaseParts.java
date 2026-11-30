@@ -13,6 +13,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.cms.common.resource.RelatedPage;
 import be.elevenways.zenit.cms.common.resource.ResourceHealth;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.ui.BadgeVariant;
@@ -170,6 +171,9 @@ public final class DatabaseParts {
 
     /** The virtual column saying who may use a database server: everyone, or the one project it belongs to. */
     private static final String WHO_COLUMN = "who_may_use";
+
+    /** The virtual column naming a database server's kind in words, drawn under its name. */
+    private static final String KIND_TEXT_COLUMN = "kind_text";
 
     /** Request memo of the project each database server belongs to: one read of their grants per rendered list. */
     private static final IdentifierKey<Map<Integer, Row>> ENGINE_OWNERS =
@@ -545,9 +549,11 @@ public final class DatabaseParts {
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
                 return database -> verdicts.apply(database).health();
             }))
-            // One of the admin sidebar's eight rows; the /manage twin keeps its group.
+            // One of the admin sidebar's eight rows; the /manage twin keeps its group. Its database servers stand
+            // under it, linked from its toolbar (board FO135 Database-Servers).
             .navGroup(NavGroup.DEFAULT)
             .navOrder(30)
+            .relatedPages(RelatedPage.toPeer(HohenheimSlugs.DATABASE_ENGINES))
             .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST).facets().ruleFilters()
                 // The managed name and the name inside the engine are different strings; a connection string only
                 // ever carries the second.
@@ -647,7 +653,7 @@ public final class DatabaseParts {
             // creator's manage grant and the quota charge. Hidden AND enforced without the type-level allocation
             // permission or, at a project's address, a role that may create there in a project allowing databases;
             // the funnel asks it again, because the API and any later caller reach it, not this.
-            .authority(ResourceAuthority.<Row>builder().create(null, TenantDatabases::canAllocate).build())
+            .authority(ResourceAuthority.<Row>builder().createRefusing(null, TenantDatabases::createRefusal).build())
             .writes(ResourceMutations.rows()
                 .create(call -> DatabaseCreateChoices.create(call.access(), call.values()))
                 .delete(DELETE)
@@ -1295,7 +1301,10 @@ public final class DatabaseParts {
      */
     public static @NonNull PanelResource<Row> engines() {
         TableSpec<Row> table = TableSpec.<Row>builder()
-            .column(ColumnSpec.fromField(DatabaseEngineModel.NAME).filterable().subtext("engine").build())
+            // The kind under the name in plain words, as the board draws it: never a pill that breaks mid-word.
+            .column(ColumnSpec.fromField(DatabaseEngineModel.NAME).filterable().subtext(KIND_TEXT_COLUMN).build())
+            .column(ColumnSpec.virtual(KIND_TEXT_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind")).hidden()
+                .build())
             .column(ColumnSpec.fromField(DatabaseEngineModel.ENGINE).filterable().hidden().build())
             .column(ColumnSpec.fromField(DatabaseEngineModel.HOST_ID)
                 .relation(RelationPick.of(DatabaseEngineModel.HOST_ID, HostModel.MODEL_ID).build())
@@ -1319,8 +1328,11 @@ public final class DatabaseParts {
             .description(CmsSupport.navHint(HohenheimMicrocopy.DATABASE_ENGINE))
             .icon(Icon.of("server"))
             .navGroup(HohenheimPanel.DEPLOY_GROUP)
-            // Right after Databases: the tier the list above it places records on.
             .navOrder(51)
+            // Beside Databases, never under Settings (board FO135 Database-Servers: "Databases / Database servers"):
+            // its pages mark Databases in the rail, reached from the Databases list's servers card.
+            .showInNav(false)
+            .standsUnder(HohenheimSlugs.DATABASES)
             // The state cell of a page of engines, judged together (its computed cell is the one-record read).
             .reads(ResourceReads.rows().pageBatch((engines, access) -> {
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(engines);
@@ -1333,6 +1345,9 @@ public final class DatabaseParts {
             }))
             .list(ResourceList.rows(table).chrome(CmsSupport.WIDE_LIST).facets().ruleFilters()
                 .search(DatabaseEngineModel.NAME)
+                .computed(Objects.requireNonNull(table.column(KIND_TEXT_COLUMN)),
+                    (engine, request) -> CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
+                        String.valueOf((Object) engine.get(DatabaseEngineModel.ENGINE))).asString(request.conduit()))
                 .computed(Objects.requireNonNull(table.column(DATABASES_COLUMN)),
                     (engine, request) -> databaseCount(engine, request))
                 .computed(Objects.requireNonNull(table.column(STATE_COLUMN)),

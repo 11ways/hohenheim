@@ -25,6 +25,7 @@ import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.GroupDoors;
+import be.elevenways.zenit.auth.server.AuthMail;
 import be.elevenways.zenit.auth.server.cms.AuthAdminParts;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
@@ -292,8 +293,12 @@ public final class ProjectMembershipParts {
                 boolean invited = ProjectPeople.set(access, project, input.email(), role, picks(
                     kept(input.console_power(), 0, held), kept(input.files(), 1, held),
                     kept(input.backups(), 2, held), kept(input.config(), 3, held), kept(input.shell(), 4, held)));
-                return HohenheimMicrocopy.PROJECT.of(invited ? "person_invited" : "person_set").withArg("email", email)
-                    .withArg("role", role.label());
+                // How the person gets in is said alike for an address with an account and one without (the answer
+                // never tells them apart): an invitation mail, or, where none can reach the address, an
+                // administrator's resend.
+                return HohenheimMicrocopy.PROJECT.of(!invited ? "person_set"
+                        : AuthMail.canMail(email) ? "person_invited" : "person_invited_unmailed")
+                    .withArg("email", email).withArg("role", role.label());
             });
         OperationHandlers.attach(CHANGE)
             .readPath(READ)

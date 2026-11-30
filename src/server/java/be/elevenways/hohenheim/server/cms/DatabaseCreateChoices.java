@@ -424,10 +424,14 @@ final class DatabaseCreateChoices {
      * @return where it lives: on the kind's one server by its name ("On mysql-minecraft"), beside the project's other
      *         databases, or on a server of its own taking its memory; each shared choice offered only beside the kinds
      *         it is true for, so a kind no shared server holds (Redis) offers its own server alone; a caller no project
-     *         binds (the operator) is offered both by their names alone, no project's memory being taken
+     *         binds (the operator) is offered both by their names alone, no project's memory being taken. On a stored
+     *         database it is the one place it lives, as a fact ({@link #livesOn}), never the create's question.
      */
     private static @NonNull List<FieldOption<String>> wheres(@NonNull EditContext context) {
         List<ProjectAllowances.Offer> offers = offersOf(context.accessContext());
+        if (context.record() instanceof Row database && database.get(DatabaseModel.ID) != null) {
+            return List.of(livesOn(database, offers));
+        }
         List<FieldOption<String>> options = new ArrayList<>();
         if (offers.isEmpty()) {
             options.add(FieldOption.of(DatabaseModel.PLACEMENT_SHARED, HohenheimMicrocopy.DATABASE.of("lives_shared")));
@@ -464,6 +468,27 @@ final class DatabaseCreateChoices {
         options.add(FieldOption.of(DatabaseModel.PLACEMENT_DEDICATED, HohenheimMicrocopy.DATABASE.of("lives_own"))
             .withDescription(HohenheimMicrocopy.DATABASE.of("lives_own_hint").withArg("project", project)));
         return options;
+    }
+
+    /**
+     * @return where a stored database lives: a server of its own, or the shared server it is on, by name where the
+     *         reader may make databases on that server, else unnamed (a server's name is no tenant's to learn from his
+     *         own database)
+     */
+    private static @NonNull FieldOption<String> livesOn(@NonNull Row database,
+                                                        @NonNull List<ProjectAllowances.Offer> offers) {
+        if (!DatabaseModel.isShared(database)) {
+            return FieldOption.of(DatabaseModel.PLACEMENT_DEDICATED, HohenheimMicrocopy.DATABASE.of("lives_own"));
+        }
+        Integer server = database.get(DatabaseModel.ENGINE_ID);
+        Row named = null;
+        for (ProjectAllowances.Offer offer : offers) {
+            named = named != null ? named : offer.server(server);
+        }
+        return FieldOption.of(DatabaseModel.PLACEMENT_SHARED, named == null
+            ? HohenheimMicrocopy.DATABASE.of("lives_shared")
+            : HohenheimMicrocopy.DATABASE.of("lives_on")
+                .withArg("server", String.valueOf((Object) named.get(DatabaseEngineModel.NAME))));
     }
 
     /**

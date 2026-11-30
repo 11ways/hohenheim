@@ -78,6 +78,7 @@ import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.AuthMail;
 import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.auth.server.Invitations;
@@ -96,6 +97,7 @@ import be.elevenways.zenit.cms.common.panel.PanelNav;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.ZenitIds;
 import be.elevenways.zenit.common.channel.ChannelGateway;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.conduit.ConduitAttributes;
@@ -161,6 +163,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -457,7 +460,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(account).as("step 13: THE ASSERTION -- My account opens at the address").startsWith("HTTP/1.1 200")
             .contains(PREFIX + "Member").contains("changed on the main address, not here")
             .as("step 13: no key, browser or picture of the whole account is read there")
-            .doesNotContain("data-account-api-keys-none").doesNotContain("data-account-password");
+            .doesNotContain("data-account-api-keys-none").doesNotContain("data-account-password")
+            .as("step 13: THE ASSERTION -- in the address's shell, its rail beside it, never a lone card")
+            .contains("cms-framed-page").contains("Servers and sites");
         String refused = door(port, "/manage/" + HohenheimSlugs.DATABASES + "/new", member);
         assertThat(refused).as("step 13: a page the member may not open is refused at the address")
             .startsWith("HTTP/1.1 403")
@@ -790,12 +795,23 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         String unknown = PREFIX + "unknown@door.test";
         String known = PREFIX + "known@door.test";
         UUID knownId = ApiSupport.user(known, PREFIX + "Known");
+        Supplier<Long> invitationMails = () -> Models.get(DeliveryModel.class).find().noCache()
+            .where(DeliveryModel.NOTIFICATION_KEY.eq(ZenitIds.id("invitation").toString())).count();
+        long mailsBefore = invitationMails.get();
         String saidUnknown = doorReader.text(setPersonSaid(doorReader, Map.of("email", unknown,
             "role", ProjectRoles.HELPER.key(), "console_power", true)));
         String saidKnown = doorReader.text(setPersonSaid(doorReader, Map.of("email", known,
             "role", ProjectRoles.HELPER.key(), "console_power", true)));
         assertThat(saidUnknown.replace(unknown, "@")).as("step 25: both addresses answer alike")
             .isEqualTo(saidKnown.replace(known, "@")).contains("invited");
+        // How they get in is said as it is: an invitation mail where mail reaches the address, else an
+        // administrator's resend (this test host has no mail lane for addresses: AuthMail.canMail).
+        boolean mailed = AuthMail.canMail(unknown);
+        assertThat(saidUnknown).as("step 25: THE ASSERTION -- the answer says how they get in")
+            .contains(mailed ? "an invitation was mailed to that address, the way in for them"
+                : "no mail can reach that address from here: an administrator resends the invitation");
+        assertThat(invitationMails.get()).as("step 25: and an invitation mail went out exactly where it says so")
+            .isEqualTo(mailed ? mailsBefore + 1 : mailsBefore);
         Row invited = Objects.requireNonNull(Models.get(UserModel.class).findFirst(UserModel.EMAIL, unknown),
             "step 25: the invitation is an account");
         UUID invitedId = invited.get(UserModel.ID);
@@ -1567,6 +1583,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         String oneForm = atDoor(port, MINE, newDatabase, creatorSession);
         assertThat(oneForm).as("step 3: the form says where it goes and asks no server").startsWith("HTTP/1.1 200")
             .contains("It goes on " + PREFIX + "mysql-general").doesNotContain("name=\"database_server\"")
+            .as("step 3: THE ASSERTION -- its one kind is said as a line, never one stretched segment")
+            .contains("data-sole-choice=\"mysql\"").doesNotContain("<pl-toggle-group name=\"engine\"")
             .doesNotContain("name=\"placement\"").doesNotContain(PREFIX + "mysql-rival")
             .as("step 3: in the board's words: New database, Kind, created by Create database")
             .contains("<title>New database").contains("Cannot be changed afterwards.").contains("Create database")
@@ -1709,8 +1727,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES, sessionToken, "db5-database-servers");
         screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES + "/new", sessionToken,
             "db5-new-database-server");
-        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_default_mysql", "",
-            "request", UUID.randomUUID().toString())).error()).as("step 4: no default chosen").isFalse();
+        // No default chosen is its fallback picked (the first): the pick never clears, and a default equal to where
+        // new ones go anyway is stored as none (ProjectAllowanceParts.set).
+        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_default_mysql",
+            serverCode(general), "request", UUID.randomUUID().toString())).error()).as("step 4: no default chosen")
+            .isFalse();
+        assertThat(ProjectAllowances.of(mine).databases().defaults()).as("step 4: none stored").isEmpty();
         assertThat(admin.call("database_engine_set", Map.of("code", serverCode(second), "for_everyone", false,
             "only_for", mineCode, "request", UUID.randomUUID().toString())).error()).as("step 4: second is Mine's")
             .isFalse();
@@ -1837,9 +1859,11 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         Projects.adoptRecord(mine, DatabaseModel.MODEL_ID, kept.get(DatabaseModel.ID));
         assertThat(atDoor(port, MINE, "/manage/" + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID),
                 creatorSession))
-            .as("step 5c: THE ASSERTION -- at the address a database's own page never says where it lives")
+            .as("step 5c: at the address a database's own page never asks where it lives")
             .startsWith("HTTP/1.1 200").doesNotContain("name=\"database_server\"")
-            .doesNotContain("unless you pick another");
+            .doesNotContain("unless you pick another")
+            .as("step 5c: THE ASSERTION -- it says where it really lives, its own MySQL server, as a fact")
+            .contains("On " + PREFIX + "mysql-general").doesNotContain("On " + PREFIX + "postgres-general");
         screens(port, MINE, "/manage/" + HohenheimSlugs.DATABASES + "/" + kept.get(DatabaseModel.ID), creatorSession,
             "f2-database-at-address");
         screens(null, "", "/admin/" + HohenheimSlugs.DATABASES, sessionToken, "f2-databases-list");
@@ -1873,6 +1897,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             settled(shown);
             assertThat(shown.locator(pick).isVisible()).as("step 6: MySQL's two servers are the pick's, " + width)
                 .isTrue();
+            assertThat(shown.locator(kinds + "[data-value='postgres'] button").getAttribute("aria-label"))
+                .as("step 6: THE ASSERTION -- each kind's segment is named by its kind, " + width)
+                .isEqualTo("PostgreSQL");
             shown.click(wheres + "[data-value='" + DatabaseModel.PLACEMENT_DEDICATED + "'] button");
             waitForReactiveIdle(shown, "step 6: a server of its own");
             assertThat(shown.locator(pick).isVisible())
@@ -1907,6 +1934,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo(width > 390);
             assertThat(shown.locator(defaultPick).isVisible()).as("step 6: two MySQL servers ticked ask where")
                 .isTrue();
+            assertThat(shown.locator(defaultPick + " .pl-select-clear").count())
+                .as("step 6: THE ASSERTION -- where new ones go is never cleared, no x, " + width).isZero();
             shown.click(secondBox);
             waitForReactiveIdle(shown, "step 6: one MySQL server");
             assertThat(shown.locator(defaultPick).isVisible()).as("step 6: one ticked still says where, " + width)
@@ -1919,13 +1948,41 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             shot(shown, "db5-may-use-two");
         });
 
-        // 7. Switched off, Mine's people make no database again, whatever it allowed before.
+        // 7. A New database form opened while Mine allows databases, and Mine switched off before it is sent: the
+        //    submit is refused in Mine's own words, never a bare "not allowed", and nothing is made.
+        ProjectAllowances.Databases allowed = ProjectAllowances.of(mine).databases();
+        assertThat(allowed.mayMake()).as("step 7: Mine allows databases").isTrue();
+        String refusedWords = PREFIX + "Mine lets its people make no database";
+        inBrowser(port, MINE, creatorSession, (shown, width) -> {
+            shown.navigate(url(port, MINE, newDatabase));
+            settled(shown);
+            shown.locator("pl-field[data-path='name'] input:not([type='hidden'])").first()
+                .fill(PREFIX + "stale" + width);
+            assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "databases", false,
+                "request", UUID.randomUUID().toString())).error()).as("step 7: switched off, " + width).isFalse();
+            shown.locator("[data-cms-record-save]").first().click();
+            shown.waitForCondition(() -> shown.locator("body").innerText().contains(refusedWords));
+            shot(shown, "f5-stale-form-refused");
+            assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "databases", true,
+                "request", UUID.randomUUID().toString())).error()).as("step 7: on for the next width").isFalse();
+        });
+        assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.contains(PREFIX + "stale"))
+            .count()).as("step 7: THE ASSERTION -- refused in words, nothing was made").isZero();
+
+        // 7b. Switched off, Mine's people make no database, at the address nor by tool, and everything Mine allowed is
+        //     kept for when it is on again (B7: off used to wipe the ticked servers, the defaults and the own servers).
         assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "databases", false,
-            "request", UUID.randomUUID().toString())).error()).as("step 7: switched off").isFalse();
-        assertThat(ProjectAllowances.of(mine).databases()).as("step 7: nothing left")
-            .isEqualTo(ProjectAllowances.Databases.NONE);
-        assertThat(TenantDatabases.canAllocate(doorOf(creatorId, mine, through))).as("step 7: no New database")
+            "request", UUID.randomUUID().toString())).error()).as("step 7b: switched off").isFalse();
+        assertThat(ProjectAllowances.of(mine).databases()).as("step 7b: THE ASSERTION -- off keeps every other choice")
+            .isEqualTo(new ProjectAllowances.Databases(allowed.servers(), allowed.defaults(), allowed.ownServers(),
+                false));
+        assertThat(TenantDatabases.canAllocate(doorOf(creatorId, mine, through))).as("step 7b: no New database")
             .isFalse();
+        assertThat(keyOf(catchThrowable(() -> TenantDatabases.allocate(doorOf(creatorId, mine, through),
+                new TenantDatabases.Request(PREFIX + "off", "mysql", null, false, null, null, null)))))
+            .as("step 7b: nor by tool").isEqualTo("databases_not_allowed");
+        assertThat(admin.call("read", Map.of("codes", List.of(mineCode))).text())
+            .as("step 7b: its read says it is off").containsPattern("(?m)^may make databases\\b[^\\n]*\\bno\\b");
 
         // 8. Its people still see the databases made for it: on Home, which the rail now holds, not a Databases row.
         AccessContext off = doorOf(creatorId, mine, through);
@@ -1946,6 +2003,14 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .as("step 8: THE ASSERTION -- nothing it may put online is offered, not even in words")
             .doesNotContain("Put something online");
         screens(port, MINE, "/manage/" + HohenheimSlugs.APPS, creatorSession, "db5-home-no-databases");
+
+        // 9. Switched on again, Mine's people make databases where they did, nothing chosen again.
+        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "databases", true,
+            "request", UUID.randomUUID().toString())).error()).as("step 9: switched on").isFalse();
+        assertThat(ProjectAllowances.of(mine).databases()).as("step 9: THE ASSERTION -- as it was before step 7")
+            .isEqualTo(allowed);
+        assertThat(TenantDatabases.canAllocate(doorOf(creatorId, mine, through))).as("step 9: New database again")
+            .isTrue();
         HardDeletes.row(Models.get(DatabaseModel.class), kept);
     }
 

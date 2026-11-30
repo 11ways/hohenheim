@@ -190,7 +190,10 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             int engines = withEngine.indexOf("data-cms-list-widgets-below");
             assertThat(engines).as("step 8: the Engines card renders").isPositive();
             assertThat(engines).as("step 8: under the list, never above it").isGreaterThan(card);
-            String below = withEngine.substring(engines);
+            // Up to the toolbar's menu drawn later in the page, whose Database servers item carries that list's own
+            // description (board FO135 keeps it on that list).
+            int menu = withEngine.indexOf("data-cms-action-hint", engines);
+            String below = withEngine.substring(engines, menu < 0 ? withEngine.length() : menu);
             assertThat(below).as("step 8: titled and explained")
                 .contains("Database servers")
                 .contains("A database server holds many databases, each with its own user.")
@@ -233,8 +236,9 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(project).as("step 10: the project is asked").isPositive();
             assertThat(List.of(project, name, usedBy, kind)).as("step 10: project, name, used by, kind, in that order")
                 .isSorted();
-            assertThat(form).as("step 10: the server waits on the kind alone, the host following from it")
-                .contains("Choose Kind first").doesNotContain("Choose Kind and Host first")
+            assertThat(form).as("step 10: the server waits on the kind alone, the host following from it, the label"
+                    + " in its sentence spelling").contains("Choose kind first").doesNotContain("Choose Kind first")
+                .doesNotContain("Choose kind and host first")
                 .as("step 10: a blank server's words").contains("made when first needed")
                 .as("step 10: a blank host's words").contains("Leave blank for the host of its database server")
                 .doesNotContain("Host on which the container will run");

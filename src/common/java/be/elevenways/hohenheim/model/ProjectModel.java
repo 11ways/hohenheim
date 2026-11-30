@@ -85,6 +85,16 @@ public class ProjectModel extends Model {
             .help(HohenheimMicrocopy.PROJECT.of("allowance_own_servers_help"))
             .build());
 
+    /**
+     * Whether the project's people may make databases at all, on unless the operator switched it off; off keeps the
+     * allowed servers, the defaults and {@link #OWN_DATABASE_SERVERS} as they are (ProjectAllowances.Databases).
+     */
+    public static final BooleanField MAY_MAKE_DATABASES = SCHEMA.addField(
+        BooleanField.builder("may_make_databases").defaultValue(true)
+            .label(HohenheimMicrocopy.PROJECT.of("allowance_databases_may"))
+            .help(HohenheimMicrocopy.PROJECT.of("allowance_databases_may_help"))
+            .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

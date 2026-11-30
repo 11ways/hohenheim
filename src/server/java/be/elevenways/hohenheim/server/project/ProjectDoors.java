@@ -9,6 +9,13 @@ import be.elevenways.hohenheim.server.upstream.kinds.PanelUpstreamKind;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.server.GroupDoors;
+import be.elevenways.zenit.auth.server.AccountFrame;
+import be.elevenways.zenit.cms.common.panel.Panel;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.cms.common.render.CmsShellFunctions;
+import be.elevenways.zenit.cms.common.render.CmsTemplateIds;
+import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.routing.Door;
 import be.elevenways.zenit.common.brand.BrandEndpoints;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -61,6 +68,23 @@ public final class ProjectDoors {
         GroupDoors.install(ProjectDoors::holderOf, READS, ProjectDoors::serves);
         // At its address a person invited into the project is led to the invitation instead of only out.
         GroupDoors.INVITATIONS.install(ProjectPeople::invitationAtDoor);
+        // At its address the person's own account stands in the address's shell, its rail beside it like every other
+        // page there (board FO135); elsewhere it keeps zenit-auth's card.
+        AccountFrame.SEAM.install(new AccountFrame(ProjectDoors::accountFrame));
+    }
+
+    /**
+     * @return the frame of an account page: at a project's address the manage panel's shell, pinned on the request (an
+     *         account URL names no panel), else zenit-auth's own card
+     */
+    private static @NonNull Identifier accountFrame(@NonNull Conduit conduit) {
+        Panel manage = GroupDoors.groupOf(Door.of(conduit)) == null ? null
+            : PanelRegistry.getBySlug(HohenheimSlugs.MANAGE);
+        if (manage == null) {
+            return AccountFrame.CARD.frame(conduit);
+        }
+        CmsShellFunctions.pinPanel(conduit, manage);
+        return CmsTemplateIds.PAGE_FRAMED;
     }
 
     /** @return the project group whose door the host is, with the project's name and mark; null when it is none */

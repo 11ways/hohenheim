@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.database;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -20,6 +21,8 @@ import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.Permission;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.security.SecureTokens;
@@ -86,6 +89,21 @@ public final class TenantDatabases {
     public static boolean canAllocate(@Nullable AccessContext ctx) {
         return allocatesUnbound(ctx)
             || ctx != null && !ProjectAllowances.offersTo(ctx, DATABASES_CREATE).isEmpty();
+    }
+
+    /**
+     * The answer of the create gate ({@link #canAllocate}) with its reason: at a project's address that lets its people
+     * make none, in the project's own words; anywhere else refused, that the caller may create none.
+     *
+     * @return null when the context may allocate a database
+     */
+    public static @Nullable DomainRefusal createRefusal(@NonNull AccessContext ctx) {
+        if (canAllocate(ctx)) {
+            return null;
+        }
+        Microcopy atDoor = ProjectAllowances.refusedAtDoor(ctx, DATABASES_CREATE);
+        return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "no database may be made by this caller here",
+            atDoor != null ? atDoor : HohenheimMicrocopy.VIOLATIONS.of("databases_not_permitted"));
     }
 
     /** @return whether the context allocates by its own authority, never bound by a project's allowance */

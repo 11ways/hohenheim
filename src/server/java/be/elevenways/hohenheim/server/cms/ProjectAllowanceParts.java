@@ -139,16 +139,10 @@ public final class ProjectAllowanceParts {
     static {
         OperationHandlers.attach(SET)
             // A patch is applied over what the project may use now, so a pick shown only beside its kind's servers
-            // (showWhenHolding) is judged beside the servers the project keeps; the Databases switch is left out of
-            // it, so a patch that names database servers without the switch reads it on (its default), as before.
-            .patchBase(PatchBase.ofValues(SET, (project, access) -> {
-                if (project == null) {
-                    return Map.of();
-                }
-                Map<String, Object> current = currentValues(project);
-                current.remove(DATABASES);
-                return current;
-            }))
+            // (showWhenHolding) is judged beside the servers the project keeps, and the stored Databases switch stays
+            // as it is unless the patch names it.
+            .patchBase(PatchBase.ofValues(SET, (project, access) -> project == null ? Map.of()
+                : currentValues(project)))
             .handle(call -> set(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
                 Objects.requireNonNull(call.access(), "the operator sets it")));
     }
@@ -175,7 +169,7 @@ public final class ProjectAllowanceParts {
         ProjectAllowances.Allowance allowance = ProjectAllowances.of(project);
         values.put(TEMPLATES, texts(allowance.templates()));
         values.put(HOSTS, texts(allowance.hosts()));
-        values.put(DATABASES, allowance.databases().mayMake());
+        values.put(DATABASES, allowance.databases().switchedOn());
         Map<Integer, String> kinds = kindsOf(project);
         // Where new ones go is the effective default of each kind (Offer.defaultOf): the pick shows where the create
         // and the tools put a database, never "Choose..." while they already put it somewhere.
@@ -344,8 +338,9 @@ public final class ProjectAllowanceParts {
             }
             return options;
         }))
-            // Its label says it on screen; the field's help is a tool's, naming codes.
-            .help(record -> Microcopy.literal("")).build();
+            // Its label says it on screen; the field's help is a tool's, naming codes. Opened on the effective
+            // default, it is never cleared on screen (no x): blank would mean that same default.
+            .help(record -> Microcopy.literal("")).clearable(false).build();
     }
 
     /**
@@ -418,9 +413,9 @@ public final class ProjectAllowanceParts {
 
     /**
      * Writes the entries the call named: the templates, hosts and databases through ProjectAllowances, the caps as the
-     * project group's own limits. The Databases switch off lets the project make no database; left out or on, the
-     * database entries named decide, each kind's servers and default in place of that kind's alone.
-     *
+     * project group's own limits. The Databases switch is stored on its own: off lets the project make no database and
+     * keeps every database entry as it is, for when it is switched on again; each kind's servers and default named
+     * replace that kind's alone.
      * @param sent the entries the call named, null for a full input
      * @return the project's name, then what it may use now as its read says it: a caller sees what the call changed
      */
@@ -458,10 +453,9 @@ public final class ProjectAllowanceParts {
             }
         }
         String own = ProjectModel.OWN_DATABASE_SERVERS.getName();
-        ProjectAllowances.Databases after = given.contains(DATABASES) && !Boolean.TRUE.equals(input.get(DATABASES))
-            ? ProjectAllowances.Databases.NONE
-            : new ProjectAllowances.Databases(servers, defaults,
-                given.contains(own) ? Boolean.TRUE.equals(input.get(own)) : databases.ownServers());
+        ProjectAllowances.Databases after = new ProjectAllowances.Databases(servers, defaults,
+            given.contains(own) ? Boolean.TRUE.equals(input.get(own)) : databases.ownServers(),
+            given.contains(DATABASES) ? Boolean.TRUE.equals(input.get(DATABASES)) : databases.switchedOn());
         ProjectAllowances.set(caller, project, new ProjectAllowances.Allowance(
             given.contains(TEMPLATES) ? ids(input.get(TEMPLATES)) : before.templates(),
             given.contains(HOSTS) ? ids(input.get(HOSTS)) : before.hosts(), after));
@@ -564,6 +558,8 @@ public final class ProjectAllowanceParts {
             said.add(new RecordReadLines.Line("may use templates", listed(allowance.templates(), templateNames,
                 access)));
             said.add(new RecordReadLines.Line("places new apps on", listed(allowance.hosts(), hostNames, access)));
+            said.add(new RecordReadLines.Line("may make databases",
+                allowance.databases().switchedOn() ? "yes" : "no"));
             said.add(new RecordReadLines.Line("makes databases on",
                 listed(allowance.databases().servers(), serverNames, access)));
             said.add(new RecordReadLines.Line("new databases go to",

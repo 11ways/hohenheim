@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.GroupDoorPrincipal;
@@ -96,10 +97,13 @@ public final class ProjectAllowances {
      * @param servers    the ids of the database servers its new databases may go to
      * @param defaults   the ids of the servers its new databases of their kind go to unless another is picked
      * @param ownServers whether a database may get a server of its own
+     * @param switchedOn the operator's stored "May make databases" (ProjectModel.MAY_MAKE_DATABASES): off, its
+     *                   people make none, and the servers, the defaults and the own servers stay for when it is on
      */
-    public record Databases(@NonNull Set<Integer> servers, @NonNull Set<Integer> defaults, boolean ownServers) {
+    public record Databases(@NonNull Set<Integer> servers, @NonNull Set<Integer> defaults, boolean ownServers,
+                            boolean switchedOn) {
 
-        /** Nothing: the project's people make no databases. */
+        /** Nothing: the project's people make no databases, the switch left on. */
         public static final Databases NONE = new Databases(Set.of(), Set.of(), false);
 
         public Databases {
@@ -107,9 +111,14 @@ public final class ProjectAllowances {
             defaults = Set.copyOf(defaults);
         }
 
-        /** @return whether its people may make a database at all */
+        /** What a project with the switch on may make databases on. */
+        public Databases(@NonNull Set<Integer> servers, @NonNull Set<Integer> defaults, boolean ownServers) {
+            this(servers, defaults, ownServers, true);
+        }
+
+        /** @return whether its people may make a database at all: switched on, and somewhere to make one */
         public boolean mayMake() {
-            return !this.servers.isEmpty() || this.ownServers;
+            return this.switchedOn && (!this.servers.isEmpty() || this.ownServers);
         }
     }
 
@@ -222,11 +231,15 @@ public final class ProjectAllowances {
             }
         });
         Set<UUID> ownServers = new LinkedHashSet<>();
+        Set<UUID> switchedOff = new LinkedHashSet<>();
         if (!groups.isEmpty()) {
             for (Row project : Models.get(ProjectModel.class).find()
                     .where(ProjectModel.GROUP_ID.in(new ArrayList<>(groups))).all()) {
                 if (Boolean.TRUE.equals(project.get(ProjectModel.OWN_DATABASE_SERVERS))) {
                     ownServers.add(project.get(ProjectModel.GROUP_ID));
+                }
+                if (Boolean.FALSE.equals(project.get(ProjectModel.MAY_MAKE_DATABASES))) {
+                    switchedOff.add(project.get(ProjectModel.GROUP_ID));
                 }
             }
         }
@@ -234,7 +247,7 @@ public final class ProjectAllowances {
         for (UUID group : groups) {
             allowances.put(group, new Allowance(templates.getOrDefault(group, Set.of()),
                 hosts.getOrDefault(group, Set.of()), new Databases(servers.getOrDefault(group, Set.of()),
-                defaults.getOrDefault(group, Set.of()), ownServers.contains(group))));
+                defaults.getOrDefault(group, Set.of()), ownServers.contains(group), !switchedOff.contains(group))));
         }
         return allowances;
     }
@@ -256,7 +269,7 @@ public final class ProjectAllowances {
 
     /**
      * Sets what the project may use: each template, host and database server named is allowed, every other one is no
-     * longer; the defaults and the own servers as given.
+     * longer; the defaults, the own servers and the databases switch as given.
      *
      * @throws Violations when the actor may not write the grants (only the operator may),
      *                    {@code database_server_unknown} for a database server not offered to the project and
@@ -273,10 +286,12 @@ public final class ProjectAllowances {
             before.databases().servers(), databases.servers());
         write(actor, SERVERS, DatabaseEngineModel.MODEL_ID, group, HohenheimCapabilities.DEFAULT,
             before.databases().defaults(), databases.defaults());
-        if (before.databases().ownServers() != databases.ownServers()) {
+        if (before.databases().ownServers() != databases.ownServers()
+                || before.databases().switchedOn() != databases.switchedOn()) {
             Row stored = Objects.requireNonNull(Models.get(ProjectModel.class).findById(project.get(ProjectModel.ID)),
                 "the project is stored");
             stored.set(ProjectModel.OWN_DATABASE_SERVERS, databases.ownServers());
+            stored.set(ProjectModel.MAY_MAKE_DATABASES, databases.switchedOn());
             Models.get(ProjectModel.class).save(stored);
         }
     }
@@ -308,7 +323,7 @@ public final class ProjectAllowances {
             }
             defaults.add(server);
         }
-        return new Databases(databases.servers(), defaults, databases.ownServers());
+        return new Databases(databases.servers(), defaults, databases.ownServers(), databases.switchedOn());
     }
 
     /**
@@ -463,9 +478,28 @@ public final class ProjectAllowances {
     public static void requireDatabases(@Nullable AccessContext ctx, @NonNull Row project,
                                         @NonNull Permission unbound) {
         if (binds(ctx, unbound) && !of(project).databases().mayMake()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("databases_not_allowed")
-                .withArg("project", nameOf(project)));
+            throw Violations.ofForm(notAllowed(project));
         }
+    }
+
+    /**
+     * Why the context may make no database at the project's address it stands at, in the words the create refuses
+     * with ({@link #requireDatabases}): the project lets its people make none.
+     *
+     * @param unbound the global permission that creates a database unbound
+     * @return null for a context no project's address binds, one whose role there may not create, or a project that
+     *         lets its people make one
+     */
+    public static @Nullable Microcopy refusedAtDoor(@NonNull AccessContext ctx, @NonNull Permission unbound) {
+        Integer door = Projects.doorProjectId(ctx);
+        Row project = door == null || !binds(ctx, unbound) ? null : Models.get(ProjectModel.class).findById(door);
+        return project == null || !Projects.mayCreateInto(ctx, project) || of(project).databases().mayMake() ? null
+            : notAllowed(project);
+    }
+
+    /** @return the words of a project that lets its people make no database */
+    private static @NonNull Microcopy notAllowed(@NonNull Row project) {
+        return HohenheimMicrocopy.VIOLATIONS.of("databases_not_allowed").withArg("project", nameOf(project));
     }
 
     /**
