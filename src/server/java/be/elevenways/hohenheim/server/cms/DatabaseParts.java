@@ -157,10 +157,15 @@ public final class DatabaseParts {
     private static final SubjectType<Row> DATABASE = SubjectType.record(DatabaseModel.REF);
     private static final SubjectType<Row> ENGINE = SubjectType.record(DatabaseEngineModel.REF);
 
-    /** The list's virtual columns: where a database runs, the project it is made for, what uses it, its newest dump. */
+    /**
+     * The list's virtual columns: where a database runs, the project it is made for, what uses it, its newest dump.
+     *
+     * AIDEV-NOTE: the apps column is never named like the create form's used_by entry: a binding hiding that entry
+     * from a reader with no app to attach (DatabaseCreateChoices.bindings) would hide a cell of the same name.
+     */
     private static final String RUNS_ON_COLUMN = "runs_on";
     private static final String PROJECT_COLUMN = "project";
-    private static final String USED_BY_COLUMN = "used_by";
+    private static final String USED_BY_COLUMN = "used_by_apps";
     private static final String LAST_BACKUP_COLUMN = "last_backup";
     /**
      * What a database or engine is doing ({@link DatabaseVerdict}), where the stored lifecycle status used to read:

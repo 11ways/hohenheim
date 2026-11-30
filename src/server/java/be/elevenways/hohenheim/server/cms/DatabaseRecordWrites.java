@@ -82,7 +82,7 @@ public final class DatabaseRecordWrites {
 
     /**
      * The app a new database is attached to as it is made: no column, the attachment it makes, so only a create's form
-     * takes it. A binding hiding it on a record would hide the list's cell of the same name, whose app links it is.
+     * takes it; the list's apps column has a name of its own, so a binding hiding this entry hides no cell.
      */
     public static final IntegerField USED_BY = IntegerField.builder().name("used_by")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("database_used_by"))

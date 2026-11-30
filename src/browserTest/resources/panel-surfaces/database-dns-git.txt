@@ -341,7 +341,7 @@ column name at=1 shown=true hidden=false sortable=false filterable=true copyable
 column runs_on at=2 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
 column engine at=3 shown=true hidden=false sortable=false filterable=true copyable=false subtext= relation=false
 column project at=4 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column used_by at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column used_by_apps at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column last_backup at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column db_name at=7 shown=false hidden=true sortable=false filterable=true copyable=true subtext= relation=false
 column server_id at=8 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=true
@@ -536,7 +536,7 @@ record - found=true
 chrome - views=false advanced=false search=true columns=true rail=false selection=false export=false trash=false tree=false searchable=true
 column name at=0 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column engine at=1 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column used_by at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column used_by_apps at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column db_name at=3 shown=false hidden=true sortable=false filterable=false copyable=true subtext= relation=false
 column placement at=4 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
 column state at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
@@ -551,7 +551,7 @@ record - found=true
 chrome - views=false advanced=false search=true columns=true rail=false selection=false export=false trash=false tree=false searchable=true
 column name at=0 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column engine at=1 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column used_by at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column used_by_apps at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column db_name at=3 shown=false hidden=true sortable=false filterable=false copyable=true subtext= relation=false
 column placement at=4 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
 column state at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false

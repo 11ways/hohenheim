@@ -783,8 +783,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(door(port, people, sessionFor(helperId).token()))
             .as("step 21: THE ASSERTION -- a Helper is refused People, never shown an empty list (S2.4)")
             .startsWith("HTTP/1.1 403").doesNotContain(PREFIX + "Newcomer").doesNotContain("No people yet");
-        // A Helper's rights read as a list, never "Console and power and Backups" (S2.7).
-        assertThat(door(port, people, member)).as("step 21: rights in a short list")
+        // A Helper's rights read as a list, never "Console and power and Backups" (S2.7), as the words are read: each
+        // right is its own microcopy element, so the page's markup is left out.
+        assertThat(door(port, people, member).replaceAll("<[^>]+>", "")).as("step 21: rights in a short list")
             .contains("Console and power, Backups").doesNotContain("Console and power and Backups");
 
         // 22. Two Managers each demoting the other at once never leave the project without one: the second change
@@ -2113,11 +2114,15 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 .as("step 6: THE ASSERTION -- where new ones go is never cleared, no x, " + width).isZero();
             shown.click(thirdBox);
             waitForReactiveIdle(shown, "step 6: one MySQL server");
+            assertThat(shown.locator(thirdBox + "[checked]").count()).as("step 6: the third box unticked, " + width)
+                .isZero();
             assertThat(shown.locator(defaultPick).isVisible())
                 .as("step 6: THE ASSERTION -- one ticked asks nothing, nothing to pick (S2.1), " + width).isFalse();
             shot(shown, "db5-may-use-one");
             shown.click(thirdBox);
             waitForReactiveIdle(shown, "step 6: two MySQL servers");
+            assertThat(shown.locator(thirdBox + "[checked]").count()).as("step 6: the third box ticked again, "
+                + width).isEqualTo(1);
             assertThat(shown.locator(defaultPick).isVisible())
                 .as("step 6: THE ASSERTION -- a second ticked asks where new ones go, " + width).isTrue();
             shot(shown, "db5-may-use-two");
@@ -2128,15 +2133,23 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .body();
         Matcher target = Pattern.compile("action=\"([^\"]*project_allowance_set[^\"]*)\"").matcher(useTab);
         assertThat(target.find()).as("step 6: the tab's form posts to the invoke route").isTrue();
-        StringBuilder posted = new StringBuilder("database_servers_mysql=999999");
-        Matcher hidden = Pattern.compile("<input type=\"hidden\" name=\"([^\"]+)\" value=\"([^\"]*)\"").matcher(useTab);
+        // Only the tab form's own hidden fields travel, as a browser posts that one form, with its Databases switch on
+        // as it stands (the switch's hidden blank goes only while it is off); the MySQL servers it holds ticked are
+        // replaced by the forged one, so the post names that server alone.
+        String form = useTab.substring(useTab.lastIndexOf("<form", target.start()),
+            useTab.indexOf("</form>", target.end()));
+        StringBuilder posted = new StringBuilder("databases=true&database_servers_mysql=999999");
+        Matcher hidden = Pattern.compile("<input type=\"hidden\" name=\"([^\"]+)\" value=\"([^\"]*)\"").matcher(form);
         while (hidden.find()) {
+            if (List.of("databases", "database_servers_mysql").contains(hidden.group(1))) continue;
             posted.append('&').append(hidden.group(1)).append('=')
                 .append(URLEncoder.encode(hidden.group(2).replace("&amp;", "&"),
                     StandardCharsets.UTF_8));
         }
         HttpResponse<String> refusedSave = adminPostForm(target.group(1).replace("&amp;", "&"), posted.toString());
-        assertThat(refusedSave.statusCode()).as("step 6: the forged save is refused").isEqualTo(422);
+        assertThat(refusedSave.statusCode()).as("step 6: the forged save is refused, not sent on to "
+            + refusedSave.headers().firstValue("location").orElse("nowhere") + "; posted "
+            + posted.toString().replaceAll("=[^&]*", "")).isEqualTo(422);
         assertThat(refusedSave.body()).as("step 6: THE ASSERTION -- drawn again on the tab, under the project's head")
             .contains("data-cms-page-action-form").contains(PREFIX + "Mine").contains("Address and look")
             .contains("Choose one of the offered options");
