@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimPickRules;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
@@ -132,6 +133,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * The managed-database tier's parts: the operator's databases, their /manage twin and the shared engines (stage 4
@@ -1161,32 +1163,50 @@ public final class DatabaseParts {
     }
 
     /**
-     * The Database servers card under the list: every database server by its name, its kind on its host, how many
-     * databases it holds and its state, each opening it. Nothing while none exists.
+     * The Database servers card under the list: every database server of the servers the list keeps (this one's and,
+     * for a viewer shown them, those of the servers it manages, as each told them) by its name, its kind on its host,
+     * how many databases it holds and its state, this server's opening it. Nothing while none is kept.
      */
     private static @NonNull WidgetTree enginesCard(@NonNull ListScope scope) {
-        List<Row> engines = Models.get(DatabaseEngineModel.class).find()
-            .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all();
-        if (engines.isEmpty()) {
-            return WidgetTree.empty();
-        }
         Conduit conduit = scope.accessContext().conduit();
-        String panelSlug = CmsSupport.panelSlug(conduit);
-        Map<Integer, Long> counts = countDatabasesPerEngine();
-        Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(engines);
         List<WidgetFact> facts = new ArrayList<>();
-        for (Row engine : engines) {
-            Integer id = engine.get(DatabaseEngineModel.ID);
-            String host = HostModel.canonicalNameOf(engine.get(DatabaseEngineModel.HOST_ID));
-            // Several of one kind on one host are told apart by their names (board FO135 Database servers).
-            Microcopy holds = HohenheimMicrocopy.DATABASE_LIST.of("engine_holds")
-                .withArg("engine", CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
-                    String.valueOf((Object) engine.get(DatabaseEngineModel.ENGINE)))).withArg("host", host)
-                .withArg("databases", HohenheimCounts.of("databases", counts.getOrDefault(id, 0L)))
-                .withArg("state", Labels.inSentence(verdicts.apply(engine).state().label()));
-            facts.add(WidgetFact.link(String.valueOf((Object) engine.get(DatabaseEngineModel.NAME)),
-                holds.asString(conduit),
-                CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASE_ENGINES, id).toUrl()));
+        if (scope.keepsServer(LinkedServers.ownName())) {
+            List<Row> engines = Models.get(DatabaseEngineModel.class).find()
+                .orderBy(DatabaseEngineModel.ID, SortOrder.ASC).all();
+            String panelSlug = CmsSupport.panelSlug(conduit);
+            Map<Integer, Long> counts = engines.isEmpty() ? Map.of() : countDatabasesPerEngine();
+            Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(engines);
+            for (Row engine : engines) {
+                Integer id = engine.get(DatabaseEngineModel.ID);
+                // Several of one kind on one host are told apart by their names (board FO135 Database servers).
+                facts.add(WidgetFact.link(String.valueOf((Object) engine.get(DatabaseEngineModel.NAME)),
+                    engineHolds(engine, HostModel.canonicalNameOf(engine.get(DatabaseEngineModel.HOST_ID)),
+                        counts.getOrDefault(id, 0L), verdicts.apply(engine).state().label()).asString(conduit),
+                    CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASE_ENGINES, id).toUrl()));
+            }
+        }
+        if (ClusterLists.shows(scope.accessContext())) {
+            for (KeptRow engine : ClusterLists.rows(Models.get(DatabaseEngineModel.class), DatabaseEngineStates.KIND)) {
+                HeldRecords.Holder server = ClusterLists.holderOf(engine);
+                StateLineCell state = ClusterLists.toldState(engine);
+                if (server == null || !scope.keepsServer(server.name()) || !engine.readable() || state == null) {
+                    continue;
+                }
+                KeptRow host = ClusterLists.byKey(Models.get(HostModel.class), HostModel.MODEL_ID)
+                    .get(ClusterLists.sibling(engine, engine.get(DatabaseEngineModel.HOST_ID)));
+                List<KeptRow> on = ClusterLists.grouped(Models.get(DatabaseModel.class), DatabaseModel.MODEL_ID,
+                    DatabaseModel.ENGINE_ID.getName()).get(ClusterLists.sibling(engine,
+                    engine.get(DatabaseEngineModel.ID)));
+                Microcopy holds = engineHolds(engine, host != null ? host.title()
+                    : "#" + engine.get(DatabaseEngineModel.HOST_ID), on == null ? 0L : on.size(),
+                    state.label() != null ? state.label() : Objects.requireNonNull(state.note(), "a state line"));
+                // A linked server's opens nothing here yet; its server is named, as its rows in the list name it.
+                facts.add(WidgetFact.of(engine.title(), HohenheimMicrocopy.DATABASE_LIST.of("engine_holds_on")
+                    .withArg("holds", holds).withArg("server", server.name()).asString(conduit)));
+            }
+        }
+        if (facts.isEmpty()) {
+            return WidgetTree.empty();
         }
         // Its lead is the Database servers list's own description: one wording for both.
         WidgetInstance card = new WidgetInstance(CardWidget.ID,
@@ -1194,6 +1214,16 @@ public final class DatabaseParts {
                 CmsSupport.navHint(HohenheimMicrocopy.DATABASE_ENGINE)),
             new WidgetTree(List.of(FactListWidget.of(facts))));
         return new WidgetTree(List.of(AdminDashboard.section(card)));
+    }
+
+    /** @return what a database server holds, in words: its kind on its host, its databases counted, its state */
+    private static @NonNull Microcopy engineHolds(@NonNull Row engine, @NonNull String host, long databases,
+                                                  @NonNull Microcopy state) {
+        return HohenheimMicrocopy.DATABASE_LIST.of("engine_holds")
+            .withArg("engine", CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE,
+                String.valueOf((Object) engine.get(DatabaseEngineModel.ENGINE)))).withArg("host", host)
+            .withArg("databases", HohenheimCounts.of("databases", databases))
+            .withArg("state", Labels.inSentence(state));
     }
 
     /**
@@ -1273,13 +1303,23 @@ public final class DatabaseParts {
      */
     private static @NonNull StateLineCell lastBackupCell(@NonNull Row database, @NonNull BackupReading backup,
                                                          @NonNull Conduit conduit) {
+        return backupCell(backup, () -> backUpUnavailable(database), conduit);
+    }
+
+    /**
+     * {@link #lastBackupCell} of a reading whose words for a database without a backup come from {@code unavailable}:
+     * this server's judgement of its own database, or what a linked server told of its own.
+     */
+    private static @NonNull StateLineCell backupCell(@NonNull BackupReading backup,
+                                                     @NonNull Supplier<@Nullable Microcopy> unavailable,
+                                                     @NonNull Conduit conduit) {
         DatabaseBackups.Stored newest = backup.newest();
         BackupState state = backup.state();
         return switch (state) {
             case TEMPORARY -> StateLineCell.of(state, HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_temporary"),
                 HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_temporary_detail"));
             case NEVER -> StateLineCell.of(state, HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_never"),
-                backUpUnavailable(database));
+                unavailable.get());
             case OVERDUE -> StateLineCell.of(state, Microcopy.literal(ago(newest, conduit)),
                 HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_overdue_detail")
                     .withArg("size", newest.bytes()));
@@ -1454,27 +1494,57 @@ public final class DatabaseParts {
         .build();
 
     /**
-     * The databases of every server this one manages, as each keeps them: the made thing of a create placed on one
-     * of them is shown here (PlacedCreateWrites lands on this list, its Server filter on that server).
+     * The databases of every server this one manages, as each told them (DatabaseStates): the made thing of a create
+     * placed on one of them is shown here (PlacedCreateWrites lands on this list, its Server filter on that server).
      *
-     * AIDEV-NOTE: a held database opens nothing and offers no action yet, and its state is no told fact: its verdict
-     * is never judged from this server's containers, so only a silent or unreadable server's say so.
+     * AIDEV-NOTE: a held database opens nothing and offers no action yet; its state, shown name, project, users and
+     * newest backup are its server's told facts, never judged from this server's containers or rows.
      */
     private static final HeldRecords<Row> HELD_DATABASES = ClusterLists.declareRows(HohenheimIds.id("database"),
-            access -> List.copyOf(ClusterLists.rows(Models.get(DatabaseModel.class), DatabaseModel.MODEL_ID)),
+            access -> List.copyOf(ClusterLists.rows(Models.get(DatabaseModel.class), DatabaseStates.KIND)),
             "held_band_databases", "list_database_count")
         .cells(DatabaseParts::heldDatabaseCell)
         .health(DatabaseParts::heldDatabaseHealth)
         .build();
 
     /**
-     * @return a held database's cell: where it runs by the names its server keeps for its host and engine, nothing
-     *         for what only that server can judge (its users, its backups), every other column its stored value
+     * @return a held database's cell: its shown name, project, users and newest backup as its server told them, where
+     *         it runs by the names its server keeps for its host and engine, every other column its stored value
      */
     private static @Nullable Object heldDatabaseCell(@NonNull Row row, @NonNull ColumnSpec column) {
         KeptRow database = (KeptRow) row;
         if (!database.readable()) {
             return DatabaseModel.NAME.getName().equals(column.name()) ? database.title() : null;
+        }
+        try {
+            return toldDatabaseCell(database, column);
+        } catch (ToldFacts.Unreadable unreadable) {
+            return DatabaseModel.NAME.getName().equals(column.name()) ? database.title() : null;
+        }
+    }
+
+    /** @throws ToldFacts.Unreadable for a told fact this build cannot read */
+    private static @Nullable Object toldDatabaseCell(@NonNull KeptRow database, @NonNull ColumnSpec column) {
+        if (DatabaseModel.NAME.getName().equals(column.name())) {
+            return DatabaseStates.shownName(database);
+        }
+        if (PROJECT_COLUMN.equals(column.name())) {
+            String project = DatabaseStates.project(database);
+            return project == null ? RecordLinksCell.none(HohenheimMicrocopy.DATABASE_LIST.of("project_none"))
+                : RecordLinksCell.of(new RecordLink(project, null));
+        }
+        if (USED_BY_COLUMN.equals(column.name())) {
+            List<RecordLink> users = new ArrayList<>();
+            for (String app : DatabaseStates.usedBy(database)) {
+                users.add(new RecordLink(app, null));
+            }
+            return users.isEmpty() ? RecordLinksCell.none(HohenheimMicrocopy.DATABASE_OVERVIEW.of("used_by_none"))
+                : RecordLinksCell.of(users);
+        }
+        if (LAST_BACKUP_COLUMN.equals(column.name())) {
+            Microcopy unavailable = DatabaseStates.backupUnavailable(database);
+            return backupCell(backupOf(database, DatabaseStates.newestBackup(database)), () -> unavailable,
+                Objects.requireNonNull(RouteScope.currentConduit(), "a list draws for a request"));
         }
         if (RUNS_ON_COLUMN.equals(column.name())) {
             KeptRow host = ClusterLists.byKey(Models.get(HostModel.class), HostModel.MODEL_ID)
@@ -1486,18 +1556,12 @@ public final class DatabaseParts {
                 engine != null ? engine.title() : "#" + database.get(DatabaseModel.ENGINE_ID))
                 .asString(Objects.requireNonNull(RouteScope.currentConduit(), "a list draws for a request"));
         }
-        if (USED_BY_COLUMN.equals(column.name()) || LAST_BACKUP_COLUMN.equals(column.name())) {
-            return null;
-        }
         return column.source() == null ? null : database.get(column.source().getName());
     }
 
-    /** @return a held database's verdict: a silent or unreadable server's, none otherwise (no told state) */
+    /** @return a held database's verdict as its server told it; a silent or unreadable one says so */
     private static @Nullable RecordHealth heldDatabaseHealth(@NonNull Row row) {
-        KeptRow database = (KeptRow) row;
-        HeldRecords.Holder server = Objects.requireNonNull(ClusterLists.holderOf(database), "a held database's server");
-        return server.silent() ? ClusterLists.silent(server)
-            : database.readable() ? null : ClusterLists.unreadable(server);
+        return ClusterLists.toldHealth((KeptRow) row);
     }
 
     /**

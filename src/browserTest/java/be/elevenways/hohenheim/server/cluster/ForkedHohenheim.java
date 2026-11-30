@@ -34,10 +34,12 @@ import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.auth.ProteusSignIn;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
+import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
@@ -307,6 +309,9 @@ final class ForkedHohenheim implements AutoCloseable {
         /** The latch a held start waits on ("hold-start"), null while none is held. */
         private static final AtomicReference<CountDownLatch> HELD_START = new AtomicReference<>();
 
+        /** Counted down once the held start reached its wait ("start-reached"), null while none is held. */
+        private static final AtomicReference<CountDownLatch> START_REACHED = new AtomicReference<>();
+
         /** The update script of an "update-app" app's template: a line the fake runtime records as run. */
         static final String UPDATE_SCRIPT = "echo updated";
 
@@ -572,6 +577,24 @@ final class ForkedHohenheim implements AutoCloseable {
                     yield database == null ? "none" : "database " + database.get(DatabaseModel.ID) + " "
                         + database.get(DatabaseModel.ENGINE) + " " + database.get(DatabaseModel.PLACEMENT);
                 }
+                // "database-history NAME": once no provisioning job runs here, "history" and each stored change of the
+                // database of that name, oldest first, as "<op> <actor kind>", joined by semicolons.
+                case "database-history" -> {
+                    if (!DatabaseService.awaitProvisioningIdle(Duration.ofSeconds(50))) {
+                        yield "provisioning still runs";
+                    }
+                    Row database = Models.get(DatabaseModel.class).find().noCache()
+                        .where(DatabaseModel.NAME.eq(words[1])).first();
+                    if (database == null) {
+                        yield "none";
+                    }
+                    List<String> changes = new ArrayList<>();
+                    for (RecordedChanges.Recorded change : RecordedChanges.of(Models.get(DatabaseModel.class),
+                            database.get(DatabaseModel.ID))) {
+                        changes.add(change.op() + " " + change.action().get(ActionModel.ACTOR_KIND));
+                    }
+                    yield "history " + String.join(";", changes);
+                }
                 // "started ID": "started <status> <when what runs last started>" of the app's record here.
                 case "started" -> {
                     Row app = Models.get(InstanceModel.class).find().noCache()
@@ -613,9 +636,20 @@ final class ForkedHohenheim implements AutoCloseable {
                 // "hold-start": the next start on the fake runtime waits there until "release-start".
                 case "hold-start" -> {
                     CountDownLatch latch = new CountDownLatch(1);
+                    CountDownLatch reached = new CountDownLatch(1);
                     HELD_START.set(latch);
-                    FakeNativeDaemons.DURING_START.set(() -> ThreadWaits.hold(latch));
+                    START_REACHED.set(reached);
+                    FakeNativeDaemons.DURING_START.set(() -> {
+                        reached.countDown();
+                        ThreadWaits.hold(latch);
+                    });
                     yield "ok";
+                }
+                // "start-reached": "reached" once the held start waits, the deploy holding the app meanwhile.
+                case "start-reached" -> {
+                    ThreadWaits.await(Objects.requireNonNull(START_REACHED.get(), "a start is held"),
+                        Duration.ofSeconds(30), "the held start");
+                    yield "reached";
                 }
                 case "release-start" -> {
                     CountDownLatch latch = HELD_START.getAndSet(null);

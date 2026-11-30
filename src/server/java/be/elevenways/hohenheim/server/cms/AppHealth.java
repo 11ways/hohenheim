@@ -514,16 +514,18 @@ final class AppHealth {
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("deploying_detail")));
         }
         // The host is the root while it refuses the start: an older recorded failure (the ERROR status a failed start
-        // stamped) is history, Recent's to tell, never a second current verdict beside this one.
+        // stamped) is history, Recent's to tell, never a second current verdict beside this one. A workload that runs
+        // keeps its running verdict: the host's refusal of its NEXT start is that verdict's detail, never a headline
+        // contradicting what it does now.
         Microcopy refusal = OwnedInstances.placementReasonOf(instance, delegated, viewer, facts.placements());
-        if (refusal != null) {
+        InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
+        if (refusal != null && status != InstanceStatus.RUNNING) {
             RecordHealth blocked = RecordHealth.attention(Headline.CANNOT_START.copy()).detail(refusal);
             RecordHealth broken = siteBrokenOnItsOwn(facts.sitesByInstance.get(instance.get(InstanceModel.ID)),
                 facts.sites, delegated, viewer);
             return Verdict.heldBy(facts.placementHost(instance),
                 broken != null ? broken : delegated ? blocked : blocked.fixedBy(InstanceActions.CHECK_HOST));
         }
-        InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
         if (status == null) {
             return Verdict.notServing(RecordHealth.unknown(HohenheimMicrocopy.APP_HEALTH.of("status_unknown")));
         }
@@ -531,8 +533,9 @@ final class AppHealth {
         // cause its dashboard item folds under. An application's is its serving release's (ApplicationReleases).
         AttentionSubject root = status == InstanceStatus.ERROR ? WorkloadErrors.rootOf(runtime) : null;
         RecordHealth health = switch (status) {
-            case RUNNING -> changesNotLiveOr(instance, facts, runningVerdict(facts.sitesByInstance.get(
-                instance.get(InstanceModel.ID)), facts.sites, () -> facts.deployedAt(instance), delegated, viewer));
+            case RUNNING -> nextStartRefused(changesNotLiveOr(instance, facts, runningVerdict(facts.sitesByInstance
+                .get(instance.get(InstanceModel.ID)), facts.sites, () -> facts.deployedAt(instance), delegated,
+                viewer)), refusal);
             // What stopped it, as its recorded cause says (the dashboard item's detail too), the failure's own message
             // as the band's technical line; a tenant reads the sentence without the daemon's own message.
             case ERROR -> {
@@ -577,6 +580,14 @@ final class AppHealth {
                                                            @NonNull InstanceStatus status) {
         WorkloadErrors.Reading reading = WorkloadErrors.readingOf(runtime, !delegated);
         return RecordHealth.attention(status.label()).detail(reading.worded()).technical(reading.technical());
+    }
+
+    /**
+     * @param refusal the host's refusal of the workload's next start, null when its host would start it
+     * @return the running verdict, the refusal as its detail when it says nothing else
+     */
+    private static @NonNull RecordHealth nextStartRefused(@NonNull RecordHealth running, @Nullable Microcopy refusal) {
+        return refusal == null || running.detail() != null ? running : running.detail(refusal);
     }
 
     /**

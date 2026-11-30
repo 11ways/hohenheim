@@ -120,11 +120,20 @@ final class ToldFacts {
     static @NonNull SharedRow entry(@NonNull Model model, @NonNull Row row, @NonNull Datasource datasource,
                                     @NonNull List<String> columns, @NonNull Field<?, ?> id, @NonNull Field<?, ?> title,
                                     @NonNull StateLineCell state, @NonNull RecordHealth verdict) {
+        return entry(model, row, datasource, columns, id, title, state, verdict, Map.of());
+    }
+
+    /** {@link #entry} with the kind's own further facts beside the state line and verdict, by their keys */
+    static @NonNull SharedRow entry(@NonNull Model model, @NonNull Row row, @NonNull Datasource datasource,
+                                    @NonNull List<String> columns, @NonNull Field<?, ?> id, @NonNull Field<?, ?> title,
+                                    @NonNull StateLineCell state, @NonNull RecordHealth verdict,
+                                    @NonNull Map<String, Object> facts) {
         Map<String, Object> portable = StoredDocumentValues.portableDocument(model, row, datasource);
         Map<String, Object> told = new LinkedHashMap<>();
         for (String column : columns) {
             told.put(column, portable.get(column));
         }
+        told.putAll(facts);
         told.put("state", line(state));
         told.put("health", health(verdict));
         return new SharedRow(String.valueOf((Object) row.get(id.getName())), null,

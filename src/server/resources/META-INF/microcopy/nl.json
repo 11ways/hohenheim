@@ -18699,6 +18699,10 @@
     "text": "{$engine} op {$host}, {$databases}, {$state}",
     "scope": "database_list"
   },
+  "engine_holds_on": {
+    "text": "{$holds}; op {$server}",
+    "scope": "database_list"
+  },
   "https_certificate_unserved": {
     "text": "Er is een certificaat voor deze naam opgeslagen, maar de proxy kan het niet aanbieden, dus HTTPS werkt hier niet",
     "scope": "site_domains"

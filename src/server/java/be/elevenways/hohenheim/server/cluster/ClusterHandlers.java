@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.CertificateStates;
 import be.elevenways.hohenheim.server.cms.DatabaseEngineStates;
+import be.elevenways.hohenheim.server.cms.DatabaseStates;
 import be.elevenways.hohenheim.server.cms.SiteStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -81,14 +82,15 @@ public final class ClusterHandlers {
     }
 
     /**
-     * Offers this server's master the state of its apps, sites, addresses, certificates and database servers, once
-     * however often it is called: every state kind of this module, declared here alone.
+     * Offers this server's master the state of its apps, sites, addresses, certificates, database servers and
+     * databases, once however often it is called: every state kind of this module, declared here alone.
      */
     public static void offerStates() {
         AppStates.declare();
         SiteStates.declare();
         CertificateStates.declare();
         DatabaseEngineStates.declare();
+        DatabaseStates.declare();
     }
 
     /**

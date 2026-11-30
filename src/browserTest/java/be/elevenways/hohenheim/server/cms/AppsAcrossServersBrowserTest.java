@@ -403,6 +403,14 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         database.set(DatabaseModel.HOST_ID, 502);
         database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
         keep(server, DatabaseModel.MODEL_ID, "504", "kuifje-shop-db", portable(databases, database));
+        // Its state as Kuifje tells it, which the master's Databases list draws (DatabaseStates).
+        Map<String, Object> told = new LinkedHashMap<>(StoredDocumentValues.portableDocument(databases, database,
+            databases.getResolvedDatasource()));
+        told.put("shown_name", "kuifje-shop-db");
+        told.put("used_by", List.of());
+        told.put("state", ToldFacts.line(running.cell()));
+        told.put("health", ToldFacts.health(running.health()));
+        keep(server, DatabaseStates.KIND, "504", "kuifje-shop-db", Zenit.DRY.toJson(told));
         // Kuifje makes databases and database servers for its master, as its told creates say.
         for (String resource : List.of("database", "database_engine")) {
             String id = HohenheimIds.id(resource).toString();

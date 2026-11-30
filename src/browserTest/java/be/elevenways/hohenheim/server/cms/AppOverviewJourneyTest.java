@@ -177,6 +177,17 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             String list = adminGet("/admin/instances" + listQuery("name = \"app-journey-workload\"")).body();
             assertThat(list).as("step 4: the row carries the attention glyph")
                 .contains("data-cms-health=\"attention\"");
+
+            // 5. The same workload running on that host (it started before the host stopped taking apps) reads as
+            //    running, on its page and in the list: the host's refusal of its NEXT start is the band's detail.
+            status(instance.get(InstanceModel.ID), InstanceModel.STATUS_RUNNING);
+            String running = adminGet("/admin/instances/" + instance.get(InstanceModel.ID) + "/page/overview").body();
+            assertThat(running).as("step 5: a running workload keeps its running verdict")
+                .contains("data-cms-record-health=\"ok\"").doesNotContain("Cannot start yet")
+                .contains(HostModel.nameOf(serverId) + " is not admitted to run apps yet");
+            assertThat(adminGet("/admin/instances" + listQuery("name = \"app-journey-workload\"")).body())
+                .as("step 5: and so does its row").contains("data-cms-health=\"ok\"")
+                .doesNotContain("data-cms-health=\"attention\"");
         } finally {
             localBefore.restore();
             HardDeletes.row(Models.get(InstanceModel.class), instance);

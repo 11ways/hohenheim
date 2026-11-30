@@ -796,6 +796,7 @@ public final class DomainParts {
      * because a relation hop runs no find hook.
      */
     private static @NonNull Criteria liveSiteScope() {
-        return SiteModel.ofLiveSite(SiteDomainModel.SITE);
+        // The rule the holder serves its addresses by too, so a linked master lists every one it keeps (LinkedServers).
+        return Objects.requireNonNull(SiteDomainModel.KEPT_BY_MASTER.living(), "addresses live with their site");
     }
 }

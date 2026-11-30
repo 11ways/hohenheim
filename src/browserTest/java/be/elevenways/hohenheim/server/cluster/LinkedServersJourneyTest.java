@@ -95,6 +95,7 @@ import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CredentialPresets;
+import be.elevenways.zenit.common.security.SystemPrincipal;
 import be.elevenways.zenit.common.security.ZenitPrincipalKind;
 import be.elevenways.zenit.common.session.SessionToken;
 import be.elevenways.zenit.common.validation.Violation;
@@ -800,6 +801,18 @@ class LinkedServersJourneyTest {
                 assertThat(listThree.executedNaming(table)).as("step 3b: the list reads %s as often for three"
                     + " servers", table).isEqualTo(listOne.executedNaming(table)).isPositive();
             }
+            //     A kind whose list hides some rows by a base of its own lists Kuifje's only as the master judges
+            //     them against it: Kuifje's addresses, which it serves only while their site lives (the very base of
+            //     the master's address list), are listed under Kuifje, and so is the site they serve.
+            String addressed = after("site ", kuifje.ask("site carried-addressed"));
+            assertThat(kuifje.ask("address " + addressed + " carried.kuifje.test")).startsWith("address ");
+            settle(kuifje);
+            McpHttpSession.Answer addresses = master.call("list", Map.of("kind", "address",
+                "search", "carried.kuifje.test"));
+            assertThat(addresses.text()).as("step 3b: Kuifje's address, judged by the list's own base")
+                .contains("carried.kuifje.test").contains("server: Kuifje");
+            assertThat(master.call("list", Map.of("kind", "site", "search", "carried-addressed")).text())
+                .as("step 3b: Kuifje's live site").contains("server: Kuifje");
 
             // 4. A code of the master's own site is read on the master: nothing is sent to Kuifje. A read naming that
             //    site and Kuifje's app is refused in words, and nothing is sent either.
@@ -937,6 +950,19 @@ class LinkedServersJourneyTest {
             UUID deploying = Uuids.v7();
             Long run = invokeHeld(kuifje, InstanceOperations.DEPLOY, listKey, deploying).run();
             assertThat(run).as("step 11: the master runs it as a run of its own").isNotNull();
+            //     Stop pressed on the app's page while that deploy is still starting it is refused, in words, never
+            //     answered as done while nothing stops (the deploy ends below, the app running).
+            assertThat(kuifje.ask("start-reached")).isEqualTo("reached");
+            String stopRefused = null;
+            try {
+                OperationPipeline.invoke(OperationRequest.of(InstanceOperations.STOP, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(TenantConduits.operator()).subjectKeys(List.of(listKey)));
+            } catch (DomainRefusal refusing) {
+                stopRefused = english(refusing.shown());
+            } catch (Violations refusing) {
+                stopRefused = words(refusing);
+            }
+            assertThat(stopRefused).as("step 11: a Stop while it starts is refused in words").isNotBlank();
             assertThat(OperationRuns.requestStop(run, TenantConduits.operator())).as("step 11: stopped on the master")
                 .isTrue();
             assertThat(kuifje.ask("run-stop " + deploying)).as("step 11: the stop reached Kuifje's run")
@@ -1531,6 +1557,15 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("last-action")).as("step 11u: Kuifje names the person through the master")
                 .isEqualTo("action " + ZenitPrincipalKind.SPOKEN_FOR.id() + " " + ZenitPrincipalKind.LINKED_INSTALL.id()
                     + " " + person);
+            //      Kuifje's history of it holds the person's create alone: the status its provisioning job stamps
+            //      afterwards is that job's own outcome, the system's, never the person having changed it.
+            List<String> databaseHistory = List.of(after("history ", kuifje.ask("database-history made_on_kuifje"))
+                .split(";"));
+            assertThat(databaseHistory.getFirst()).as("step 11u: the person's create")
+                .isEqualTo("CREATE " + ZenitPrincipalKind.SPOKEN_FOR.id());
+            assertThat(databaseHistory.subList(1, databaseHistory.size()))
+                .as("step 11u: then the provisioning's stamp, the system's: %s", databaseHistory).isNotEmpty()
+                .allMatch(change -> change.equals("UPDATE " + SystemPrincipal.INSTANCE.reference().storedKind()));
             assertThat(Models.get(DatabaseModel.class).find().noCache()
                 .where(DatabaseModel.NAME.eq("made_on_kuifje")).first()).as("step 11u: nothing made here").isNull();
             settle(kuifje);
@@ -1538,8 +1573,11 @@ class LinkedServersJourneyTest {
             String landing = Objects.requireNonNull(madeDatabase.redirectedTo(), "step 11u: the made create lands");
             assertThat(landing).as("step 11u: on the Databases list, narrowed to Kuifje")
                 .startsWith("/admin/" + HohenheimSlugs.DATABASES).contains("filter.server=kuifje");
+            //      Its row draws what Kuifje told of it, as Kuifje's own list draws it: its state glyph, the name it is
+            //      shown by, no project, no app using it and no backup yet.
             assertThat(rowOf(asAdministrator(landing).body(), "made_on_kuifje"))
-                .as("step 11u: the made database is shown there, as Kuifje's").contains("data-row-key=\"" + peer + "-");
+                .as("step 11u: the made database is shown there, as Kuifje's").contains("data-row-key=\"" + peer + "-")
+                .contains("data-cms-health=").contains("No project").contains("No app").contains("Never");
             String databasesPath = "/admin/" + HohenheimSlugs.DATABASES;
             DatasourceProbe.Statements databasesOne = formProbe.statementsOf(() -> asAdministrator(databasesPath));
             List<UUID> databasePlants = new ArrayList<>();
@@ -1574,6 +1612,12 @@ class LinkedServersJourneyTest {
             String engines = masterList(HohenheimSlugs.DATABASE_ENGINES, "kuifje-pg");
             assertThat(rowOf(engines, "kuifje-pg")).as("step 11w: Kuifje's database server, under Kuifje, on its host")
                 .contains("Kuifje").contains(ForkedHohenheim.FAKE_HOST);
+            //      The Databases list's Database servers card names it too, under Kuifje, and keeps the servers the
+            //      list's Server filter keeps: Kuifje's alone, none of Kuifje's for this server's own.
+            assertThat(asAdministrator(databasesPath + "?filter.server=kuifje").body())
+                .as("step 11w: the card names Kuifje's database server").contains("kuifje-pg").contains("on Kuifje");
+            assertThat(asAdministrator(databasesPath + "?filter.server=robbedoes").body())
+                .as("step 11w: and keeps the Server filter").doesNotContain("kuifje-pg");
             //      What the master keeps of it is what it IS, never its superuser password: that stays on Kuifje,
             //      where everything needing it runs.
             String keptEngine = PeerRecords.read(peer, DatabaseEngineModel.MODEL_ID, engineKey).document();

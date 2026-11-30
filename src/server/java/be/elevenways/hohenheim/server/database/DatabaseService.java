@@ -1024,7 +1024,8 @@ public class DatabaseService extends DatasourceScoped {
                 });
             } catch (IOException | DomainRefusal refused) {
                 // The lease stayed taken for the whole queue wait: the record must not stay "provisioning" for good.
-                String reason = setStatus(recordId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(refused));
+                String reason = stampProvisioning(recordId, DatabaseModel.STATUS_FAILED,
+                    DeployFailure.storedReason(refused));
                 Blast.log("DB: provisioning of database record", recordId, "never got its turn -", reason);
             }
         });
@@ -1048,13 +1049,13 @@ public class DatabaseService extends DatasourceScoped {
         String name = row.get(DatabaseModel.NAME);
         try {
             provisionRuntime(row);
-            setStatus(recordId, DatabaseModel.STATUS_ACTIVE, null);
+            stampProvisioning(recordId, DatabaseModel.STATUS_ACTIVE, null);
         } catch (Exception | Error e) {
             // TERMINAL and visible: the status is what the list badge, the detail
             // page and DatabaseAttention.failedDatabases read; the reason rides the
             // record so the operator learns WHY without the journal. An Error marks the record failed too (a record
             // left "provisioning" is wedged for good), then propagates: the pool decides what an Error means.
-            String reason = setStatus(recordId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
+            String reason = stampProvisioning(recordId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
             Blast.log("DB: provisioning failed for", name, "-", reason);
             if (e instanceof Error error) {
                 throw error;
@@ -1238,6 +1239,20 @@ public class DatabaseService extends DatasourceScoped {
                 .updateAll();
             return stored;
         });
+    }
+
+    /**
+     * {@link #setStatus} as the provisioning job's own outcome: the system's work of {@code DATABASE_PROVISION}, never
+     * an action of whoever asked for the database, whose own history row is the create.
+     *
+     * AIDEV-NOTE: the job runs as system work ON BEHALF of the asking person (submit), so its writes keep that person
+     * as their actor; the stamp alone is detached from them, or a create on a linked server read "changed" there.
+     *
+     * @return the reason as stored (redacted); null for none
+     */
+    private @Nullable String stampProvisioning(int recordId, String status, @Nullable String failureReason) {
+        return ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.DATABASE_PROVISION,
+            () -> setStatus(recordId, status, failureReason));
     }
 
     /** All persisted database records. */

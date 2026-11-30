@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.HohenheimPrincipalKind;
 import be.elevenways.hohenheim.model.LinkedServerCodeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.server.cms.InstallationCounts;
@@ -27,6 +28,7 @@ import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
+import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.lease.Lease;
@@ -275,9 +277,18 @@ public final class LinkedServers {
             return LinkedServers.ownName();
         }
 
+        /**
+         * An app list lists the held apps its own operator scope would ({@link InstanceParts#listedByOperatorRow}); an
+         * address list's base is the very rule the holder serves its addresses by (live sites,
+         * {@code SiteDomainModel.KEPT_BY_MASTER}), so every kept one is listed; any other base fails closed.
+         */
         @Override
-        public boolean listed(@NonNull Model model, @NonNull KeptRow row) {
-            return !(model instanceof InstanceModel) || InstanceParts.listedByOperatorRow(row);
+        public boolean listed(@NonNull RecordSource<?> source, @NonNull KeptRow row) {
+            Model model = source.model();
+            if (model instanceof InstanceModel) {
+                return InstanceParts.listedByOperatorRow(row);
+            }
+            return model instanceof SiteDomainModel || HeldRows.Shown.super.listed(source, row);
         }
     };
 

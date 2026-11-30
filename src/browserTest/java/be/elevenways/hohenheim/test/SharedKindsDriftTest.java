@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.cluster.ClusterHandlers;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.CertificateStates;
 import be.elevenways.hohenheim.server.cms.DatabaseEngineStates;
+import be.elevenways.hohenheim.server.cms.DatabaseStates;
 import be.elevenways.hohenheim.server.cms.SiteStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
@@ -128,6 +129,7 @@ class SharedKindsDriftTest {
     /** The record each state kind of this module built from a record's values describes. */
     private static final Map<Identifier, Schema> DESCRIBED_STATES = Map.of(
         DatabaseEngineStates.KIND, DatabaseEngineModel.SCHEMA,
+        DatabaseStates.KIND, DatabaseModel.SCHEMA,
         CertificateStates.KIND, CertificateModel.SCHEMA);
 
     @Test
@@ -265,7 +267,8 @@ class SharedKindsDriftTest {
             }
         }
         assertThat(secrets).as("the probe reaches the described records' secrets").contains(
-            DatabaseEngineStates.KIND + ".root_password", CertificateStates.KIND + ".private_key_pem");
+            DatabaseEngineStates.KIND + ".root_password", DatabaseStates.KIND + ".db_password",
+            CertificateStates.KIND + ".private_key_pem");
         assertThat(problems).as("the split of described and computed state kinds").isEmpty();
         assertThat(own).as("the state kinds").hasSize(COMPUTED_STATES.size() + DESCRIBED_STATES.size());
     }
