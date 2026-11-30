@@ -237,26 +237,43 @@ public final class Tar {
          */
         public void addFile(@NonNull String entryName, long size, int mode, long mtime, @NonNull InputStream body)
                 throws IOException {
-            writeEntryHeader(entryName, '0', size, "", mode & 0777, this.streamed(), mtime);
+            this.addFile(entryName, size, mode, mtime, body, null);
+        }
+
+        /**
+         * {@link #addFile(String, long, int, long, InputStream)} owned by {@code owner}: one archive whose entries
+         * land owned each as its own place needs.
+         *
+         * @param owner the entry's owner, null for the writer's fixed owner, else root
+         */
+        public void addFile(@NonNull String entryName, long size, int mode, long mtime, @NonNull InputStream body,
+                            @Nullable Owner owner) throws IOException {
+            writeEntryHeader(entryName, '0', size, "", mode & 0777, this.streamed(owner), mtime);
             copyExactly(body, size, Path.of(entryName));
             pad(size);
         }
 
         /** Add a directory entry of its own, never what a host directory holds. */
         public void addDirectory(@NonNull String entryName, int mode, long mtime) throws IOException {
+            this.addDirectory(entryName, mode, mtime, null);
+        }
+
+        /** {@link #addDirectory(String, int, long)} owned by {@code owner}, null for the writer's fixed owner. */
+        public void addDirectory(@NonNull String entryName, int mode, long mtime, @Nullable Owner owner)
+                throws IOException {
             String directoryName = entryName.endsWith("/") ? entryName : entryName + "/";
-            writeEntryHeader(directoryName, '5', 0, "", mode & 0777, this.streamed(), mtime);
+            writeEntryHeader(directoryName, '5', 0, "", mode & 0777, this.streamed(owner), mtime);
         }
 
         /** Add a symbolic link entry naming {@code target}, which is stored as given and never followed. */
         public void addSymlink(@NonNull String entryName, @NonNull String target, long mtime) throws IOException {
-            writeEntryHeader(entryName, '2', 0, target, 0777, this.streamed(), mtime);
+            writeEntryHeader(entryName, '2', 0, target, 0777, this.streamed(null), mtime);
         }
 
-        /** @return the owner of an entry that has no host file: the fixed owner, else root */
-        private @NonNull Ownership streamed() {
-            return this.owner == null ? new Ownership(0, 0, 0, 0)
-                : new Ownership(0, 0, this.owner.uid(), this.owner.gid());
+        /** @return the owner of an entry that has no host file: its own, else the fixed owner, else root */
+        private @NonNull Ownership streamed(@Nullable Owner own) {
+            Owner owner = own != null ? own : this.owner;
+            return owner == null ? new Ownership(0, 0, 0, 0) : new Ownership(0, 0, owner.uid(), owner.gid());
         }
 
         /** Write the end-of-archive marker (two zero blocks) and flush. */

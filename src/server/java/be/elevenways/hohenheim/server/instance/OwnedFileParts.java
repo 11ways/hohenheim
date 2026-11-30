@@ -131,7 +131,9 @@ public final class OwnedFileParts {
      * holds at that path with Hohenheim's keys carried in from the rendered row, in the mode the workload's file has;
      * one whose part's {@code when} the app's environment does not hold is not staged at all.
      *
-     * @param rendered the app's config files, rendered with its variables
+     * @param rendered    the app's config files, rendered with its variables
+     * @param withdrawing whether this staging carries a write whose rows were made from the files the workload holds
+     *                    ({@link FileFormat#carry})
      * @throws Violations {@code config_file_part_unreadable} when the workload's file cannot be read without guessing
      *                    which lines are Hohenheim's, {@code config_file_part_own_unreadable} when the app's own
      *                    config file cannot, {@code config_file_part_key_taken} when a key Hohenheim writes is the
@@ -142,7 +144,7 @@ public final class OwnedFileParts {
      */
     public static @NonNull List<FileStagingSupport.StagedFile> carried(
             @NonNull Row instance, @NonNull InstanceRuntime runtime, @NonNull String handle,
-            @NonNull List<FileStagingSupport.StagedFile> rendered) throws IOException {
+            @NonNull List<FileStagingSupport.StagedFile> rendered, boolean withdrawing) throws IOException {
         Map<String, OwnedFilePart> parts = of(instance);
         if (parts.isEmpty()) {
             return rendered;
@@ -169,7 +171,7 @@ public final class OwnedFileParts {
             }
             try {
                 staged.add(new FileStagingSupport.StagedFile(file.containerPath(),
-                    part.format().carry(file.content(), held.text(), part.owns()), held.mode()));
+                    part.format().carry(file.content(), held.text(), part.owns(), withdrawing), held.mode()));
             } catch (FileFormat.Unreadable unreadable) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS
                     .of(unreadable.own() ? "config_file_part_own_unreadable" : "config_file_part_unreadable")

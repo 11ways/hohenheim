@@ -36,6 +36,7 @@ import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
 import be.elevenways.zenit.delivery.server.DeliveryModel;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.OperationRunOperations;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -161,6 +162,8 @@ public final class HohenheimMcpModule implements ZenitModule {
             if (source == null) source = ownLists.get(model);
             if (source != null) sources.add(source);
         }
+        // The caller's own runs (list kind=run), the runs its tools started; read one with run_read.
+        sources.add(OperationRuns.started());
         // AIDEV-NOTE: an operation a hand-declared tool routes (HohenheimTools) is placed there and never here, so
         // each is reached by exactly one tool and argument value (HohenheimMcpTest pins it).
         // A create from a template is hand-declared (HohenheimTools): its host and project go by the argument names

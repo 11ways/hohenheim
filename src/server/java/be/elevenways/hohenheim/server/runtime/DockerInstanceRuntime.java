@@ -28,6 +28,7 @@ import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -537,6 +538,11 @@ public final class DockerInstanceRuntime
         // so the container must be attributably OURS: a same-named foreign container
         // is a name collision, never a push target.
         requireOurs(handle, ownerLabels, "stage config files into");
+        // One archive for every file, so a refusal partway writes none of them; each entry is owned as its place needs.
+        record Entry(@NonNull String path, byte @NonNull [] content, int mode, Tar.@Nullable Owner owner,
+                     @NonNull List<String> missing) {
+        }
+        List<Entry> entries = new ArrayList<>();
         for (FileStagingSupport.StagedFile file : files) {
             List<String> segments = Tar.segmentsOf(file.containerPath().startsWith("/")
                 ? file.containerPath().substring(1) : file.containerPath());
@@ -553,22 +559,28 @@ public final class DockerInstanceRuntime
                     missing.addFirst(String.join("/", segments.subList(0, depth)));
                 }
             }
-            byte[] content = file.content().getBytes(StandardCharsets.UTF_8);
             int mode;
             try {
                 mode = Integer.parseInt(file.mode(), 8);
             } catch (NumberFormatException error) {
                 throw new IOException("Bad file mode '" + file.mode() + "' (expected octal like 0644)");
             }
-            long now = Now.instant().getEpochSecond();
-            String entry = String.join("/", segments);
-            this.docker.putArchiveEntries(handle, "/", owner, writer -> {
-                for (String folder : missing) {
-                    writer.addDirectory(folder, 0755, now);
-                }
-                writer.addFile(entry, content.length, mode, now, new java.io.ByteArrayInputStream(content));
-            });
+            entries.add(new Entry(String.join("/", segments), file.content().getBytes(StandardCharsets.UTF_8), mode,
+                owner, missing));
         }
+        long now = Now.instant().getEpochSecond();
+        this.docker.putArchiveEntries(handle, "/", null, writer -> {
+            Set<String> made = new HashSet<>();
+            for (Entry entry : entries) {
+                for (String folder : entry.missing()) {
+                    if (made.add(folder)) {
+                        writer.addDirectory(folder, 0755, now, entry.owner());
+                    }
+                }
+                writer.addFile(entry.path(), entry.content().length, entry.mode(), now,
+                    new java.io.ByteArrayInputStream(entry.content()), entry.owner());
+            }
+        });
     }
 
     /**

@@ -495,7 +495,7 @@ public final class InstanceService {
             // Desired devices reconcile BEFORE start: a recreated workload comes back
             // with its disks and NICs, never silently without them.
             new InstanceDevices(this).reconcile(resolved, instanceId);
-            stageConfigFiles(resolved, instanceId);
+            stageConfigFiles(resolved, instanceId, false);
             // Deploy recreates the container, dropping every non-primary network: the
             // owning tiers re-establish their link networks here, BEFORE start, with
             // their policy enforced -- a workload must never serve without its links.
@@ -1013,7 +1013,7 @@ public final class InstanceService {
      * that part ({@link OwnedFileParts#carried}). A driver without file staging refuses when files exist -- never a
      * silently missing config.
      */
-    private static void stageConfigFiles(@NonNull Resolved resolved, int instanceId)
+    private static void stageConfigFiles(@NonNull Resolved resolved, int instanceId, boolean withdrawing)
             throws IOException {
         List<Row> files = Models.get(InstanceFileModel.class).findByInstanceId(instanceId);
         if (files.isEmpty()) {
@@ -1032,7 +1032,7 @@ public final class InstanceService {
                 mode == null || mode.isBlank() ? "0644" : mode));
         }
         staging.stageFiles(resolved.spec().handle(),
-            OwnedFileParts.carried(resolved.row(), resolved.runtime(), resolved.spec().handle(), staged),
+            OwnedFileParts.carried(resolved.row(), resolved.runtime(), resolved.spec().handle(), staged, withdrawing),
             resolved.spec().ownerLabels());
     }
 
@@ -1041,9 +1041,11 @@ public final class InstanceService {
      * game-domains materialize-on-change path). ABSENT is a deliberate no-op -- deploy
      * stages unconditionally -- and every other failure is loud.
      *
+     * @param withdrawing whether the push carries a write whose rows were made from the files the container holds,
+     *                    so an owned entry they lack was withdrawn by it ({@link FileFormat#carry})
      * @throws IOException when the container is there but the push fails
      */
-    public void restageConfigFiles(int instanceId) throws IOException {
+    public void restageConfigFiles(int instanceId, boolean withdrawing) throws IOException {
         Resolved resolved = resolve(instanceId);
         ContainerState state = resolved.liveStatus().state();
         if (state == ContainerState.ABSENT) {
@@ -1057,7 +1059,7 @@ public final class InstanceService {
                 "will be staged at the next deploy");
             return;
         }
-        stageConfigFiles(resolved, instanceId);
+        stageConfigFiles(resolved, instanceId, withdrawing);
     }
 
     // -- resolution -----------------------------------------------------------

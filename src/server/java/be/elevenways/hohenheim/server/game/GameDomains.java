@@ -163,6 +163,31 @@ public final class GameDomains {
                 afterHostAddressChange(serverId);
             }
         });
+        // A renamed address withdraws its old forced host from every proxy it is mapped on, as a mapping moved to
+        // another domain does: the old hostname leaves the file, the new one is written.
+        SiteDomainModel.SCHEMA.addBeforeWriteHook(context -> {
+            Row row = context.getRow();
+            Row stored = row == null ? null : StoredRows.of(Models.get(SiteDomainModel.class), row);
+            if (stored != null && row.changes(SiteDomainModel.HOSTNAME, stored)
+                    && stored.get(SiteDomainModel.HOSTNAME) instanceof String old && !old.isBlank()) {
+                context.setAttribute(DOMAIN_RENAMED_FROM, old);
+            }
+        });
+        SiteDomainModel.SCHEMA.addAfterSaveHook(context -> {
+            Row row = context.getRow();
+            if (!(context.getAttribute(DOMAIN_RENAMED_FROM) instanceof String old) || row == null
+                    || !(row.get(SiteDomainModel.ID.getName()) instanceof Integer domainId)) {
+                return;
+            }
+            Set<Integer> proxies = new LinkedHashSet<>();
+            for (Row mapping : Models.get(GameDomainModel.class).findBySiteDomainId(domainId)) {
+                proxies.add(mapping.get(GameDomainModel.PROXY_INSTANCE_ID));
+                reconcileDns(mapping);
+            }
+            for (int proxyId : proxies) {
+                materializeProxyConfig(proxyId, true, Set.of(old));
+            }
+        });
         // The proxy's config file is the operator's; while the proxy has a backend or an address every save of it is
         // written with Hohenheim's tables, so an edit through the Provisioning tab or config_file_set never drops them.
         InstanceFileModel.SCHEMA.addBeforeWriteHook(context -> {
@@ -214,6 +239,9 @@ public final class GameDomains {
 
     /** Context key the address-change before/after pairing hands its verdict over. */
     private static final String SERVER_ADDRESS_CHANGED = "hohenheim.game.server-address-changed";
+
+    /** Context key a renamed address's before/after pairing hands its old hostname over by. */
+    private static final String DOMAIN_RENAMED_FROM = "hohenheim.game.domain-renamed-from";
 
     /**
      * Re-reconcile the generated DNS of every mapping whose PROXY runs on this host --
@@ -541,6 +569,9 @@ public final class GameDomains {
             return;
         }
         Model files = Models.get(InstanceFileModel.class);
+        // The file as the proxy holds it, when it can be read now: the forced hosts he wrote there since the last
+        // write join Hohenheim's copy before it is spliced, so the push of this write withdraws only what it withdrew.
+        String held = volumeText(proxyId, place.path());
         try {
             Row existing = proxyFile(proxyId, place);
             if (existing != null && SOURCE.equals(existing.get(InstanceFileModel.GENERATED_BY))) {
@@ -551,9 +582,16 @@ public final class GameDomains {
                     return;
                 }
                 adoptFromVolume(proxyId, place, parts, withdrawn);
-            } else if (existing.setIfChanged(InstanceFileModel.CONTENT,
-                    spliced(place, parts, contentOf(existing), withdrawn, null))) {
-                files.save(existing);
+            } else {
+                String copy;
+                try {
+                    copy = held == null ? contentOf(existing) : place.config().withHostsOf(contentOf(existing), held);
+                } catch (TomlTables.FormatException unreadable) {
+                    throw unreadable(place, unreadable, null);
+                }
+                if (existing.setIfChanged(InstanceFileModel.CONTENT, spliced(place, parts, copy, withdrawn, null))) {
+                    files.save(existing);
+                }
             }
         } catch (Violations refused) {
             throw refused;
@@ -562,7 +600,7 @@ public final class GameDomains {
                 .withArg("reason", HohenheimViolations.reasonOf(e)));
         }
 
-        pushFiles(proxyId, place, tolerateDaemonFailure);
+        pushFiles(proxyId, place, tolerateDaemonFailure, held != null);
     }
 
     /**
@@ -769,7 +807,13 @@ public final class GameDomains {
      */
     private static @NonNull Row adopt(@NonNull Row generated, @NonNull ProxyPlace place, int proxyId) {
         Model files = Models.get(InstanceFileModel.class);
-        String own = contentOf(generated);
+        String own;
+        try {
+            // Every entry of its tables was Hohenheim's: the splice below writes them again from the records.
+            own = place.config().withoutEntries(contentOf(generated));
+        } catch (TomlTables.FormatException unreadable) {
+            throw unreadable(place, unreadable, null);
+        }
         GeneratedRows.sweeping(() -> files.delete(generated));
         Row adopted = files.createEmptyRow();
         adopted.set(InstanceFileModel.INSTANCE_ID, proxyId);
@@ -811,9 +855,13 @@ public final class GameDomains {
      * Push the proxy's config files into its container when one is present, and ask a running proxy to read them
      * again when its package declares how; what happened is told to the write's caller ({@link #toldAround}).
      * ABSENT defers to deploy; UNREACHABLE defers loudly (deploy re-stages unconditionally).
+     *
+     * @param withdrawing whether Hohenheim's copy was made from the file the proxy holds now, so the push withdraws
+     *                    what the write withdrew ({@link ProxyConfigFile#carry})
      */
-    private static void pushFiles(int proxyId, @NonNull ProxyPlace place, boolean tolerateDaemonFailure) {
-        ContainerState state = restage(proxyId, tolerateDaemonFailure);
+    private static void pushFiles(int proxyId, @NonNull ProxyPlace place, boolean tolerateDaemonFailure,
+                                  boolean withdrawing) {
+        ContainerState state = restage(proxyId, tolerateDaemonFailure, withdrawing);
         if (state == null) {
             tell(HohenheimMicrocopy.GAME_PROXY_BACKEND.of("told_written_later").withArg("proxy", place.name())
                 .withArg("path", place.path()));
@@ -849,7 +897,8 @@ public final class GameDomains {
      *
      * @return the container's state when it took them now; null when it gets them at its next deploy
      */
-    private static @Nullable ContainerState restage(int instanceId, boolean tolerateDaemonFailure) {
+    private static @Nullable ContainerState restage(int instanceId, boolean tolerateDaemonFailure,
+                                                    boolean withdrawing) {
         InstanceService service = new InstanceService();
         try {
             ContainerState state = service.resolve(instanceId).liveStatus().state();
@@ -860,7 +909,7 @@ public final class GameDomains {
                 }
                 return null;
             }
-            service.restageConfigFiles(instanceId);
+            service.restageConfigFiles(instanceId, withdrawing);
             return state;
         } catch (IOException | RuntimeException e) {
             if (!tolerateDaemonFailure) {
@@ -944,7 +993,7 @@ public final class GameDomains {
         row.set(InstanceVariableModel.SECRET_VALUE, secret);
         model.save(row);
         InstanceVariables.recordSet(backendId, way.variable());
-        restage(backendId, true);
+        restage(backendId, true, false);
     }
 
     /**

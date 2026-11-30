@@ -491,17 +491,16 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 "remove", true))).as("step 5: a routed backend").contains("still routes to creative");
             assertThat(proxyFile(proxy)).as("step 5: nothing refused changed the file").isEqualTo(shape);
 
-            // 6. A rename reaches the fallbacks; renamed back, the file holds the same entries, the renamed line now
-            //    just above the try list where a new key goes.
+            // 6. A rename reaches the fallbacks; renamed back, the file is as it was, every line in its place: a
+            //    renamed backend keeps its line.
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "spawn",
                 "new_name", "hub"), "step 6"));
             assertThat(proxyFile(proxy)).as("step 6: the fallback follows the rename")
                 .contains("\"" + creativeHost + "\" = [\"creative\", \"hub\"]");
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "hub",
                 "new_name", "spawn"), "step 6"));
-            assertThat(proxyFile(proxy)).as("step 6: his shape again")
-                .isEqualTo(HIS_HEAD + hisServer + rest + line("spawn", lobby, 25565) + tried + HIS_MIDDLE + hisHost
-                    + hosts + HIS_TAIL);
+            assertThat(proxyFile(proxy)).as("step 6: his shape again, the renamed line where it stood")
+                .isEqualTo(shape);
 
             // 7. The lists read as much with more backends and addresses.
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) backends.getResolvedDatasource());

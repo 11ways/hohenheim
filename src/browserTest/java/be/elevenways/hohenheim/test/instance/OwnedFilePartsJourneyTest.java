@@ -262,7 +262,34 @@ class OwnedFilePartsJourneyTest {
             assertThat(taken).as("step 6: his lobby is his").isInstanceOf(FileFormat.Taken.class);
             assertThat(((FileFormat.Taken) taken).key()).as("step 6: naming it").isEqualTo("lobby");
 
-            // 7. The app's data volume moves to /home/container: its secret file's row follows the volume, and the
+            // 7. A forced host he wrote into the file itself after Hohenheim's last write is his, byte for byte: a
+            //    deploy's staging keeps it, and the next write takes it into Hohenheim's copy, its own withdrawal
+            //    the only forced host it takes out.
+            String copy = config.withBackends(OPERATORS, List.of(new ProxyConfigFile.Backend("april", craftmine,
+                8200, true)), List.of(new ProxyConfigFile.ForcedHost("mine.example.com", List.of("april"))), Set.of())
+                .document();
+            String his7 = copy.replace("\"mine.example.com\"", "\"lan.example.com\" = [\"april\"]\n"
+                + "\"mine.example.com\"");
+            FakeContainerFiles held = new FakeContainerFiles(handle, OwnerLabels.of(InstanceModel.MODEL_ID, id))
+                .directory("/").directory("/data", "1001:1001").file("/data/velocity.toml", his7);
+            DockerInstanceRuntime holding = new DockerInstanceRuntime(new DockerClient(held),
+                WorkloadNetworkPolicy.forHost("local"));
+            assertThat(staged(proxy, holding, held, handle, copy, false)).as("step 7: THE ASSERTION, a deploy keeps it")
+                .isEqualTo(his7);
+            String written = config.withBackends(config.withHostsOf(copy, his7), List.of(new ProxyConfigFile.Backend(
+                "april", craftmine, 8200, true)), List.of(), Set.of("mine.example.com")).document();
+            assertThat(staged(proxy, holding, held, handle, written, true)).as("step 7: the write withdraws its own")
+                .isEqualTo(his7.replace("\"mine.example.com\" = [\"april\"]\n", ""));
+
+            // 8. A renamed backend keeps its line where his entries put it, and the try list keeps its comments.
+            String laidOut = OPERATORS.replace("try = [\"lobby\", \"ekanite\"]\n", "try = [\n    \"lobby\", # hub\n"
+                + "    # ours\n    \"craftmine\",\n] # tried in order\n").replace("lobby = \"10.0.0.6:25565\"\n",
+                "lobby = \"10.0.0.6:25565\"\ncraftmine = \"" + craftmine + ":8200\"\n");
+            assertThat(config.withBackends(laidOut, List.of(new ProxyConfigFile.Backend("april", craftmine, 8200,
+                true)), List.of(), Set.of()).document()).as("step 8: renamed in place, every comment kept")
+                .isEqualTo(laidOut.replace("craftmine = ", "april = ").replace("\"craftmine\",", "\"april\","));
+
+            // 9. The app's data volume moves to /home/container: its secret file's row follows the volume, and the
             //    template's leftover proxy file goes, the one in the volume being the proxy's own; nothing is left to
             //    land in the container's layer at /data.
             for (String path : List.of("/data/velocity.toml", "/data/forwarding.secret")) {
@@ -278,7 +305,7 @@ class OwnedFilePartsJourneyTest {
             proxy.set(InstanceModel.SETTINGS, moved);
             Models.get(InstanceModel.class).save(proxy);
             assertThat(Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(id)).all())
-                .as("step 7: THE ASSERTION, the secret under the new mount, no proxy file row left")
+                .as("step 9: THE ASSERTION, the secret under the new mount, no proxy file row left")
                 .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
                 .containsExactly("/home/container/forwarding.secret");
         });
@@ -287,10 +314,16 @@ class OwnedFilePartsJourneyTest {
     /** @return the proxy's file as the container holds it after Hohenheim's copy is staged into it */
     private static String staged(Row proxy, DockerInstanceRuntime runtime, FakeContainerFiles daemon, String handle,
                                  String row) {
+        return staged(proxy, runtime, daemon, handle, row, true);
+    }
+
+    /** @param withdrawing whether the staging pushes a write made from the file the container holds */
+    private static String staged(Row proxy, DockerInstanceRuntime runtime, FakeContainerFiles daemon, String handle,
+                                 String row, boolean withdrawing) {
         try {
             runtime.stageFiles(handle, OwnedFileParts.carried(proxy, runtime, handle,
-                List.of(new StagedFile("/data/velocity.toml", row, "0644"))), OwnerLabels.of(InstanceModel.MODEL_ID,
-                proxy.get(InstanceModel.ID)));
+                List.of(new StagedFile("/data/velocity.toml", row, "0644")), withdrawing),
+                OwnerLabels.of(InstanceModel.MODEL_ID, proxy.get(InstanceModel.ID)));
         } catch (IOException failed) {
             throw new UncheckedIOException(failed);
         }
@@ -300,7 +333,7 @@ class OwnedFilePartsJourneyTest {
     private static List<StagedFile> carried(Row app, DockerInstanceRuntime runtime, String handle,
                                             List<StagedFile> rendered) {
         try {
-            return OwnedFileParts.carried(app, runtime, handle, rendered);
+            return OwnedFileParts.carried(app, runtime, handle, rendered, false);
         } catch (IOException failed) {
             throw new UncheckedIOException(failed);
         }

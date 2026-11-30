@@ -2273,6 +2273,19 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 assertThat(httpGet(part + id, rivalSession).statusCode()).as("step 3: " + what + "'s live part")
                     .isEqualTo(missingPart);
             }
+
+            // 4. The runs he started are his list kind=run, newest first, each with the status a read of it says;
+            //    the other tenant lists none of them.
+            List<String> codes = runs.values().stream().map(id -> code(OperationRunModel.MODEL_ID, (int) (long) id,
+                owner)).toList();
+            McpHttpSession.Answer mine = ownerTools.call("list", Map.of("kind", "run"));
+            assertThat(mine.error()).as("step 4: " + mine.text()).isFalse();
+            assertThat(mine.text()).as("step 4: his runs by their codes").contains(codes)
+                .contains("status: " + OperationRunStatus.REFUSED.storageKey());
+            assertThat(mine.text().indexOf(codes.getLast())).as("step 4: the newest first")
+                .isLessThan(mine.text().indexOf(codes.getFirst()));
+            String theirs = rival.call("list", Map.of("kind", "run")).text();
+            assertThat(codes).as("step 4: none of them to the other tenant: " + theirs).noneMatch(theirs::contains);
         } finally {
             HardDeletes.byId(Models.get(InstanceBackupModel.class), backupId);
             HardDeletes.byId(Models.get(DatabaseDumpModel.class), dumpId);

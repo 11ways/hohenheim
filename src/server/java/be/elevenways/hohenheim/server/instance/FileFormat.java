@@ -67,12 +67,17 @@ public interface FileFormat {
     boolean names(@NonNull String key);
 
     /**
-     * @param owned the owned keys in the format's own spelling (a TOML table's name, a YAML key path)
+     * @param owned       the owned keys in the format's own spelling (a TOML table's name, a YAML key path)
+     * @param withdrawing whether the staging carries a write that made {@code from} from {@code into} as the workload
+     *                    held it, so an entry of an owned table {@code from} lacks was withdrawn by that write; false
+     *                    (a deploy's staging) keeps such an entry as the owner's. A format whose owned keys are
+     *                    Hohenheim's whole (TOML tables, YAML key paths) carries them alike either way
      * @return {@code into} with the owned keys as {@code from} holds them, every other byte kept
      * @throws Unreadable when either document cannot be read without guessing which lines a key owns
      * @throws Taken      when a key Hohenheim writes is the owner's in {@code into}
      */
-    @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned);
+    @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned,
+                          boolean withdrawing);
 
     /**
      * @param owned the owned keys in the format's own spelling

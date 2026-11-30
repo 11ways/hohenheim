@@ -69,7 +69,8 @@ public final class FileFormats {
             }
 
             @Override
-            public @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned) {
+            public @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned,
+                                         boolean withdrawing) {
                 // Hohenheim's own document is read alone first, so a refusal says whose file cannot be read.
                 carried(splice, from, from, owned, true);
                 return carried(splice, from, into, owned, false);
