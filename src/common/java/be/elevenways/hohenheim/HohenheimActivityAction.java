@@ -403,6 +403,12 @@ public enum HohenheimActivityAction implements ActivityAction {
         return this.visibility;
     }
 
+    /** A failed backup is written inside the backup operation's action, whose heading reads this verb's sentence. */
+    @Override
+    public boolean failure() {
+        return this == BACKUP_FAILED;
+    }
+
     /** @return whether many rows of this verb are written at a time */
     public @NonNull Grouping grouping() {
         return this.grouping;

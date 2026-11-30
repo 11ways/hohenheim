@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.migration.M008_StreamPortLists;
 import be.elevenways.hohenheim.migration.M009_StorageChoices;
 import be.elevenways.hohenheim.migration.M010_GamePagesAndProjects;
 import be.elevenways.hohenheim.migration.M011_SharedRowsRetakenWithoutSecrets;
+import be.elevenways.hohenheim.migration.M012_ProjectDatabaseSwitch;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -348,7 +349,7 @@ class MigrationIntegrityTest {
             M001_AuthBaseline::new, M001_HohenheimBaseline::new, M002_AfterBaseline::new,
             M003_CertificateSigningRequests::new, M004_SiteOutages::new, M005_LinkedServers::new,
             M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
-            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new);
+            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new);
 
         // 1. Build the whole schema with no stream but core's and zenit-auth's baselines beside it.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess()).as("step 1: the schema builds")
@@ -359,6 +360,7 @@ class MigrationIntegrityTest {
         // 2. Rolling the chain back is refused up front at the baseline, and every table survives it, the published
         //    migrations' own included: no down() ran.
         assertThatThrownBy(() -> new MigrationRunner(datasource, chain).rollback(List.of(
+                MigrationKey.of(new M012_ProjectDatabaseSwitch()),
                 MigrationKey.of(new M011_SharedRowsRetakenWithoutSecrets()),
                 MigrationKey.of(new M010_GamePagesAndProjects()), MigrationKey.of(new M009_StorageChoices()),
                 MigrationKey.of(new M008_StreamPortLists()), MigrationKey.of(new M007_LinkConfirmations()),
@@ -385,8 +387,9 @@ class MigrationIntegrityTest {
             M001_AuthBaseline::new, M001_HohenheimBaseline::new, M002_AfterBaseline::new,
             M003_CertificateSigningRequests::new, M004_SiteOutages::new, M005_LinkedServers::new,
             M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
-            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new);
-        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M011_SharedRowsRetakenWithoutSecrets()),
+            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new);
+        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M012_ProjectDatabaseSwitch()),
+            MigrationKey.of(new M011_SharedRowsRetakenWithoutSecrets()),
             MigrationKey.of(new M010_GamePagesAndProjects()),
             MigrationKey.of(new M009_StorageChoices()),
             MigrationKey.of(new M008_StreamPortLists()),
@@ -397,11 +400,12 @@ class MigrationIntegrityTest {
         String instances = "SELECT name FROM pragma_table_info('instances')";
 
         // 1. The chain through M004 builds, a site stored before it included, and the sites table keeps its columns.
-        //    A runner admits no chain short of the published M011 (with the core and zenit-auth migrations M006,
-        //    M009, M010 and M011 depend on), so the database before M004 is the whole chain with M011 down to M004
-        //    rolled back; M005 to M011 only add linked_servers tables, columns, generation rows, stream settings,
+        //    A runner admits no chain short of the published M012 (with the core and zenit-auth migrations M006,
+        //    M009, M010 and M011 depend on), so the database before M004 is the whole chain with M012 down to M004
+        //    rolled back; M005 to M012 only add linked_servers tables, columns, generation rows, stream settings,
         //    storage columns and the round's game and project tables and columns of their own (M010 gives an
-        //    instance its description and card layout), and retake shared rows, which apply again with M004.
+        //    instance its description and card layout, M012 a project its database switch and a backup its times),
+        //    and retake shared rows, which apply again with M004.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess())
             .as("step 1: the published chain builds").isTrue();
         assertThat(new MigrationRunner(datasource, chain).rollback(throughM004).isSuccess())
@@ -484,8 +488,8 @@ class MigrationIntegrityTest {
             .isNotEmpty()
             .allSatisfy(entry -> assertThat(entry).endsWith(" stream=" + HohenheimMigration.STREAM));
         assertThat(found)
-            .as("step 1: and the stream is the published baseline and its published successors through M011 (the"
-                + " test servers'), then the open M012; a new one is appended here")
+            .as("step 1: and the stream is the published baseline and its published successors through M012, then"
+                + " the open M013; a new one is appended here")
             .containsExactly("M001_HohenheimBaseline stream=" + HohenheimMigration.STREAM,
                 "M002_AfterBaseline stream=" + HohenheimMigration.STREAM,
                 "M003_CertificateSigningRequests stream=" + HohenheimMigration.STREAM,
@@ -497,7 +501,8 @@ class MigrationIntegrityTest {
                 "M009_StorageChoices stream=" + HohenheimMigration.STREAM,
                 "M010_GamePagesAndProjects stream=" + HohenheimMigration.STREAM,
                 "M011_SharedRowsRetakenWithoutSecrets stream=" + HohenheimMigration.STREAM,
-                "M012_ProjectDatabaseSwitch stream=" + HohenheimMigration.STREAM);
+                "M012_ProjectDatabaseSwitch stream=" + HohenheimMigration.STREAM,
+                "M013_KeptRowsRetakenWithBases stream=" + HohenheimMigration.STREAM);
 
         // 2. The deployed high-water mark. Every migration at or below DEPLOYED_THROUGH is
         //    APPLIED somewhere, so its structural checksum is recorded in that install's

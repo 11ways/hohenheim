@@ -303,3 +303,8 @@ table migration:be.elevenways.hohenheim@2026_11_30_000001
   op add_column:instance_backups:finished_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_backups:started_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:projects:may_make_databases|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:true|len=null|prec=null,null
+table migration:be.elevenways.hohenheim@2026_11_30_000002
+  checksum e23278710aaeac2e11d890b372a685519c867f03b5c2cff76762a30acdee20c7
+  class be.elevenways.hohenheim.migration.M013_KeptRowsRetakenWithBases
+  name kept_rows_retaken_with_bases
+  op data:take every kept model in step again: a shared row tells the named bases it is in@1

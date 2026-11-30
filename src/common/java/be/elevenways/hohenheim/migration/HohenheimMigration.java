@@ -10,12 +10,14 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * AIDEV-NOTE: zenit chains every stream in version order (a115be18), so a migration declares
  * only its cross-stream edges, never its predecessor. The stream starts with ONE baseline, M001_HohenheimBaseline,
  * which squashed 001..019 on 2026-10-21 and is published (kuifje, robbedoes). The last published version is
- * M011_SharedRowsRetakenWithoutSecrets, which two test servers applied with M010_GamePagesAndProjects on 2026-11-29
- * (M009_StorageChoices, Jelle's approval of 2026-11-28, starfleet applied on 2026-11-28 12:52); robbedoes and kuifje
- * still hold M001 to M008 and apply the rest at their next deploy. M012_ProjectDatabaseSwitch is the one open
- * migration. MigrationIntegrityTest pins the list and that a migration at or below
- * MigrationIntegrityTest.DEPLOYED_THROUGH is never edited: a deploy that applies a new open migration raises PUBLISHED
- * and pins it in the same commit, or the open migration stays editable while installs already recorded it.
+ * M012_ProjectDatabaseSwitch (the coordinator's word of 2026-11-30: M010, M011 and M012 are published; pinned at that
+ * day's join, its digest the one its unchanged code computes), after M011_SharedRowsRetakenWithoutSecrets, which two
+ * test servers applied with M010_GamePagesAndProjects on 2026-11-29 (M009_StorageChoices, Jelle's approval of
+ * 2026-11-28, starfleet applied on 2026-11-28 12:52); robbedoes and kuifje still hold M001 to M008 and apply the rest
+ * at their next deploy. M013_KeptRowsRetakenWithBases is the one open migration. MigrationIntegrityTest pins the
+ * list and that a migration at or below MigrationIntegrityTest.DEPLOYED_THROUGH is never edited: a deploy that
+ * applies a new open migration raises PUBLISHED and pins it in the same commit, or the open migration stays editable
+ * while installs already recorded it.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -26,9 +28,9 @@ public abstract class HohenheimMigration extends Migration {
     @NonNull
     public static final String STREAM = "be.elevenways.hohenheim";
 
-    /** The version a Hohenheim host recorded last (the test servers, 2026-11-29: M011). */
+    /** The version a Hohenheim host recorded last (M012, published by 2026-11-30). */
     @NonNull
-    public static final String PUBLISHED = "2026_11_29_000002";
+    public static final String PUBLISHED = "2026_11_30_000001";
 
     protected HohenheimMigration(@NonNull String version, @NonNull String name) {
         super(version, name);

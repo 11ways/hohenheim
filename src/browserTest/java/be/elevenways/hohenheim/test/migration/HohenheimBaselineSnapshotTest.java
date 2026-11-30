@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.migration.M008_StreamPortLists;
 import be.elevenways.hohenheim.migration.M009_StorageChoices;
 import be.elevenways.hohenheim.migration.M010_GamePagesAndProjects;
 import be.elevenways.hohenheim.migration.M011_SharedRowsRetakenWithoutSecrets;
+import be.elevenways.hohenheim.migration.M012_ProjectDatabaseSwitch;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -67,8 +68,10 @@ class HohenheimBaselineSnapshotTest {
             M001_AuthBaseline::new, M001_HohenheimBaseline::new, M002_AfterBaseline::new,
             M003_CertificateSigningRequests::new, M004_SiteOutages::new, M005_LinkedServers::new,
             M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
-            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new);
+            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new);
         new MigrationRunner(datasource, migrations).migrate().requireSuccess();
+        new MigrationRunner(datasource, migrations)
+            .rollback(MigrationKey.of(new M012_ProjectDatabaseSwitch())).requireSuccess();
         new MigrationRunner(datasource, migrations)
             .rollback(MigrationKey.of(new M011_SharedRowsRetakenWithoutSecrets())).requireSuccess();
         new MigrationRunner(datasource, migrations).rollback(MigrationKey.of(new M010_GamePagesAndProjects()))

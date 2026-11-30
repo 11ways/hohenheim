@@ -191,7 +191,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .doesNotContain("Configuration");
 
             // 5e. A database whose engine runs, with a storage for its dumps: back_up answers the run it started on it,
-            //     and that run, followed, dumped it to that storage, where its dump now lies.
+            //     and that run, followed, dumped it to that storage, where its dump now lies, and names that dump.
             String engineHandle = EngineHandles.plant(databaseId, PREFIX + "db-" + tag, DatabaseModel.ENGINE_POSTGRES,
                 InstanceModel.STATUS_RUNNING);
             int engineId = Objects.requireNonNull(DatabaseInstances.owned(databaseId)).get(InstanceModel.ID);
@@ -206,13 +206,16 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .isTrue();
             assertThat(backedUp.text()).as("step 5e: started on the database")
                 .contains(databaseCode + ": " + backUpRun.group());
-            assertThat(HohenheimMcpTest.followed(admin, backUpRun.group(), "step 5e").text())
-                .as("step 5e: the run dumped it to its storage")
+            String followedRun = HohenheimMcpTest.followed(admin, backUpRun.group(), "step 5e").text();
+            assertThat(followedRun).as("step 5e: the run dumped it to its storage")
                 .contains("status: " + OperationRunStatus.SUCCEEDED.storageKey()).contains("to its backup target");
-            assertThat(Models.get(DatabaseDumpModel.class).find()
+            List<Row> madeDumps = Models.get(DatabaseDumpModel.class).find()
                 .where(DatabaseDumpModel.DATABASE_ID.eq(databaseId))
-                .and(DatabaseDumpModel.TARGET_ID.eq(dumps.targetId())).count())
-                .as("step 5e: its dump lies on that storage").isEqualTo(1);
+                .and(DatabaseDumpModel.TARGET_ID.eq(dumps.targetId())).all();
+            assertThat(madeDumps).as("step 5e: its dump lies on that storage").hasSize(1);
+            assertThat(followedRun).as("step 5e: and the run names that dump by its code")
+                .contains(" as " + HohenheimMcpTest.code(DatabaseDumpModel.MODEL_ID,
+                    madeDumps.getFirst().get(DatabaseDumpModel.ID), operator));
 
             // 6. A backup target on a folder of this machine is tested by its code.
             Path folder = Files.createTempDirectory("hh-data-tools");
