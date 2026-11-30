@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.backup;
 
+import be.elevenways.protoblast.server.io.BulkInputStream;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.engines.AESEngine;
@@ -276,7 +277,7 @@ public final class BackupCipher {
     }
 
     /** The plaintext side of a decryption read as a stream: {@link #decrypting}. */
-    private static final class Decrypting extends InputStream {
+    private static final class Decrypting extends BulkInputStream {
 
         private final @NonNull GCMModeCipher cipher;
         private final @NonNull InputStream in;
@@ -295,13 +296,6 @@ public final class BackupCipher {
             this.in = in;
             this.source = source;
             this.maxInputBytes = maxInputBytes;
-        }
-
-        @Override
-        public int read() throws IOException {
-            byte[] one = new byte[1];
-            int count = this.read(one, 0, 1);
-            return count < 0 ? -1 : one[0] & 0xFF;
         }
 
         @Override

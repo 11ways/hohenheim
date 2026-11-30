@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations.ConsoleCommandInput;
 import be.elevenways.hohenheim.instance.InstanceOperations.ExecInput;
@@ -47,6 +46,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
@@ -73,7 +73,6 @@ import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -306,7 +305,8 @@ public final class InstanceOperationHandlers {
             }
             GameReads.lines(keys).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
-            List<Row> apps = appsOf(keys);
+            List<Row> apps = KeyedRows.byText(Models.get(InstanceModel.class).find(), InstanceModel.ID, keys).values()
+                .stream().flatMap(List::stream).toList();
             stopLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             memoryLines(apps, access).forEach((key, line) ->
@@ -347,16 +347,6 @@ public final class InstanceOperationHandlers {
     }
 
     private InstanceOperationHandlers() {
-    }
-
-    /** @return the apps the read's keys name, in one read */
-    private static @NonNull List<Row> appsOf(@NonNull Collection<String> keys) {
-        List<Integer> ids = new ArrayList<>();
-        for (String key : keys) {
-            Integer id = RawValues.positiveInt(key);
-            if (id != null) ids.add(id);
-        }
-        return ids.isEmpty() ? List.of() : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(ids)).all();
     }
 
     /**
