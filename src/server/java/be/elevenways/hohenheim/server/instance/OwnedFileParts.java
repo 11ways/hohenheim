@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -26,6 +28,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -130,9 +133,11 @@ public final class OwnedFileParts {
      * The app's config-file rows whose part's {@code when} its environment holds, every other one removed: a file only
      * some server types read is no record of an app of another type, so nothing stages it and nothing guards it as
      * managed (found 2026-11-30: a CUSTOM server kept the Paper-only paper-global.yml record, which file_delete then
-     * refused as managed).
+     * refused as managed). The rows are derived from the template each time: a part whose {@code when} holds again is
+     * made again from its template's file, under the app's own mount, so a removed row is no tombstone (coordinator's
+     * ruling 2026-11-30).
      *
-     * @return the rows that stay, in their order
+     * @return the rows that stay, in their order, then the ones made again
      */
     public static @NonNull List<Row> applicable(@NonNull Row instance, @NonNull List<Row> files) {
         Map<String, OwnedFilePart> parts = of(instance);
@@ -141,6 +146,7 @@ public final class OwnedFileParts {
         }
         Map<String, String> environment = new InstanceVariables().startEnvironment(instance);
         List<Row> kept = new ArrayList<>(files.size());
+        Set<String> held = new HashSet<>();
         for (Row file : files) {
             String path = file.get(InstanceFileModel.CONTAINER_PATH);
             OwnedFilePart part = path == null ? null : parts.get(path.replaceAll("/+", "/"));
@@ -148,9 +154,56 @@ public final class OwnedFileParts {
                 Models.get(InstanceFileModel.class).delete(file);
             } else {
                 kept.add(file);
+                if (path != null) held.add(path.replaceAll("/+", "/"));
             }
         }
+        Map<String, OwnedFilePart> missing = new LinkedHashMap<>();
+        parts.forEach((path, part) -> {
+            // Only a part whose rule can fail is ever removed by it; one that always holds is left as its owner has it.
+            if (!part.when().values().isEmpty() && part.when().holdsFor(environment) && !held.contains(path)) {
+                missing.put(path, part);
+            }
+        });
+        if (!missing.isEmpty()) {
+            kept.addAll(madeAgain(instance, missing));
+        }
         return kept;
+    }
+
+    /**
+     * @param missing per app path, the part whose row the app lacks
+     * @return the rows made from the app's template's files of those parts, as the create copied them
+     */
+    private static @NonNull List<Row> madeAgain(@NonNull Row instance, @NonNull Map<String, OwnedFilePart> missing) {
+        Row template = instance.get(InstanceModel.TEMPLATE_ID) instanceof Integer templateId
+            ? Models.get(InstanceTemplateModel.class).findById(templateId) : null;
+        if (template == null) {
+            return List.of();
+        }
+        Map<String, ?> mounts = RawValues.map(template.get(InstanceTemplateModel.SETTINGS));
+        Map<String, Row> shipped = new HashMap<>();
+        for (Row file : Models.get(InstanceTemplateFileModel.class).findByTemplateId(template.get(
+                InstanceTemplateModel.ID))) {
+            String path = file.get(InstanceTemplateFileModel.CONTAINER_PATH);
+            if (path != null) shipped.put(path.replaceAll("/+", "/"), file);
+        }
+        Model files = Models.get(InstanceFileModel.class);
+        List<Row> made = new ArrayList<>();
+        missing.forEach((path, part) -> {
+            String root = volumeRoot(mounts, part.volume());
+            Row source = root == null ? null : shipped.get(part.pathUnder(root));
+            if (source == null) {
+                return;
+            }
+            Row file = files.createEmptyRow();
+            file.set(InstanceFileModel.INSTANCE_ID, instance.get(InstanceModel.ID));
+            file.set(InstanceFileModel.CONTAINER_PATH, path);
+            file.set(InstanceFileModel.CONTENT, source.get(InstanceTemplateFileModel.CONTENT));
+            file.set(InstanceFileModel.MODE, source.get(InstanceTemplateFileModel.MODE));
+            files.save(file);
+            made.add(file);
+        });
+        return made;
     }
 
     /**

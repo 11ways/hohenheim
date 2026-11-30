@@ -140,6 +140,11 @@ class PlacedConsoleCommandTest {
 
             // 2. A running authored instance: the admin click and the API each send their line once and record it.
             int instanceId = instanceRecord("placed-console");
+            // The console takes each line and prints nothing after it, so a typed line's reader is answered at once.
+            for (String line : List.of("say admin", "say api", "say scheduled",
+                    "rcon-password rcon-secret-placed-console-0042", "kick Woutie_", "changelevel cp_dustbowl")) {
+                FakeNativeDaemons.answerOnConsole(instanceId, line, "");
+            }
             new InstanceService().deploy(instanceId);
             Row row = Models.get(InstanceModel.class).findById(instanceId);
             send(CmsPlacementSurface.ADMIN_ACTION, row, "say admin");
@@ -276,18 +281,9 @@ class PlacedConsoleCommandTest {
             String code = HohenheimMcpTest.code(InstanceModel.MODEL_ID, instanceId, TenantConduits.operator());
             int beforeTool = stream.stdinWrites().size();
             int rowsBeforeTool = consoleRows(instanceId);
-            Thread answeringTool = Thread.ofVirtual().start(() -> {
-                Poll.until("step 9: the tool's line reached stdin", WAIT,
-                    () -> stream.stdinWrites().size() > beforeTool);
-                stream.push("Changing map to ctf_2fort\n");
-            });
+            FakeNativeDaemons.answerOnConsole(instanceId, "changelevel ctf_2fort", "Changing map to ctf_2fort\n");
             McpHttpSession.Answer sentByTool = tools.call("game_command", Map.of("code", code, "action", "change_map",
                 "text", "ctf_2fort", "request", UUID.randomUUID().toString()));
-            try {
-                answeringTool.join(WAIT);
-            } catch (InterruptedException interrupted) {
-                throw new IllegalStateException(interrupted);
-            }
             assertThat(sentByTool.error()).as("step 9: " + sentByTool.text()).isFalse();
             assertThat(sentByTool.text()).as("step 9: a package without RCON types it, and says what it printed")
                 .contains("sent: typed into the app's console; what it printed")

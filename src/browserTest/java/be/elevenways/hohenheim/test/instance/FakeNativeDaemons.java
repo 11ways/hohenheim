@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
@@ -35,6 +36,7 @@ import be.elevenways.hohenheim.server.runtime.StatsFeed;
 import be.elevenways.hohenheim.server.runtime.StatsStreamSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -49,6 +51,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -242,6 +245,20 @@ public final class FakeNativeDaemons {
     /** handle -> the stream {@code openConsole} last handed out. */
     static final Map<String, ScriptedStream> CONSOLE_STREAMS = new ConcurrentHashMap<>();
 
+    /** handle -> per line, what its console prints after it ({@link ScriptedStream}); kept across its streams. */
+    static final Map<String, Map<String, String>> CONSOLE_ANSWERS = new ConcurrentHashMap<>();
+
+    /**
+     * The instance's console prints {@code printed} after {@code line} (empty for nothing), and is then quiet: a typed
+     * line's reader is answered at once, its window passed on the moved clock, which {@link #resetStreams} puts back.
+     *
+     * @param printed what the console prints, ending in a line break as a server's lines do
+     */
+    public static void answerOnConsole(int instanceId, @NonNull String line, @NonNull String printed) {
+        CONSOLE_ANSWERS.computeIfAbsent(handleOf(instanceId), handle -> new ConcurrentHashMap<>())
+            .put(line.strip(), printed);
+    }
+
     /** handles whose stats open must FAIL: a stats read that never answers. */
     static final Set<String> STATS_FAILS = ConcurrentHashMap.newKeySet();
 
@@ -328,22 +345,44 @@ public final class FakeNativeDaemons {
         STATS_FAILS.clear();
         TAIL_FAILS.clear();
         TAILS.clear();
+        CONSOLE_ANSWERS.clear();
         exclusiveConsoles = false;
         deferredConsoles = false;
+        ScriptedStream.restoreClock();
     }
 
     /**
      * A driver stream whose frames the TEST writes: {@link #push} delivers one chunk to
      * whoever is blocked in {@link #next()}, and {@link #close()} unblocks it the way the
-     * real streams do.
+     * real streams do. A console can be scripted per line ({@link #answer}, shared by every stream its daemon opens
+     * for that workload): the line's printed text follows it, and then the console is quiet, which the stream says by
+     * moving the clock past a typed line's reading window once its pump took that text, so a reader never waits it out
+     * in real time ({@link InstanceConsoles#PRINTED_WINDOW}); {@link #restoreClock} puts the clock back.
      */
-    static final class ScriptedStream implements ConsoleStream {
+    public static final class ScriptedStream implements ConsoleStream {
+
+        /** The frame that says the scripted answer is all said: taken by the pump, it moves the clock. */
+        private static final byte[] SAID = new byte[] {0};
+
+        /** The clock offset before the first scripted quiet moved it, null while none did. */
+        private static Duration offsetBefore;
 
         private final BlockingQueue<byte[]> frames = new LinkedBlockingQueue<>();
         private final List<String> stdinWrites = new ArrayList<>();
+        private final Map<String, String> answers;
         private volatile boolean closed;
         private volatile ConsoleStream.Termination termination = ConsoleStream.Termination.CONSUMER_CLOSED;
         private volatile @Nullable String exitsOn;
+
+        /** A stream answering no line by itself. */
+        ScriptedStream() {
+            this(Map.of());
+        }
+
+        /** @param answers per line (stripped), what the console prints after it; a map its daemon keeps scripting */
+        public ScriptedStream(@NonNull Map<String, String> answers) {
+            this.answers = answers;
+        }
 
         /** The workload exits once this line reaches its stdin, as a game server does on its stop command. */
         void exitOn(@NonNull String line) {
@@ -351,7 +390,7 @@ public final class FakeNativeDaemons {
         }
 
         /** Deliver one output frame verbatim, chunk boundaries included. */
-        void push(@NonNull String text) {
+        public void push(@NonNull String text) {
             this.frames.add(text.getBytes(StandardCharsets.UTF_8));
         }
 
@@ -360,8 +399,24 @@ public final class FakeNativeDaemons {
         }
 
         /** Every stdin write so far, each exactly as the bytes arrived. */
-        List<String> stdinWrites() {
+        public List<String> stdinWrites() {
             return List.copyOf(this.stdinWrites);
+        }
+
+        /** Puts the clock back where it was before a scripted quiet first moved it; safe when none did. */
+        public static synchronized void restoreClock() {
+            if (offsetBefore != null) {
+                Now.setOffset(offsetBefore);
+                offsetBefore = null;
+            }
+        }
+
+        /** Moves the clock past a typed line's reading window: the console said all it will say. */
+        private static synchronized void quiet() {
+            if (offsetBefore == null) {
+                offsetBefore = Now.offset();
+            }
+            Now.setOffset(Now.offset().plus(InstanceConsoles.PRINTED_WINDOW));
         }
 
         @Override
@@ -375,6 +430,11 @@ public final class FakeNativeDaemons {
                     return null;
                 }
                 if (frame == null) {
+                    continue;
+                }
+                if (frame == SAID) {
+                    // The pump delivered what came before before it asked again: the reader holds it already.
+                    quiet();
                     continue;
                 }
                 if (frame.length == 0) {
@@ -392,6 +452,13 @@ public final class FakeNativeDaemons {
             }
             String written = new String(data, StandardCharsets.UTF_8);
             this.stdinWrites.add(written);
+            String answer = this.answers.get(written.strip());
+            if (answer != null) {
+                if (!answer.isEmpty()) {
+                    this.push(answer);
+                }
+                this.frames.add(SAID);
+            }
             if (this.exitsOn != null && written.strip().equals(this.exitsOn)) {
                 this.endFromDaemon();
             }
@@ -808,7 +875,8 @@ public final class FakeNativeDaemons {
         @Override
         public @NonNull Console openConsole(@NonNull String handle) throws IOException {
             FakeWorkload workload = require(handle);
-            ScriptedStream stream = new ScriptedStream();
+            ScriptedStream stream = new ScriptedStream(CONSOLE_ANSWERS.computeIfAbsent(handle,
+                key -> new ConcurrentHashMap<>()));
             CONSOLE_STREAMS.put(handle, stream);
             return new Console(stream, true, workload.tty);
         }

@@ -185,6 +185,35 @@ class OwnedFilePartsJourneyTest {
                 .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
                 .containsExactly("/data/server.properties");
 
+            // 5b. The server goes back to Paper: the rows are derived from its template each time, so the row the rule
+            //     removed is made again from the template's file, no tombstone keeping it away.
+            Row paperTemplate = Models.get(InstanceTemplateModel.class).createEmptyRow();
+            paperTemplate.set(InstanceTemplateModel.NAME, "owned-parts-backend-template");
+            paperTemplate.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
+            paperTemplate.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag",
+                "latest", "volumes", Map.of("data", "/data"), GamePackages.SETTING, BACKEND)));
+            Models.get(InstanceTemplateModel.class).save(paperTemplate);
+            Row shipped = Models.get(InstanceTemplateFileModel.class).createEmptyRow();
+            shipped.set(InstanceTemplateFileModel.TEMPLATE_ID, paperTemplate.get(InstanceTemplateModel.ID));
+            shipped.set(InstanceTemplateFileModel.CONTAINER_PATH, paper.containerPath());
+            shipped.set(InstanceTemplateFileModel.CONTENT, RENDERED);
+            shipped.set(InstanceTemplateFileModel.MODE, "0640");
+            Models.get(InstanceTemplateFileModel.class).save(shipped);
+            Map<String, Object> backToPaper = new LinkedHashMap<>(InstanceModel.settingsOf(custom));
+            backToPaper.put(InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("TYPE", "PAPER"));
+            custom.set(InstanceModel.SETTINGS, backToPaper);
+            custom.set(InstanceModel.TEMPLATE_ID, paperTemplate.get(InstanceTemplateModel.ID));
+            Models.get(InstanceModel.class).save(custom);
+            assertThat(OwnedFileParts.applicable(custom, Models.get(InstanceFileModel.class)
+                    .findByInstanceId(customId)))
+                .as("step 5b: THE ASSERTION, the Paper file's row is back, from the template")
+                .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
+                .containsExactly("/data/server.properties", "/data/config/paper-global.yml");
+            Row back = Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(customId))
+                .and(InstanceFileModel.CONTAINER_PATH.eq(paper.containerPath())).first();
+            assertThat(List.of((String) back.get(InstanceFileModel.CONTENT), (String) back.get(InstanceFileModel.MODE)))
+                .as("step 5b: as the template ships it").containsExactly(RENDERED, "0640");
+
             // 6. A template whose package owns a TOML table its own copy of the file lacks is refused where that file
             //    is known, its write naming the table, never left to a staging that would skip it without a word.
             Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();

@@ -66,7 +66,6 @@ public final class GameProxyBackendParts {
             GameProxyBackendModel.BACKEND_INSTANCE_ID, InstanceModel.MODEL_ID, true)
         .settings(List.of(GameProxyBackendModel.PORT, GameProxyBackendModel.TRIED, GameProxyBackendModel.POSITION))
         .removable(HohenheimMicrocopy.HELP.of("proxy_backend_remove"))
-        .tells(GameDomains::toldAround)
         .build();
 
     private GameProxyBackendParts() {

@@ -107,7 +107,8 @@ public final class TemplateDocuments {
             }
             return imported(catalogApp, document, source.isEmpty() ? "import" : source);
         });
-        OperationHandlers.attach(EXPORT).handle(call -> new TemplatePortability().exportWithheld(call.subject()));
+        OperationHandlers.attach(EXPORT).handle(call -> new TemplatePortability().exportAs(call.subject(),
+            Objects.requireNonNull(call.access(), "an export is answered to its reader")));
     }
 
     private TemplateDocuments() {

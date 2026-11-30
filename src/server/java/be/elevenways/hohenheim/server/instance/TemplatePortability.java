@@ -21,10 +21,12 @@ import be.elevenways.hohenheim.server.instance.variable.VariableTypes;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.cms.server.page.RecordForms;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.edit.FormSecrets;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -53,12 +55,13 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * NEVER imported: every imported template lands unapproved, and an operator act is what
  * makes it tenant-selectable.
  *
- * AIDEV-NOTE: an export WITHHOLDING secrets ({@link #exportWithheld}) leaves out only the DECLARED secrets (a secret
- * question's default, a single-valued secret setting of the kind) and lists the places left out under
- * {@code withheld}, inside the checksummed body. A config file and the environment travel as written: a file names a
- * secret by its question ({@code {{KEY}}}), never holds it (coordinator's ruling 2026-11-30, after a memory setting
- * and a Paper config file were withheld and the import then refused the document). Such a document imports, each
- * withheld question required with no default, so its create asks it again.
+ * AIDEV-NOTE: an export answered to a reader ({@link #exportAs}) withholds exactly what a read of that template
+ * withholds from the same reader: its settings are compared with the values the template's form draws for that
+ * reader ({@code RecordForms}, the disclosure a read says through), and every part the form drops or masks as a
+ * stored secret is left out and named under {@code withheld}, inside the checksummed body; no second list of what is
+ * secret (coordinator's ruling 2026-11-30). A secret question's default is its type's declared secret. Config files
+ * travel as written: a file names a secret by its question ({@code {{KEY}}}), never holds it. Such a document imports,
+ * each withheld question required with no default, so its create asks it again; a withheld setting arrives unset.
  *
  * AIDEV-NOTE: a runtime image travels by what it IS, its image reference ({@code runtime_image}), never by its local
  * record id; an import refuses a document naming an image this server does not hold, in words naming it.
@@ -84,12 +87,15 @@ public final class TemplatePortability {
 
     /** The full export document of one template, as a JSON string. */
     public @NonNull String export(@NonNull Row template) {
-        return document(template, templateBody(template, false));
+        return document(template, templateBody(template, null));
     }
 
-    /** The export document of one template with every secret value left out, as an assistant may be answered. */
-    public @NonNull String exportWithheld(@NonNull Row template) {
-        return document(template, templateBody(template, true));
+    /**
+     * The export document of one template as the reader reads it: every value a read of it withholds from that reader
+     * left out and named, as an assistant is answered it.
+     */
+    public @NonNull String exportAs(@NonNull Row template, @NonNull AccessContext reader) {
+        return document(template, templateBody(template, reader));
     }
 
     private static @NonNull String document(@NonNull Row template, @NonNull Map<String, Object> body) {
@@ -118,9 +124,10 @@ public final class TemplatePortability {
     /**
      * The canonical template body every checksum is computed over.
      *
-     * @param withhold whether every secret value is left out, its place named under {@code withheld}
+     * @param reader whose read decides what is withheld, its places named under {@code withheld}; null for none
      */
-    private @NonNull Map<String, Object> templateBody(@NonNull Row template, boolean withhold) {
+    private @NonNull Map<String, Object> templateBody(@NonNull Row template, @Nullable AccessContext reader) {
+        boolean withhold = reader != null;
         int templateId = template.get(InstanceTemplateModel.ID);
         List<String> withheld = new ArrayList<>();
         Map<String, Object> body = new LinkedHashMap<>();
@@ -128,7 +135,7 @@ public final class TemplatePortability {
         body.put("description", template.get(InstanceTemplateModel.DESCRIPTION));
         body.put("kind", template.get(InstanceTemplateModel.KIND));
         body.put("version", template.get(InstanceTemplateModel.VERSION));
-        body.put("settings", withhold ? withoutSecrets(template, withheld)
+        body.put("settings", reader != null ? disclosedSettings(template, reader, withheld)
             : template.get(InstanceTemplateModel.SETTINGS));
         body.put("runtime_image", runtimeImageOf(template.get(InstanceTemplateModel.RUNTIME_IMAGE_ID)));
         body.put("install_image", template.get(InstanceTemplateModel.INSTALL_IMAGE));
@@ -205,21 +212,33 @@ public final class TemplatePortability {
     }
 
     /**
-     * @return the template's settings with every single-valued secret setting of its kind holding a value left out,
-     *     each place named withheld; a secret map (the environment) travels as written, a secret in it being a
-     *     question it names
+     * @return the template's settings as a read of it shows them to the reader: each part its form drops or masks as a
+     *     stored secret left out, its place named withheld; a reader shown no form of it is shown none of them
      */
-    private static @NonNull Map<String, Object> withoutSecrets(@NonNull Row template, @NonNull List<String> withheld) {
-        Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(template.get(InstanceTemplateModel.SETTINGS)));
-        InstanceKindHandler kind = InstanceKinds.getHandler(template.get(InstanceTemplateModel.KIND));
-        if (kind == null) return settings;
-        for (Field<?, ?> field : kind.getSchema().getFields().values()) {
-            Object value = settings.get(field.getName());
-            if (!field.isSecret() || value instanceof Map<?, ?> || trimmed(value).isEmpty()) continue;
-            settings.remove(field.getName());
-            withheld.add("settings." + field.getName());
+    private static @NonNull Map<String, Object> disclosedSettings(@NonNull Row template, @NonNull AccessContext reader,
+                                                                  @NonNull List<String> withheld) {
+        String key = String.valueOf((Object) template.get(InstanceTemplateModel.ID));
+        RecordForms.Shown shown = RecordForms.of(InstanceTemplateModel.MODEL_ID, List.of(key), reader).get(key);
+        Object drawn = shown == null ? null : shown.values().get(InstanceTemplateModel.SETTINGS.getName());
+        return disclosed(RawValues.map(template.get(InstanceTemplateModel.SETTINGS)),
+            drawn instanceof Map<?, ?> map ? map : Map.of(), "settings", withheld);
+    }
+
+    /** @return the stored values the drawn ones show, a map's parts judged part by part; each other one named */
+    private static @NonNull Map<String, Object> disclosed(@NonNull Map<String, ?> stored, @NonNull Map<?, ?> drawn,
+                                                          @NonNull String path, @NonNull List<String> withheld) {
+        Map<String, Object> kept = new LinkedHashMap<>();
+        for (Map.Entry<String, ?> part : stored.entrySet()) {
+            String at = path + "." + part.getKey();
+            Object said = drawn.get(part.getKey());
+            if (!drawn.containsKey(part.getKey()) || FormSecrets.STORED_MARKER.equals(said)) {
+                if (!trimmed(part.getValue()).isEmpty()) withheld.add(at);
+                continue;
+            }
+            kept.put(part.getKey(), part.getValue() instanceof Map<?, ?> inner && said instanceof Map<?, ?> shownInner
+                ? disclosed(RawValues.map(inner), shownInner, at, withheld) : part.getValue());
         }
-        return settings;
+        return kept;
     }
 
     /** @return the runtime image as what it is (its image references), null for none */

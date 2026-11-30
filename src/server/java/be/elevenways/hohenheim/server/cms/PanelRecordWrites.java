@@ -62,7 +62,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * A panel resource's create and change as two operations, writing through the resource's own form lane
@@ -131,17 +130,6 @@ public final class PanelRecordWrites {
          */
         @NonNull Consumer<Integer> judge(OperationInput.@NonNull Values input, @NonNull Set<String> sent,
                                          @NonNull AccessContext caller);
-    }
-
-    /**
-     * What a set or a change tells its caller beside what it did, which its write's own hooks gathered while it ran
-     * (where a proxy's file was written and when the proxy reads it).
-     */
-    @FunctionalInterface
-    public interface Tells {
-
-        /** @return the write's answer, then what it told */
-        @NonNull String around(@NonNull Supplier<String> write, @NonNull AccessContext caller);
     }
 
     /** When a call takes an entry: on every write, only when it creates the record, or only when it changes one. */
@@ -311,7 +299,6 @@ public final class PanelRecordWrites {
     private final @Nullable Field<?, ?> keyedColumn;
     private final List<Field<?, ?>> keys;
     private final @Nullable BooleanField remove;
-    private final @Nullable Tells tells;
 
     private PanelRecordWrites(@NonNull Builder builder) {
         this.model = builder.model;
@@ -328,7 +315,6 @@ public final class PanelRecordWrites {
         this.keyedColumn = builder.keyedColumn;
         this.keys = List.copyOf(builder.keys);
         this.remove = builder.remove;
-        this.tells = builder.tells;
         if (this.keyedUnder != null) {
             this.create = null;
             this.change = null;
@@ -348,11 +334,8 @@ public final class PanelRecordWrites {
             // No stored record is a keyed call's base (its keys name the record), so a change writes what it sent.
             OperationHandlers.attach(this.set)
                 .patchBase(PatchBase.ofValues(this.set, (parent, access) -> Map.of()))
-                .handle(call -> {
-                    AccessContext caller = Objects.requireNonNull(call.access(), "a set has its caller");
-                    return this.told(() -> this.setUnder(call.subject(), Objects.requireNonNull(call.input()),
-                        call.patched(), caller), caller);
-                });
+                .handle(call -> this.setUnder(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
+                    Objects.requireNonNull(call.access(), "a set has its caller")));
             return;
         }
         this.set = null;
@@ -389,16 +372,8 @@ public final class PanelRecordWrites {
             Objects.requireNonNull(call.access(), "a create has its caller"), null));
         OperationHandlers.attach(change)
             .patchBase(PatchBase.ofValues(change, (record, access) -> this.stored(Objects.requireNonNull(record))))
-            .handle(call -> {
-                AccessContext caller = Objects.requireNonNull(call.access(), "a change has its caller");
-                return this.told(() -> this.changed(call.subject(), Objects.requireNonNull(call.input()),
-                    call.patched(), caller), caller);
-            });
-    }
-
-    /** @return the write's answer, with what the declaration's {@link Tells} gathered while it ran */
-    private @NonNull String told(@NonNull Supplier<String> write, @NonNull AccessContext caller) {
-        return this.tells == null ? write.get() : this.tells.around(write, caller);
+            .handle(call -> this.changed(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
+                Objects.requireNonNull(call.access(), "a change has its caller")));
     }
 
     /**
@@ -1030,7 +1005,6 @@ public final class PanelRecordWrites {
         private @Nullable Field<?, ?> keyedColumn;
         private final List<Field<?, ?>> keys = new ArrayList<>();
         private @Nullable BooleanField remove;
-        private @Nullable Tells tells;
 
         private Builder(@NonNull String word, @NonNull Identifier model, @NonNull SubjectType<Row> subject,
                         @NonNull Field<?, ?> idField, @NonNull String slug) {
@@ -1252,12 +1226,6 @@ public final class PanelRecordWrites {
          */
         public @NonNull Builder removable(@NonNull Microcopy help) {
             this.remove = BooleanField.builder("remove").defaultValue(false).help(help).build();
-            return this;
-        }
-
-        /** Declares what a set or a change tells beside what it did, gathered while its write runs. */
-        public @NonNull Builder tells(@NonNull Tells tells) {
-            this.tells = tells;
             return this;
         }
 

@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -46,10 +47,14 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -84,8 +89,11 @@ public final class InstanceConsoles {
     /** ... within this window stop the auto-restarts until the next manual deploy. */
     private static final long FLAP_WINDOW_MS = 60_000;
 
-    /** How long a typed line's console is read after it for what the server printed in answer, at most. */
-    private static final Duration PRINTED_WINDOW = Duration.ofMillis(1500);
+    /**
+     * How long a typed line's console is read after it for what the server printed in answer, at most; measured on
+     * Now's reading through {@link Pace}, so a test whose fake console said all it will say moves the clock by it.
+     */
+    public static final Duration PRINTED_WINDOW = Duration.ofMillis(1500);
 
     /** How long a console that printed in answer may stay quiet before its answer is taken as said. */
     private static final Duration PRINTED_QUIET = Duration.ofMillis(300);
@@ -640,28 +648,43 @@ public final class InstanceConsoles {
         // a wider door than the UI (see HohenheimAccess.requireOperationCapability).
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.CONSOLE);
         InstanceConsoleSession session = ensureSession(instanceId);
-        LinkedBlockingQueue<String> printed = new LinkedBlockingQueue<>();
-        Consumer<String> reader = printed::add;
-        if (reading && !session.subscribe(reader)) {
+        Printed printed = new Printed();
+        if (reading && !session.subscribe(printed)) {
             // Released as idle between the ensure and this read: its successor takes the line.
             session = ensureSession(instanceId);
-            session.subscribe(reader);
+            session.subscribe(printed);
         }
         StringBuilder text = new StringBuilder();
         try {
             // The subscribe replayed what the console printed before: only what follows the line is its answer.
-            printed.clear();
-            session.sendCommand(command);
+            printed.chunks.clear();
+            // Armed before the line goes: the moment after it starts as it is typed.
             Now.Deadline window = Now.deadline(PRINTED_WINDOW);
-            while (reading && !window.passed() && text.length() < PRINTED_MOST) {
-                long wait = text.isEmpty() ? window.remainingNanos()
-                    : Math.min(window.remainingNanos(), PRINTED_QUIET.toNanos());
-                String chunk = printed.poll(wait, TimeUnit.NANOSECONDS);
-                if (chunk == null && !text.isEmpty()) {
-                    break;
-                }
+            session.sendCommand(command);
+            while (reading && text.length() < PRINTED_MOST) {
+                String chunk = printed.chunks.poll();
                 if (chunk != null) {
                     text.append(chunk);
+                    continue;
+                }
+                Now.Deadline wait = text.isEmpty() ? window
+                    : Now.deadline(Duration.ofNanos(Math.min(window.remainingNanos(), PRINTED_QUIET.toNanos())));
+                if (wait.passed()) {
+                    break;
+                }
+                CompletableFuture<Void> next = printed.next();
+                if (!printed.chunks.isEmpty()) {
+                    continue;
+                }
+                try {
+                    Pace.await(next, wait);
+                } catch (TimeoutException quiet) {
+                    // What came as the wait ended is still the answer.
+                    for (String late = printed.chunks.poll(); late != null && text.length() < PRINTED_MOST;
+                            late = printed.chunks.poll()) {
+                        text.append(late);
+                    }
+                    break;
                 }
             }
         } catch (IOException e) {
@@ -669,13 +692,38 @@ public final class InstanceConsoles {
                 .withArg("reason", HohenheimViolations.reasonOf(e)));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+        } catch (ExecutionException impossible) {
+            throw new IllegalStateException("a printed chunk's signal never fails", impossible);
         } finally {
             if (reading) {
-                session.unsubscribe(reader);
+                session.unsubscribe(printed);
             }
             releaseIfIdle(session);
         }
         return text.length() > PRINTED_MOST ? text.substring(0, PRINTED_MOST) : text.toString();
+    }
+
+    /**
+     * What a console printed after a typed line, chunk by chunk, each one waking the reader waiting on {@link #next}:
+     * the wait is {@link Pace}'s, so a moved clock ends it as the real one does, and never a raw real-time poll.
+     */
+    private static final class Printed implements Consumer<String> {
+
+        private final Queue<String> chunks = new ConcurrentLinkedQueue<>();
+        private final AtomicReference<CompletableFuture<Void>> arrived = new AtomicReference<>(Pace.wakingFuture());
+
+        @Override
+        public void accept(String chunk) {
+            this.chunks.add(chunk);
+            this.arrived.get().complete(null);
+        }
+
+        /** @return the signal of the next chunk; check the queue after taking it, a chunk may have come between */
+        @NonNull CompletableFuture<Void> next() {
+            CompletableFuture<Void> next = Pace.wakingFuture();
+            this.arrived.set(next);
+            return next;
+        }
     }
 
     /**

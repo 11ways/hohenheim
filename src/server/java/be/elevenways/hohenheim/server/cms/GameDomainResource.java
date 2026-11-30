@@ -8,7 +8,6 @@ import be.elevenways.hohenheim.game.GameDomainOperations;
 import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
-import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
@@ -55,7 +54,6 @@ public final class GameDomainResource {
         .link("proxy_app", HohenheimMicrocopy.HELP.of("game_proxy"), GameDomainModel.PROXY_INSTANCE_ID,
             InstanceModel.MODEL_ID, false)
         .settings(List.of(GameDomainModel.FALLBACKS, GameDomainModel.ENABLED))
-        .tells(GameDomains::toldAround)
         .build();
 
     private GameDomainResource() {

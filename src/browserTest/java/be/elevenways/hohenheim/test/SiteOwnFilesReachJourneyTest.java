@@ -31,7 +31,6 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccountabilityOrigin;
-import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.server.http.RateLimitMiddleware;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
@@ -80,7 +79,6 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  */
 class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
 
-    private static final String LOOPBACK = "127.0.0.1";
     private static final Pattern SITE_CODE = Pattern.compile("S\\d+");
 
     private static Path storage;
@@ -129,7 +127,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
             String code = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(siteId)));
             String folderCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID,
                 String.valueOf(folderSiteId)));
-            int port = startSftp(restore);
+            int port = SftpTestClient.startServer(restore);
             proxy = ProxyTestSupport.startProxy();
             int proxyPort = ProxyTestSupport.httpPort(proxy);
 
@@ -272,7 +270,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         String tab = filesTab(HohenheimSlugs.MANAGE, siteId);
         List<Runnable> restore = new ArrayList<>();
         try {
-            remember(restore, HohenheimSettings.Sftp.ENABLED);
+            SftpTestClient.remember(restore, HohenheimSettings.Sftp.ENABLED);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.ENABLED, true);
 
             // 1. The record offers the tab; it names his login for the site's code and the key that signs him in.
@@ -496,27 +494,6 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         row.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(), folder.toString()));
         Models.get(BackupTargetModel.class).save(row);
         return name;
-    }
-
-    /** @return the port of the SFTP server started from hohenheim.sftp.*, the settings put back by restore */
-    private static int startSftp(List<Runnable> restore) throws Exception {
-        remember(restore, HohenheimSettings.Sftp.ENABLED);
-        remember(restore, HohenheimSettings.Sftp.PORT);
-        remember(restore, HohenheimSettings.Sftp.BIND_ADDRESS);
-        remember(restore, HohenheimSettings.Storage.DATA_PATH);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.ENABLED, true);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, 0);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, LOOPBACK);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH,
-            Files.createTempDirectory("hh-site-sftp").toString());
-        HohenheimSftp.startIfEnabled();
-        assertThat(HohenheimSftp.failure()).as("the SFTP server started").isNull();
-        return Objects.requireNonNull(HohenheimSftp.server()).port();
-    }
-
-    private static <T> void remember(List<Runnable> restore, SettingDefinition<T> setting) {
-        T before = Zenit.SETTINGS_VALUES.getValue(setting);
-        restore.add(() -> Zenit.SETTINGS_VALUES.setValue(setting, before));
     }
 
     private static String filesTab(String panel, int siteId) {

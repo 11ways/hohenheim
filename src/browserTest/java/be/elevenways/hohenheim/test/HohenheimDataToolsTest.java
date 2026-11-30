@@ -9,9 +9,13 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
+import be.elevenways.hohenheim.test.database.DumpTargetFixture;
+import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -19,6 +23,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -30,6 +35,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -175,6 +181,30 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .contains("app_docker_container_set backup_target").contains("backup_target_set")
                 .doesNotContain("Configuration");
 
+            // 5e. A database whose engine runs, with a storage for its dumps: back_up answers the run it started on it,
+            //     and that run, followed, dumped it to that storage, where its dump now lies.
+            String engineHandle = EngineHandles.plant(databaseId, PREFIX + "db-" + tag, DatabaseModel.ENGINE_POSTGRES,
+                InstanceModel.STATUS_RUNNING);
+            int engineId = Objects.requireNonNull(DatabaseInstances.owned(databaseId)).get(InstanceModel.ID);
+            cleanUp.push(() -> EngineHandles.unplant(databaseId, engineId));
+            apps.daemon().seedRunning(engineHandle);
+            DumpTargetFixture dumps = DumpTargetFixture.install(PREFIX + "dumps-" + tag);
+            cleanUp.push(dumps::close);
+            McpHttpSession.Answer backedUp = admin.call("back_up", Map.of("code", databaseCode));
+            assertThat(backedUp.error()).as("step 5e: " + backedUp.text()).isFalse();
+            Matcher backUpRun = RUN_CODE.matcher(backedUp.text());
+            assertThat(backUpRun.find()).as("step 5e: THE ASSERTION, the answer names its run: " + backedUp.text())
+                .isTrue();
+            assertThat(backedUp.text()).as("step 5e: started on the database")
+                .contains(databaseCode + ": " + backUpRun.group());
+            assertThat(HohenheimMcpTest.followed(admin, backUpRun.group(), "step 5e").text())
+                .as("step 5e: the run dumped it to its storage")
+                .contains("status: " + OperationRunStatus.SUCCEEDED.storageKey()).contains("to its backup target");
+            assertThat(Models.get(DatabaseDumpModel.class).find()
+                .where(DatabaseDumpModel.DATABASE_ID.eq(databaseId))
+                .and(DatabaseDumpModel.TARGET_ID.eq(dumps.targetId())).count())
+                .as("step 5e: its dump lies on that storage").isEqualTo(1);
+
             // 6. A backup target on a folder of this machine is tested by its code.
             Path folder = Files.createTempDirectory("hh-data-tools");
             cleanUp.push(() -> folder.toFile().delete());
@@ -253,6 +283,24 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 assertThat(operator.text(McpToolSurface.forTool(HohenheimMicrocopy.VIOLATIONS.of(managed)
                         .withArg("entry", "config/app.yml"))))
                     .as("step 8b: " + managed).contains("config_file_set").doesNotContain("Provisioning");
+            }
+
+            // 8c. SFTP running: the app's read says how files get in, and whether what the caller calls with is a
+            //     password that works there: the assistant's key, carrying every scope of the password, is told it is
+            //     one; the account's own session, which is no key, is told the way in, never that it works.
+            List<Runnable> sftpRestore = new ArrayList<>();
+            try {
+                SftpTestClient.startServer(sftpRestore);
+                assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
+                    .as("step 8c: THE ASSERTION, a key carrying the files' scopes is told it is a password there")
+                    .contains("Large files go in by SFTP").contains("the key you are calling with now is one");
+                assertThat(operator.text(Objects.requireNonNull(HohenheimSftp.waysIn(List.of(String.valueOf(appId)),
+                        operator, true).get(String.valueOf(appId)))))
+                    .as("step 8c: a caller that is no such key is told the way in, never that it works")
+                    .contains("Large files go in by SFTP").doesNotContain("the key you are calling with now is one");
+            } finally {
+                HohenheimSftp.stop();
+                sftpRestore.forEach(Runnable::run);
             }
 
             // 9. The backup target is deleted by its code.

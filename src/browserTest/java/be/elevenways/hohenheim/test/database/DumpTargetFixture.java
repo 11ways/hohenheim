@@ -82,6 +82,11 @@ public final class DumpTargetFixture implements AutoCloseable {
         return this.name;
     }
 
+    /** @return the target's record id, which its dumps name */
+    public int targetId() {
+        return this.targetId;
+    }
+
     /** @return the committed file of a dump's key on this target */
     public @NonNull Path artifactOf(@NonNull Row dump) {
         return this.root.resolve(String.valueOf((Object) dump.get(DatabaseDumpModel.REMOTE_KEY)));

@@ -39,6 +39,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -54,6 +55,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Tag;
 
 import static be.elevenways.hohenheim.test.TestAccessContexts.contextFor;
@@ -252,10 +254,8 @@ class GameDomainLiveTest {
                 //    console is open (its container's state decides, never a viewer).
                 Row change = Models.get(GameDomainModel.class).findById(mappingId);
                 change.set(GameDomainModel.SITE_DOMAIN_ID, domainTwo);
-                String told = GameDomains.toldAround(() -> {
-                    GameDomains.applyAuthorized(tenant, change);
-                    return "";
-                }, tenant);
+                String told = OperationTold.around(() -> GameDomains.applyAuthorized(tenant, change)).told().stream()
+                    .map(tenant::text).collect(Collectors.joining("\n"));
                 assertThat(told).as("step 7: the running proxy was told to reload")
                     .contains("the running proxy was asked to read it again (velocity reload)");
                 String changed = exec(docker, proxyHandle, "cat", "/data/velocity.toml");

@@ -194,6 +194,18 @@ class StatusProbeSeedTest extends HohenheimHttpTestBase {
             assertThat(settingsOf(server).get("published_ports")).as("step 7: the standalone server's ports stay")
                 .isEqualTo(Map.of("game", "25565/tcp", "rcon", "127.0.0.1::25575/tcp"));
             assertThat(questionsOf(customized)).as("step 7: the edited starter still asks nothing").isEmpty();
+
+            // 8. Its RCON the same way: an imported server keeps its own rcon.port, a question its owner answers, and
+            //    the RCON port is published on the host's loopback from it, which the package's RCON ask reads; the
+            //    standalone server and the edited starter are left as they are.
+            GameTemplateSeeder.declareOwnRconPort();
+            assertThat(settingsOf(backend).get("published_ports")).as("step 8: THE ASSERTION, RCON follows RCON_PORT")
+                .isEqualTo(Map.of("status", "127.0.0.1::{{SERVER_PORT}}/tcp", "rcon", "127.0.0.1::{{RCON_PORT}}/tcp"));
+            assertThat(questionsOf(backend)).as("step 8: asked, RCON's own port its default")
+                .contains("RCON_PORT=25575");
+            assertThat(settingsOf(server).get("published_ports")).as("step 8: the standalone server's ports stay")
+                .isEqualTo(Map.of("game", "25565/tcp", "rcon", "127.0.0.1::25575/tcp"));
+            assertThat(questionsOf(customized)).as("step 8: the edited starter still asks nothing").isEmpty();
         } finally {
             for (Row row : made) {
                 for (Row question : Models.get(InstanceTemplateVariableModel.class)

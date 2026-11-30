@@ -38,6 +38,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.test.support.DatasourceProbe;
@@ -581,6 +582,88 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             assertThat(backends.findPair(otherProxy, creative)).as("step 9: a backend on the other proxy").isNotNull();
             assertThat(proxyFile(proxy)).as("step 9: his proxy keeps creative, no forced host of Hohenheim's on it")
                 .isEqualTo(HIS_HEAD + hisServer + rest + tried + HIS_MIDDLE + hisHost + HIS_TAIL);
+
+            // 9b. His proxy running, its velocity.toml in its volume as his own (his owner, his mode) and no console
+            //     open: an address given by its host name is routed by tool, and the create answers as a change
+            //     does: written into his file in the container, and the running proxy asked to read it again,
+            //     through the console the write opens. A host name nothing holds is refused in words.
+            FakeDockerDaemon running = new FakeDockerDaemon();
+            running.installContainerKind();
+            running.streamConsoles();
+            try {
+                String proxyHandle = running.seedRunning(proxy);
+                running.filesOf(proxyHandle).directory("/home").directory("/home/container", "1001:1001")
+                    .file(HIS_CONFIG, proxyFile(proxy)).owned(HIS_CONFIG, "1001:1001", 0640);
+                running.answerOnConsole(proxyHandle, "velocity reload", "Configuration successfully reloaded\n");
+                String survival = "survival-" + tag + ".blackblock.test";
+                domain(survival);
+                assertThat(refusal(admin, "game_address_set", Map.of("address", "nowhere-" + tag + ".test",
+                    "backend_app", heliodorCode, "proxy_app", proxyCode))).as("step 9b: a host name nothing holds")
+                    .contains("Nothing here is named nowhere-" + tag + ".test");
+                String byName = called(admin, "game_address_set", Map.of("address", survival,
+                    "backend_app", heliodorCode, "proxy_app", proxyCode), "step 9b");
+                answers.add(byName);
+                assertThat(byName).as("step 9b: THE ASSERTION, the create says it was written and read again")
+                    .contains(" created").contains("Written into " + HIS_CONFIG + " of " + PREFIX + "blackblock-"
+                        + tag + ", and the running proxy was asked to read it again (velocity reload)");
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: in his file in the container")
+                    .contains("\"" + survival + "\" = [\"heliodor\"]").contains("# end of my file");
+                assertThat(running.filesOf(proxyHandle).ownerOf(HIS_CONFIG)).as("step 9b: his owner kept")
+                    .isEqualTo("1001:1001");
+                assertThat(running.filesOf(proxyHandle).modeOf(HIS_CONFIG)).as("step 9b: his mode kept")
+                    .isEqualTo(0640);
+                assertThat(Objects.requireNonNull(running.consoleOf(proxyHandle), "step 9b: a console was opened")
+                    .stdinWrites()).as("step 9b: the reload typed once").containsExactly("velocity reload\n");
+
+                //     A read of ONE backend says when his own file names it too, the clash every write is refused
+                //     for (his file brought back by hand with his own gypsum where Hohenheim's stood); his file as it
+                //     was, nothing is said.
+                String held = running.filesOf(proxyHandle).text(HIS_CONFIG);
+                running.filesOf(proxyHandle).file(HIS_CONFIG, held.replace(line("gypsum", gypsum, 25565),
+                    "gypsum = \"10.0.0.9:25565\"\n"));
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: his own gypsum in it")
+                    .contains("gypsum = \"10.0.0.9:25565\"");
+                assertThat(called(admin, "read", Map.of("codes", List.of(gypsumBackend)), "step 9b"))
+                    .as("step 9b: the clash on the record").contains("clash: The proxy's own file " + HIS_CONFIG
+                        + " also has an entry named gypsum, its owner's");
+                running.filesOf(proxyHandle).file(HIS_CONFIG, held);
+                assertThat(called(admin, "read", Map.of("codes", List.of(gypsumBackend)), "step 9b"))
+                    .as("step 9b: none without it").doesNotContain("clash:");
+
+                //     While its server does not answer, the address it is a forced host for is neither deleted nor
+                //     renamed, in words naming that server; nothing changed.
+                running.unreachable(proxyHandle);
+                int survivalDomain = Objects.requireNonNull(Models.get(SiteDomainModel.class).find()
+                    .where(SiteDomainModel.HOSTNAME.eq(survival)).first()).get(SiteDomainModel.ID);
+                Throwable deleting = catchThrowable(() -> Models.get(SiteDomainModel.class).delete(
+                    Models.get(SiteDomainModel.class).findById(survivalDomain)));
+                assertThat(deleting).as("step 9b: a delete refused").isInstanceOf(Violations.class);
+                assertThat(reader.text(((Violations) deleting).all().get(0).message()))
+                    .as("step 9b: THE ASSERTION, saying which proxy's server does not answer")
+                    .contains(survival + " is not deleted").contains("does not answer now");
+                Row renaming = Models.get(SiteDomainModel.class).findById(survivalDomain);
+                renaming.set(SiteDomainModel.HOSTNAME, "elsewhere-" + tag + ".blackblock.test");
+                assertThat(catchThrowable(() -> Models.get(SiteDomainModel.class).save(renaming)))
+                    .as("step 9b: a rename refused").isInstanceOf(Violations.class);
+                assertThat((String) Models.get(SiteDomainModel.class).findById(survivalDomain)
+                    .get(SiteDomainModel.HOSTNAME)).as("step 9b: the address unchanged").isEqualTo(survival);
+                running.answers(proxyHandle);
+
+                //     Stopped, the proxy takes the write in its file and reads it when it starts, as the answer says.
+                running.stopOutside(proxyHandle);
+                String stopped = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
+                    "port", 25571), "step 9b");
+                answers.add(stopped);
+                assertThat(stopped).as("step 9b: a stopped proxy reads it when it starts")
+                    .contains("which is not running: it reads it when it starts");
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: written all the same")
+                    .contains("heliodor = \"" + handle(heliodor) + ":25571\"");
+                assertThat(Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites())
+                    .as("step 9b: and no reload typed").hasSize(1);
+            } finally {
+                FakeDockerDaemon.restore();
+                running.close();
+            }
 
             // 10. The forwarding secret is in no stored proxy file, no recorded change and no tool answer.
             assertThat(proxyFile(proxy) + proxyFile(otherProxy, "/data/velocity.toml")).as("step 10: not in the files")

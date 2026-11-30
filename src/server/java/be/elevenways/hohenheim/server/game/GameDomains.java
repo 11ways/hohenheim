@@ -48,6 +48,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 
 import java.io.IOException;
@@ -60,7 +61,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Supplier;
 
 /**
  * THE write funnel for game-domain mappings, and their materializer: the proxy's servers and forced hosts written
@@ -129,6 +129,11 @@ public final class GameDomains {
         GameProxyBackends.install();
         SiteDomainModel.SCHEMA.addBeforeRemoveHook(context -> {
             for (Object key : context.doomedPrimaryKeys()) {
+                if (key instanceof Integer domainId) {
+                    requireProxiesAnswer(domainId, null);
+                }
+            }
+            for (Object key : context.doomedPrimaryKeys()) {
                 if (!(key instanceof Integer domainId)) {
                     continue;
                 }
@@ -172,6 +177,7 @@ public final class GameDomains {
             Row stored = row == null ? null : StoredRows.of(Models.get(SiteDomainModel.class), row);
             if (stored != null && row.changes(SiteDomainModel.HOSTNAME, stored)
                     && stored.get(SiteDomainModel.HOSTNAME) instanceof String old && !old.isBlank()) {
+                requireProxiesAnswer(stored.get(SiteDomainModel.ID), row.afterWrite(SiteDomainModel.HOSTNAME, stored));
                 context.setAttribute(DOMAIN_RENAMED_FROM, old);
             }
         });
@@ -283,6 +289,44 @@ public final class GameDomains {
 
     /** Context key a renamed address's before/after pairing hands its old hostname over by. */
     private static final String DOMAIN_RENAMED_FROM = "hohenheim.game.domain-renamed-from";
+
+    /**
+     * Refuses to delete or rename an address while a proxy it is a forced host of cannot take its file now: that
+     * proxy's daemon does not answer, so the forced host would stay in the file under a name no record holds any more,
+     * and nothing could withdraw it later. A proxy without a container takes its file at its next deploy from the
+     * records, so nothing is lost there (coordinator's ruling 2026-11-30).
+     *
+     * @param renamedTo the address's new host name, null when it is deleted
+     * @throws Violations naming the address, the proxy and the server that does not answer
+     */
+    private static void requireProxiesAnswer(int domainId, @Nullable String renamedTo) {
+        Set<Integer> proxies = new LinkedHashSet<>();
+        for (Row mapping : Models.get(GameDomainModel.class).findBySiteDomainId(domainId)) {
+            if (Boolean.TRUE.equals(mapping.get(GameDomainModel.ENABLED))) {
+                proxies.add(mapping.get(GameDomainModel.PROXY_INSTANCE_ID));
+            }
+        }
+        for (int proxyId : proxies) {
+            ContainerState state;
+            try {
+                state = new InstanceService().resolve(proxyId).liveStatus().state();
+            } catch (RuntimeException unasked) {
+                // A proxy whose state cannot be asked is one whose file cannot be written now: fail closed.
+                state = ContainerState.UNREACHABLE;
+            }
+            if (state != ContainerState.UNREACHABLE) {
+                continue;
+            }
+            Row domain = Models.get(SiteDomainModel.class).findById(domainId);
+            Row proxy = Models.get(InstanceModel.class).findById(proxyId);
+            Row server = proxyServer(proxyId);
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(renamedTo == null
+                    ? "game_address_delete_unanswered" : "game_address_rename_unanswered")
+                .withArg("hostname", domain == null ? "" : String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)))
+                .withArg("proxy", proxy == null ? "" : String.valueOf((Object) proxy.get(InstanceModel.NAME)))
+                .withArg("server", server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME))));
+        }
+    }
 
     /**
      * Re-reconcile the generated DNS of every mapping whose PROXY runs on this host --
@@ -789,6 +833,32 @@ public final class GameDomains {
     }
 
     /**
+     * One read of the proxy's file as it holds it now, for a read of ONE backend: whether its owner's own entries name
+     * that backend's name too, the clash every write to that proxy is refused for ({@link #taken}).
+     *
+     * @return the words saying so, null when the file holds no such entry or cannot be read now
+     */
+    static @Nullable Microcopy ownersEntry(int proxyId, @NonNull String name) {
+        ProxyPlace place = placeOf(proxyId, false);
+        if (place == null) {
+            return null;
+        }
+        String held = volumeText(proxyId, place.path());
+        if (held == null) {
+            return null;
+        }
+        try {
+            if (!place.config().holdsOwnersEntry(held, name)) {
+                return null;
+            }
+        } catch (TomlTables.FormatException unreadable) {
+            return null;
+        }
+        return HohenheimMicrocopy.GAME_PROXY_BACKEND.of("read_owners_entry").withArg("path", place.path())
+            .withArg("name", name).withArg("proxy", place.name());
+    }
+
+    /**
      * What Hohenheim writes into one proxy's file.
      *
      * @param backends    the proxy's backends, in its order
@@ -1000,7 +1070,7 @@ public final class GameDomains {
 
     /**
      * Push the proxy's config files into its container when one is present, and ask a running proxy to read them
-     * again when its package declares how; what happened is told to the write's caller ({@link #toldAround}).
+     * again when its package declares how; what happened is told to the write's caller ({@link #tell}).
      * ABSENT defers to deploy; UNREACHABLE defers loudly (deploy re-stages unconditionally).
      *
      * @param withdrawing whether Hohenheim's copy was made from the file the proxy holds now, so the push withdraws
@@ -1178,42 +1248,12 @@ public final class GameDomains {
         return new InstanceVariables().startEnvironment(app);
     }
 
-    /** What the writes the running call makes tell its caller, gathered while {@link #toldAround} runs it. */
-    private static final ThreadLocal<List<Microcopy>> TOLD = new ThreadLocal<>();
-
     /**
-     * Runs a write of a proxy's backend and adds what it told to its answer: where the proxy's file was written, when
-     * the proxy reads it, and how the backend takes the forwarding secret.
-     *
-     * @return the write's answer, then each told line in the caller's words, each once
+     * Tells the running call's caller what a write of a proxy's backend did beside it: where the proxy's file was
+     * written, when the proxy reads it, and how the backend takes the forwarding secret ({@link OperationTold}).
      */
-    public static @NonNull String toldAround(@NonNull Supplier<String> write, @NonNull AccessContext caller) {
-        List<Microcopy> outer = TOLD.get();
-        List<Microcopy> told = new ArrayList<>();
-        TOLD.set(told);
-        String answer;
-        try {
-            answer = write.get();
-        } finally {
-            if (outer == null) {
-                TOLD.remove();
-            } else {
-                TOLD.set(outer);
-                outer.addAll(told);
-            }
-        }
-        Set<String> lines = new LinkedHashSet<>();
-        for (Microcopy line : told) {
-            lines.add(caller.text(line));
-        }
-        return lines.isEmpty() ? answer : answer + "\n" + String.join("\n", lines);
-    }
-
     private static void tell(@NonNull Microcopy words) {
-        List<Microcopy> told = TOLD.get();
-        if (told != null) {
-            told.add(words);
-        }
+        OperationTold.tell(words);
     }
 
     /** One desired generated row: type + owner name + the type-specific payload. */

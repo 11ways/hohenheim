@@ -13,6 +13,8 @@ import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
+import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
+import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -23,12 +25,15 @@ import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
 import be.elevenways.hohenheim.server.runtime.NetworkPosture;
 import be.elevenways.hohenheim.server.runtime.PreDeploySupport;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
+import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
+import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.Json;
+import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -42,6 +47,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -53,6 +59,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongConsumer;
 
 /**
  * The hermetic Docker daemon of the site tier: ONE in-memory container/volume/image store
@@ -83,6 +90,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * test uses is scaffolding" -- and it arrives now WITH the journey that consumes it
  * ({@code aSupersededReleaseWhoseStopFailsNeverTakesTheNewReleaseDownWithIt}). The rule
  * did not change: a fake capability and its first consumer land together or not at all.
+ *
+ * A container's FILES are a {@link FakeContainerFiles} per handle ({@link #filesOf}), which the runtime face reaches
+ * through the REAL driver's archive lane, so what staging sends lands by path with its owner and mode; a container's
+ * CONSOLE streams where {@link #streamConsoles} asks it, a line answered as {@link #answerOnConsole} scripts it.
  *
  * What it deliberately does NOT model, so nothing reads its green as total coverage: a
  * running container's real port binding is a real {@link HttpServer} on loopback (so the
@@ -217,6 +228,24 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** Whether the runtime face reads a workload's printed log back; see {@link #keepConsoleLogs}. */
     private volatile boolean keepsConsoleLogs;
 
+    /** Whether the runtime face streams a workload's console; see {@link #streamConsoles}. */
+    private volatile boolean streamsConsoles;
+
+    /** handle -> per line, what its console prints after it; kept across the streams opened on it. */
+    private final Map<String, Map<String, String>> consoleAnswers = new ConcurrentHashMap<>();
+
+    /** handle -> the console stream the runtime face last opened on it. */
+    private final Map<String, FakeNativeDaemons.ScriptedStream> consoles = new ConcurrentHashMap<>();
+
+    /**
+     * handle -> the container's files: what was staged and written into it, by path, with owner and mode, behind the
+     * archive API the real driver speaks. Kept across a recreate under the handle, as its volumes' files are.
+     */
+    private final Map<String, FakeContainerFiles> files = new ConcurrentHashMap<>();
+
+    /** Handles whose daemon does not answer: {@code status} says UNREACHABLE, never ABSENT. */
+    private final Set<String> unreachable = ConcurrentHashMap.newKeySet();
+
     // -- scripting ------------------------------------------------------------
 
     /**
@@ -311,6 +340,52 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
      */
     public void keepConsoleLogs() {
         this.keepsConsoleLogs = true;
+    }
+
+    /**
+     * Let the runtime face stream a workload's console: stdin delivered, each line recorded, and what a line is
+     * scripted to print ({@link #answerOnConsole}) printed after it. Implies {@link #keepConsoleLogs}.
+     *
+     * AIDEV-NOTE: opt-in for the reason {@link #keepConsoleLogs} gives: a console face opens a session at every
+     * deploy whose app asks one.
+     */
+    public void streamConsoles() {
+        this.keepsConsoleLogs = true;
+        this.streamsConsoles = true;
+    }
+
+    /**
+     * The workload's console prints {@code printed} after {@code line} (empty for nothing) and is then quiet, so a
+     * typed line's reader is answered at once ({@link FakeNativeDaemons.ScriptedStream}); {@link #close} puts the
+     * moved clock back.
+     *
+     * @param printed what the console prints, ending in a line break as a server's lines do
+     */
+    public void answerOnConsole(@NonNull String handle, @NonNull String line, @NonNull String printed) {
+        this.consoleAnswers.computeIfAbsent(handle, key -> new ConcurrentHashMap<>()).put(line.strip(), printed);
+    }
+
+    /** @return the console stream the runtime face last opened on the workload, null when it opened none */
+    public FakeNativeDaemons.@Nullable ScriptedStream consoleOf(@NonNull String handle) {
+        return this.consoles.get(handle);
+    }
+
+    /** @return the files of the container under this handle, made empty (a root folder) on first use */
+    public @NonNull FakeContainerFiles filesOf(@NonNull String handle) {
+        return this.files.computeIfAbsent(handle, key -> {
+            Workload workload = this.workloads.get(key);
+            return new FakeContainerFiles(key, workload == null ? Map.of() : workload.labels);
+        });
+    }
+
+    /** The daemon under this handle stops answering: its status reads UNREACHABLE until {@link #answers}. */
+    public void unreachable(@NonNull String handle) {
+        this.unreachable.add(handle);
+    }
+
+    /** The daemon under this handle answers again. */
+    public void answers(@NonNull String handle) {
+        this.unreachable.remove(handle);
     }
 
     /** The workload under {@code handle} prints {@code text}: its log read answers it from then on. */
@@ -481,6 +556,33 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         this.workloads.put(handle, workload);
     }
 
+    /**
+     * {@link #seedRunning(String)} for an instance record: its container labelled as the instance's, as its deploy
+     * made it, so a staging or a file write reaches it as Hohenheim's own.
+     *
+     * @return the container's handle
+     */
+    public @NonNull String seedRunning(int instanceId) {
+        String handle = handleOf(instanceId);
+        Map<String, String> labels = Map.copyOf(OwnerLabels.of(InstanceModel.MODEL_ID, instanceId));
+        Workload workload = new Workload(handle, labels, "fake", 0);
+        workload.running = true;
+        this.workloads.put(handle, workload);
+        this.filesOf(handle).relabel(labels);
+        return handle;
+    }
+
+    /** The container under this handle stops, as its operator's {@code docker stop} leaves it: still there. */
+    public void stopOutside(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        if (workload == null) {
+            throw new IllegalStateException("no workload " + handle);
+        }
+        unbind(workload);
+        workload.running = false;
+        this.calls.add("stopped-outside:" + handle);
+    }
+
     /** The NEXT exec exits with this code and writes {@code stderr}: the engine refusing the command. */
     public void refuseNextExec(int exitCode, @NonNull String stderr) {
         this.nextExecAnswer = new ExecAnswer(exitCode, "", stderr);
@@ -518,6 +620,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             unbind(workload);
         }
         this.workloads.clear();
+        this.consoles.values().forEach(FakeNativeDaemons.ScriptedStream::close);
+        FakeNativeDaemons.ScriptedStream.restoreClock();
     }
 
     // -- the runtime face -----------------------------------------------------
@@ -528,7 +632,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     }
 
     private class FakeReleaseRuntime implements InstanceRuntime, LinkNetworkSupport, PreDeploySupport,
-            ImageIdentitySupport {
+            ImageIdentitySupport, FileStagingSupport, InstanceFileSupport {
 
         /** The image a created workload runs, as the daemon identifies it (its local id). */
         @Override
@@ -620,6 +724,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.requestedPort = requested == null ? 0 : requested;
             created.env = Map.copyOf(spec.env());
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);
+            // The container's files outlive a recreate under the handle (its volumes'), now labelled as it is.
+            FakeDockerDaemon.this.filesOf(spec.handle()).relabel(created.labels);
             // A recreate is what CLEARS the daemon's OOMKilled flag, so a fake that kept
             // it would make the redeploy of a dead workload look like it changed nothing.
             FakeDockerDaemon.this.workloadDead.remove(spec.handle());
@@ -673,6 +779,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
         @Override
         public @NonNull InstanceStatus status(@NonNull String handle) {
+            if (FakeDockerDaemon.this.unreachable.contains(handle)) {
+                return new InstanceStatus(ContainerState.UNREACHABLE, null);
+            }
             Workload workload = FakeDockerDaemon.this.workloads.get(handle);
             if (workload == null) {
                 return new InstanceStatus(ContainerState.ABSENT, null);
@@ -698,14 +807,125 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             }
             return workload;
         }
+
+        // -- the container's files: the REAL driver over this container's own archive API ------------------------
+
+        /** The production driver speaking to the container's files, so staging's owners and modes are its own. */
+        private @NonNull DockerInstanceRuntime filesDriver(@NonNull String handle) throws IOException {
+            require(handle);
+            return new DockerInstanceRuntime(new DockerClient(FakeDockerDaemon.this.filesOf(handle)),
+                WorkloadNetworkPolicy.forHost("local"));
+        }
+
+        @Override
+        public void stageFiles(@NonNull String handle, @NonNull List<FileStagingSupport.StagedFile> staged,
+                               @NonNull Map<String, String> ownerLabels) throws IOException {
+            this.filesDriver(handle).stageFiles(handle, staged, ownerLabels);
+        }
+
+        @Override
+        public @NonNull List<Entry> listDirectory(@NonNull String handle, @NonNull String path, int maxEntries)
+                throws IOException {
+            return this.filesDriver(handle).listDirectory(handle, path, maxEntries);
+        }
+
+        @Override
+        public @NonNull Entry stat(@NonNull String handle, @NonNull String path) throws IOException {
+            return this.filesDriver(handle).stat(handle, path);
+        }
+
+        @Override
+        public byte @NonNull [] readFile(@NonNull String handle, @NonNull String path, long maxBytes)
+                throws IOException {
+            return this.filesDriver(handle).readFile(handle, path, maxBytes);
+        }
+
+        @Override
+        public long readFileTo(@NonNull String handle, @NonNull String path, @NonNull Path out, long maxBytes)
+                throws IOException {
+            return this.filesDriver(handle).readFileTo(handle, path, out, maxBytes);
+        }
+
+        @Override
+        public <T> T readFileThrough(@NonNull String handle, @NonNull String path, long maxBytes,
+                                     @NonNull StreamRead<T> reading) throws IOException {
+            return this.filesDriver(handle).readFileThrough(handle, path, maxBytes, reading);
+        }
+
+        @Override
+        public void writeFile(@NonNull String handle, @NonNull String path, byte @NonNull [] content,
+                              @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+            this.filesDriver(handle).writeFile(handle, path, content, mode, ownerLabels);
+        }
+
+        @Override
+        public void writeFileFrom(@NonNull String handle, @NonNull String path, @NonNull Path source,
+                                  @NonNull String mode, @NonNull Map<String, String> ownerLabels) throws IOException {
+            this.filesDriver(handle).writeFileFrom(handle, path, source, mode, ownerLabels);
+        }
+
+        @Override
+        public void setMode(@NonNull String handle, @NonNull String path, @NonNull String mode,
+                            @NonNull Map<String, String> ownerLabels) throws IOException {
+            this.filesDriver(handle).setMode(handle, path, mode, ownerLabels);
+        }
+
+        @Override
+        public void setModified(@NonNull String handle, @NonNull String path, long epochSeconds,
+                                @NonNull Map<String, String> ownerLabels) throws IOException {
+            this.filesDriver(handle).setModified(handle, path, epochSeconds, ownerLabels);
+        }
+
+        @Override
+        public void makeDirectory(@NonNull String handle, @NonNull String path,
+                                  @NonNull Map<String, String> ownerLabels) throws IOException {
+            this.filesDriver(handle).makeDirectory(handle, path, ownerLabels);
+        }
+
+        @Override
+        public void rename(@NonNull String handle, @NonNull String from, @NonNull String to,
+                           @NonNull Map<String, String> ownerLabels) throws IOException {
+            this.filesDriver(handle).rename(handle, from, to, ownerLabels);
+        }
+
+        @Override
+        public void delete(@NonNull String handle, @NonNull String path, boolean recursive,
+                           @NonNull Map<String, String> ownerLabels) throws IOException {
+            this.filesDriver(handle).delete(handle, path, recursive, ownerLabels);
+        }
+
+        @Override
+        public void unpack(@NonNull String handle, @NonNull String directory, ArchiveTree.@NonNull Reader tree,
+                           @NonNull Map<String, String> ownerLabels, @NonNull LongConsumer progress)
+                throws IOException {
+            this.filesDriver(handle).unpack(handle, directory, tree, ownerLabels, progress);
+        }
+
+        @Override
+        public <T> T readTree(@NonNull String handle, @NonNull String directory, long maxBytes,
+                              @NonNull TreeRead<T> reading) throws IOException {
+            return this.filesDriver(handle).readTree(handle, directory, maxBytes, reading);
+        }
     }
 
-    /** The runtime face of a daemon that keeps console logs: a log read back, never a streamed console. */
+    /**
+     * The runtime face of a daemon that keeps console logs: a log read back, and a streamed console where the daemon
+     * streams consoles ({@link #streamConsoles}).
+     */
     private final class FakeLoggingRuntime extends FakeReleaseRuntime implements ConsoleStreamSupport {
 
         @Override
         public @NonNull Console openConsole(@NonNull String handle) throws IOException {
-            throw new IOException("this fake keeps " + handle + "'s log and streams no console");
+            if (!FakeDockerDaemon.this.streamsConsoles) {
+                throw new IOException("this fake keeps " + handle + "'s log and streams no console");
+            }
+            if (!FakeDockerDaemon.this.workloads.containsKey(handle)) {
+                throw new IOException("no workload " + handle);
+            }
+            FakeNativeDaemons.ScriptedStream stream = new FakeNativeDaemons.ScriptedStream(
+                FakeDockerDaemon.this.consoleAnswers.computeIfAbsent(handle, key -> new ConcurrentHashMap<>()));
+            FakeDockerDaemon.this.consoles.put(handle, stream);
+            return new Console(stream, true, false);
         }
 
         @Override

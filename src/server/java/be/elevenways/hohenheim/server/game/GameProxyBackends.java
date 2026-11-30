@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
@@ -18,6 +19,7 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -65,6 +67,19 @@ public final class GameProxyBackends {
         GameProxyBackendModel.SCHEMA.addAfterSaveHook(GameProxyBackends::afterSave);
         GameProxyBackendModel.SCHEMA.addBeforeRemoveHook(GameProxyBackends::beforeRemove);
         GameProxyBackendModel.SCHEMA.addAfterRemoveHook(GameProxyBackends::afterRemove);
+        // A read of ONE backend reads its proxy's file once and says when the owner's file holds its name too; a list
+        // reads no file per row.
+        RecordReadLines.register(GameProxyBackendModel.MODEL_ID, GameProxyBackends.class, (keys, access) -> {
+            if (keys.size() != 1) {
+                return Map.of();
+            }
+            String key = keys.iterator().next();
+            Row backend = Models.get(GameProxyBackendModel.class).findById(Integer.valueOf(key));
+            Microcopy clash = backend == null ? null : GameDomains.ownersEntry(
+                backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID), backend.get(GameProxyBackendModel.NAME));
+            return clash == null ? Map.of() : Map.of(key, List.of(new RecordReadLines.Line("clash",
+                access.text(clash))));
+        });
     }
 
     /**

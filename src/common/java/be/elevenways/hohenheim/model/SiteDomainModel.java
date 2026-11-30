@@ -331,6 +331,8 @@ public class SiteDomainModel extends Model {
         SCHEMA.saveAtomically();
         // The hostname is the human title (breadcrumbs, relation pickers) instead of "SiteDomain #id".
         SCHEMA.setDisplayFields(HOSTNAME);
+        // A tool argument naming an address takes its host name as well as its code (game_address_set address).
+        SCHEMA.setArgumentNameField(HOSTNAME);
         SCHEMA.addBeforeValidateHook(context -> {
             Row row = context.getRow();
             if (row == null) return;

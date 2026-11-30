@@ -10,7 +10,14 @@ import org.apache.sshd.sftp.common.SftpException;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.setting.SettingDefinition;
+
 import java.io.IOException;
+import java.nio.file.Files;
+import java.util.Objects;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -47,6 +54,34 @@ public final class SftpTestClient implements AutoCloseable {
         client.setServerKeyVerifier((session, address, key) -> true);
         client.start();
         return new SftpTestClient(client);
+    }
+
+    /**
+     * Starts Hohenheim's own SFTP server from its settings, on a loopback port of the kernel's choosing and a fresh
+     * data folder; the caller stops it ({@code HohenheimSftp.stop()}) and runs {@code restore}.
+     *
+     * @param restore gathers what puts each setting changed back
+     * @return the port it listens on
+     */
+    public static int startServer(@NonNull List<Runnable> restore) throws IOException {
+        remember(restore, HohenheimSettings.Sftp.ENABLED);
+        remember(restore, HohenheimSettings.Sftp.PORT);
+        remember(restore, HohenheimSettings.Sftp.BIND_ADDRESS);
+        remember(restore, HohenheimSettings.Storage.DATA_PATH);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.ENABLED, true);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, 0);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, LOOPBACK);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH,
+            Files.createTempDirectory("hh-sftp").toString());
+        HohenheimSftp.startIfEnabled();
+        assertThat(HohenheimSftp.failure()).as("the SFTP server started").isNull();
+        return Objects.requireNonNull(HohenheimSftp.server()).port();
+    }
+
+    /** Adds to {@code restore} what puts the setting back to the value it holds now. */
+    public static <T> void remember(@NonNull List<Runnable> restore, @NonNull SettingDefinition<T> setting) {
+        T before = Zenit.SETTINGS_VALUES.getValue(setting);
+        restore.add(() -> Zenit.SETTINGS_VALUES.setValue(setting, before));
     }
 
     /** @return a session signed in with the password */

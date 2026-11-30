@@ -413,6 +413,20 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
         return hosts.isEmpty() ? written : TomlTables.withEntries(written, this.forcedHostsTable, hosts, null);
     }
 
+    /**
+     * @return whether the document's servers table holds {@code name} as its operator's own entry: one whose address
+     *     is no container of this install's, which no write of Hohenheim's may take
+     * @throws TomlTables.FormatException when the document cannot be read without guessing
+     */
+    public boolean holdsOwnersEntry(@NonNull String document, @NonNull String name) {
+        for (TomlTables.Entry entry : TomlTables.entries(document, this.serversTable)) {
+            if (entry.key().equals(name) && !entry.key().equals(this.tryKey) && !isHohenheims(entry)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** @return whether the entry is a backend Hohenheim wrote: its address is one of this install's app containers */
     private static boolean isHohenheims(TomlTables.@NonNull Entry entry) {
         String address = entry.string();

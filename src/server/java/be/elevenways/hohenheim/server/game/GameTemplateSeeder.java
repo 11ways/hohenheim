@@ -92,6 +92,12 @@ public final class GameTemplateSeeder implements Seeder {
     private static final String KEY_RCON_PASSWORD = "RCON_PASSWORD";
     private static final int RCON_PORT = 25575;
 
+    /** The variable an imported server's own RCON port is asked in; itzg's image reads it as its rcon.port. */
+    private static final String KEY_RCON_PORT = "RCON_PORT";
+
+    /** The backend's RCON port as {@link #declareProxyAndBackend} published it, on a fixed port inside: frozen. */
+    private static final String RCON_PORT_FIXED = PublishedPort.LOOPBACK + "::" + RCON_PORT + "/" + PublishedPort.TCP;
+
     /**
      * The standalone Minecraft server's game package: who is online and their names, its version and MOTD, and the
      * Players tab's lists (who is online, who is banned, the whitelist) with what each row and list may send.
@@ -321,6 +327,7 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.proxy-and-backend", GameTemplateSeeder::declareProxyAndBackend);
         ctx.once("hohenheim.game-templates.owned-file-parts", GameTemplateSeeder::declareOwnedFileParts);
         ctx.once("hohenheim.game-templates.own-version-and-port", GameTemplateSeeder::declareOwnVersionAndPort);
+        ctx.once("hohenheim.game-templates.own-rcon-port", GameTemplateSeeder::declareOwnRconPort);
     }
 
     /** The server type the Minecraft starters offered before they could run what is already in the files: frozen. */
@@ -379,23 +386,51 @@ public final class GameTemplateSeeder implements Seeder {
                 }
             }
         }
+        ownPort("status", STATUS_PORT_FIXED, KEY_SERVER_PORT, "Server port",
+            "The port the server listens on inside its container, its server.properties server-port. A server"
+                + " brought in from elsewhere keeps its own: give the port its server.properties names.",
+            MINECRAFT_PORT);
+    }
+
+    /**
+     * The backend's RCON is asked on the port its server's RCON listens on, a question its owner answers (an imported
+     * server keeps its own rcon.port), which itzg's image reads as RCON_PORT, published on the host's loopback from
+     * that variable, which the package's RCON ask reads. Only where the starter still holds what was seeded; an
+     * operator's edit sticks.
+     *
+     * AIDEV-NOTE: coordinator's ruling 2026-11-30: no other way reaches an unpublished container port; the template
+     * says it, exactly as the status port ({@link #declareOwnVersionAndPort}).
+     */
+    public static void declareOwnRconPort() {
+        ownPort(PortPurpose.RCON.token(), RCON_PORT_FIXED, KEY_RCON_PORT, "RCON port",
+            "The port the server's RCON listens on inside its container, its server.properties rcon.port. A server"
+                + " brought in from elsewhere keeps its own: give the port its server.properties names.",
+            RCON_PORT);
+    }
+
+    /**
+     * Publishes one of the backend starter's ports from a question its owner answers, where the starter still
+     * publishes it as seeded, on a fixed port inside: on the host's loopback, from {@code {{key}}}.
+     *
+     * @param seeded the published port as seeded, frozen
+     */
+    private static void ownPort(@NonNull String port, @NonNull String seeded, @NonNull String key,
+                                @NonNull String label, @NonNull String help, int defaultPort) {
         var templates = Models.get(InstanceTemplateModel.class);
         for (Row row : starters(MINECRAFT_BACKEND)) {
             Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(row.get(InstanceTemplateModel.SETTINGS)));
             Map<String, Object> ports = new LinkedHashMap<>(RawValues.map(settings.get(PublishedPort.FIELD)));
-            if (!STATUS_PORT_FIXED.equals(ports.get("status"))) {
+            if (!seeded.equals(ports.get(port))) {
                 continue;
             }
             int templateId = row.get(InstanceTemplateModel.ID);
-            ports.put("status", PublishedPort.LOOPBACK + "::{{" + KEY_SERVER_PORT + "}}/" + PublishedPort.TCP);
+            ports.put(port, PublishedPort.LOOPBACK + "::{{" + key + "}}/" + PublishedPort.TCP);
             settings.put(PublishedPort.FIELD, ports);
             row.set(InstanceTemplateModel.SETTINGS, settings);
             templates.save(row);
-            if (!asks(templateId, KEY_SERVER_PORT)) {
-                variable(templateId, KEY_SERVER_PORT, "Server port",
-                    "The port the server listens on inside its container, its server.properties server-port. A server"
-                        + " brought in from elsewhere keeps its own: give the port its server.properties names.",
-                    IntegerVariableType.ID, true, String.valueOf(MINECRAFT_PORT), Map.of("min", 1, "max", 65535));
+            if (!asks(templateId, key)) {
+                variable(templateId, key, label, help, IntegerVariableType.ID, true, String.valueOf(defaultPort),
+                    Map.of("min", 1, "max", 65535));
             }
         }
     }

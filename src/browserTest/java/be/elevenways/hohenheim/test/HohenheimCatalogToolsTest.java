@@ -291,15 +291,17 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(gameRead).as("step 6b: a read lists the questions, never a secret default")
                 .contains("MOTD (string): Message of the day; default: Welcome")
                 .contains("RCON_PASSWORD (secret): Console password; default: set").doesNotContain(rconSecret);
+            assertThat(gameRead).as("step 6b: nor the environment, a secret setting of its kind, said as set")
+                .doesNotContain("1.21.4");
             McpHttpSession.Answer gameExport = admin.call("template_export", Map.of("code", game));
             assertThat(gameExport.error()).as("step 6b: a template with a secret exports: " + gameExport.text())
                 .isFalse();
             String gameDocument = documentOf(gameExport.text());
-            assertThat(gameDocument).as("step 6b: everything but the secret value, its environment as written")
-                .contains("ghcr.io/example/graalvm").contains("MC_VERSION").contains("1.21.4").contains("MOTD")
+            assertThat(gameDocument).as("step 6b: THE ASSERTION, it withholds exactly what the read withholds")
+                .contains("ghcr.io/example/graalvm").contains("/home/container").contains("MOTD")
                 .contains("RCON_PASSWORD").contains("variables.RCON_PASSWORD.default_value")
-                .doesNotContain(rconSecret).doesNotContain("settings.environment_variables");
-            // A document leaving the secret out imports: that question is asked again at create, the rest as written.
+                .contains("settings.environment_variables").doesNotContain(rconSecret).doesNotContain("1.21.4");
+            // A document leaving the secrets out imports: that question is asked again at create, the rest as written.
             String regained = made(admin, "template_import", Map.of("document", gameDocument), "TP", "step 6b");
             int regainedId = idOf(InstanceTemplateModel.MODEL_ID, regained);
             cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceTemplateModel.class), regainedId));
@@ -307,14 +309,17 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             Models.get(InstanceTemplateVariableModel.class).findByTemplateId(regainedId)
                 .forEach(row -> questions.put(row.get(InstanceTemplateVariableModel.KEY), row));
             assertThat((Object) questions.get("RCON_PASSWORD").get(InstanceTemplateVariableModel.DEFAULT_VALUE))
-                .as("step 6b: THE ASSERTION, the withheld secret is empty").isNull();
+                .as("step 6b: the withheld secret is empty").isNull();
             assertThat((Boolean) questions.get("RCON_PASSWORD").get(InstanceTemplateVariableModel.REQUIRED))
                 .as("step 6b: and asked again at create").isTrue();
             assertThat((String) questions.get("MOTD").get(InstanceTemplateVariableModel.DEFAULT_VALUE))
                 .as("step 6b: a plain default travels").isEqualTo("Welcome");
-            assertThat(RawValues.map(RawValues.map(Models.get(InstanceTemplateModel.class).findById(regainedId)
-                .get(InstanceTemplateModel.SETTINGS)).get("environment_variables")))
-                .as("step 6b: and so does its environment").containsEntry("MC_VERSION", "1.21.4");
+            Map<String, Object> regainedSettings = RawValues.map(Models.get(InstanceTemplateModel.class)
+                .findById(regainedId).get(InstanceTemplateModel.SETTINGS));
+            assertThat(regainedSettings).as("step 6b: what the read shows travels, the withheld environment not")
+                .containsEntry("image", "ghcr.io/example/graalvm");
+            assertThat(RawValues.map(regainedSettings.get("environment_variables")))
+                .as("step 6b: the environment arrives unset").doesNotContainKey("MC_VERSION");
             // Its questions are answered as named pairs, through the template's own form; a secret answer never echoes.
             String rconAnswer = "rcon-answer-" + tag;
             McpHttpSession.Answer createdGame = admin.call("app_create_from_template", Map.of("template", game,
