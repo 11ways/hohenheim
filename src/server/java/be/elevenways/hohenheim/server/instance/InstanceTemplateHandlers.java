@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
@@ -193,14 +194,17 @@ public final class InstanceTemplateHandlers {
         replaced.put(InstanceTemplateOperations.HOST_ID.getName(), Select.of(InstanceTemplateOperations.HOST_ID)
             .options(OptionSource.of(access != null && HohenheimAccess.isAdmin(access) ? hostOptions() : List.of()))
             .judgedBySiblings(List.of(InstanceTemplateOperations.PROJECT_ID.getName(),
-                    InstanceTemplateOperations.ENVIRONMENT_ID.getName()), new SiblingSubject<HostSubject>() {
+                    InstanceTemplateOperations.ENVIRONMENT_ID.getName(),
+                    InstanceTemplateOperations.MEMORY_RESERVED.getName(),
+                    InstanceTemplateOperations.MEMORY_LIMIT.getName()), new SiblingSubject<HostSubject>() {
                     @Override
                     public @Nullable HostSubject subjectOf(@NonNull EditContext context,
                                                            @NonNull Map<String, String> siblings) {
                         return subjectOf(context, siblings, Map.of());
                     }
 
-                    // A submit prices the memory its memory question was answered with, beside the host it picks.
+                    // A submit prices the app it would make: the memory its question was answered with and the
+                    // reservation and maximum it names, beside the host it picks.
                     @Override
                     public @Nullable HostSubject subjectOf(@NonNull EditContext context,
                                                            @NonNull Map<String, String> siblings,
@@ -210,11 +214,13 @@ public final class InstanceTemplateHandlers {
                             siblings.get(InstanceTemplateOperations.ENVIRONMENT_ID.getName()),
                             context.accessContext());
                         return bucket == null ? null : new HostSubject(bucket, templates.answeredMemory(templateId,
-                            scopeValues.get(InstanceTemplateOperations.VARIABLES)));
+                            scopeValues.get(InstanceTemplateOperations.VARIABLES)),
+                            RawValues.positiveInt(siblings.get(InstanceTemplateOperations.MEMORY_RESERVED.getName())),
+                            RawValues.positiveInt(siblings.get(InstanceTemplateOperations.MEMORY_LIMIT.getName())));
                     }
                 },
                 (context, subject, serverId) -> InstanceTemplates.hostRefusal(template, serverId, subject.bucket(),
-                    subject.memoryMb()))
+                    subject.answeredMb(), subject.reservedMb(), subject.limitMb()))
             .build());
         replaced.put(InstanceTemplateOperations.PROJECT_ID.getName(), Select.of(InstanceTemplateOperations.PROJECT_ID)
             .options(OptionSource.of(access == null ? List.of() : projects(access))).build());
@@ -224,11 +230,14 @@ public final class InstanceTemplateHandlers {
     }
 
     /**
-     * What a host pick of a create is judged by: the owner it charges and the memory its memory question asks.
+     * What a host pick of a create is judged by: the owner it charges and the memory of the app it would make.
      *
-     * @param memoryMb the answered memory, null for a template asking none or a question left blank
+     * @param answeredMb the answered memory, null for a template asking none or a question left blank
+     * @param reservedMb the reservation the create names, null for the template's
+     * @param limitMb    the maximum the create names, null for the template's
      */
-    private record HostSubject(@NonNull String bucket, @Nullable Integer memoryMb) {
+    private record HostSubject(@NonNull String bucket, @Nullable Integer answeredMb, @Nullable Integer reservedMb,
+                               @Nullable Integer limitMb) {
     }
 
     /**

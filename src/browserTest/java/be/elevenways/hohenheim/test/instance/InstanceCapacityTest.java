@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.quota.QuotaReconciler;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.testsupport.thread.Racers;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
@@ -302,6 +303,19 @@ class InstanceCapacityTest {
             assertThat(Arrays.asList(said.get("needed"), said.get("free"), said.get("held") != null))
                 .as("step 2: the refusal names what is asked, what is free and who holds it")
                 .containsExactly(ByteUnit.MEGABYTE.bytes(250), 0L, true);
+
+            // 2b. Every holder is named, however many (2026-11-30: a sixth was said as "1 other app (320 MB)"): six
+            //     apps fill a host and a seventh is refused naming all six.
+            int crowded = host("crowded", 1200L, Now.instant());
+            for (int index = 1; index <= 6; index++) {
+                save(TestWorkloads.dockerContainer(PREFIX + "c" + index, crowded, 512, 200));
+            }
+            Throwable seventh = catchThrowable(
+                () -> save(TestWorkloads.dockerContainer(PREFIX + "c7", crowded, 512, 200)));
+            assertThat(keyOf("step 2b: a seventh reservation", seventh)).isEqualTo("host_capacity_reached");
+            Microcopy held = (Microcopy) ((Violations) seventh).all().get(0).message().args().get("held");
+            assertThat((List<?>) held.args().get("holders")).as("step 2b: each of the six by itself").hasSize(6)
+                .allSatisfy(holder -> assertThat(((Microcopy) holder).key()).isEqualTo("capacity_holder"));
 
             // 3. Lowering a reservation frees room at once, and asks for no restart: the fifth now fits.
             Map<String, Object> before = InstanceModel.settingsOf(first);

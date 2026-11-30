@@ -109,14 +109,22 @@ public final class GameAsks {
         @Override public @NonNull Set<String> variableSettings() { return Set.of(PASSWORD); }
 
         @Override
-        public @Nullable Answer ask(@NonNull Asking asking) {
+        public boolean canAsk(@NonNull Asking asking) {
             Secret password = asking.secrets().get(PASSWORD);
-            List<String> lines = asking.lines();
-            if (password == null || password.reveal().isEmpty() || lines.isEmpty() || asking.port() == null) {
+            return password != null && !password.reveal().isEmpty() && !asking.lines().isEmpty()
+                && asking.port() != null;
+        }
+
+        @Override
+        public @Nullable Answer ask(@NonNull Asking asking) {
+            if (!this.canAsk(asking)) {
                 return null;
             }
+            Secret password = Objects.requireNonNull(asking.secrets().get(PASSWORD), "canAsk holds a password");
+            int port = Objects.requireNonNull(asking.port(), "canAsk holds a port");
+            List<String> lines = asking.lines();
             int count = lines.size();
-            List<String> answers = RconPackets.answers(asking.lane().exchange(asking.port(),
+            List<String> answers = RconPackets.answers(asking.lane().exchange(port,
                 RconPackets.request(password.reveal(), lines), soFar -> RconPackets.complete(soFar, count),
                 RconPackets.MAX_BODY * (count + 1), asking.within()), count);
             return answers == null ? null : new Answer(null, answers);

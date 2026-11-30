@@ -212,6 +212,8 @@ public final class FakeNativeDaemons {
         String ownerId;
         /** The declared size of a data disk volume; 0 for a named Docker-tier volume. */
         int sizeGb;
+        /** What the daemon says the volume holds, its contents' own size while null; a journey makes it large. */
+        Long countedBytes;
     }
 
     /**
@@ -1139,6 +1141,23 @@ public final class FakeNativeDaemons {
                     file, Files.size(file)));
             }
             return captured;
+        }
+
+        @Override
+        public @Nullable Long volumeBytes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes)
+                throws IOException {
+            long total = 0;
+            for (String name : logicalVolumes.keySet()) {
+                FakeVolume payload = requireVolume(spec, name);
+                if (payload.countedBytes != null) {
+                    total += payload.countedBytes;
+                    continue;
+                }
+                StringBuilder text = new StringBuilder();
+                payload.data.forEach((key, value) -> text.append(key).append('=').append(value).append('\n'));
+                total += text.toString().getBytes(StandardCharsets.UTF_8).length;
+            }
+            return total;
         }
 
         @Override

@@ -60,16 +60,18 @@ public final class BackupArchive {
      * entry's {@code file} name to its local tar; application and disk files are keyed with
      * {@link #APPLICATION_PREFIX} and {@link #DISK_PREFIX} so a volume cannot shadow them.
      *
+     * AIDEV-NOTE: the zip is written straight into the cipher ({@link BackupCipher#encryptWriting}), so the staging
+     * disk holds the captured files and the encrypted archive, never a plain zip beside them as well: a backup needs
+     * room for its data twice, not three times (2026-11-30: a 4.6 GB world peaked at 9.0 GB of staging).
+     *
      * @return the encrypted archive's size in bytes
      */
     public static long create(@NonNull BackupManifest manifest,
                               @NonNull Map<String, Path> volumeFiles,
                               @NonNull Path outFile,
                               @NonNull EncryptionKeyring keyring) throws IOException {
-        Path plainZip = Files.createTempFile(outFile.getParent(), ".backup-plain", ".zip");
-        try {
-            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(plainZip,
-                    StandardOpenOption.TRUNCATE_EXISTING))) {
+        BackupCipher.encryptWriting(MAGIC, outFile, keyring, plain -> {
+            try (ZipOutputStream zip = new ZipOutputStream(plain)) {
                 zip.putNextEntry(new ZipEntry(MANIFEST_ENTRY));
                 zip.write(Zenit.DRY.stringify(manifest.toMap()).getBytes(StandardCharsets.UTF_8));
                 zip.closeEntry();
@@ -93,11 +95,8 @@ public final class BackupArchive {
                     zip.closeEntry();
                 }
             }
-            BackupCipher.encrypt(MAGIC, plainZip, outFile, keyring);
-            return Files.size(outFile);
-        } finally {
-            Files.deleteIfExists(plainZip);
-        }
+        });
+        return Files.size(outFile);
     }
 
     /**

@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -210,7 +211,7 @@ public final class InstanceOperations {
      * One line to the workload's primary process; a line equal to the template's stop command still counts as an
      * observed stop (InstanceConsoles' funnel).
      */
-    public static final Operation<Row, ConsoleCommandInput, String> CONSOLE_COMMAND =
+    public static final Operation<Row, ConsoleCommandInput, LineSent> CONSOLE_COMMAND =
         Operation.declare(HohenheimIds.id("console_command_instance"))
             .happened(OperationSentences.of("console_command_instance"))
             .label(HohenheimMicrocopy.SCHEDULE_ACTION.of("console_command").withFallback("Console command"))
@@ -221,13 +222,31 @@ public final class InstanceOperations {
             .gate(gate(HohenheimCapabilities.CONSOLE))
             .input(OperationInput.of(FormSpec.builder().add(COMMAND).build(), ConsoleCommandInput.class,
                 values -> new ConsoleCommandInput(values.get(COMMAND))))
-            .result(String.class)
+            .result(LineSent.class)
             .command(COMMAND_FACET)
             .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /** The console command's input. */
     public record ConsoleCommandInput(@Nullable String command) {
+    }
+
+    /**
+     * What sending one console line did: typed into the console, or asked of the server by its game package's way of
+     * asking that answers each line (RCON), with what the server replied.
+     *
+     * @param askedBy the protocol that asked it ({@code GameAsk}), null when it was typed into the console
+     * @param reply   the server's reply as it said it, someone else's text; null when none was read, as for a line
+     *                typed into the console, whose output has no end a reply could be read to
+     */
+    @HawkeyeClass
+    public record LineSent(@Nullable Identifier askedBy, @Nullable String reply) {
+
+        /** @return the schedule step's recorded outcome: the server's reply, else that the line was sent */
+        @Override
+        public @NonNull String toString() {
+            return this.reply != null ? this.reply : "sent";
+        }
     }
 
     /** The game action to send, by its name in the app's game package. */
@@ -253,7 +272,7 @@ public final class InstanceOperations {
      * One action of the app's game package: its line filled from the inputs and sent through the console command's
      * own writer, so its activity line and redaction are the console's.
      */
-    public static final Operation<Row, GameActionInput, String> GAME_ACTION =
+    public static final Operation<Row, GameActionInput, LineSent> GAME_ACTION =
         Operation.declare(HohenheimIds.id("game_action_instance"))
             // Its activity line is the console command's own: what it did is send that line to the console.
             .happened(OperationSentences.of("console_command_instance"))
@@ -267,7 +286,7 @@ public final class InstanceOperations {
                     .add(GAME_ACTION_TEXT).build(), GameActionInput.class,
                 values -> new GameActionInput(values.get(GAME_ACTION_NAME), values.get(GAME_ACTION_PLAYER),
                     values.get(GAME_ACTION_TEXT))))
-            .result(String.class)
+            .result(LineSent.class)
             .command(COMMAND_FACET)
             .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();

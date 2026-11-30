@@ -400,14 +400,11 @@ public final class InstanceCapacity {
             .withArg("held", heldOn(serverId));
     }
 
-    /** The most apps a refusal names one by one as what holds a host's memory; the rest are summed. */
-    private static final int NAMED_HOLDERS = 5;
-
     /**
-     * What holds a host's booked memory, for a refusal that ran out of it: the apps holding the most, each by its
-     * code and name as the caller may read it, the rest summed, and what no live app holds; the rule it rests on is
-     * said too: an app in the trash and a retired release hold none (trashing releases a booking, a restore books it
-     * again), so freeing memory means deleting, or shrinking, one of the apps named.
+     * What holds a host's booked memory, for a refusal that ran out of it: every app holding some, largest first, each
+     * by its code and name as the caller may read it, the ones it may not read summed, and what no live app holds; the
+     * rule it rests on is said too: an app in the trash and a retired release hold none (trashing releases a booking,
+     * a restore books it again), so freeing memory means deleting, or shrinking, one of the apps named.
      */
     static @NonNull Microcopy heldOn(int serverId) {
         List<Row> rows = Models.get(InstanceModel.class).find().where(Criteria.or(
@@ -429,7 +426,7 @@ public final class InstanceCapacity {
         long others = 0;
         int unnamed = 0;
         for (Row row : largest) {
-            String said = holders.size() < NAMED_HOLDERS ? appSaid(row) : null;
+            String said = appSaid(row);
             if (said == null) {
                 others += held.get(row);
                 unnamed++;

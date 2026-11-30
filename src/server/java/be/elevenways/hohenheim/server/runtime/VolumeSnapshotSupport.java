@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
@@ -40,6 +41,17 @@ public interface VolumeSnapshotSupport extends ImageIdentitySupport {
                                                  @NonNull Map<String, String> logicalVolumes,
                                                  @NonNull Path directory,
                                                  long maxBytesPerVolume) throws IOException;
+
+    /**
+     * How much the logical volumes hold right now, read without stopping the workload or writing anything: what a
+     * backup's room check judges before anything stops.
+     *
+     * @return the bytes they hold together, null when the daemon cannot count one of them (a bind of a host folder,
+     *         a volume driver that counts nothing)
+     * @throws IOException when the daemon cannot be asked
+     */
+    @Nullable Long volumeBytes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes)
+        throws IOException;
 
     /**
      * Write captured payloads back into the workload's volumes. The workload must exist

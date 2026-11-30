@@ -243,6 +243,15 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
     }
 
     @Override
+    public @Nullable Long volumeBytes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes)
+            throws IOException {
+        if (!logicalVolumes.isEmpty()) {
+            throw new IOException("the fake workspace daemon does not model volume bytes");
+        }
+        return 0L;
+    }
+
+    @Override
     public void restoreVolumes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes,
                                @NonNull Map<String, Path> tars) throws IOException {
         throw new IOException("the fake workspace daemon does not restore volumes");

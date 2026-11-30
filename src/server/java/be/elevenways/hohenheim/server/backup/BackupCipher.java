@@ -74,7 +74,7 @@ public final class BackupCipher {
             throw tooLarge(plainFile, size, MAX_PLAINTEXT_BYTES);
         }
         try (InputStream in = Files.newInputStream(plainFile)) {
-            encryptStream(magic, in, plainFile, outFile, keyring);
+            encryptStream(magic, plainFile, outFile, keyring, plain -> pump(in, plain));
         }
     }
 
@@ -88,15 +88,35 @@ public final class BackupCipher {
                                        @NonNull EncryptionKeyring keyring) throws IOException {
         Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
         try (InputStream in = new DeflaterInputStream(Files.newInputStream(plainFile), deflater, CHUNK_BYTES)) {
-            encryptStream(magic, in, plainFile, outFile, keyring);
+            encryptStream(magic, plainFile, outFile, keyring, plain -> pump(in, plain));
         } finally {
             deflater.end();
         }
     }
 
-    /** The one encryption of both forms: the header, then everything {@code in} yields through the cipher. */
-    private static void encryptStream(byte @NonNull [] magic, @NonNull InputStream in, @NonNull Path source,
-                                      @NonNull Path outFile, @NonNull EncryptionKeyring keyring) throws IOException {
+    /** What a caller writes as the plaintext of one artifact, onto a stream that encrypts it as it goes. */
+    @FunctionalInterface
+    public interface Plaintext {
+
+        /** Writes the whole plaintext; closing {@code plain} is allowed and finishes nothing. */
+        void writeTo(@NonNull OutputStream plain) throws IOException;
+    }
+
+    /**
+     * {@link #encrypt} of a plaintext written straight into the cipher, so no plaintext copy ever lands on a disk.
+     *
+     * @throws IOException what the writing threw, or naming {@link #MAX_PLAINTEXT_BYTES} once the plaintext passes it;
+     *                     {@code outFile} is removed whenever the encryption does not finish
+     */
+    public static void encryptWriting(byte @NonNull [] magic, @NonNull Path outFile, @NonNull EncryptionKeyring keyring,
+                                      @NonNull Plaintext plaintext) throws IOException {
+        encryptStream(magic, outFile, outFile, keyring, plaintext);
+    }
+
+    /** The one encryption of every form: the header, then everything the plaintext writes through the cipher. */
+    private static void encryptStream(byte @NonNull [] magic, @NonNull Path source, @NonNull Path outFile,
+                                      @NonNull EncryptionKeyring keyring, @NonNull Plaintext plaintext)
+            throws IOException {
         String keyId = keyring.activeKeyId();
         byte[] keyIdBytes = keyId.getBytes(StandardCharsets.UTF_8);
         byte[] iv = new byte[IV_BYTES];
@@ -113,8 +133,8 @@ public final class BackupCipher {
                 out.write(keyIdBytes.length & 0xFF);
                 out.write(keyIdBytes);
                 out.write(iv);
-                // The file may have grown since it was measured: the limit holds on what is actually read.
-                stream(cipher, in, out, source, MAX_PLAINTEXT_BYTES);
+                // The source may have grown since it was measured: the limit holds on what is actually written.
+                plaintext.writeTo(new CipherSink(cipher, out, source, MAX_PLAINTEXT_BYTES));
                 try {
                     finish(cipher, out);
                 } catch (InvalidCipherTextException impossible) {
@@ -240,21 +260,68 @@ public final class BackupCipher {
      */
     private static void stream(@NonNull GCMModeCipher cipher, @NonNull InputStream in, @NonNull OutputStream out,
                                @NonNull Path source, long maxInputBytes) throws IOException {
+        pump(in, new CipherSink(cipher, out, source, maxInputBytes));
+    }
+
+    /** Copies all of {@code in} into {@code out}, a chunk at a time. */
+    private static void pump(@NonNull InputStream in, @NonNull OutputStream out) throws IOException {
         byte[] buffer = new byte[CHUNK_BYTES];
-        byte[] chunk = new byte[cipher.getUpdateOutputSize(buffer.length)];
-        long total = 0;
         int read;
         while ((read = in.read(buffer)) >= 0) {
-            total += read;
-            if (total > maxInputBytes) {
-                throw tooLarge(source, total, maxInputBytes);
+            out.write(buffer, 0, read);
+        }
+    }
+
+    /**
+     * The plaintext side of the cipher: what is written goes through it into {@code out}, refused once more than its
+     * limit was written; closing it finishes nothing, so a writer that closes its own stream (a zip) leaves the tag
+     * to the encryption.
+     */
+    private static final class CipherSink extends OutputStream {
+
+        private final @NonNull GCMModeCipher cipher;
+        private final @NonNull OutputStream out;
+        private final @NonNull Path source;
+        private final long maxInputBytes;
+        private byte[] chunk;
+        private long total;
+
+        CipherSink(@NonNull GCMModeCipher cipher, @NonNull OutputStream out, @NonNull Path source,
+                   long maxInputBytes) {
+            this.cipher = cipher;
+            this.out = out;
+            this.source = source;
+            this.maxInputBytes = maxInputBytes;
+            this.chunk = new byte[cipher.getUpdateOutputSize(CHUNK_BYTES)];
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            this.write(new byte[] {(byte) value}, 0, 1);
+        }
+
+        @Override
+        public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
+            this.total += length;
+            if (this.total > this.maxInputBytes) {
+                throw tooLarge(this.source, this.total, this.maxInputBytes);
             }
-            int needed = cipher.getUpdateOutputSize(read);
-            if (chunk.length < needed) {
-                chunk = new byte[needed];
+            int needed = this.cipher.getUpdateOutputSize(length);
+            if (this.chunk.length < needed) {
+                this.chunk = new byte[needed];
             }
-            int produced = cipher.processBytes(buffer, 0, read, chunk, 0);
-            out.write(chunk, 0, produced);
+            int produced = this.cipher.processBytes(bytes, offset, length, this.chunk, 0);
+            this.out.write(this.chunk, 0, produced);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            this.out.flush();
+        }
+
+        @Override
+        public void close() {
+            // The encryption writes the tag and closes the file.
         }
     }
 

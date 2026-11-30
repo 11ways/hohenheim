@@ -15,6 +15,8 @@ import be.elevenways.hohenheim.server.cms.CertificateParts;
 import be.elevenways.hohenheim.server.cms.GitConnectionWrites;
 import be.elevenways.hohenheim.server.cms.SitePortMoves;
 import be.elevenways.hohenheim.server.cms.SiteRegistrationTokens;
+import be.elevenways.hohenheim.server.game.GameAsk;
+import be.elevenways.hohenheim.server.game.GameAsks;
 import be.elevenways.hohenheim.site.SitePortsMoved;
 import be.elevenways.hohenheim.source.GitProviderOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -57,8 +59,27 @@ final class HohenheimMcpAnswers {
     }
 
     /**
-     * What a program, a console line or an update script printed, as the words it shows: a console behind a terminal
-     * writes escape sequences, which an answer of text never carries.
+     * How a console line was sent and what the server replied: typed into the console, or asked by the protocol its
+     * game package asks lines by, its reply in an untrusted block, or said to be missing (the line may have run).
+     */
+    static @NonNull McpResponse sent(@NonNull McpToolContext context, InstanceOperations.@Nullable LineSent sent) {
+        if (sent == null) return McpResponse.create().line("sent: unknown");
+        if (sent.askedBy() == null) {
+            return McpResponse.create().line(context.access().text(HohenheimMicrocopy.HOHENHEIM.of("mcp_line_typed")));
+        }
+        GameAsk protocol = GameAsks.REGISTRY.get(sent.askedBy());
+        String by = protocol == null ? sent.askedBy().toString() : context.access().text(protocol.label());
+        String reply = sent.reply() == null ? null : TerminalText.plain(sent.reply());
+        String key = reply == null ? "mcp_line_unreplied" : reply.isBlank() ? "mcp_line_replied_empty"
+            : "mcp_line_replied";
+        McpResponse response = McpResponse.create().line(context.access().text(HohenheimMicrocopy.HOHENHEIM.of(key)
+            .withArg("protocol", by)));
+        return reply == null || reply.isBlank() ? response : response.untrusted("reply", reply);
+    }
+
+    /**
+     * What a program or an update script printed, as the words it shows: a console behind a terminal writes escape
+     * sequences, which an answer of text never carries.
      */
     static @NonNull McpResponse output(@NonNull McpToolContext context, @Nullable String output) {
         McpResponse response = McpResponse.create();

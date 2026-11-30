@@ -445,6 +445,32 @@ public final class DockerInstanceRuntime
     }
 
     @Override
+    public @Nullable Long volumeBytes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes)
+            throws IOException {
+        if (logicalVolumes.isEmpty()) {
+            return 0L;
+        }
+        Map<String, Long> sizes = null;
+        long total = 0;
+        for (String containerPath : logicalVolumes.values()) {
+            String materialized = requireMaterialized(spec, containerPath);
+            if (!spec.volumes().containsKey(materialized)) {
+                // A bind of a host folder: the daemon counts no folder it does not own.
+                return null;
+            }
+            if (sizes == null) {
+                sizes = this.docker.volumeSizes();
+            }
+            Long size = sizes.get(materialized);
+            if (size == null) {
+                return null;
+            }
+            total += size;
+        }
+        return total;
+    }
+
+    @Override
     public void restoreVolumes(@NonNull InstanceSpec spec,
                                @NonNull Map<String, String> logicalVolumes,
                                @NonNull Map<String, Path> tars) throws IOException {

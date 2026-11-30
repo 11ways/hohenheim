@@ -471,6 +471,28 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("backup_restore", Map.of("code", backupCode, "host", hostCode)).error())
                 .as("step 6: a failed backup is not restored").isTrue();
 
+            // 6b. A complete backup's read tells its size, and the app's history names the storage it was given by
+            //     that storage's code, never its id (2026-11-30: no size in "read BK5"; "Backup target set to 6").
+            int completeId = HohenheimDataToolsTest.record(InstanceBackupModel.class, cleanUp, row -> {
+                row.set(InstanceBackupModel.INSTANCE_ID, appId);
+                row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+                row.set(InstanceBackupModel.SIZE_BYTES, 2_806_694_254L);
+            });
+            String completeCode = HohenheimMcpTest.code(InstanceBackupModel.MODEL_ID, completeId,
+                TenantConduits.operator());
+            assertThat(admin.call("read", Map.of("codes", List.of(completeCode))).text())
+                .as("step 6b: a read says its size, as a size").contains("size: 2.6 GB").doesNotContain("2806694254");
+            McpHttpSession.Answer targeted = admin.call("app_docker_container_set", Map.of("code", appCode,
+                "backup_target", targetCode));
+            assertThat(targeted.error()).as("step 6b: " + targeted.text()).isFalse();
+            assertThat(admin.call("history", Map.of("code", appCode)).text())
+                .as("step 6b: the history names the storage by its code").contains(targetCode)
+                .doesNotContain("set to " + targetId);
+            Map<String, Object> untargeted = new HashMap<>(Map.of("code", appCode));
+            untargeted.put("backup_target", null);
+            assertThat(admin.call("app_docker_container_set", untargeted).error()).as("step 6b: cleared again")
+                .isFalse();
+
             // 7. The target is deleted by its code.
             McpHttpSession.Answer targetGone = admin.call("delete", Map.of("code", targetCode));
             assertThat(targetGone.error()).as("step 7: " + targetGone.text()).isFalse();

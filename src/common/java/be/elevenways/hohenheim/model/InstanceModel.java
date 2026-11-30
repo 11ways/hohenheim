@@ -941,6 +941,17 @@ public class InstanceModel extends Model {
             .build());
 
     /**
+     * The storage this instance's backups go to, so a change of {@link #BACKUP_TARGET_ID} reads as that storage's
+     * code and name, never its id (2026-11-30: "Backup target set to 6").
+     */
+    public static final BelongsTo<BackupTargetModel> BACKUP_TARGET =
+        SCHEMA.addRelation(BelongsTo.to(BackupTargetModel.class)
+            .name("backup_target")
+            .localKey(BACKUP_TARGET_ID)
+            .remoteKey(BackupTargetModel.ID)
+            .build());
+
+    /**
      * The stack service this instance is the lowered workload of.
      *
      * AIDEV-NOTE: {@link #GENERATED_FOR_ID} is POLYMORPHIC ({@link #GENERATED_FOR_MODEL}

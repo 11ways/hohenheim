@@ -76,6 +76,14 @@ public interface GameAsk {
     }
 
     /**
+     * Whether this asking can be made at all: false when something it needs before sending a line is missing (a
+     * password, the port), so nothing would be sent.
+     */
+    default boolean canAsk(@NonNull Asking asking) {
+        return true;
+    }
+
+    /**
      * Asks once; every failure, a malformed answer included, is no answer.
      *
      * @return null when the server did not answer

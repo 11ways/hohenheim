@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -532,6 +533,29 @@ public class DockerClient {
         Object parsed = parseJson(get("/volumes").body());
         Object volumes = parsed instanceof Map<?, ?> map ? map.get("Volumes") : null;
         return volumes instanceof List<?> list ? new ArrayList<>(list) : List.of();
+    }
+
+    /**
+     * What each local volume holds, as the daemon counts it ({@code /system/df?type=volume}, its UsageData).
+     *
+     * AIDEV-NOTE: the daemon walks every volume to answer, so this is asked once per backup, never per render.
+     *
+     * @return each volume's size in bytes by name; a volume the daemon does not count (another driver) is absent
+     */
+    public Map<String, Long> volumeSizes() throws IOException {
+        Object parsed = parseJson(get("/system/df?type=volume").body());
+        Object volumes = parsed instanceof Map<?, ?> map ? map.get("Volumes") : null;
+        Map<String, Long> sizes = new HashMap<>();
+        if (volumes instanceof List<?> list) {
+            for (Object volume : list) {
+                if (volume instanceof Map<?, ?> entry && entry.get("Name") instanceof String name
+                        && entry.get("UsageData") instanceof Map<?, ?> usage
+                        && usage.get("Size") instanceof Number size && size.longValue() >= 0) {
+                    sizes.put(name, size.longValue());
+                }
+            }
+        }
+        return sizes;
     }
 
     /** Remove a named volume; {@code force} removes it even if in use by stopped containers. */

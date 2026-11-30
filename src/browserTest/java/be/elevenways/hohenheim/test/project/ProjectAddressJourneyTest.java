@@ -1348,12 +1348,18 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(keyOf(tooMuch)).as("step a: beyond what one server may take, at the question")
             .isEqualTo("app_memory_ceiling");
         // The operator's own host pick prices the answered memory too: a host without room for it is refused there.
-        int smallHost = HostFixtures.admittedDockerHost(PREFIX + "quarry-small", 1024);
+        // 2048 MB measured books 1280 MB after the default 768 MB host reserve.
+        int smallHost = HostFixtures.admittedDockerHost(PREFIX + "quarry-small", 2048);
         assertThat(InstanceTemplates.hostRefusal(game, smallHost, OwnerBudget.INSTANCES.bucketOf(
-                HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(quarry))), 4096))
+                HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(quarry))), 4096, null, null))
             .as("step a: a host without room for the answered memory is refused at the pick").isNotNull();
+        // It judges the app the create would make (2026-11-30: a create naming a 512 MB reservation was priced at
+        // its template's maximum): the host books the reservation named beside that maximum.
+        assertThat(InstanceTemplates.hostRefusal(game, smallHost, OwnerBudget.INSTANCES.bucketOf(
+                HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(quarry))), 4096, 512, null))
+            .as("step a: with a reservation it has room for, it is not").isNull();
         assertThat(InstanceTemplates.hostRefusal(game, quarryHost, OwnerBudget.INSTANCES.bucketOf(
-                HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(quarry))), 512))
+                HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(quarry))), 512, null, null))
             .as("step a: one with room is not").isNull();
         int made = new InstanceTemplates().createFromTemplate(game, PREFIX + "quarry-server", null,
             Map.of("VERSION", "1.21", "MEMORY_MB", "512", "EULA", "true"), creatorDoor);

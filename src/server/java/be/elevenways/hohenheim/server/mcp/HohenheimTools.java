@@ -209,13 +209,13 @@ public final class HohenheimTools extends McpToolCollection {
             .code(words("mcp_code_exec"))
             .flag(CONSOLE, words("mcp_console"))
             .route(InstanceOperations.EXEC, HohenheimMcpAnswers::exec, CONSOLE, "false")
-            .route(InstanceOperations.CONSOLE_COMMAND, HohenheimMcpAnswers::output, CONSOLE, "true")
+            .route(InstanceOperations.CONSOLE_COMMAND, HohenheimMcpAnswers::sent, CONSOLE, "true")
             .build();
         // A game's actions are its package's data: a read of the app names each with what it asks, and the figures it
         // last read. Some destroy (a ban), so the one tool is marked as destroying.
         McpHostTool game = McpCodeTool.builder("game_command", words("mcp_tool_game_command"), destroys())
             .code(words("mcp_code_game_command"))
-            .route(InstanceOperations.GAME_ACTION, HohenheimMcpAnswers::output)
+            .route(InstanceOperations.GAME_ACTION, HohenheimMcpAnswers::sent)
             .build();
         // The record whose variables are set is their owner: an app's runtime variables, or a template's baseline ones
         // an app made from it starts with (plain values only: a template's secret is a question it asks).

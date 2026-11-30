@@ -404,7 +404,8 @@ final class InstanceActions {
      * only a running instance offers it.
      */
     private static @NonNull PanelAction<Row> consoleCommandAction() {
-        return PanelAction.<Row, String>places(InstanceOperations.CONSOLE_COMMAND, ActionPlacement.ROW,
+        return PanelAction.<Row, InstanceOperations.LineSent>places(InstanceOperations.CONSOLE_COMMAND,
+                ActionPlacement.ROW,
                 (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE
                     .of("console_command_sent_toast")
                     .withArg("name", request.subject().get(InstanceModel.NAME))))
@@ -423,7 +424,8 @@ final class InstanceActions {
      * posts without the proof and the server's own interstitial asks first; the others post the proof.
      */
     private static @NonNull PanelAction<Row> gameAction() {
-        return PanelAction.<Row, String>places(InstanceOperations.GAME_ACTION, ActionPlacement.ROW,
+        return PanelAction.<Row, InstanceOperations.LineSent>places(InstanceOperations.GAME_ACTION,
+                ActionPlacement.ROW,
                 (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE
                     .of("console_command_sent_toast")
                     .withArg("name", request.subject().get(InstanceModel.NAME))))

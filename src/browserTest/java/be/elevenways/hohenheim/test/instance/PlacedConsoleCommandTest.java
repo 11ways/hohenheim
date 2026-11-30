@@ -278,6 +278,8 @@ class PlacedConsoleCommandTest {
             McpHttpSession.Answer sentByTool = tools.call("game_command", Map.of("code", code, "action", "change_map",
                 "text", "ctf_2fort", "request", UUID.randomUUID().toString()));
             assertThat(sentByTool.error()).as("step 9: " + sentByTool.text()).isFalse();
+            assertThat(sentByTool.text()).as("step 9: a package without RCON types it, and says so")
+                .contains("sent: typed into the app's console");
             Poll.until("step 9: the tool's line reached stdin", WAIT, () -> stream.stdinWrites().size() > beforeTool);
             assertThat(String.join("", stream.stdinWrites().subList(beforeTool, stream.stdinWrites().size())))
                 .as("step 9: Change map's line, its map filled in").startsWith("changelevel ctf_2fort");

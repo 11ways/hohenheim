@@ -81,6 +81,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -260,8 +261,10 @@ public final class InstanceBackups {
 
         String stamp = UtcStamp.now();
         Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
-        // Judged BEFORE anything stops: a staging disk without room for a capture must not cost the workload downtime.
-        long cap = captureCap(owner);
+        // Judged BEFORE anything stops: a staging disk without room for the whole backup (its data counted while the
+        // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
+        long cap = captureCap(owner, nativeSupport == null
+            ? measuredData(instanceId, resolved, support, volumes, application) : null);
         BackupManifest.ApplicationEntry applicationEntry = null;
         ImageIdentity applicationImage = null;
         Map<String, Path> applicationFiles = new LinkedHashMap<>();
@@ -986,22 +989,35 @@ public final class InstanceBackups {
      * Retrieve the backup's artifact into {@code staging} and open it, refusing an artifact whose sha256 differs from
      * the recorded one or that does not authenticate.
      *
+     * AIDEV-NOTE: the retrieved artifact is removed once its verified plaintext stands beside it, so a restore's
+     * staging holds the plaintext and what it unpacks, never the encrypted copy as well
+     * ({@link #restoreInPlaceRoom}).
+     *
      * @throws IOException naming why the backup cannot be trusted; nothing was restored from it
      */
     private static BackupArchive.@NonNull Opened openVerified(@NonNull Row backup, @NonNull StorageAdapter target,
                                                               @NonNull Path staging) throws IOException {
         Path archive = staging.resolve("archive.hib");
         Files.createDirectories(staging);
-        BackupStorages.retrieve(target, backup.get(InstanceBackupModel.REMOTE_KEY), archive);
-        String recordedSha = backup.get(InstanceBackupModel.SHA256);
-        String actualSha = BackupArchive.sha256Of(archive);
-        if (recordedSha != null && !recordedSha.equals(actualSha)) {
-            throw new IOException("Retrieved artifact does not match the recorded"
-                + " sha256 (recorded " + recordedSha + ", retrieved " + actualSha
-                + "). The backup is corrupt and is refused whole -- nothing was"
-                + " restored from it");
+        try {
+            BackupStorages.retrieve(target, backup.get(InstanceBackupModel.REMOTE_KEY), archive);
+            String recordedSha = backup.get(InstanceBackupModel.SHA256);
+            String actualSha = BackupArchive.sha256Of(archive);
+            if (recordedSha != null && !recordedSha.equals(actualSha)) {
+                throw new IOException("Retrieved artifact does not match the recorded"
+                    + " sha256 (recorded " + recordedSha + ", retrieved " + actualSha
+                    + "). The backup is corrupt and is refused whole -- nothing was"
+                    + " restored from it");
+            }
+            return BackupArchive.openVerified(archive, staging, keyring());
+        } finally {
+            try {
+                Files.deleteIfExists(archive);
+            } catch (IOException stuck) {
+                // The staging folder's own cleanup removes it; the verdict above stands.
+                Blast.log("BACKUP: could not remove the retrieved archive", archive, "-", stuck.getMessage());
+            }
         }
-        return BackupArchive.openVerified(archive, staging, keyring());
     }
 
     /**
@@ -1066,16 +1082,24 @@ public final class InstanceBackups {
             throw unsupportedInPlace(backupId, "its instance is a " + kind);
         }
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
-        BackupArchive.Opened opened = null;
         try {
-            // -- verification, BEFORE any live state changes ---------------------
+            VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
+            Map<String, String> volumes = InstanceSnapshots.logicalVolumes(resolved);
+            // -- ONE check of the whole sum, before anything is read or stops ------
+            requireRestoreInPlaceRoom(resolved.row(), backup,
+                measuredData(instanceId, resolved, support, volumes, false));
+
+            // -- verification, BEFORE any live state changes; nothing of it is kept --
+            BackupManifest manifest;
             try {
-                opened = openVerified(backup, target, staging);
+                BackupArchive.Opened verified = openVerified(backup, target, staging);
+                manifest = verified.manifest();
             } catch (IOException corrupt) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
                     .withArg("reason", HohenheimViolations.reasonOf(corrupt)));
+            } finally {
+                FileTrees.deleteQuietly(staging);
             }
-            BackupManifest manifest = opened.manifest();
             if (!kind.equals(manifest.kind()) || BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload())) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
                     .withArg("payload", manifest.payload())
@@ -1084,20 +1108,31 @@ public final class InstanceBackups {
             if (!manifest.hostVolumes().isEmpty()) {
                 throw unsupportedInPlace(backupId, "it carries host volumes");
             }
-            VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
             resolved.requireImage();
-            Map<String, String> volumes = InstanceSnapshots.logicalVolumes(resolved);
-            Map<String, Path> tars = BackupArchive.extractVolumes(opened, staging.resolve("volumes"));
-            if (!volumes.keySet().containsAll(tars.keySet())) {
+            Set<String> carried = new LinkedHashSet<>();
+            manifest.volumes().forEach(volume -> carried.add(volume.name()));
+            if (!volumes.keySet().containsAll(carried)) {
                 throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
-                    "backup " + backupId + " carries volumes " + tars.keySet() + ", instance " + instanceId
+                    "backup " + backupId + " carries volumes " + carried + ", instance " + instanceId
                         + " declares " + volumes.keySet());
             }
             RestoreCapacity.require(resolved.serverId(), manifest.totalVolumeBytes());
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
 
-            // -- the fresh backup, then the point of no return --------------------
+            // -- the fresh backup FIRST: its capture and archive are gone before the restore stages its own --------
             int before = backupNow(instanceId);
+            Map<String, Path> tars;
+            BackupArchive.Opened opened = openVerified(backup, target, staging);
+            try {
+                tars = BackupArchive.extractVolumes(opened, staging.resolve("volumes"));
+            } finally {
+                try {
+                    Files.deleteIfExists(opened.zip());
+                } catch (IOException stuck) {
+                    // The staging folder's cleanup below covers it; the verdict stands.
+                    Blast.log("BACKUP: could not remove the opened archive", opened.zip(), "-", stuck.getMessage());
+                }
+            }
             // Read BEFORE resolve derives the environment (InstanceDatabaseLinks.credentialGenerations says why); the
             // backup's cold capture redeployed the workload, so it is resolved again.
             Map<Integer, Integer> credentials = InstanceDatabaseLinks.credentialGenerations(instanceId);
@@ -1115,13 +1150,6 @@ public final class InstanceBackups {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
                 .withArg("reason", HohenheimViolations.reasonOf(unreadable)));
         } finally {
-            if (opened != null) {
-                try {
-                    Files.deleteIfExists(opened.zip());
-                } catch (IOException ignored) {
-                    // staging cleanup below covers it
-                }
-            }
             FileTrees.deleteQuietly(staging);
         }
     }
@@ -1752,10 +1780,10 @@ public final class InstanceBackups {
     }
 
     /**
-     * How many copies of a captured volume its backup's staging folder holds at once: the volume's tar, the plain zip
-     * it goes into and that zip encrypted.
+     * How many copies of a captured volume its backup's staging folder holds at once: the volume's tar, and the
+     * archive it is written into encrypted as it goes (BackupArchive.create keeps no plain zip).
      */
-    private static final int STAGED_COPIES = 3;
+    private static final int STAGED_COPIES = 2;
 
     /**
      * The most one volume capture of a backup may write: the room its staging disk has, the reserve kept free there
@@ -1766,13 +1794,15 @@ public final class InstanceBackups {
      * game world many times that size backs up wherever its staging disk can hold it (found 2026-11-29 on Daystrom, a
      * 4.6 GB world refused by the 1 GB ceiling with no cause named).
      *
-     * @throws Violations {@code instance_backup_no_room} before anything stops, when the disk has not even the reserve
+     * @param dataBytes what the capture will write, counted before it ({@link #measuredData}); null when uncounted
+     * @throws Violations {@code instance_backup_no_room} or {@code instance_backup_no_room_for_data} before anything
+     *                    stops
      */
-    private static long captureCap(@NonNull Row owner) {
+    private static long captureCap(@NonNull Row owner, @Nullable Long dataBytes) {
         Path root = stagingRoot();
         try {
             Files.createDirectories(root);
-            return captureCap(owner, root, freeOn(root));
+            return captureCap(owner, root, freeOn(root), dataBytes);
         } catch (IOException unreadable) {
             throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unreadable);
         }
@@ -1784,20 +1814,107 @@ public final class InstanceBackups {
     }
 
     /**
-     * The DECISION half of {@link #captureCap(Row)}, reachable without a disk to measure.
+     * The DECISION half of {@link #captureCap(Row, Long)}, reachable without a disk to measure.
      *
      * @param freeBytes what the staging disk has free
-     * @throws Violations {@code instance_backup_no_room} naming the folder, what is free and the reserve kept
+     * @param dataBytes what the capture will write as counted before it, null when the daemon could not count it
+     *                  (the capture's own bound then judges it as it goes)
+     * @throws Violations {@code instance_backup_no_room} (no reserve) or {@code instance_backup_no_room_for_data}
+     *                    (not the whole backup), naming the folder, what is free and what the backup needs
      */
-    public static long captureCap(@NonNull Row owner, @NonNull Path staging, long freeBytes) {
-        long cap = (freeBytes - DatabaseBackups.DUMP_FREE_RESERVE_BYTES) / STAGED_COPIES;
+    public static long captureCap(@NonNull Row owner, @NonNull Path staging, long freeBytes, @Nullable Long dataBytes) {
+        long reserve = DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
+        long cap = (freeBytes - reserve) / STAGED_COPIES;
+        String name = String.valueOf((Object) owner.get(InstanceModel.NAME));
+        String folder = staging.toAbsolutePath().toString();
         if (cap <= 0) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room")
-                .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
-                .withArg("free", freeBytes).withArg("needed", DatabaseBackups.DUMP_FREE_RESERVE_BYTES)
-                .withArg("folder", staging.toAbsolutePath().toString()));
+                .withArg("name", name).withArg("free", freeBytes).withArg("needed", reserve)
+                .withArg("folder", folder));
+        }
+        if (dataBytes != null && backupRoom(dataBytes) > freeBytes) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room_for_data")
+                .withArg("name", name).withArg("data", dataBytes).withArg("needed", backupRoom(dataBytes))
+                .withArg("reserve", reserve).withArg("free", freeBytes).withArg("folder", folder));
         }
         return cap;
+    }
+
+    /** @return the staging room a backup of {@code dataBytes} needs at its fullest: its copies and the reserve */
+    public static long backupRoom(long dataBytes) {
+        return Math.addExact(Math.multiplyExact(STAGED_COPIES, dataBytes), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+    }
+
+    /**
+     * The staging room an in-place restore needs at its fullest, its phases each emptying the folder before the next:
+     * the backup retrieved and its plaintext verified (twice its archive), the fresh backup of the data the instance
+     * holds now ({@link #backupRoom}), then the backup's plaintext and the volumes it unpacks; the reserve beside the
+     * largest.
+     */
+    public static long restoreInPlaceRoom(long archiveBytes, long restoredBytes, long dataBytes) {
+        long verified = Math.multiplyExact(2, archiveBytes);
+        long unpacked = Math.addExact(archiveBytes, restoredBytes);
+        long fresh = backupRoom(dataBytes) - DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
+        return Math.addExact(Math.max(verified, Math.max(fresh, unpacked)), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+    }
+
+    /**
+     * Refuses an in-place restore its staging disk cannot hold at its fullest ({@link #restoreInPlaceRoom}), before
+     * anything is retrieved or stops; a backup whose size or volume bytes are not on its row, or data the daemon
+     * could not count, leaves each phase to its own check.
+     *
+     * @throws Violations {@code backup_restore_in_place_no_room} naming the folder, the sizes and what is free
+     */
+    private static void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
+                                                  @Nullable Long dataBytes) {
+        Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
+        Object restored = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY)).get("volume_bytes");
+        if (archive == null || !(restored instanceof Number restoredBytes) || dataBytes == null) {
+            return;
+        }
+        Path root = stagingRoot();
+        long free;
+        try {
+            Files.createDirectories(root);
+            free = freeOn(root);
+        } catch (IOException unreadable) {
+            throw HohenheimViolations.instanceRefusal("instance_backup_failed", instance, unreadable);
+        }
+        long needed = restoreInPlaceRoom(archive, restoredBytes.longValue(), dataBytes);
+        if (needed > free) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_in_place_no_room")
+                .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
+                .withArg("backup", InstanceBackupModel.title(backup)).withArg("needed", needed)
+                .withArg("data", dataBytes).withArg("archive", archive.longValue())
+                .withArg("restored", restoredBytes.longValue())
+                .withArg("reserve", DatabaseBackups.DUMP_FREE_RESERVE_BYTES).withArg("free", free)
+                .withArg("folder", root.toAbsolutePath().toString()));
+        }
+    }
+
+    /**
+     * What a cold capture of the instance will write, counted while it still runs: its volumes and, for a plain
+     * backup, its host volumes.
+     *
+     * @return null when the daemon or the host could not count it (said in the log), so the capture's own bound
+     *         judges it as it goes
+     */
+    private static @Nullable Long measuredData(int instanceId, @NonNull Resolved resolved,
+                                               @Nullable VolumeSnapshotSupport support,
+                                               @NonNull Map<String, String> volumes, boolean application) {
+        if (support == null) {
+            return null;
+        }
+        try {
+            Long data = support.volumeBytes(resolved.spec(), volumes);
+            Long host = application ? Long.valueOf(0L)
+                : InstanceVolumes.usedBytesAll(instanceId, HostModel.nameOf(resolved.serverId()));
+            return data == null || host == null ? null : data + host;
+        } catch (IOException | RuntimeException uncounted) {
+            Blast.log("BACKUP: could not count the data of instance", instanceId, "before its capture; the capture's"
+                + " own bound judges it:", HohenheimViolations.reasonOf(uncounted));
+            return null;
+        }
     }
 
     /**
@@ -1830,8 +1947,8 @@ public final class InstanceBackups {
 
     /**
      * Refuses a backup whose captures together outgrew their share of the staging disk: each capture alone is bounded
-     * by {@link #captureCap(Row)}, which several volumes may each reach, so their sum is judged before the zip and
-     * its encrypted copy are built beside them.
+     * by {@link #captureCap(Row, Long)}, which several volumes may each reach, so their sum is judged before the
+     * encrypted archive is built beside them.
      *
      * @throws Violations {@code instance_backup_failed} in the {@code instance_backup_past_room} words
      */

@@ -429,6 +429,33 @@ public final class InstanceVolumes {
     }
 
     /**
+     * What every declared volume of an owner holds on its host now, read without touching it: what a backup's room
+     * check judges before anything stops.
+     *
+     * @return the bytes they hold together, null when the host cannot count one of them
+     */
+    public static @Nullable Long usedBytesAll(int ownerInstanceId, @NonNull String serverName) {
+        List<Row> declared = declaredFor(ownerInstanceId);
+        if (declared.isEmpty()) {
+            return 0L;
+        }
+        VolumeOperations operations = operationsFor(requireHost(serverName));
+        long total = 0;
+        for (Row volume : declared) {
+            String name = volume.get(InstanceVolumeModel.NAME);
+            if (name == null) {
+                continue;
+            }
+            long used = operations.usage(hostPathFor(ownerInstanceId, name));
+            if (used < 0) {
+                return null;
+            }
+            total += used;
+        }
+        return total;
+    }
+
+    /**
      * Create every declared volume of an owner on its host and unpack the captured contents into the ones named,
      * giving them to the kind's volume owner.
      *

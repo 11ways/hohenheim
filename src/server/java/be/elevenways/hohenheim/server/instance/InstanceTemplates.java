@@ -333,8 +333,9 @@ public final class InstanceTemplates {
         int templateId = template.get(InstanceTemplateModel.ID);
         // The answers are coerced BEFORE placement: the server's memory question prices the workload on its host.
         Map<String, Object> coerced = variableValues.apply(templateId);
-        askedMemory(templateId, coerced, placedSettings);
-        givenMemory(templateId, memory, placedSettings);
+        askedMemory(templateId, coerced);
+        givenMemory(templateId, memory);
+        placeMemory(placedSettings, memoryOf(memoryKey(templateId), coerced), memory);
         // The settings travel WITH the runtime: they price the workload against each
         // host's memory budget and answer the kind's own host requirements (a prepared
         // image must already be published on the host that gets chosen).
@@ -391,20 +392,17 @@ public final class InstanceTemplates {
     }
 
     /**
-     * Gives the new server the memory its memory question was answered with ({@link #memoryQuestion}), judged at that
-     * question against what one server of its owner may take, so the form refuses it where it was asked.
+     * Judges the memory the new server's memory question was answered with ({@link #memoryQuestion}) against what one
+     * server of its owner may take, so the form refuses it where it was asked.
      *
      * @throws Violations {@code app_memory_ceiling} on the question's own entry
      */
-    private void askedMemory(int templateId, @NonNull Map<String, Object> answers,
-                             @NonNull Map<String, Object> settings) {
-        Row question = memoryQuestion(templateId);
-        String key = question == null ? null : question.get(InstanceTemplateVariableModel.KEY);
+    private void askedMemory(int templateId, @NonNull Map<String, Object> answers) {
+        String key = memoryKey(templateId);
         Integer memoryMb = memoryOf(key, answers);
         if (memoryMb == null) {
             return;
         }
-        settings.put(InstanceKindFields.MEMORY_LIMIT_MB, memoryMb);
         try {
             InstanceQuota.requireWithinAppCeiling(InstanceQuota.creationBucket(), memoryMb);
         } catch (Violations beyond) {
@@ -413,28 +411,49 @@ public final class InstanceTemplates {
         }
     }
 
+    /** @return the key of the template's memory question, null for a template asking none */
+    private @Nullable String memoryKey(int templateId) {
+        Row question = memoryQuestion(templateId);
+        return question == null ? null : question.get(InstanceTemplateVariableModel.KEY);
+    }
+
     /**
-     * The memory the create names, over the template's settings: its reservation always, its maximum unless the
-     * template asks the server's memory as a question, whose answer is then the one place a maximum is given.
+     * Judges the memory the create names: a maximum is refused for a template asking the server's memory as a
+     * question, whose answer is then the one place a maximum is given, and held to the app ceiling.
      *
      * @throws Violations {@code template_memory_asked} on the maximum for a template asking it; the app ceiling's
      *         refusal on the maximum
      */
-    private void givenMemory(int templateId, @NonNull Memory memory, @NonNull Map<String, Object> settings) {
+    private void givenMemory(int templateId, @NonNull Memory memory) {
         String limitField = InstanceTemplateOperations.MEMORY_LIMIT.getName();
+        if (memory.limitMb() == null) {
+            return;
+        }
+        Row question = memoryQuestion(templateId);
+        if (question != null) {
+            throw Violations.ofField(limitField, memory.limitMb(), HohenheimMicrocopy.VIOLATIONS
+                .of("template_memory_asked").withArg("question",
+                    String.valueOf((Object) question.get(InstanceTemplateVariableModel.KEY))));
+        }
+        try {
+            InstanceQuota.requireWithinAppCeiling(InstanceQuota.creationBucket(), memory.limitMb());
+        } catch (Violations beyond) {
+            throw Violations.ofField(limitField, memory.limitMb(), beyond.all().getFirst().message());
+        }
+    }
+
+    /**
+     * THE memory a create from a template places with, over the template's settings: the answer to its memory
+     * question as the maximum, else the maximum the create names, and the reservation the create names; what both the
+     * create and its host pick price ({@link #hostRefusal}).
+     */
+    private static void placeMemory(@NonNull Map<String, Object> settings, @Nullable Integer answeredMb,
+                                    @NonNull Memory memory) {
+        if (answeredMb != null) {
+            settings.put(InstanceKindFields.MEMORY_LIMIT_MB, answeredMb);
+        }
         if (memory.limitMb() != null) {
-            Row question = memoryQuestion(templateId);
-            if (question != null) {
-                throw Violations.ofField(limitField, memory.limitMb(), HohenheimMicrocopy.VIOLATIONS
-                    .of("template_memory_asked").withArg("question",
-                        String.valueOf((Object) question.get(InstanceTemplateVariableModel.KEY))));
-            }
             settings.put(InstanceKindFields.MEMORY_LIMIT_MB, memory.limitMb());
-            try {
-                InstanceQuota.requireWithinAppCeiling(InstanceQuota.creationBucket(), memory.limitMb());
-            } catch (Violations beyond) {
-                throw Violations.ofField(limitField, memory.limitMb(), beyond.all().getFirst().message());
-            }
         }
         if (memory.reservedMb() != null) {
             settings.put(InstanceKindFields.MEMORY_RESERVED_MB, memory.reservedMb());
@@ -625,23 +644,24 @@ public final class InstanceTemplates {
 
     /**
      * Why this template's workload cannot be created on this host when charged to that bucket: THE create verdict
-     * ({@link InstancePlacement#createRefusalOn}) for the template's kind and the settings its create places with, so
-     * a host without room for the template's memory (the answered memory, else its own, else its kind's default) is
-     * refused before the run.
+     * ({@link InstancePlacement#createRefusalOn}) for the template's kind and the settings its create places with
+     * ({@link #placeMemory}), so a host without room for the app the create would make (its reservation, else its
+     * maximum: the answered memory, the one named, else the template's own) is refused before the run.
      *
-     * @param memoryMb the memory its memory question was answered with ({@link #answeredMemory}), null for none
+     * @param answeredMb the memory its memory question was answered with ({@link #answeredMemory}), null for none
+     * @param reservedMb the reservation the create names, null for the template's
+     * @param limitMb    the maximum the create names, null for the template's
      */
     public static @Nullable Microcopy hostRefusal(@NonNull Row template, int serverId, @NonNull String bucket,
-                                                  @Nullable Integer memoryMb) {
+                                                  @Nullable Integer answeredMb, @Nullable Integer reservedMb,
+                                                  @Nullable Integer limitMb) {
         String kind = template.get(InstanceTemplateModel.KIND);
         InstanceKindHandler handler = InstanceKinds.getHandler(kind);
         if (handler == null) {
             return HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", String.valueOf(kind));
         }
         Map<String, Object> settings = copiedSettings(template);
-        if (memoryMb != null) {
-            settings.put(InstanceKindFields.MEMORY_LIMIT_MB, memoryMb);
-        }
+        placeMemory(settings, answeredMb, new Memory(reservedMb, limitMb));
         return InstancePlacement.createRefusalOn(serverId, handler, bucket, settings);
     }
 

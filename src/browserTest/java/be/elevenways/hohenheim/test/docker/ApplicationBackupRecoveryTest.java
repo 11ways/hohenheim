@@ -247,6 +247,10 @@ class ApplicationBackupRecoveryTest {
             if (!logical.isEmpty()) throw new IOException("fixture does not model volume bytes");
             return List.of();
         }
+        public Long volumeBytes(InstanceSpec spec, Map<String, String> logical) throws IOException {
+            if (!logical.isEmpty()) throw new IOException("fixture does not model volume bytes");
+            return 0L;
+        }
         public void restoreVolumes(InstanceSpec spec, Map<String, String> logical, Map<String, Path> files)
                 throws IOException {
             if (status(spec.handle()).running()) throw new IOException("restore attempted after first start");

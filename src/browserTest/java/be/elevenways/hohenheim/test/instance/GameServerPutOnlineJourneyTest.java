@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.game.GameActions;
+import be.elevenways.hohenheim.server.game.GameAsks;
 import be.elevenways.hohenheim.server.game.GameAddresses;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -698,6 +699,28 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThatThrownBy(() -> GameActions.line(app,
                     new InstanceOperations.GameActionInput("kick", "Woutie_ op skerit", null)))
                 .as("step 3: a player that is not one word is refused").isInstanceOf(Violations.class);
+
+            // 3b. A line sent to a server its package asks by RCON (a game action, a console command) goes by RCON, and
+            //     the server's answer comes back as the call's answer (2026-11-30: game_command answered "sent", the
+            //     server's "That player does not exist" was only in its log).
+            server.answer("pardon NoSuchPlayer", "That player does not exist");
+            assertThat(InstanceFigures.askLine(app, "pardon NoSuchPlayer"))
+                .as("step 3b: the server's own answer, by RCON")
+                .isEqualTo(new InstanceOperations.LineSent(GameAsks.RCON.id(), "That player does not exist"));
+            assertThat(server.commands().getLast()).as("step 3b: sent once, by RCON").isEqualTo("pardon NoSuchPlayer");
+            //     A server that takes the line and says nothing back: the console command answers that no reply was
+            //     read, and the line went once, by RCON, never typed into the console as well (it may have run): this
+            //     machine has no console lane, so a console send would have failed the call.
+            server.silent("save-all");
+            int sentBefore = server.commands().size();
+            InstanceOperations.LineSent unreplied = OperationPipeline.invoke(OperationRequest.of(
+                    InstanceOperations.CONSOLE_COMMAND, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjects(List.of(app))
+                .form(Map.of(InstanceOperations.COMMAND.getName(), "save-all"))).value();
+            assertThat(unreplied).as("step 3b: sent by RCON, no reply read")
+                .isEqualTo(new InstanceOperations.LineSent(GameAsks.RCON.id(), null));
+            assertThat(server.commands().subList(sentBefore, server.commands().size()))
+                .as("step 3b: the line went once").containsExactly("save-all");
 
             // 4. Stopped, the cards keep their titles and say nothing.
             running(appId, InstanceModel.STATUS_STOPPED);

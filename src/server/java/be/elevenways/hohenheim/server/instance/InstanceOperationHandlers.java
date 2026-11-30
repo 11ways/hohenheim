@@ -150,9 +150,8 @@ public final class InstanceOperationHandlers {
             .applies(InstanceOperationHandlers::authored)
             .handle(call -> {
                 InstanceOperations.GameActionInput input = call.input();
-                sendConsoleLine(instanceId(call), GameActions.line(call.subject(), input == null
+                return sendConsoleLine(call.subject(), GameActions.line(call.subject(), input == null
                     ? new InstanceOperations.GameActionInput(null, null, null) : input));
-                return "sent";
             });
         // The Play tab's cards as a manager arranged them, read against the cards the package declares now.
         OperationHandlers.attach(InstanceOperations.ARRANGE_CARDS).source(SUBJECTS)
@@ -570,21 +569,34 @@ public final class InstanceOperationHandlers {
      * @throws IllegalStateException for a blank line: a schedule step that stores none fails rather than sending
      *                               nothing
      */
-    private static @NonNull String consoleCommand(@NonNull OperationCall<Row, ConsoleCommandInput> call) {
+    private static InstanceOperations.@NonNull LineSent consoleCommand(
+            @NonNull OperationCall<Row, ConsoleCommandInput> call) {
         ConsoleCommandInput input = call.input();
         String command = input == null ? null : input.command();
         if (command == null || command.isBlank()) {
             throw new IllegalStateException("no console command configured on this step");
         }
-        sendConsoleLine(instanceId(call), command);
-        return "sent";
+        return sendConsoleLine(call.subject(), command);
     }
 
-    /** THE console writer: the line through {@link InstanceConsoles}, then the activity line naming it, redacted. */
-    private static void sendConsoleLine(int instanceId, @NonNull String command) {
-        InstanceConsoles.sendCommand(instanceId, command);
+    /**
+     * THE console writer: the line asked of the server where its game package asks lines by a protocol that answers
+     * each (RCON, {@link InstanceFigures#askLine}), else typed through {@link InstanceConsoles}, then the activity
+     * line naming it, redacted.
+     *
+     * AIDEV-NOTE: never both: a line asked whose reply did not come is not typed into the console as well, since the
+     * server may have run it already; the answer says no reply was read.
+     */
+    private static InstanceOperations.@NonNull LineSent sendConsoleLine(@NonNull Row instance,
+                                                                       @NonNull String command) {
+        int instanceId = instance.get(InstanceModel.ID);
+        InstanceOperations.LineSent asked = InstanceFigures.askLine(instance, command);
+        if (asked == null) {
+            InstanceConsoles.sendCommand(instanceId, command);
+        }
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.CONSOLE_COMMAND,
             Map.of(HohenheimActivityAction.COMMAND_KEY, ConsoleRedaction.redactWhole(command.strip(), instanceId))));
+        return asked != null ? asked : new InstanceOperations.LineSent(null, null);
     }
 
     /** @return the update script's bounded output, shown to the operator */

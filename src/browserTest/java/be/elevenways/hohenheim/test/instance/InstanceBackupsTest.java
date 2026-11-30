@@ -56,10 +56,12 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.orm.history.RecordHistories;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -271,19 +273,39 @@ class InstanceBackupsTest {
                 .isEqualTo("backup_target_invalid ");
 
             // 4. A staging disk without the reserve refuses the backup in words naming the folder and both sizes,
-            //    judged before anything stops; one with room bounds each capture by a third of what is left past the
-            //    reserve (the tar, the zip and its encrypted copy), never by backup_max_archive_mb (2026-11-29: a
-            //    4.6 GB world failed under its 1 GB default, "Volume capture failed", no cause anywhere).
+            //    judged before anything stops; one with room bounds each capture by half of what is left past the
+            //    reserve (the tar, and the archive written encrypted as it goes, no plain zip beside them), never by
+            //    backup_max_archive_mb (2026-11-29: a 4.6 GB world failed under its 1 GB default, no cause anywhere).
             Row app = Models.get(InstanceModel.class).findById(instanceId);
             Path staging = Path.of("/srv/staging");
-            Throwable noRoom = catchThrowable(() -> InstanceBackups.captureCap(app, staging, GIB));
+            Throwable noRoom = catchThrowable(() -> InstanceBackups.captureCap(app, staging, GIB, null));
             assertThat(violationKeys(noRoom)).as("step 4: refused by name").isEqualTo("instance_backup_no_room ");
             assertThat(((Violations) noRoom).all().getFirst().message().args().asMap())
                 .as("step 4: the folder, what is free and the reserve")
                 .containsEntry("folder", staging.toAbsolutePath().toString()).containsEntry("free", GIB)
                 .containsEntry("needed", 2 * GIB);
-            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB)).as("step 4: room past the reserve")
-                .isEqualTo(6 * GIB);
+            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, null)).as("step 4: room past the reserve")
+                .isEqualTo(9 * GIB);
+
+            // 4b. Data counted before the stop is judged whole there (2026-11-30: three backups stopped a 4.6 GB world
+            //     and wrote up to 3.8 GB before refusing): twice the data and the reserve, the figures in the words.
+            Throwable tooBig = catchThrowable(() -> InstanceBackups.captureCap(app, staging, 20 * GIB, 10 * GIB));
+            assertThat(violationKeys(tooBig)).as("step 4b: refused by name")
+                .isEqualTo("instance_backup_no_room_for_data ");
+            assertThat(((Violations) tooBig).all().getFirst().message().args().asMap())
+                .as("step 4b: what the data is, what the backup needs and what is free")
+                .containsEntry("data", 10 * GIB).containsEntry("needed", 22 * GIB).containsEntry("free", 20 * GIB)
+                .containsEntry("reserve", 2 * GIB);
+            assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, 9 * GIB)).as("step 4b: data that fits")
+                .isEqualTo(9 * GIB);
+
+            // 4c. An in-place restore's fullest moment, its phases each emptied before the next: R2's 2.8 GB archive
+            //     of a 4.6 GB world over 4.6 GB of data needs the fresh backup's two copies and the reserve, never the
+            //     five times the data the old order (the backup staged before the fresh one) held.
+            long archive = 2_806_694_254L;
+            long world = 4_630_000_000L;
+            assertThat(InstanceBackups.restoreInPlaceRoom(archive, world, world)).as("step 4c: the whole sum")
+                .isEqualTo(2 * world + 2 * GIB);
 
             service.destroy(instanceId);
         });
@@ -434,6 +456,36 @@ class InstanceBackupsTest {
                 assertThat(FakeNativeDaemons.volumesOf(volumeHost).get(FakeNativeDaemons.handleOf(instanceId) + "-data")
                     .data).as("step 2: the data is untouched").containsEntry("note", "second");
 
+                // 2b. Its target set, but its data counted past the staging disk: the in-place restore is refused
+                //     before anything is retrieved or stops, naming the whole sum, and so is a plain backup, which
+                //     leaves no row (2026-11-30: three refusals each stopped the game and left a row with no cause).
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                    .assign(InstanceModel.BACKUP_TARGET_ID, targetId).updateAll();
+                FakeNativeDaemons.FakeVolume counted = FakeNativeDaemons.volumesOf(volumeHost)
+                    .get(FakeNativeDaemons.handleOf(instanceId) + "-data");
+                Object statusBefore = Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS);
+                long rowsBefore = backupCountOf(instanceId);
+                counted.countedBytes = 1L << 50;
+                try {
+                    OperationRun roomless = restoreRun(inPlaceRequest(backup, TenantConduits.operator()), "step 2b");
+                    assertThat(roomless.status()).as("step 2b: refused").isEqualTo(OperationRunStatus.REFUSED);
+                    assertThat(roomless.outcome()).as("step 2b: naming the whole sum").isNotNull()
+                        .extracting(Microcopy::key).isEqualTo("backup_restore_in_place_no_room");
+                    Throwable plain = catchThrowable(() -> backups.backupNow(instanceId, targetId, target));
+                    assertThat(violationKeys(plain)).as("step 2b: a plain backup too")
+                        .isEqualTo("instance_backup_no_room_for_data ");
+                    assertThat(((Violations) plain).all().getFirst().message().args().asMap())
+                        .as("step 2b: with what it needs").containsEntry("data", 1L << 50)
+                        .containsEntry("needed", (1L << 51) + 2 * GIB);
+                } finally {
+                    counted.countedBytes = null;
+                }
+                assertThat(backupCountOf(instanceId)).as("step 2b: no row for a refusal that wrote nothing")
+                    .isEqualTo(rowsBefore);
+                assertThat((Object) Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS))
+                    .as("step 2b: nothing stopped").isEqualTo(statusBefore);
+                assertThat(data).as("step 2b: the data is untouched").containsEntry("note", "second");
+
                 // 3. With its target, the operator restores in place: the data is the backup's, and what was written
                 //    since is gone.
                 Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
@@ -445,6 +497,15 @@ class InstanceBackupsTest {
                     .get(FakeNativeDaemons.handleOf(instanceId) + "-data").data;
                 assertThat(restoredData).as("step 3: the volume holds the backup's contents, replaced not merged")
                     .isEqualTo(Map.of("note", "first"));
+
+                // 3b. The app's history, as a tool answer tells it, names the restored backup by its code, never its
+                //     id (2026-11-30: "You restored backup App backup #11 in place" for BK5).
+                String backupCode = RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
+                    String.valueOf((Object) backup.get(InstanceBackupModel.ID)));
+                String told = RecordCodes.inToolAnswer(TenantConduits.operator(), () -> RecordHistories.tell(
+                    Models.get(InstanceModel.class), instanceId, TenantConduits.operator(), null, 20)).toString();
+                assertThat(told).as("step 3b: the restore names the backup by its code")
+                    .contains(backupCode + " in place").doesNotContainPattern("backup #\\d");
 
                 // 4. THE ASSERTION: the fresh backup taken first holds exactly what was replaced, so restoring it in
                 //    place brings that back.

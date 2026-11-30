@@ -17,6 +17,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -42,6 +43,7 @@ public final class FakeMinecraftServer implements AutoCloseable {
     private final AtomicInteger signIns = new AtomicInteger();
     private final List<String> commands = new CopyOnWriteArrayList<>();
     private final Map<String, String> answers = new ConcurrentHashMap<>();
+    private final Set<String> silent = ConcurrentHashMap.newKeySet();
     private volatile int online;
     private volatile int capacity;
     private volatile byte @Nullable [] raw;
@@ -87,6 +89,11 @@ public final class FakeMinecraftServer implements AutoCloseable {
     /** Answers {@code command} over RCON with {@code text} from now on. */
     public void answer(@NonNull String command, @NonNull String text) {
         this.answers.put(command, text);
+    }
+
+    /** Receives {@code command} over RCON from now on and answers nothing, as a server stalled mid-command does. */
+    public void silent(@NonNull String command) {
+        this.silent.add(command);
     }
 
     /** @return every command RCON was sent, in order */
@@ -165,6 +172,9 @@ public final class FakeMinecraftServer implements AutoCloseable {
                     this.signIns.incrementAndGet();
                 } else if (type == 2 && signedIn) {
                     this.commands.add(body);
+                    if (this.silent.contains(body)) {
+                        continue;
+                    }
                     String answer = "list".equals(body) ? "There are " + this.names.size() + " of a max of "
                         + this.capacity + " players online: " + String.join(", ", this.names)
                         : this.answers.getOrDefault(body, "");

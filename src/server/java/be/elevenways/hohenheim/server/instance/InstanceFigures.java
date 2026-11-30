@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimFigureFunctions;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimStatsFunctions;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.instance.LiveFigureView;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -636,6 +637,44 @@ public final class InstanceFigures {
             }
         }
         return secrets;
+    }
+
+    /**
+     * Sends one line to the app's server by the first ask of its package that answers each line it sends by itself
+     * on one of the app's published ports (RCON: lines asked, no pattern needed), and gives back what it answered.
+     *
+     * AIDEV-NOTE: the app's own variables the ask names (its password) are read as the console's own work, never
+     * handed to the caller. Once an ask that can be made is made, the line is the protocol's: a missing reply is said
+     * as one and the line is never typed into the console too, since the server may have run it (a line runs once).
+     * Only an app no such ask can reach (none declared, its port not published, its secret not set:
+     * {@link GameAsk#canAsk}) is the console's.
+     *
+     * @return the protocol that sent it and the server's reply (untrusted text, bounded by its protocol; null when
+     *         none was read); null when no such ask reaches the app or it is not meant to run
+     */
+    public static InstanceOperations.@Nullable LineSent askLine(@NonNull Row instance, @NonNull String line) {
+        Target target = Target.of(instance, GamePackages.of(instance), PublishedPortProbe::forHost);
+        if (target == null || !target.running()) {
+            return null;
+        }
+        for (GamePackage.Ask ask : target.gamePackage().asks().values()) {
+            GameAsk protocol = ask.protocol();
+            if (!protocol.asksLines() || protocol.needsPattern() || !protocol.onPort() || !target.reaches(ask)) {
+                continue;
+            }
+            Target asking = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.INSTANCE_CONSOLE,
+                () -> target.withVariables(new InstanceVariables().ownValuesFor(target.instanceId())));
+            GameAsk.Asking once = new GameAsk.Asking(target.instanceId(), target.lane(),
+                target.ports().get(ask.port()), plainSettings(ask), secretsOf(ask, asking), List.of(line), List.of(),
+                PROBE_WAIT);
+            if (!protocol.canAsk(once)) {
+                continue;
+            }
+            GameAsk.Answer answer = protocol.ask(once);
+            return new InstanceOperations.LineSent(protocol.id(),
+                answer == null || answer.lines().isEmpty() ? null : answer.lines().getFirst());
+        }
+        return null;
     }
 
     /** @return the fact's value in its wire shape, read from the answer of its ask; null when it holds none */
