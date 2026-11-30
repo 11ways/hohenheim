@@ -36,7 +36,8 @@ public class SiteDomainModel extends Model {
 
     /** A linked master keeps a stored record of these rows (docs/cluster.md says which kinds and why). */
     public static final SharedWithPeersBehaviour KEPT_BY_MASTER =
-        SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID));
+        SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID).servedWhile(SiteModel.MODEL_ID,
+            () -> SiteModel.ofLiveSite(SiteDomainModel.SITE)));
 
     /** THE short code a site's address is named by in an assistant's tools: "D12". */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(

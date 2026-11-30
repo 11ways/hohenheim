@@ -336,6 +336,7 @@ public final class ClusterHandlers {
             case HAS_MASTER, MANAGES_OTHERS, BUSY -> 409;
             case NO_SUCH_CODE, EXPIRED, UNREADABLE -> 422;
             case CODES -> 502;
+            case SLOW -> 503;
         });
         return new JsonResult<>(Map.of("refusal", refusal.token()));
     }

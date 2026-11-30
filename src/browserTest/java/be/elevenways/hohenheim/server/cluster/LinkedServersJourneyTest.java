@@ -66,8 +66,10 @@ import be.elevenways.zenit.common.channel.ChannelHandler;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
+import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.edit.SummaryLine;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationResult;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -363,7 +365,7 @@ class LinkedServersJourneyTest {
             // 2b. The master's Sites, Addresses and Certificates lists draw Kuifje's beside its own, by the master's own
             //     cells from Kuifje's record and the state Kuifje told: each under Kuifje's name in the Server column,
             //     opening nothing and offering no selection box; the master's own site stands beside them.
-            assertThat(kuifje.ask("address " + made + " later.kuifje.test")).startsWith("address ");
+            String laterAddress = after("address ", kuifje.ask("address " + made + " later.kuifje.test"));
             String cert = after("certificate ", kuifje.ask("certificate later-cert later.kuifje.test"));
             settle(kuifje);
             String sites = masterList(HohenheimSlugs.SITES, "later-site");
@@ -428,7 +430,8 @@ class LinkedServersJourneyTest {
                 .as("step 2b: the renewal reached the master's list").contains("Kuifje")
                 .doesNotContain("renewal_failing");
 
-            // 3. A change and a removal there are followed.
+            // 3. A change and a removal there are followed; the trashed site's address, which is never trashed itself,
+            //    leaves with it, as Kuifje's own Addresses list no longer shows it.
             assertThat(kuifje.ask("describe " + made + " described-on-kuifje")).isEqualTo("ok");
             settle(kuifje);
             assertThat(PeerRecords.read(peer, SiteModel.MODEL_ID, made).document())
@@ -437,6 +440,8 @@ class LinkedServersJourneyTest {
             settle(kuifje);
             assertThat(PeerRecords.read(peer, SiteModel.MODEL_ID, made)).as("step 3: the removal is followed").isNull();
             assertThat(toldState(peer, "website-" + made)).as("step 3: its app's state went with it").isNull();
+            assertThat(PeerRecords.read(peer, SiteDomainModel.MODEL_ID, laterAddress))
+                .as("step 3: and its address with it").isNull();
             assertThat(titled(masterApps("later-site"), "later-site")).as("step 3: and its row left the list at once")
                 .isNull();
             assertThat(kept(peer)).as("step 3: in step again").isEqualTo(kuifje.ask("counts"));
@@ -752,6 +757,17 @@ class LinkedServersJourneyTest {
                 .isEqualTo("action " + ZenitPrincipalKind.SPOKEN_FOR.id() + " " + ZenitPrincipalKind.LINKED_INSTALL.id()
                     + " " + person);
             settle(kuifje);
+            //    By the app's code the master's describe and its list of the app's children are carried to Kuifje as
+            //    a read is: each answers what Kuifje's own connection answers, the variable just set listed.
+            McpHttpSession.Answer described = master.call("describe", Map.of("code", appCode));
+            assertThat(described.error()).as("step 3: describe " + described.text()).isFalse();
+            assertThat(described.text()).as("step 3: Kuifje's own describe")
+                .isEqualTo(own.call("describe", Map.of("code", appCode)).text());
+            Map<String, Object> ofApp = Map.of("kind", "variable", "of", appCode);
+            McpHttpSession.Answer children = master.call("list", ofApp);
+            assertThat(children.error()).as("step 3: list of the app " + children.text()).isFalse();
+            assertThat(children.text()).as("step 3: Kuifje's own list of its variables").contains("GREETING")
+                .isEqualTo(own.call("list", ofApp).text());
 
             // 4. A code of the master's own site is read on the master: nothing is sent to Kuifje. A read naming that
             //    site and Kuifje's app is refused in words, and nothing is sent either.
@@ -807,14 +823,16 @@ class LinkedServersJourneyTest {
             McpHttpSession.Answer silent = master.call("read", Map.of("codes", List.of(appCode)));
             relay.retarget(kuifje.port());
             assertThat(silent.error()).as("step 8: an error").isTrue();
-            assertThat(silent.text()).as("step 8: in words").isEqualTo("Kuifje does not answer; nothing was changed.");
+            assertThat(silent.text()).as("step 8: in words, a read's").isEqualTo("Kuifje does not answer, so nothing"
+                + " can be read from it now; its pages here show what this server remembers of it.");
 
             // 8. The master's list opens Kuifje's app on the SAME page a workload of the master opens (its Instances
             //    page, the key it keeps it by), drawn from what Kuifje told alone: its name, its host there and its
             //    server, never the master's own app of that number. The tabs that show what runs on Kuifje say they
             //    wait and are not offered, and the page offers the record's own Restart and Stop, as Kuifje tells it
             //    offers them; Roll back, which Kuifje tells does not apply to an app of a kind that keeps no release,
-            //    is not offered, as a local page of that kind offers none.
+            //    is not offered, as a local page of that kind offers none; nor is App update, which Kuifje tells does
+            //    not apply to an app whose template declares no update script.
             String listKey = peer + "-" + appKey;
             String appBase = "/admin/" + HohenheimSlugs.INSTANCES + "/" + listKey;
             String appPage = appBase + "/page/" + RecordOverview.SLUG;
@@ -825,7 +843,8 @@ class LinkedServersJourneyTest {
             assertThat(shown.body()).as("step 8: by Kuifje's facts").contains("carried-app")
                 .contains(ForkedHohenheim.FAKE_HOST).contains("Kuifje")
                 .contains("Logs, console, files, stats, backups, volumes, databases and history wait")
-                .contains("restart_instance").contains("stop_instance").doesNotContain("rollback_instance");
+                .contains("restart_instance").contains("stop_instance").doesNotContain("rollback_instance")
+                .doesNotContain(InstanceOperations.APP_UPDATE.id().getPath());
             assertThat(pagesLinked(shown.body(), appBase))
                 .as("step 8: no tab beside the overview (a strip of one is not drawn)")
                 .isSubsetOf(RecordOverview.SLUG);
@@ -1171,6 +1190,24 @@ class LinkedServersJourneyTest {
             assertThat(unnamedService.all()).as("step 11m: refused by Kuifje on the name field")
                 .extracting(Violation::path).containsExactly(InstanceTemplateOperations.NAME.getName());
             assertThat(kuifje.ask("named served-on-kuifje")).as("step 11m: nothing ran").isEqualTo("none");
+            //      The wizard's Next on its Options step (the validation lane the panel's step route asks) answers
+            //      the Ports step's summary as Kuifje judged the answers: the name, Kuifje's own host by its name,
+            //      then the template's port; nothing runs.
+            served.put(InstanceTemplateOperations.NAME.getName(), "served-on-kuifje");
+            List<FormStep> serviceSteps = PutOnline.PUT_SERVICE_ONLINE.input().form().steps();
+            FormStep portsStep = serviceSteps.stream().filter(step -> step.id().equals(PutOnline.PORTS)).findFirst()
+                .orElseThrow();
+            List<String> beforePorts = serviceSteps.subList(0, serviceSteps.indexOf(portsStep)).stream()
+                .flatMap(step -> step.entryNames().stream()).toList();
+            int beforeSummary = relay.accepted();
+            List<SummaryLine> summarized = OperationPipeline.validate(OperationRequest.of(PutOnline.PUT_SERVICE_ONLINE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(gameKey))
+                .form(served), beforePorts, portsStep);
+            assertThat(relay.accepted()).as("step 11m: the summary was asked of Kuifje").isGreaterThan(beforeSummary);
+            assertThat(summarized).extracting(line -> english(line.value()))
+                .as("step 11m: the name, then Kuifje's host").startsWith("served-on-kuifje", ForkedHohenheim.FAKE_HOST);
+            assertThat(summarized).as("step 11m: then the template's port").hasSizeGreaterThan(2);
+            assertThat(kuifje.ask("named served-on-kuifje")).as("step 11m: still nothing ran").isEqualTo("none");
             served.put(InstanceTemplateOperations.NAME.getName(), "served-on-kuifje");
             Long serviceRun = OperationPipeline.invoke(OperationRequest.of(PutOnline.PUT_SERVICE_ONLINE,
                     CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(gameKey))
@@ -1525,10 +1562,11 @@ class LinkedServersJourneyTest {
             }
 
             // 11x. Put something online on the master asks On which server first (board FO136 Put-Online): this
-            //      server, then Kuifje. Drawn for Kuifje, its cards are Kuifje's templates and its catalogue narrowed
-            //      to Kuifje's; nothing put online without a template is offered there (no carrier takes an operation
-            //      without a subject to another server yet). A template card opens the wizard over Kuifje's template,
-            //      whose run is carried there (step 11m), and an unlinked choice names no server.
+            //      server, then Kuifje. Drawn for Kuifje, its cards are every template Kuifje offers and no way out to
+            //      a catalogue that could use none of them; nothing put online without a template is offered there (no
+            //      carrier takes an operation without a subject to another server yet). A template card opens the
+            //      wizard over Kuifje's template, whose run is carried there (step 11m), and an unlinked choice names
+            //      no server.
             String putOnline = "/admin/" + HohenheimSlugs.PUT_ONLINE;
             assertThat(asAdministrator(putOnline).body()).as("step 11x: asks where first")
                 .contains("data-cms-place-choice").contains("data-cms-place=\"" + peer + "\"")
@@ -1550,13 +1588,13 @@ class LinkedServersJourneyTest {
             String kuifjeChooser = asAdministrator(onKuifje).body();
             assertThat(kuifjeChooser).as("step 11x: drawn for Kuifje, its templates").contains("carried-template")
                 .contains("carried-game")
-                .doesNotContain("data-hh-put-online-group=\"" + PutOnlineGroup.ADDRESS.token() + "\"");
+                .doesNotContain("data-hh-put-online-group=\"" + PutOnlineGroup.ADDRESS.token() + "\"")
+                .doesNotContain("value=\"catalog\"");
             assertThat(asAdministrator(onKuifje + "&choice=template:carried-template").headers()
                     .firstValue("location").orElse("")).as("step 11x: its card opens the wizard over Kuifje's")
                 .contains(PlacedCreates.PARAM + "=" + peer).contains("template=" + templateKey);
-            assertThat(asAdministrator(onKuifje + "&choice=catalog").headers().firstValue("location").orElse(""))
-                .as("step 11x: its catalogue, narrowed to Kuifje's").contains("/admin/"
-                    + HohenheimSlugs.INSTANCE_TEMPLATES).contains("filter.server=kuifje");
+            assertThat(asAdministrator(onKuifje + "&choice=catalog").headers().firstValue("location"))
+                .as("step 11x: no way out to a catalogue is offered there").isEmpty();
             String wizard = asAdministrator(onKuifje + "&template=" + templateKey).body();
             assertThat(wizard).as("step 11x: the wizard over Kuifje's template").contains("data-hh-put-online-what")
                 .contains("carried-template").contains(templateKey).doesNotContain("data-cms-place-choice");
@@ -1954,8 +1992,11 @@ class LinkedServersJourneyTest {
                 .isEqualTo(1);
             ClusterAttention.linkedServers(items);
             assertThat(items).as("step 5: one attention item").hasSize(1);
+            //    Since when is when Kuifje last answered, the moment every held page says too (one source).
+            Instant lastAnswered = LinkState.silentSince(only());
             assertThat(english(items.getFirst().title())).as("step 5: it names the server and since when")
-                .startsWith("Kuifje does not answer since");
+                .startsWith("Kuifje does not answer since").isEqualTo(english(HohenheimMicrocopy.ATTENTION_TITLE
+                    .of("linked_server_not_answering").withArg("name", "Kuifje").withArg("since", lastAnswered)));
 
             // 6. Kuifje is back: the next sweep reads it, the recovery alerts once, and the item is gone. A failure
             //    that ends inside the grace (the address answers nothing for one check) alerts neither way.
@@ -2159,6 +2200,18 @@ class LinkedServersJourneyTest {
                         "join_code", "WWWW-WWWW-WWWW"))))))
                 .as("step 12: this server's own address")
                 .isEqualTo("This is this server's own address. Enter the address of the other Hohenheim.");
+            //    A loopback address, which no link call of this server ever reaches, is refused on the address field in
+            //    words saying so, before any join code is spent; nothing is sent.
+            int beforeLoopback = relay.accepted();
+            Violations loopback = assertThrows(Violations.class, () -> OperationPipeline.invoke(
+                OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
+                    .caller(TestAccessContexts.allAllowed())
+                    .form(Map.of("name", "Loop", "address", "https://127.0.0.1", "join_code", "WWWW-WWWW-WWWW"))));
+            assertThat(loopback.all()).as("step 12: on the address field").extracting(Violation::path)
+                .containsExactly("address");
+            assertThat(words(loopback)).as("step 12: saying why it is never reached")
+                .startsWith("This server cannot call that address: ");
+            assertThat(relay.accepted()).as("step 12: nothing was sent for it").isEqualTo(beforeLoopback);
 
             // The expired code first, then Kuifje's clock stays ahead: the failure budget only ever moves forward.
             String late = codeOf(kuifje.ask("offer"));

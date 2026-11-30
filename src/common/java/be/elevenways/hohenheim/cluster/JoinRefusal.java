@@ -40,7 +40,13 @@ public enum JoinRefusal {
     UNREADABLE("unreadable"),
 
     /** The server could not take its code numbers from the master, so it did not join and nothing changed. */
-    CODES("codes");
+    CODES("codes"),
+
+    /**
+     * The server took its code numbers but giving its things their new codes took longer than the master waits, so it
+     * did not join and nothing changed; asking again may succeed.
+     */
+    SLOW("slow");
 
     private final String token;
 

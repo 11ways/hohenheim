@@ -1423,7 +1423,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         List<SummaryLine> lines = OperationPipeline.validate(OperationRequest.of(PutOnline.PUT_SERVICE_ONLINE,
                 CmsPlacementSurface.ADMIN_ACTION).caller(operator).subjects(List.of(minecraft))
                 .form(serviceForm(PREFIX + "summary", "", "")),
-            before, steps.get(portsAt).summary());
+            before, steps.get(portsAt));
         assertThat(lines).extracting(line -> line.label().key())
             .as("step 1: name, host, then the game port by its purpose")
             .containsExactly("summary_name", "summary_runs_on", "purpose_game");
@@ -1457,7 +1457,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 Map.of(), List.of(portRow("game", "25565", "tcp"), Map.of(PutOnline.PORT_PURPOSE.getName(), "query",
                     PutOnline.PORT_CONTAINER.getName(), "25566", PutOnline.PORT_PROTOCOL.getName(), "udp",
                     PutOnline.PORT_HOST.getName(), "30123")), "")),
-            through, ports.summary());
+            through, ports);
         assertThat(lines).extracting(line -> line.label().key())
             .as("step 2: THE ASSERTION -- What, name, host, then the two rows by their purpose")
             .containsExactly("summary_serves", "summary_name", "summary_runs_on", "purpose_game", "purpose_query");
@@ -1697,7 +1697,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         PutOnline.PUT_WORKLOAD_SERVICE_ONLINE, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
                         .form(form),
                     steps.subList(0, steps.indexOf(ports) + 1).stream().flatMap(step -> step.entryNames().stream())
-                        .toList(), ports.summary());
+                        .toList(), ports);
                 assertThat(summary.getLast().value().filters().asMap().get("workload"))
                     .as("step 2b: the game row is worded for a virtual machine")
                     .isEqualTo(WorkloadIsolation.VIRTUAL_MACHINE.token());

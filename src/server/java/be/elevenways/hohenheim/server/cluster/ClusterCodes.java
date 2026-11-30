@@ -81,6 +81,15 @@ public final class ClusterCodes {
     /** Asks the master for more numbers in the background: at most one call in flight and one waiting. */
     private static final Coalesced REFILL = new Coalesced(REFILLS, ClusterCodes::refill);
 
+    private static final JobRunnerGroup.Member FOLLOW_UPS =
+        RuntimeJobs.GROUP.member("hh-cluster-renumber", JobRunnerGroup.StopMode.DRAIN, 1);
+
+    /** Gives the codes a join left to follow it their new numbers in the background, a batch per transaction. */
+    private static final Coalesced FOLLOW_UP = new Coalesced(FOLLOW_UPS, ClusterCodes::followUp);
+
+    /** How many codes one transaction of the follow-up renumbers: short enough that allocations wait little. */
+    static final int FOLLOW_UP_BATCH = 2_000;
+
     private ClusterCodes() {
     }
 
@@ -137,7 +146,8 @@ public final class ClusterCodes {
 
     /**
      * Takes the blocks a joining server needs from its master and renumbers, inside the caller's transaction (the one
-     * that makes the master's row): every coded thing gets a new number, its old spelling keeps naming its record.
+     * that makes the master's row): every thing the master keeps gets a new number, its old spelling keeps naming its
+     * record. The rest (run history and the like) follows once the join committed ({@link #followJoin}).
      *
      * @param master the master's row, written in the caller's transaction
      * @param key    the key this server presents to that master, as the join brought it
@@ -159,18 +169,27 @@ public final class ClusterCodes {
         takeIn(datasource, master, blocks, true);
     }
 
-    /** Asks the master for more numbers in the background, when this server has one; the minute check asks too. */
-    static void ask() {
-        REFILL.ask();
+    /** Starts, after a join committed, giving the codes it left their new numbers in the background. */
+    static void followJoin() {
+        FOLLOW_UP.ask();
     }
 
     /**
-     * Waits for the codes calls this process asked to end, for tests.
+     * Asks the master for more numbers in the background, when this server has one, and goes on with what a join left
+     * to renumber (a restart or too few numbers stopped it); the minute check asks too.
+     */
+    static void ask() {
+        REFILL.ask();
+        FOLLOW_UP.ask();
+    }
+
+    /**
+     * Waits for the codes calls and the follow-up this process asked to end, for tests.
      *
      * @return false when one was still on its way after the timeout
      */
     public static boolean awaitIdle(@NonNull Duration timeout) {
-        return REFILLS.awaitIdle(timeout);
+        return REFILLS.awaitIdle(timeout) && FOLLOW_UPS.awaitIdle(timeout);
     }
 
     /** Goes back to the own sequence, in the caller's transaction (the one that removes the master's row). */
@@ -178,6 +197,32 @@ public final class ClusterCodes {
         Datasource datasource = datasource();
         fence(datasource);
         CodeBlocks.leave(datasource);
+    }
+
+    /**
+     * The follow-up of a join: a batch at a time, each its own transaction behind the fence, until no code is left
+     * below the master's blocks. Too few numbers asks the master for more and stops: the next minute check goes on.
+     */
+    private static void followUp() {
+        Datasource datasource = datasource();
+        try {
+            while (true) {
+                int[] moved = {0};
+                datasource.withTransaction(transaction -> {
+                    fence(datasource);
+                    Row master = LinkedServers.master();
+                    if (master != null && grantingMaster(datasource) != null) {
+                        moved[0] = CodeBlocks.renumberLeft(datasource, peerKey(master), FOLLOW_UP_BATCH);
+                    }
+                });
+                if (moved[0] == 0) {
+                    return;
+                }
+            }
+        } catch (DomainRefusal refused) {
+            Blast.log("CLUSTER: the codes a join left wait for more numbers -", refused.getMessage());
+            REFILL.ask();
+        }
     }
 
     /** @return how many things on this server get a new code if it joins a master now (core's exact count) */

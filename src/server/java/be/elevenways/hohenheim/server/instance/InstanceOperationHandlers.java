@@ -269,8 +269,12 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.EXEC).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::exec);
+        // Only an app whose template declares an update script is offered it: a fact of the operation, so a master
+        // is told it as this server's offer of its app (CarriedOperations.OFFERS), never a guess of its own.
         OperationHandlers.attach(InstanceOperations.APP_UPDATE).source(SUBJECTS)
-                .applies(InstanceOperationHandlers::authored)
+                .applies(((Applicability<Row>) InstanceOperationHandlers::authored).and(Applicability.keyed(
+                    instance -> instance.get(InstanceModel.TEMPLATE_ID) instanceof Integer id ? id : null,
+                    InstanceAppUpdates::withUpdateScript)))
             .handle(InstanceOperationHandlers::appUpdate);
         // The app's own reads and writes, each through the service the API route reaches, which asks its capability
         // again (console for the log, config for a variable write).

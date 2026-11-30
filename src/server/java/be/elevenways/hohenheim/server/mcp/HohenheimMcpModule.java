@@ -204,7 +204,11 @@ public final class HohenheimMcpModule implements ZenitModule {
                     + " value read can be sent back as it is.",
                 "Creating an app does not deploy it: call deploy and follow its run with "
                     + OperationRunOperations.READ.assistantName() + "; describe with a code says what you can do to"
-                    + " that record now, each as the exact tool call.")
+                    + " that record now, each as the exact tool call.",
+                "No tool links two Hohenheims: an administrator does it in the panel under Servers, with Let another"
+                    + " Hohenheim manage this server on the server to be managed (it shows a join code) and Add a"
+                    + " Hohenheim server on the managing one. Once linked, every tool here works on the other's"
+                    + " things by their codes.")
             .build());
     }
 

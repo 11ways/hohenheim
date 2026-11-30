@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.server.net.FetchOutcome;
@@ -245,9 +246,23 @@ final class LinkCalls {
         return current;
     }
 
+    /**
+     * @param baseUrl a linked server's address
+     * @return why this server's link calls can never reach it (a loopback address, a private one this server's
+     *         operator did not allow at boot, a name that resolves nowhere), in words; null when they may
+     */
+    static @Nullable Microcopy neverReached(@NonNull String baseUrl) {
+        OutboundUrlGuard.Verdict verdict = guard().check(baseUrl, OutboundUrlGuard.OPT_IN_CHECK_TIMEOUT);
+        return verdict instanceof OutboundUrlGuard.Refused refused ? refused.message() : null;
+    }
+
+    /** @return THE guard every link call is judged by */
+    private static @NonNull OutboundUrlGuard guard() {
+        return OutboundUrlGuard.optingIn(HohenheimSettings.Cluster.ALLOW_PRIVATE_NETWORKS).forSchemes("https");
+    }
+
     private static @NonNull PinnedFetcher built(@NonNull Duration deadline) {
-        return PinnedFetcher.builder(OutboundUrlGuard.optingIn(HohenheimSettings.Cluster.ALLOW_PRIVATE_NETWORKS)
-                .forSchemes("https"))
+        return PinnedFetcher.builder(guard())
             .connectTimeout(Duration.ofSeconds(5))
             .deadline(deadline)
             .maxBodyBytes(MAX_ANSWER_BYTES)

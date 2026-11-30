@@ -414,6 +414,7 @@ public final class LinkedServers {
             String ownKey = SecureTokens.randomToken(KEY_BYTES);
             OneTimeCodes.Redeemed<Row> redeemed;
             Now.Stopwatch asked = Now.stopwatch();
+            boolean[] slow = {false};
             try {
                 redeemed = CODES.redeem(text(body.get("code")), scope, code -> {
                     Row master = Models.get(LinkedServerModel.class).createEmptyRow();
@@ -431,15 +432,17 @@ public final class LinkedServers {
                     // The master waits one call deadline for this answer: a join that took half of it is given up
                     // here, so it is never kept on this side while the master stopped waiting.
                     if (asked.elapsedNanos() > JOIN_ANSWER_WITHIN.toNanos()) {
+                        slow[0] = true;
                         throw new DomainRefusal(ZenitRefusalReason.SERVICE_UNAVAILABLE, "the code numbers took longer"
-                            + " than " + JOIN_ANSWER_WITHIN + " to arrive");
+                            + " than " + JOIN_ANSWER_WITHIN + " to arrive and be taken");
                     }
                     return master;
                 });
             } catch (DomainRefusal noNumbers) {
                 Blast.log("CLUSTER: a join is refused, the code numbers were not taken -", noNumbers.getMessage());
                 // A switch of where numbers come from held the fence past the wait: busy, as a held creation lease is.
-                return new Refused(noNumbers.is(ZenitRefusalReason.IN_PROGRESS) ? JoinRefusal.BUSY : JoinRefusal.CODES);
+                return new Refused(noNumbers.is(ZenitRefusalReason.IN_PROGRESS) ? JoinRefusal.BUSY
+                    : slow[0] ? JoinRefusal.SLOW : JoinRefusal.CODES);
             }
             return switch (redeemed) {
                 case OneTimeCodes.Refused<Row> refused -> new Refused(switch (refused.why()) {
@@ -447,7 +450,11 @@ public final class LinkedServers {
                     case NO_SUCH_CODE -> JoinRefusal.NO_SUCH_CODE;
                     case EXPIRED -> JoinRefusal.EXPIRED;
                 });
-                case OneTimeCodes.Used<Row> used -> new Accepted(ownStatus(ownKey));
+                case OneTimeCodes.Used<Row> used -> {
+                    // The codes of what the master keeps moved inside the join; the rest follow now it committed.
+                    ClusterCodes.followJoin();
+                    yield new Accepted(ownStatus(ownKey));
+                }
             };
         } finally {
             lease.release();
@@ -517,6 +524,13 @@ public final class LinkedServers {
         if (baseUrl.equalsIgnoreCase(ownBase)) {
             throw Violations.ofField("address", address, HohenheimMicrocopy.VIOLATIONS.of("linked_server_address_own"));
         }
+        // An address no link call of this server may ever reach is refused on its field, saying which rule it fails,
+        // before a join code is spent on it.
+        Microcopy neverReached = LinkCalls.neverReached(baseUrl);
+        if (neverReached != null) {
+            throw Violations.ofField("address", address, HohenheimMicrocopy.VIOLATIONS
+                .of("linked_server_address_unreachable").withArg("why", neverReached));
+        }
         UUID id = Uuids.v7();
         String theirKey = SecureTokens.randomToken(KEY_BYTES);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -539,7 +553,7 @@ public final class LinkedServers {
                 : JoinRefusal.UNREADABLE;
             throw switch (refusal) {
                 case NO_SUCH_CODE, EXPIRED, TOO_MANY_TRIES -> Violations.ofField("join_code", code, refusal.message());
-                case HAS_MASTER, MANAGES_OTHERS, BUSY, UNREADABLE, CODES -> Violations.ofForm(refusal.message());
+                case HAS_MASTER, MANAGES_OTHERS, BUSY, UNREADABLE, CODES, SLOW -> Violations.ofForm(refusal.message());
             };
         }
         return recorded(id, trimmed, baseUrl, theirKey, joined);

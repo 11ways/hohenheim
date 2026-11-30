@@ -20,7 +20,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Set;
 import java.util.Map;
 
 /**
@@ -108,9 +111,20 @@ public final class InstanceAppUpdates {
             Change.fact(HohenheimActivityAction.APP_UPDATE_FAILED, Map.of(HohenheimActivityAction.REASON_KEY, reason)));
     }
 
-    /** Whether this instance's template declares an update script. */
-    public static boolean hasUpdateScript(@NonNull Row instance) {
-        return updateScriptOf(instance) != null;
+    /**
+     * @param templateIds the templates of the asked apps
+     * @return those of them that declare an update script; one read whatever their number
+     */
+    public static @NonNull Set<Integer> withUpdateScript(@NonNull Set<Integer> templateIds) {
+        Set<Integer> scripted = new HashSet<>();
+        for (Row template : Models.get(InstanceTemplateModel.class).find()
+                .where(InstanceTemplateModel.ID.in(List.copyOf(templateIds)))
+                .only(InstanceTemplateModel.ID, InstanceTemplateModel.UPDATE_SCRIPT).all()) {
+            if (Texts.blankAsNull(template.get(InstanceTemplateModel.UPDATE_SCRIPT)) != null) {
+                scripted.add(template.get(InstanceTemplateModel.ID));
+            }
+        }
+        return scripted;
     }
 
     private static @Nullable String updateScriptOf(@NonNull Row instance) {

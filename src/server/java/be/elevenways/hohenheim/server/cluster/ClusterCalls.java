@@ -198,7 +198,9 @@ final class ClusterCalls implements PeerCalls.Carrier {
         LinkCalls.Answer answer = LinkCalls.carried(server.get(LinkedServerModel.BASE_URL),
             server.get(LinkedServerModel.LINK_KEY), body, caller.locales().tags(), call.prompt());
         CarriedCallRefusal unsure = call.writes() ? CarriedCallRefusal.MAY_HAVE_ARRIVED
-            : CarriedCallRefusal.NOT_ANSWERING;
+            : CarriedCallRefusal.READ_NOT_ANSWERING;
+        CarriedCallRefusal silent = call.writes() ? CarriedCallRefusal.NOT_ANSWERING
+            : CarriedCallRefusal.READ_NOT_ANSWERING;
         return switch (answer) {
             case LinkCalls.Answered answered when answered.status() == 200 -> {
                 if (!(answered.body().get("answer") instanceof Map<?, ?> wire)) {
@@ -218,10 +220,10 @@ final class ClusterCalls implements PeerCalls.Carrier {
             case LinkCalls.Answered answered when answered.status() == 404 || answered.status() == 400 ->
                 refused(CarriedCallRefusal.OTHER_VERSION, name);
             case LinkCalls.Answered answered when answered.status() == 429 ->
-                refused(CarriedCallRefusal.NOT_ANSWERING, name);
+                refused(silent, name);
             case LinkCalls.Answered answered -> refused(unsure, name);
             case LinkCalls.Failed failed when failed.failure() == LinkFailure.UNREACHABLE ->
-                refused(CarriedCallRefusal.NOT_ANSWERING, name);
+                refused(silent, name);
             case LinkCalls.Failed failed -> refused(unsure, name);
         };
     }

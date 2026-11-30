@@ -70,7 +70,9 @@ import be.elevenways.zenit.common.orm.code.RecordCodeModel;
 import be.elevenways.zenit.common.orm.history.ActionModel;
 import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.peer.SharedModels;
+import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -642,8 +644,12 @@ final class ForkedHohenheim implements AutoCloseable {
                 case "code" -> "code " + RecordCodes.codeUnjudged(model(words[1]), words[2]);
                 // "key-of MODEL CODE": the key of the record a code, a retired spelling too, names here.
                 case "key-of" -> "key " + RecordCodes.keyOfCode(model(words[1]), words[2]);
-                // Every current allocated code here, sorted, joined by semicolons.
+                // Every current allocated code here, sorted, joined by semicolons, once what a join left to renumber
+                // after it answered (run history and the like) has its new numbers.
                 case "codes" -> {
+                    if (!ClusterCodes.awaitIdle(Duration.ofSeconds(50))) {
+                        yield "codes still being renumbered";
+                    }
                     List<String> codes = new ArrayList<>();
                     for (Row code : new RecordCodeModel(Models.get(LinkedServerModel.class).getResolvedDatasource())
                             .find().noCache().where(RecordCodeModel.NUMBER.isNotNull())
@@ -775,11 +781,14 @@ final class ForkedHohenheim implements AutoCloseable {
                     Models.get(InstanceVariableModel.class).save(variable);
                     yield "variable " + variable.get(InstanceVariableModel.ID);
                 }
-                // Every shared kind this server holds rows of, as "model=count" sorted, joined by semicolons.
+                // Every shared kind this server holds rows of, as "model=count" sorted, joined by semicolons: the rows
+                // it serves, so an address of a trashed site is none.
                 case "counts" -> {
                     List<String> counts = new ArrayList<>();
                     for (Model model : SharedModels.served()) {
-                        long count = model.find().noCache().count();
+                        Criteria living = model.getSchema().getBehaviour(SharedWithPeersBehaviour.class).living();
+                        long count = living == null ? model.find().noCache().count()
+                            : model.find().noCache().where(living).count();
                         if (count > 0) {
                             counts.add(model.getModelId() + "=" + count);
                         }

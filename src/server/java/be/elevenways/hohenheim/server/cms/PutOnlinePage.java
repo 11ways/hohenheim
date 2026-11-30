@@ -305,12 +305,12 @@ public final class PutOnlinePage extends PanelPage {
      * The chooser's groups in {@link PutOnlineGroup} order, each with its cards; every card's flow is recorded in
      * {@code targets} under the card's value, so the pick is resolved from the same list it was drawn from.
      *
-     * AIDEV-NOTE: on a linked server only its templates are offered (and its catalogue), the ones it told it offers
-     * to put online ({@link #offeredTemplates}): a template's operation runs where its template lives
-     * (RUNS_WHERE_SUBJECT_LIVES), carried there by the one carrier. Every other card puts a thing online with no
-     * subject (an address, a stream, a workload or machine of a kind): nothing carries an operation without a subject
-     * to another server yet, so those cards are not offered there.
-     *
+     * AIDEV-NOTE: on a linked server only its templates are offered, the ones it told it offers to put online
+     * ({@link #offeredTemplates}): a template's operation runs where its template lives (RUNS_WHERE_SUBJECT_LIVES),
+     * carried there by the one carrier. Those cards are every template that server offers, so its catalogue is no way
+     * on (the master's catalogue opens and uses no template of another server). Every other card puts a thing online
+     * with no subject (an address, a stream, a workload or machine of a kind): nothing carries an operation without a
+     * subject to another server yet, so those cards are not offered there.
      * @param place the linked server the chooser is drawn for, null for this one
      */
     private static @NonNull List<Map<String, Object>> groups(@NonNull PanelRequest request,
@@ -323,19 +323,14 @@ public final class PutOnlinePage extends PanelPage {
                 family.name(), resolve(family.cardLine(), request), templateTarget(request, family.current(), place));
         }
         // At a project's address a person the project's allowance binds chooses among its templates alone: the
-        // catalog and the kinds' own forms are no way in there.
-        if (ProjectAllowances.templatesAtDoor(request.access()) != null) {
+        // catalog and the kinds' own forms are no way in there. A linked server's cards are every template it offers.
+        if (place != null || ProjectAllowances.templatesAtDoor(request.access()) != null) {
             return groupsOf(request, cards);
         }
         card(cards, targets, PutOnlineGroup.TEMPLATE, "catalog", "folder-open",
             resolve(HohenheimMicrocopy.PUT_ONLINE.of("catalog"), request),
                 resolve(HohenheimMicrocopy.PUT_ONLINE.of("catalog_help"), request),
-            place == null ? CmsRoutes.list(request.panelSlug(), HohenheimSlugs.INSTANCE_TEMPLATES)
-                : PlacedCreateWrites.listShowing(request.panel(), Objects.requireNonNull(request.panel().entryBySlug(
-                    HohenheimSlugs.INSTANCE_TEMPLATES), "the template catalogue"), place));
-        if (place != null) {
-            return groupsOf(request, cards);
-        }
+            CmsRoutes.list(request.panelSlug(), HohenheimSlugs.INSTANCE_TEMPLATES));
         boolean admin = HohenheimAccess.isAdmin(request.access());
         for (InstanceKindInfo info : InstanceKindRegistry.registry()) {
             PutOnlineGroup group = info.putOnlineGroup();

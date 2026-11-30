@@ -18,8 +18,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 public enum CarriedCallRefusal {
 
-    /** Nothing reached the server, or a call that changes nothing got no answer. */
+    /** Nothing reached the server for a call that may change something: nothing was changed. */
     NOT_ANSWERING("not_answering"),
+
+    /** A call that only reads got no answer: nothing is read from the server now, and nothing changed. */
+    READ_NOT_ANSWERING("read_not_answering"),
 
     /** A call that may change something was sent and got no usable answer: it may or may not have been carried out. */
     MAY_HAVE_ARRIVED("may_have_arrived"),
@@ -56,7 +59,8 @@ public enum CarriedCallRefusal {
      */
     public boolean answeredByTheServer() {
         return switch (this) {
-            case NOT_ANSWERING, MAY_HAVE_ARRIVED, REFUSED, OTHER_VERSION, GONE, NOT_ADMINISTRATOR -> false;
+            case NOT_ANSWERING, READ_NOT_ANSWERING, MAY_HAVE_ARRIVED, REFUSED, OTHER_VERSION, GONE,
+                 NOT_ADMINISTRATOR -> false;
         };
     }
 

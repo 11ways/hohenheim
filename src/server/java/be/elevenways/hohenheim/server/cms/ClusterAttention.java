@@ -51,8 +51,8 @@ public final class ClusterAttention {
                 "server",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("linked_server_" + state.token())
                     .withArg("name", String.valueOf((Object) row.get(LinkedServerModel.NAME)))
-                    .withArg("since", Objects.requireNonNullElse(row.get(LinkedServerModel.FAILING_SINCE),
-                        Instant.EPOCH)),
+                    .withArg("since", Objects.requireNonNullElse(state == LinkState.NOT_ANSWERING
+                        ? LinkState.silentSince(row) : row.get(LinkedServerModel.FAILING_SINCE), Instant.EPOCH)),
                 failure == null ? null : failure.label(),
                 CmsRoutes.list(ADMIN, HohenheimSlugs.SERVERS),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_linked_servers")));

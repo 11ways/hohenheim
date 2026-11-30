@@ -43,6 +43,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -326,8 +327,15 @@ public final class ApplicationReleases {
 
     /**
      * Stop the application's running releases -- the serving one plus any still-draining
-     * retired one. Never throws: a failed stop leaves the claims parked by
+     * retired one. A release that refuses the stop in words (another operation holds it, a deploy still starting it)
+     * refuses the application's Stop in those words; any other failure leaves the claims parked by
      * InstanceService.stop and the reconciler surfaces the rest.
+     *
+     * AIDEV-NOTE: a refusal used to be logged and swallowed, so a Stop pressed while the app was still starting
+     * answered as done and did nothing (rehearsal U1.16, 2026-11-30).
+     *
+     * @throws DomainRefusal a release's refusal of its stop
+     * @throws Violations    a release's refusal of its stop, in its words
      */
     public static void stopFor(int applicationId) {
         try {
@@ -341,11 +349,14 @@ public final class ApplicationReleases {
                 }
                 return null;
             });
+        } catch (DomainRefusal | Violations refused) {
+            throw refused;
         } catch (Exception e) {
             Blast.log("APPLICATION: stop of application", applicationId, "failed -",
                 e.getMessage());
+        } finally {
+            ApplicationUpstreams.invalidate(applicationId);
         }
-        ApplicationUpstreams.invalidate(applicationId);
     }
 
     /**

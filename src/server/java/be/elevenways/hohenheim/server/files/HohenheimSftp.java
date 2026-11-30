@@ -15,6 +15,8 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.zenit.common.peer.SpokenForPrincipal;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -183,14 +185,25 @@ public final class HohenheimSftp {
             apps.forEach(app -> ways.put(app, off));
             return ways;
         }
-        PrincipalRef account = reader.principal().reference();
-        Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
-        String email = user == null ? null : user.get(UserModel.EMAIL);
         String host = publicHost();
         if (host == null) {
             String base = ExternalUrls.configuredBase();
             host = base == null ? null : URI.create(base).getHost();
         }
+        // Asked on a master that speaks for the reader, the files live HERE, on the server the master manages: the
+        // way in names this server, never "this server's own address", which reads as the master's.
+        if (reader.principal() instanceof SpokenForPrincipal) {
+            Microcopy held = HohenheimMicrocopy.HOHENHEIM
+                .of(host == null ? "app_files_way_sftp_held_here" : "app_files_way_sftp_held")
+                .withArg("server", LinkedServers.ownName())
+                .withArg("host", host == null ? "" : host)
+                .withArg("port", String.valueOf(server.port()));
+            apps.forEach(app -> ways.put(app, held));
+            return ways;
+        }
+        PrincipalRef account = reader.principal().reference();
+        Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
+        String email = user == null ? null : user.get(UserModel.EMAIL);
         Microcopy way = HohenheimMicrocopy.HOHENHEIM
             .of(host == null ? "app_files_way_sftp_here" : "app_files_way_sftp")
             .withArg("host", host == null ? "" : host)

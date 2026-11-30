@@ -77,7 +77,7 @@ public enum LinkState {
     }
 
     /**
-     * @param since when the calls started failing, read by the states that say it
+     * @param since since when it is silent ({@link #silentSince}), read by the states that say it
      * @return the state in words ("Does not answer since 14:02")
      */
     public @NonNull Microcopy label(@Nullable Instant since) {
@@ -122,8 +122,23 @@ public enum LinkState {
     public static @NonNull RecordHealth verdict(@NonNull Row row, @NonNull String ownVersion) {
         LinkState state = of(row, ownVersion);
         LinkFailure failure = LinkFailure.byToken(row.get(LinkedServerModel.LAST_FAILURE));
-        return new RecordHealth(state.tone, state.label(row.get(LinkedServerModel.FAILING_SINCE)),
+        return new RecordHealth(state.tone, state.label(state == NOT_ANSWERING ? silentSince(row)
+                : row.get(LinkedServerModel.FAILING_SINCE)),
             failure == null ? null : failure.label(), List.of(), null);
+    }
+
+    /**
+     * THE moment every page says a server that does not answer is silent since: when it last answered, as its held
+     * records are shown as it had them then; when it never answered, when its calls started failing.
+     *
+     * AIDEV-NOTE: the Servers page once said the first failure and the held pages the last answer, so one silence read
+     * as two times (rehearsal U1.23, 2026-11-30).
+     *
+     * @return null for a server that neither answered nor failed
+     */
+    public static @Nullable Instant silentSince(@NonNull Row row) {
+        Instant lastSeen = row.get(LinkedServerModel.LAST_SEEN_AT);
+        return lastSeen != null ? lastSeen : row.get(LinkedServerModel.FAILING_SINCE);
     }
 
     /** @return the verdict of this server's own row, which answers by being the one asked */

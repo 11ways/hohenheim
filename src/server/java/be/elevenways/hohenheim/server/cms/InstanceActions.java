@@ -16,7 +16,6 @@ import be.elevenways.zenit.server.peer.KeptRow;
 import java.util.Objects;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
-import be.elevenways.hohenheim.server.instance.InstanceAppUpdates;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateCapture;
@@ -378,7 +377,7 @@ final class InstanceActions {
 
     /**
      * In-place app update: the template's update_script runs inside the RUNNING system. The operation's gate (config)
-     * and its applies (no generated instance) decide who sees it; only an instance with an update script offers it.
+     * and its applicability (no generated instance, a template declaring an update script) decide who sees it.
      */
     private static @NonNull PanelAction<Row> appUpdateAction(boolean delegated) {
         return PanelAction.<Row, String>places(InstanceOperations.APP_UPDATE, ActionPlacement.ROW,
@@ -389,9 +388,6 @@ final class InstanceActions {
             .icon(Icon.of("arrow-up-from-bracket"))
             .inlineOnRecord(false)
             .inlineInRow(false)
-            // A linked server's app names that server's template by that server's id: whether it has an update script
-            // is that server's to judge when the call arrives, never a read of this server's template of that id.
-            .hiddenWhen(row -> !(row instanceof HeldRow) && !InstanceAppUpdates.hasUpdateScript(row))
             .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, delegated, access))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("app_update"),
                 HohenheimMicrocopy.INSTANCE.of("app_update_confirm"), ActionStyle.DEFAULT))
