@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -257,6 +258,9 @@ class AppImageFollowersTest {
             for (String name : List.of("follow-count-b", "follow-count-c", "follow-count-d")) {
                 follower(name, three);
             }
+            // Every committed write of a shared kind nudges a master in the background, one read of the link each:
+            // settled first, so the probe counts the convergence's reads alone.
+            settle();
 
             // 1. Without a container: one read, counted warm as the framework's flat-count measure takes it (the
             //    first read of a fresh fork fills what every later one reuses, a cost no app adds).
@@ -535,6 +539,7 @@ class AppImageFollowersTest {
         assertThat(ReleaseEngine.awaitDrainsIdle(Duration.ofSeconds(30))).as("the drains settled").isTrue();
         assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(30))).as("the background work settled")
             .isTrue();
+        assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(30))).as("the master's nudges settled").isTrue();
     }
 
     /** Moves the clock a second on, so a release created next is later than every start before it. */
