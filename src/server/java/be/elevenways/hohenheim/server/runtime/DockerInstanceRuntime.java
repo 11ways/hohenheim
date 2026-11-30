@@ -20,10 +20,12 @@ import be.elevenways.protoblast.common.time.Pace;
 import java.time.Duration;
 
 import java.io.BufferedInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -517,6 +519,13 @@ public final class DockerInstanceRuntime
 
     // -- FileStagingSupport ---------------------------------------------------
 
+    /**
+     * AIDEV-NOTE: each file lands owned as the file it replaces is, else as the nearest folder above it that is there,
+     * the folders it needs made with that same owner; the owner is read from the archive API's own header, so a
+     * created-but-never-started container is read alike. A config file once landed root-owned in a volume its
+     * workload runs as another user in (found 2026-11-30: an imported proxy's velocity.toml went from 1001 to root,
+     * a backend's config/paper-global.yml and its folder were made root's).
+     */
     @Override
     public void stageFiles(@NonNull String handle,
                            @NonNull List<FileStagingSupport.StagedFile> files,
@@ -528,35 +537,55 @@ public final class DockerInstanceRuntime
         // so the container must be attributably OURS: a same-named foreign container
         // is a name collision, never a push target.
         requireOurs(handle, ownerLabels, "stage config files into");
-        // The StackDeployer staging shape: a temp tree pushed through the archive API,
-        // so remote daemons work identically and no host bind mount ever exists.
-        java.nio.file.Path staging = java.nio.file.Files.createTempDirectory("hohenheim-instance-files");
-        try {
-            List<String> relativeFiles = new ArrayList<>();
-            for (FileStagingSupport.StagedFile file : files) {
-                String relative = file.containerPath().startsWith("/")
-                    ? file.containerPath().substring(1) : file.containerPath();
-                if (relative.isBlank()) {
-                    throw new IOException("Refusing config file path '" + file.containerPath() + "'");
-                }
-                java.nio.file.Path target = staging.resolve(relative).normalize();
-                if (!target.startsWith(staging)) {
-                    throw new IOException("Refusing config file path '" + file.containerPath() + "'");
-                }
-                java.nio.file.Files.createDirectories(target.getParent());
-                java.nio.file.Files.writeString(target, file.content());
-                applyMode(target, file.mode());
-                // The NORMALIZED name ("etc//a.conf" -> "etc/a.conf"): the archive lane
-                // refuses a name with empty or dot segments rather than guessing.
-                relativeFiles.add(staging.relativize(target).toString());
+        for (FileStagingSupport.StagedFile file : files) {
+            List<String> segments = Tar.segmentsOf(file.containerPath().startsWith("/")
+                ? file.containerPath().substring(1) : file.containerPath());
+            if (segments.isEmpty()) {
+                throw new IOException("Refusing config file path '" + file.containerPath() + "'");
             }
-            // File entries ONLY: a tar that carries the intermediate directories re-owns
-            // an EXISTING container directory to root at extraction, which bricks any
-            // non-root image whose config lives in its own writable volume (Velocity).
-            this.docker.putArchiveFiles(handle, "/", staging, relativeFiles);
-        } finally {
-            FileTrees.deleteQuietly(staging);
+            // The folders the file needs that are not there, outermost first, and the owner it takes.
+            List<String> missing = new ArrayList<>();
+            Tar.Owner owner = null;
+            for (int depth = segments.size(); depth >= 0 && owner == null; depth--) {
+                String path = "/" + String.join("/", segments.subList(0, depth));
+                owner = this.ownerAt(handle, path);
+                if (owner == null && depth > 0 && depth < segments.size()) {
+                    missing.addFirst(String.join("/", segments.subList(0, depth)));
+                }
+            }
+            byte[] content = file.content().getBytes(StandardCharsets.UTF_8);
+            int mode;
+            try {
+                mode = Integer.parseInt(file.mode(), 8);
+            } catch (NumberFormatException error) {
+                throw new IOException("Bad file mode '" + file.mode() + "' (expected octal like 0644)");
+            }
+            long now = Now.instant().getEpochSecond();
+            String entry = String.join("/", segments);
+            this.docker.putArchiveEntries(handle, "/", owner, writer -> {
+                for (String folder : missing) {
+                    writer.addDirectory(folder, 0755, now);
+                }
+                writer.addFile(entry, content.length, mode, now, new java.io.ByteArrayInputStream(content));
+            });
         }
+    }
+
+    /**
+     * @return the owner of what is at the path in the container, null when nothing is there
+     * @throws IOException when the daemon cannot answer
+     */
+    private Tar.@Nullable Owner ownerAt(@NonNull String handle, @NonNull String path) throws IOException {
+        try {
+            this.docker.statArchivePath(handle, path);
+        } catch (FileNotFoundException absent) {
+            return null;
+        }
+        // Only the first header is read: a folder's archive is its whole tree, and the read ends there.
+        return this.docker.readArchiveTar(handle, path, Long.MAX_VALUE, in -> {
+            Tar.Entry first = new Tar.Reader(in).next();
+            return first == null ? null : first.owner();
+        });
     }
 
     private static void applyMode(java.nio.file.Path file, String mode) throws IOException {

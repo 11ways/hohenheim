@@ -578,6 +578,11 @@ class SftpJourneyTest {
             .contains(HohenheimAccess.FILES_ALL.value());
         assertThat(InstanceSftpRealm.passwordScopes(holder(reader), false))
             .as("step 4b: a tenant's never does").doesNotContain(HohenheimAccess.FILES_ALL.value());
+        assertThat(InstanceSftpRealm.passwordWorks(holder(operator), true))
+            .as("step 4b: an account's own session is no key to sign in with, so its read claims none").isFalse();
+        assertThat(InstanceSftpRealm.passwordWorks(AccessContext.detached(Objects.requireNonNull(
+                ApiKeyService.authenticate(operatorPassword))), true))
+            .as("step 4b: the operator's SFTP password, calling a tool, is told it works as the password").isTrue();
         try (Connection operating = client.signIn(port,
                 InstanceSftpRealm.username("sftp-operator@live.test", String.valueOf(id)),
             operatorPassword)) {

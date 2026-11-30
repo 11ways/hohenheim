@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -79,6 +80,9 @@ import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.operation.OperationCommand;
+import be.elevenways.zenit.common.operation.OperationSteps;
+import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationVerb;
@@ -314,10 +318,11 @@ public final class DatabaseParts {
             .register();
 
     /**
-     * Dumps the database to the backup target beside its nightly dumps, now, in the background; offered dead on a
-     * temporary database, on one that is not running and while no backup target is set.
+     * Dumps the database to the backup target beside its nightly dumps, now, as a background run whose code the
+     * answer names and whose progress the panel shows; offered dead on a temporary database, on one that is not
+     * running and while no backup target is set. Answers the dump's id.
      */
-    public static final Operation<Row, Void, Void> BACK_UP_NOW =
+    public static final Operation<Row, Void, Integer> BACK_UP_NOW =
         Operation.declare(HohenheimIds.id("back_up_database"))
             .happened(OperationSentences.of("back_up_database"))
             .label(HohenheimMicrocopy.DATABASE.of("back_up_now"))
@@ -326,7 +331,10 @@ public final class DatabaseParts {
             .one(DATABASE)
             .verb(HohenheimVerbs.BACK_UP)
             .gate(HohenheimSources.OPERATOR)
-            .command(CmsCommands.EXTERNAL)
+            .result(Integer.class)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .background(OperationSteps.of(
+                OperationSteps.step("back_up", HohenheimMicrocopy.DATABASE.of("back_up_now_step"))))
             .register();
 
     /** The recorded escape hatch once a normal destroy failed: the record goes, the host may keep orphans. */
@@ -428,8 +436,10 @@ public final class DatabaseParts {
         OperationHandlers.attach(BACK_UP_NOW)
             .availability(Availability.batch((databases, access) -> backUpUnavailable(databases)))
             .handle(call -> {
-                DatabaseBackups.backUpInBackground(call.subject());
-                return null;
+                Row dump = DatabaseBackups.backUpNow(call.subject());
+                call.reportStepDone(HohenheimMicrocopy.DATABASE.of("back_up_now_done")
+                    .withArg("name", TenantDatabases.shownName(call.subject())));
+                return dump.get(DatabaseDumpModel.ID);
             });
         OperationHandlers.attach(MOVE_TO_SHARED)
             // Its hosts, their shared engines and the records on them read once for the page.
@@ -988,13 +998,11 @@ public final class DatabaseParts {
     }
 
     /**
-     * "Back up now" in the row and the record heading; the dump runs in the background and lands in the Backups card.
+     * "Back up now" in the row and the record heading: a run whose progress the panel follows; the dump lands in the
+     * Backups card.
      */
     private static @NonNull PanelAction<Row> backUpNow() {
-        return PanelAction.<Row, Void>places(BACK_UP_NOW, ActionPlacement.ROW,
-                (request, result) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE.of("back_up_started")
-                    .withArg("name", PageShownNames.ofDatabase(request.subject()))))
-            .build();
+        return PanelAction.<Row, Integer>placesRun(BACK_UP_NOW, ActionPlacement.ROW).build();
     }
 
     /**

@@ -9,6 +9,8 @@ import be.elevenways.protoblast.common.text.YamlKeys;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The registry of the config file formats an owned part may be declared in ({@link FileFormat}), and Hohenheim's
@@ -23,47 +25,80 @@ public final class FileFormats {
 
     public static final Registry<FileFormat> REGISTRY = Registry.autoLoaded(HohenheimIds.id("file_format"));
 
-    /** TOML: an owned key is a top-level table, its body carried whole. */
-    public static final FileFormat TOML = register(new FileFormat() {
-        @Override
-        public @NonNull Identifier id() {
-            return HohenheimIds.id("toml");
-        }
+    /** The splice of one format, its refusal carrying its line and column. */
+    @FunctionalInterface
+    private interface Splice {
+        @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned);
+    }
 
-        @Override
-        public @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned) {
-            try {
-                return TomlTables.carry(from, into, owned);
-            } catch (TomlTables.FormatException unreadable) {
-                throw new FileFormat.Unreadable(unreadable.getMessage(), unreadable.line(), unreadable.column(),
-                    unreadable);
-            }
-        }
-    });
+    /** The owned keys of one format a document gives no place to. */
+    @FunctionalInterface
+    private interface Placeless {
+        @NonNull List<String> in(@NonNull String document, @NonNull List<String> owned);
+    }
 
-    /** Block-style YAML: an owned key is a dotted key path, its node carried whole. */
-    public static final FileFormat YAML = register(new FileFormat() {
-        @Override
-        public @NonNull Identifier id() {
-            return HohenheimIds.id("yaml");
-        }
+    /** TOML: an owned key is a top-level table, named bare (a dotted name would be a sub-table), its body carried. */
+    public static final FileFormat TOML = register("toml", key -> !key.isBlank() && !key.contains("."),
+        TomlTables::carry, (document, owned) -> {
+            Set<String> tables = TomlTables.tables(document);
+            return owned.stream().filter(table -> !tables.contains(table)).toList();
+        });
 
-        @Override
-        public @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned) {
-            try {
-                return YamlKeys.carry(from, into, owned);
-            } catch (YamlKeys.FormatException unreadable) {
-                throw new FileFormat.Unreadable(unreadable.getMessage(), unreadable.line(), unreadable.column(),
-                    unreadable);
-            }
-        }
-    });
+    /**
+     * Block-style YAML: an owned key is a dotted key path, its node carried whole. A path the owner's own file lacks is
+     * not refused (the coordinator's ruling of 2026-11-30 names TOML tables); it is left as the workload has it.
+     */
+    public static final FileFormat YAML = register("yaml",
+        key -> !key.isBlank() && !List.of(key.split("\\.", -1)).contains(""), YamlKeys::carry,
+        (document, owned) -> List.of());
 
     private FileFormats() {
     }
 
-    private static @NonNull FileFormat register(@NonNull FileFormat format) {
+    private static @NonNull FileFormat register(@NonNull String name, @NonNull Predicate<String> names,
+                                                @NonNull Splice splice, @NonNull Placeless placeless) {
+        FileFormat format = new FileFormat() {
+            @Override
+            public @NonNull Identifier id() {
+                return HohenheimIds.id(name);
+            }
+
+            @Override
+            public boolean names(@NonNull String key) {
+                return names.test(key);
+            }
+
+            @Override
+            public @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned) {
+                // Hohenheim's own document is read alone first, so a refusal says whose file cannot be read.
+                carried(splice, from, from, owned, true);
+                return carried(splice, from, into, owned, false);
+            }
+
+            @Override
+            public @NonNull List<String> placeless(@NonNull String document, @NonNull List<String> owned) {
+                try {
+                    return placeless.in(document, owned);
+                } catch (TomlTables.FormatException unreadable) {
+                    throw new FileFormat.Unreadable(unreadable.getMessage(), unreadable.line(), unreadable.column(),
+                        true, unreadable);
+                }
+            }
+        };
         REGISTRY.add(format.id(), FileFormats.class, format);
         return format;
+    }
+
+    private static @NonNull String carried(@NonNull Splice splice, @NonNull String from, @NonNull String into,
+                                           @NonNull List<String> owned, boolean own) {
+        try {
+            return splice.carry(from, into, owned);
+        } catch (TomlTables.FormatException unreadable) {
+            throw new FileFormat.Unreadable(unreadable.getMessage(), unreadable.line(), unreadable.column(), own,
+                unreadable);
+        } catch (YamlKeys.FormatException unreadable) {
+            throw new FileFormat.Unreadable(unreadable.getMessage(), unreadable.line(), unreadable.column(), own,
+                unreadable);
+        }
     }
 }

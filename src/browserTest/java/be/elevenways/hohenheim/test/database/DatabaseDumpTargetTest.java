@@ -665,12 +665,12 @@ class DatabaseDumpTargetTest {
                     () -> DatabaseBackups.backUp(service, "busyshop", InstanceOperationLock.Contention.QUEUE));
                 assertThat(reached.await(30, TimeUnit.SECONDS)).as("step 1 anchor: the dump holds the lock").isTrue();
 
-                // 2. The upload, Back up now (inline, before the pool), a stored dump's restore (before its fetch),
+                // 2. The upload, Back up now (before its dump starts), a stored dump's restore (before its fetch),
                 //    another dump and a Delete are each refused at once by name; nothing is loaded or torn down.
                 long asked = Now.millis();
                 List<ThrowingCallable> callers = List.of(
                     () -> restoreUpload(service, "busyshop", "CREATE TABLE uploaded (x integer);\n"),
-                    () -> DatabaseBackups.backUpInBackground(busy),
+                    () -> DatabaseBackups.backUpNow(busy),
                     () -> DatabaseRestores.restoreInPlace(service, dumpId),
                     () -> DatabaseBackups.backUp(service, "busyshop"),
                     () -> service.destroy("busyshop", true));

@@ -122,6 +122,20 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         return this;
     }
 
+    /** Scripts the owner ("uid:gid") and mode of what is at the path, as stat prints them. */
+    public synchronized @NonNull FakeContainerFiles owned(@NonNull String path, @NonNull String owner, int mode) {
+        Node node = this.nodes.get(path);
+        node.owner = owner;
+        node.mode = mode;
+        return this;
+    }
+
+    /** @return the permission bits of what is at the path, -1 for nothing */
+    public synchronized int modeOf(@NonNull String path) {
+        Node node = this.nodes.get(path);
+        return node == null ? -1 : node.mode;
+    }
+
     public synchronized @NonNull FakeContainerFiles symlink(@NonNull String path, @NonNull String target) {
         this.nodes.put(path, new Node(Kind.SYMLINK, new byte[0], target, 0777));
         return this;
@@ -338,10 +352,15 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         if (node == null) {
             return json(404, Map.of("message", "Could not find the file " + path));
         }
-        if (node.kind != Kind.FILE) {
-            throw new IOException("FakeContainerFiles: only file reads are modelled");
-        }
-        byte[] tar = new TestTars().file(baseName(path), node.content).build();
+        String[] owner = node.owner.split(":");
+        long uid = Long.parseLong(owner[0]);
+        long gid = Long.parseLong(owner[1]);
+        // A folder's archive opens with the folder's own header; the tree under it is not modelled.
+        byte[] tar = switch (node.kind) {
+            case FILE -> new TestTars().file(baseName(path), node.content, node.mode, uid, gid).build();
+            case DIRECTORY -> new TestTars().directory(baseName(path), node.mode, uid, gid).build();
+            case SYMLINK -> throw new IOException("FakeContainerFiles: a link read is not modelled");
+        };
         return raw(200, Map.of("Content-Type", "application/x-tar",
             "Content-Length", String.valueOf(tar.length)), tar);
     }
@@ -367,7 +386,9 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             }
             String full = base + "/" + name;
             if (entry.kind() == Tar.Kind.DIRECTORY) {
-                this.nodes.putIfAbsent(full, new Node(Kind.DIRECTORY, new byte[0], "", entry.mode()));
+                Node folder = new Node(Kind.DIRECTORY, new byte[0], "", entry.mode());
+                folder.owner = entry.owner().uid() + ":" + entry.owner().gid();
+                this.nodes.putIfAbsent(full, folder);
             } else if (entry.kind() == Tar.Kind.FILE) {
                 byte[] content = reader.body().readAllBytes();
                 ensureParents(full);

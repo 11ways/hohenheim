@@ -241,13 +241,19 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .contains("files: SFTP is off on this server")
                 .contains(HohenheimSettings.Sftp.ENABLED.getPath());
             // 8b. A file past the tools' bound is refused in words that name the way it does go, SFTP, and who turns
-            //     it on, never "here"; a managed file names the tool that sets it, never a panel tab.
+            //     it on, never "here"; a managed file, a folder holding one and an archive entry landing on one name the
+            //     tool that sets it, never a panel tab.
             assertThat(operator.text(McpToolSurface.forTool(HohenheimMicrocopy.VIOLATIONS.of("files_too_large")
                     .withArg("bytes", InstanceFiles.maxFileBytes()))))
                 .as("step 8b: THE ASSERTION, the bound's tool words").contains("SFTP")
                 .contains("only the host's operator turns SFTP on").contains("request_upload_path");
             assertThat(operator.text(McpToolSurface.forTool(HohenheimMicrocopy.VIOLATIONS.of("files_managed_config"))))
                 .as("step 8b: a managed file's").contains("config_file_set").doesNotContain("Provisioning");
+            for (String managed : List.of("files_managed_ancestor", "files_archive_managed")) {
+                assertThat(operator.text(McpToolSurface.forTool(HohenheimMicrocopy.VIOLATIONS.of(managed)
+                        .withArg("entry", "config/app.yml"))))
+                    .as("step 8b: " + managed).contains("config_file_set").doesNotContain("Provisioning");
+            }
 
             // 9. The backup target is deleted by its code.
             McpHttpSession.Answer targetGone = admin.call("delete",

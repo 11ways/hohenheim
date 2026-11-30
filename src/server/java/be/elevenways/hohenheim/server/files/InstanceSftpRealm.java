@@ -163,6 +163,25 @@ public final class InstanceSftpRealm implements SftpRealm {
     }
 
     /**
+     * Whether the API key the reader calls with works as the SFTP password {@link #passwordScopes} describes: it is a
+     * key of its own (never a browser session or an account acting as itself) and covers each of those scopes, the
+     * judgement the login's mount makes of the same key.
+     */
+    public static boolean passwordWorks(@NonNull AccessContext reader, boolean write) {
+        Principal key = reader.principal();
+        if (key.isInteractive() || key.credentialReference() == null) {
+            return false;
+        }
+        for (Permission permission : PERMISSIONS) {
+            if (reader.hasPermission(permission) && !key.coversPermission(permission)) {
+                return false;
+            }
+        }
+        return key.coversCapability(InstanceModel.MODEL_ID, InstanceFiles.READ)
+            && (!write || key.coversCapability(InstanceModel.MODEL_ID, InstanceFiles.WRITE));
+    }
+
+    /**
      * The scopes an SFTP password for a site's own files carries: the held permissions, the manage of every site for
      * an operator who holds it, and a site's manage.
      */

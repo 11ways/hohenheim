@@ -19,7 +19,12 @@ public final class TestTars {
 
     /** A regular file entry. */
     public @NonNull TestTars file(@NonNull String name, byte @NonNull [] content) {
-        header(name, '0', content.length, "", 0644);
+        return file(name, content, 0644, 0, 0);
+    }
+
+    /** A regular file entry with its mode and numeric owner. */
+    public @NonNull TestTars file(@NonNull String name, byte @NonNull [] content, int mode, long uid, long gid) {
+        header(name, '0', content.length, "", mode, uid, gid);
         this.out.writeBytes(content);
         pad(content.length);
         return this;
@@ -27,25 +32,30 @@ public final class TestTars {
 
     /** A directory entry. */
     public @NonNull TestTars directory(@NonNull String name) {
-        header(name.endsWith("/") ? name : name + "/", '5', 0, "", 0755);
+        return directory(name, 0755, 0, 0);
+    }
+
+    /** A directory entry with its mode and numeric owner. */
+    public @NonNull TestTars directory(@NonNull String name, int mode, long uid, long gid) {
+        header(name.endsWith("/") ? name : name + "/", '5', 0, "", mode, uid, gid);
         return this;
     }
 
     /** A symbolic link entry. */
     public @NonNull TestTars symlink(@NonNull String name, @NonNull String target) {
-        header(name, '2', 0, target, 0777);
+        header(name, '2', 0, target, 0777, 0, 0);
         return this;
     }
 
     /** A hard link entry. */
     public @NonNull TestTars hardlink(@NonNull String name, @NonNull String target) {
-        header(name, '1', 0, target, 0644);
+        header(name, '1', 0, target, 0644, 0, 0);
         return this;
     }
 
     /** A character device entry. */
     public @NonNull TestTars charDevice(@NonNull String name) {
-        header(name, '3', 0, "", 0600);
+        header(name, '3', 0, "", 0600, 0, 0);
         return this;
     }
 
@@ -57,12 +67,12 @@ public final class TestTars {
         return archive.toByteArray();
     }
 
-    private void header(String name, char type, long size, String link, int mode) {
+    private void header(String name, char type, long size, String link, int mode, long uid, long gid) {
         byte[] block = new byte[512];
         put(block, 0, 100, name);
         octal(block, 100, 8, mode);
-        octal(block, 108, 8, 0);
-        octal(block, 116, 8, 0);
+        octal(block, 108, 8, uid);
+        octal(block, 116, 8, gid);
         octal(block, 124, 12, size);
         octal(block, 136, 12, 0);
         block[156] = (byte) type;

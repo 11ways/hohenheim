@@ -160,6 +160,10 @@ class StatusProbeSeedTest extends HohenheimHttpTestBase {
                 .extracting(OwnedFilePart::volume, OwnedFilePart::file, OwnedFilePart::owns)
                 .containsExactly(tuple("data", "config/paper-global.yml", List.of("proxies.velocity.enabled",
                     "proxies.velocity.online-mode", "proxies.velocity.secret")));
+            assertThat(behind.ownedParts().get(0).when().holdsFor(Map.of("TYPE", "CUSTOM")))
+                .as("step 6: a server running a jar of its own gets no Paper file").isFalse();
+            assertThat(behind.ownedParts().get(0).when().holdsFor(Map.of("TYPE", "PURPUR")))
+                .as("step 6: Purpur reads it").isTrue();
             assertThat(velocity.ownedParts()).as("step 6: and two tables of the proxy's")
                 .extracting(OwnedFilePart::file, OwnedFilePart::owns)
                 .containsExactly(tuple("velocity.toml", List.of("servers", "forced-hosts")));

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.game;
 
+import be.elevenways.hohenheim.server.instance.EnvironmentWhen;
 import be.elevenways.hohenheim.server.instance.OwnedFilePart;
 import be.elevenways.protoblast.common.registry.Identifier;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -56,22 +57,15 @@ public record GamePackage(@NonNull String text, @NonNull String name, @Nullable 
      * One way a server behind a proxy takes the proxy's forwarding secret: the app variable it is handed in, while
      * the app's environment holds what {@code when} names.
      *
-     * @param when     per environment name, the values one of which it must hold; empty for always
+     * @param when     what the app's environment must hold for it
      * @param variable the app variable the secret is handed in (the template's file or environment reads it)
      * @param label    the author's words saying how the server takes it, told when it is handed
      */
-    public record SecretWay(@NonNull Map<String, List<String>> when, @NonNull String variable,
-                            @NonNull String label) {
+    public record SecretWay(@NonNull EnvironmentWhen when, @NonNull String variable, @NonNull String label) {
 
         /** @return whether the environment the app starts with holds what this way names */
         public boolean holdsFor(@NonNull Map<String, String> environment) {
-            for (Map.Entry<String, List<String>> each : this.when.entrySet()) {
-                String held = environment.get(each.getKey());
-                if (held == null || !each.getValue().contains(held)) {
-                    return false;
-                }
-            }
-            return true;
+            return this.when.holdsFor(environment);
         }
     }
 

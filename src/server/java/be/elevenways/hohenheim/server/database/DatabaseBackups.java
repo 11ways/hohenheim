@@ -394,28 +394,44 @@ public final class DatabaseBackups {
             backUp(service, name, contention);
             return null;
         } catch (Exception e) {
-            Blast.log("BACKUP: database", name, "failed:", e.getMessage());
-            // A refusal carrying the operator's words (the dump cap, its sizes worded) is read in them.
-            Microcopy words = DumpOverCap.wordsOf(e);
-            Microcopy body = HohenheimMicrocopy.ALERT.of("database_backup_failed_body").withArg("name", name);
-            Alerts.trySend(NotificationEvents.BACKUP_FAILED, Alerts.about(DatabaseModel.MODEL_ID, name),
-                HohenheimMicrocopy.ALERT.of("database_backup_failed_subject").withArg("name", name),
-                words != null ? body.withArg("reason", words) : body.withArg("reason", String.valueOf(e.getMessage())));
+            alert(name, e);
             return name + ": " + e.getMessage();
         }
     }
 
+    /** Logs a failed dump and sends its alert, in the refusal's own words where it carries them. */
+    private static void alert(@NonNull String name, @NonNull Exception e) {
+        Blast.log("BACKUP: database", name, "failed:", e.getMessage());
+        // A refusal carrying the operator's words (the dump cap, its sizes worded) is read in them.
+        Microcopy words = DumpOverCap.wordsOf(e);
+        Microcopy body = HohenheimMicrocopy.ALERT.of("database_backup_failed_body").withArg("name", name);
+        Alerts.trySend(NotificationEvents.BACKUP_FAILED, Alerts.about(DatabaseModel.MODEL_ID, name),
+            HohenheimMicrocopy.ALERT.of("database_backup_failed_subject").withArg("name", name),
+            words != null ? body.withArg("reason", words) : body.withArg("reason", String.valueOf(e.getMessage())));
+    }
+
     /**
-     * "Back up now": refused here while a dump or restore of the database runs, else {@link #backUpOrAlert} on the
-     * provisioning pool as the system's own work, refusing (never queueing) a race it lost there.
+     * "Back up now", run by its background operation: refused while a dump or restore of the database runs, else
+     * {@link #backUp}; a failure is alerted as the nightly one is and fails the run in its words.
      *
+     * @return the COMPLETE ledger row
      * @throws DomainRefusal {@code database_busy} while a dump or restore of it runs
+     * @throws Violations    {@code database_back_up_failed} naming why the dump was not stored
      */
-    public static void backUpInBackground(@NonNull Row database) {
+    public static @NonNull Row backUpNow(@NonNull Row database) {
         DatabaseContentLock.requireIdle(database.get(DatabaseModel.ID));
         String name = database.get(DatabaseModel.NAME);
-        DatabaseService.submit(() -> backUpOrAlert(new DatabaseService(), name,
-            InstanceOperationLock.Contention.REFUSE));
+        try {
+            return backUp(new DatabaseService(), name, InstanceOperationLock.Contention.REFUSE);
+        } catch (IOException | RuntimeException failed) {
+            if (failed instanceof DomainRefusal || failed instanceof Violations) {
+                throw (RuntimeException) failed;
+            }
+            alert(name, failed);
+            Microcopy words = DumpOverCap.wordsOf(failed);
+            throw Violations.ofForm(words != null ? words : HohenheimMicrocopy.VIOLATIONS.of("database_back_up_failed")
+                .withArg("name", name).withArg("reason", HohenheimViolations.reasonOf(failed)));
+        }
     }
 
     /** @return one database's complete dumps, newest first (by id: two dumps inside one second share a moment) */

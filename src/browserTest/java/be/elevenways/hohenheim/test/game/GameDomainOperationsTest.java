@@ -275,17 +275,20 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             String fabricCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, fabric, reader);
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, fabric);
 
-            // 3. A game address puts it behind his proxy, as a backend named after the app: the proxy file is his but
-            //    for Hohenheim's two tables, and the backend receives the secret his file names, in the variable its
-            //    package declares, which its mod's file at its own data root and its environment read.
+            // 3. A game address puts it behind his proxy, as a backend named after the app: his entries stay, his
+            //    own server and forced host among them, Hohenheim's are added beside them, and the backend receives
+            //    the secret his file names, in the variable its package declares, which its mod's file at its own
+            //    data root and its environment read.
             String routed = called(admin, "game_address_set", Map.of("address", creativeCode,
                 "backend_app", fabricCode, "proxy_app", proxyCode), "step 3");
             answers.add(routed);
             String mapping = HohenheimAppPartToolsTest.codeIn(routed, "GD");
             String name = PREFIX + "heliodor-" + tag;
-            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 3: his lines kept, Hohenheim's tables written")
-                .isEqualTo(HIS_HEAD + name + " = \"" + handle + ":25565\"\ntry = [\"" + name + "\"]\n" + HIS_MIDDLE
-                    + "\"" + creative + "\" = [\"" + name + "\"]\n" + HIS_TAIL);
+            String hisServer = "# Old entries.\nlobby = \"127.0.0.1:30066\"\n";
+            String hisHost = "\"creative.blackblock.rocks\" = [\"creative\", \"lobby\"]\n";
+            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 3: his lines kept, Hohenheim's entries added")
+                .isEqualTo(HIS_HEAD + hisServer + name + " = \"" + handle + ":25565\"\ntry = [\"lobby\", \"" + name
+                    + "\"]\n" + HIS_MIDDLE + hisHost + "\"" + creative + "\" = [\"" + name + "\"]\n" + HIS_TAIL);
             Map<String, String> fabricVariables = new InstanceVariables().valuesFor(fabric);
             assertThat(fabricVariables.get("VELOCITY_FORWARDING_SECRET"))
                 .as("step 3: the backend holds the proxy's secret").isEqualTo(secret);
@@ -307,30 +310,34 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             assertThat(told).as("step 4: the proxy has no container, so its file waits for its next deploy")
                 .contains("Written for " + HIS_CONFIG + " of " + proxyName + ", which has no container now");
             assertThat(told).as("step 4: the backend takes the secret his file names, in its package's variable")
-                .contains(name + " gets the forwarding secret " + proxyName + " reads from " + HIS_SECRET
-                    + ", in its variable VELOCITY_FORWARDING_SECRET, at its next start.")
+                .contains(name + " (" + name + " on " + proxyName + ") gets the forwarding secret " + proxyName
+                    + " reads from " + HIS_SECRET + ", in its variable VELOCITY_FORWARDING_SECRET, at its next start.")
                 .contains("FabricProxy-Lite reads it from its config file.");
             answers.add(called(admin, "game_address_set", Map.of("address", heliodorCode,
                 "backend_app", fabricCode, "proxy_app", proxyCode), "step 4"));
-            String servers = name + " = \"" + handle + ":25570\"\ntry = [\"" + name + "\"]\n";
+            String servers = name + " = \"" + handle + ":25570\"\n";
             String hosts = "\"" + creative + "\" = [\"" + name + "\"]\n\"" + heliodor + "\" = [\"" + name + "\"]\n";
             assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 4: after two changes his lines are still his")
-                .isEqualTo(HIS_HEAD + servers + HIS_MIDDLE + hosts + HIS_TAIL);
+                .isEqualTo(HIS_HEAD + hisServer + servers + "try = [\"lobby\", \"" + name + "\"]\n" + HIS_MIDDLE
+                    + hisHost + hosts + HIS_TAIL);
 
-            // 5. He edits his file by tool again: his new motd is kept, the servers he typed are Hohenheim's again,
-            //    and a file Hohenheim cannot read is refused naming its line, the stored file untouched.
+            // 5. He edits his file by tool again: his new motd and his own new server are kept, Hohenheim's entries
+            //    written on the same save, and a file Hohenheim cannot read is refused naming its line, the stored
+            //    file untouched.
             String edited = HIS_HEAD.replace("<#09add3>Blackblock", "Blackblock on Hohenheim");
             answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode,
                 "path", HIS_CONFIG, "content", edited + "stale = \"x:1\"\n" + HIS_MIDDLE
                     + HIS_TAIL), "step 5"));
-            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 5: his edit kept, the servers written on the same save")
-                .isEqualTo(edited + servers + HIS_MIDDLE + hosts + HIS_TAIL);
+            String rewritten = edited + "stale = \"x:1\"\n" + servers + "try = [\"" + name + "\"]\n" + HIS_MIDDLE
+                + hosts + HIS_TAIL;
+            assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 5: his edit kept, Hohenheim's entries on the same save")
+                .isEqualTo(rewritten);
             McpHttpSession.Answer unreadable = admin.call("config_file_set", Map.of("owner", proxyCode,
                 "path", HIS_CONFIG, "content", "motd = \"\"\"never closed\n"));
             assertThat(unreadable.error()).as("step 5: " + unreadable.text()).isTrue();
             assertThat(unreadable.text()).as("step 5: the refusal names the line").contains("line 1");
             assertThat(proxyFile(proxy, HIS_CONFIG)).as("step 5: the stored file is untouched")
-                .isEqualTo(edited + servers + HIS_MIDDLE + hosts + HIS_TAIL);
+                .isEqualTo(rewritten);
 
             // 6. The forwarding secret is in no stored proxy file, no recorded change and no tool answer; the proxy's
             //    history says in words which backend was written where, on which port and whether it is tried.
@@ -406,9 +413,9 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 "path", HIS_CONFIG, "content", his), "step 1"));
             assertThat(proxyFile(proxy)).as("step 1: stored as he wrote it").isEqualTo(his);
 
-            // 2. The upgrade: his lobby was routed before backends had names, so M010 left it as backend-<id>, the
-            //    name his file already carried, and an address routed to it again finds it under that name. He
-            //    renames it by tool; the forced host follows.
+            // 2. The upgrade: his lobby was routed before backends had names, so M010 left it as backend-<id>, and
+            //    an address routed to it again finds it under that name. Renaming it to lobby is refused in words:
+            //    lobby is his own server line, never Hohenheim's to take; renamed to spawn, the forced host follows.
             Row upgraded = backends.createEmptyRow();
             upgraded.set(GameProxyBackendModel.PROXY_INSTANCE_ID, proxy);
             upgraded.set(GameProxyBackendModel.BACKEND_INSTANCE_ID, lobby);
@@ -423,13 +430,23 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             assertThat(proxyFile(proxy)).as("step 2: the upgraded backend keeps the name his file carried")
                 .contains("\"" + lobbyHost + "\" = [\"backend-" + lobby + "\"]")
                 .contains("backend-" + lobby + " = \"" + handle(lobby) + ":25565\"");
-            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "backend-" + lobby,
-                "new_name", "lobby", "tried", false), "step 2"));
+            String hisLobby = refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode,
+                "name", "backend-" + lobby, "new_name", "lobby", "tried", false));
+            assertThat(hisLobby).as("step 2: his lobby is his").contains("lobby is already in " + HIS_CONFIG + " of "
+                + PREFIX + "blackblock-" + tag + " as the proxy's own entry, which Hohenheim never changes");
+            assertThat(proxyFile(proxy)).as("step 2: his lobby line kept, nothing renamed")
+                .contains("lobby = \"127.0.0.1:30066\"\n").contains("backend-" + lobby + " = ");
+            String renamed = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode,
+                "name", "backend-" + lobby, "new_name", "spawn", "tried", false), "step 2");
+            answers.add(renamed);
+            assertThat(renamed).as("step 2: the answer names the backend by its new name on the proxy")
+                .contains("(spawn on " + PREFIX + "blackblock-" + tag + ")");
             assertThat(proxyFile(proxy)).as("step 2: renamed, the forced host follows")
-                .contains("\"" + lobbyHost + "\" = [\"lobby\"]").doesNotContain("backend-" + lobby);
+                .contains("\"" + lobbyHost + "\" = [\"spawn\"]").doesNotContain("backend-" + lobby);
 
             // 3. His other backends by tool, under his names: heliodor on its own port, creative left out of the try
-            //    list, gypsum; then heliodor first in the proxy's order, so players are tried on heliodor, gypsum.
+            //    list, gypsum; then heliodor first in the proxy's order, so players are tried on his lobby, then
+            //    heliodor, gypsum.
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
                 "backend_app", heliodorCode, "port", 25570), "step 3"));
             String plain = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
@@ -443,23 +460,26 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
                 "position", 0), "step 3"));
 
-            // 4. His creative address, forced onto creative with lobby to fall back on: the file is his real shape,
-            //    his settings and comments untouched.
+            // 4. His creative address, forced onto creative with spawn to fall back on: the file is his real shape,
+            //    his own server, try name, forced host, settings and comments untouched.
             String routed = called(admin, "game_address_set", Map.of("address", creativeAddress,
-                "backend_app", creativeCode, "proxy_app", proxyCode, "fallbacks", List.of("lobby")), "step 4");
+                "backend_app", creativeCode, "proxy_app", proxyCode, "fallbacks", List.of("spawn")), "step 4");
             answers.add(routed);
             String creativeMapping = HohenheimAppPartToolsTest.codeIn(routed, "GD");
-            String servers = line("heliodor", heliodor, 25570) + line("lobby", lobby, 25565)
-                + line("creative", creative, 25565) + line("gypsum", gypsum, 25565)
-                + "try = [\"heliodor\", \"gypsum\"]\n";
-            String hosts = "\"" + lobbyHost + "\" = [\"lobby\"]\n\"" + creativeHost + "\" = [\"creative\", \"lobby\"]\n";
-            String shape = HIS_HEAD + servers + HIS_MIDDLE + hosts + HIS_TAIL;
+            String hisServer = "lobby = \"127.0.0.1:30066\"\n";
+            String hisHost = "\"creative.blackblock.rocks\" = [\"creative\", \"lobby\"]\n";
+            String rest = line("heliodor", heliodor, 25570) + line("creative", creative, 25565)
+                + line("gypsum", gypsum, 25565);
+            String tried = "try = [\"lobby\", \"heliodor\", \"gypsum\"]\n";
+            String hosts = "\"" + lobbyHost + "\" = [\"spawn\"]\n\"" + creativeHost + "\" = [\"creative\", \"spawn\"]\n";
+            String shape = HIS_HEAD + hisServer + line("spawn", lobby, 25565) + rest + tried + HIS_MIDDLE + hisHost
+                + hosts + HIS_TAIL;
             assertThat(proxyFile(proxy)).as("step 4: his proxy as he runs it").isEqualTo(shape);
 
             // 5. Refused in plain words, the file untouched: a taken name, a name the proxy cannot take, the try key,
             //    a fallback that is no backend of the proxy, and removing a backend an address routes to.
             assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "gypsum",
-                "new_name", "lobby"))).as("step 5: a taken name").contains("already has a backend named lobby");
+                "new_name", "spawn"))).as("step 5: a taken name").contains("already has a backend named spawn");
             assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "the nether",
                 "backend_app", netherCode))).as("step 5: a name with a space").contains("the nether is no name");
             assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "try",
@@ -471,14 +491,17 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 "remove", true))).as("step 5: a routed backend").contains("still routes to creative");
             assertThat(proxyFile(proxy)).as("step 5: nothing refused changed the file").isEqualTo(shape);
 
-            // 6. A rename reaches the fallbacks; renamed back, the file is his shape again.
-            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "lobby",
+            // 6. A rename reaches the fallbacks; renamed back, the file holds the same entries, the renamed line now
+            //    just above the try list where a new key goes.
+            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "spawn",
                 "new_name", "hub"), "step 6"));
             assertThat(proxyFile(proxy)).as("step 6: the fallback follows the rename")
                 .contains("\"" + creativeHost + "\" = [\"creative\", \"hub\"]");
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "hub",
-                "new_name", "lobby"), "step 6"));
-            assertThat(proxyFile(proxy)).as("step 6: his shape again").isEqualTo(shape);
+                "new_name", "spawn"), "step 6"));
+            assertThat(proxyFile(proxy)).as("step 6: his shape again")
+                .isEqualTo(HIS_HEAD + hisServer + rest + line("spawn", lobby, 25565) + tried + HIS_MIDDLE + hisHost
+                    + hosts + HIS_TAIL);
 
             // 7. The lists read as much with more backends and addresses.
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) backends.getResolvedDatasource());
@@ -511,10 +534,9 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             assertThat((List<String>) Models.get(GameDomainModel.class).findById(
                     HohenheimAppPartToolsTest.keyOf(GameDomainModel.MODEL_ID, creativeMapping))
                 .get(GameDomainModel.FALLBACKS)).as("step 8: no fallback names it").isEmpty();
-            assertThat(proxyFile(proxy)).as("step 8: the file without it")
-                .isEqualTo(HIS_HEAD + line("heliodor", heliodor, 25570) + line("creative", creative, 25565)
-                    + line("gypsum", gypsum, 25565) + "try = [\"heliodor\", \"gypsum\"]\n" + HIS_MIDDLE + "\""
-                    + creativeHost + "\" = [\"creative\"]\n" + HIS_TAIL);
+            assertThat(proxyFile(proxy)).as("step 8: the file without it, his own entries kept")
+                .isEqualTo(HIS_HEAD + hisServer + rest + tried + HIS_MIDDLE + hisHost + "\"" + creativeHost
+                    + "\" = [\"creative\"]\n" + HIS_TAIL);
 
             // 9. Moving an address to another proxy is refused while its fallbacks are this proxy's; moved without
             //    them, it joins the other proxy as a backend there, and the creative backend stays on his proxy, a
@@ -527,9 +549,8 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             answers.add(called(admin, "game_address_set", Map.of("code", creativeMapping,
                 "proxy_app", otherProxyCode, "fallbacks", List.of()), "step 9"));
             assertThat(backends.findPair(otherProxy, creative)).as("step 9: a backend on the other proxy").isNotNull();
-            assertThat(proxyFile(proxy)).as("step 9: his proxy keeps creative, no forced host on it")
-                .isEqualTo(HIS_HEAD + line("heliodor", heliodor, 25570) + line("creative", creative, 25565)
-                    + line("gypsum", gypsum, 25565) + "try = [\"heliodor\", \"gypsum\"]\n" + HIS_MIDDLE + HIS_TAIL);
+            assertThat(proxyFile(proxy)).as("step 9: his proxy keeps creative, no forced host of Hohenheim's on it")
+                .isEqualTo(HIS_HEAD + hisServer + rest + tried + HIS_MIDDLE + hisHost + HIS_TAIL);
 
             // 10. The forwarding secret is in no stored proxy file, no recorded change and no tool answer.
             assertThat(proxyFile(proxy) + proxyFile(otherProxy, "/data/velocity.toml")).as("step 10: not in the files")

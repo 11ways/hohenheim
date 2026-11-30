@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates.VolumeDeclaration;
 import be.elevenways.hohenheim.server.instance.variable.VariableTypes;
+import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
@@ -37,10 +38,11 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
 
 /**
  * Versioned template export/import: a public catalog must never be stranded as
- * unportable rows. The wire format is PLAIN JSON produced and consumed through the DRY
- * JSON dialect ({@code Zenit.DRY.stringify}/{@code parse} over hand-shaped maps) --
- * deliberately NOT the typed DRY wire: an import is an UNTRUSTED external edge, so the
- * shape is hand-validated field by field and no typed revival ever runs on it.
+ * unportable rows. The wire format is PLAIN JSON, written by {@code util.Json} (never
+ * {@code Zenit.DRY.stringify}, whose back-references and typed numbers no JSON parser
+ * reads; found 2026-11-30) and read through {@code Zenit.DRY.parse} over hand-shaped
+ * maps -- deliberately NOT the typed DRY wire: an import is an UNTRUSTED external edge,
+ * so the shape is hand-validated field by field and no typed revival ever runs on it.
  *
  * Integrity is a sha256 over the canonical template body ({@code stringify} of the
  * template map), declared inside the document and re-verified on import; a signature
@@ -80,7 +82,10 @@ public final class TemplatePortability {
         document.put("exported_at", Now.instant().toString());
         Map<String, Object> checksum = new LinkedHashMap<>();
         checksum.put("algorithm", "sha256");
-        checksum.put("value", checksumOf(body));
+        // Over the body as an import parses it back from the plain JSON, so the verifier recomputes this very digest.
+        @SuppressWarnings("unchecked")
+        Map<String, Object> asRead = (Map<String, Object>) Zenit.DRY.parse(Json.stringify(body));
+        checksum.put("value", checksumOf(asRead));
         document.put("checksum", checksum);
         document.put("template", body);
         // A package building on another travels as written; the document says what it builds on, which the
@@ -92,7 +97,8 @@ public final class TemplatePortability {
             buildsOn.put("name", declared.basis().parentName());
             document.put("builds_on", buildsOn);
         }
-        return Zenit.DRY.stringify(document);
+        // Plain JSON, never the panel's compact wire form: an assistant parses, edits and imports what it is answered.
+        return Json.stringify(document);
     }
 
     /**

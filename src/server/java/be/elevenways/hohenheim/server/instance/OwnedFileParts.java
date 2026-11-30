@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.game.GamePackage;
@@ -11,6 +12,8 @@ import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -23,9 +26,11 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * THE staging of an app's config files whose part Hohenheim owns: such a file is the owner's, and each staging writes
@@ -47,9 +52,59 @@ public final class OwnedFileParts {
 
     /** @return where the app mounts the named volume in its container, null when it declares no such volume */
     public static @Nullable String volumeRoot(@NonNull Row instance, @NonNull String volume) {
-        Object mounted = RawValues.map(InstanceModel.settingsOf(instance).get(DockerContainerKind.VOLUMES.getName()))
-            .get(volume);
+        return volumeRoot(InstanceModel.settingsOf(instance), volume);
+    }
+
+    /** @return where an app or template's settings mount the named volume, null when they declare no such volume */
+    public static @Nullable String volumeRoot(@Nullable Map<String, ?> settings, @NonNull String volume) {
+        Object mounted = settings == null ? null
+            : RawValues.map(settings.get(DockerContainerKind.VOLUMES.getName())).get(volume);
         return mounted instanceof String root && !root.isBlank() ? root.strip() : null;
+    }
+
+    /**
+     * Moves an app's config-file rows with the volume they are in when its mount moves, so none is staged into the
+     * container's own layer where the volume used to be. A row that would land on a file Hohenheim adopts from the
+     * volume (a proxy's own config file) is removed instead: the file in the volume becomes Hohenheim's copy at its
+     * next write, never a template's leftover. A row that would land on another row's path goes, that row kept.
+     *
+     * AIDEV-NOTE: coordinator's ruling 2026-11-30, after an imported proxy's app mounted its data volume at
+     * /home/container and kept its template's /data/velocity.toml and /data/forwarding.secret rows.
+     *
+     * @param before  the volumes the app mounted, name to container path
+     * @param after   the volumes it mounts now
+     * @param adopted the container paths, under the new mounts, of the files Hohenheim adopts from the volume
+     */
+    public static void followVolumes(int instanceId, @NonNull Map<?, ?> before, @NonNull Map<?, ?> after,
+                                     @NonNull Set<String> adopted) {
+        Model files = Models.get(InstanceFileModel.class);
+        List<Row> rows = null;
+        for (Map.Entry<?, ?> volume : before.entrySet()) {
+            if (!(volume.getValue() instanceof String was) || !(after.get(volume.getKey()) instanceof String now)
+                    || was.isBlank() || now.isBlank() || was.strip().equals(now.strip())) {
+                continue;
+            }
+            String from = was.strip().replaceAll("/+$", "");
+            String to = now.strip().replaceAll("/+$", "");
+            if (rows == null) {
+                rows = files.find().where(InstanceFileModel.INSTANCE_ID.eq(instanceId)).all();
+            }
+            Set<String> held = new HashSet<>();
+            rows.forEach(row -> held.add(row.get(InstanceFileModel.CONTAINER_PATH)));
+            for (Row row : rows) {
+                String path = row.get(InstanceFileModel.CONTAINER_PATH);
+                if (path == null || !path.startsWith(from + "/")) {
+                    continue;
+                }
+                String moved = to + path.substring(from.length());
+                if (adopted.contains(moved) || held.contains(moved)) {
+                    files.delete(row);
+                } else {
+                    row.set(InstanceFileModel.CONTAINER_PATH, moved);
+                    files.save(row);
+                }
+            }
+        }
     }
 
     /**
@@ -73,13 +128,16 @@ public final class OwnedFileParts {
 
     /**
      * The files as they are staged into the workload: each one whose part Hohenheim owns is the file the workload
-     * holds at that path with Hohenheim's keys carried in from the rendered row.
+     * holds at that path with Hohenheim's keys carried in from the rendered row, in the mode the workload's file has;
+     * one whose part's {@code when} the app's environment does not hold is not staged at all.
      *
      * @param rendered the app's config files, rendered with its variables
      * @throws Violations {@code config_file_part_unreadable} when the workload's file cannot be read without guessing
-     *                    which lines are Hohenheim's, {@code config_file_part_not_a_file} when the path holds no
-     *                    regular file, {@code config_file_part_not_text} when it is no UTF-8 text,
-     *                    {@code files_unsupported} when the runtime cannot read the files it holds
+     *                    which lines are Hohenheim's, {@code config_file_part_own_unreadable} when the app's own
+     *                    config file cannot, {@code config_file_part_key_taken} when a key Hohenheim writes is the
+     *                    owner's entry, {@code config_file_part_not_a_file} when the path holds no regular file,
+     *                    {@code config_file_part_not_text} when it is no UTF-8 text, {@code files_unsupported} when
+     *                    the runtime cannot read the files it holds
      * @throws IOException when the workload's file cannot be read now
      */
     public static @NonNull List<FileStagingSupport.StagedFile> carried(
@@ -89,6 +147,8 @@ public final class OwnedFileParts {
         if (parts.isEmpty()) {
             return rendered;
         }
+        Map<String, String> environment = new InstanceVariables().startEnvironment(instance);
+        String name = String.valueOf((Object) instance.get(InstanceModel.NAME));
         List<FileStagingSupport.StagedFile> staged = new ArrayList<>(rendered.size());
         for (FileStagingSupport.StagedFile file : rendered) {
             OwnedFilePart part = parts.get(file.containerPath().replaceAll("/+", "/"));
@@ -96,30 +156,41 @@ public final class OwnedFileParts {
                 staged.add(file);
                 continue;
             }
+            if (!part.when().holdsFor(environment)) {
+                continue;
+            }
             if (!(runtime instanceof InstanceFileSupport files)) {
                 throw HohenheimViolations.instanceRefusal("files_unsupported", instance, null);
             }
-            String held = heldText(instance, files, handle, file.containerPath());
+            Held held = held(name, files, handle, file.containerPath());
             if (held == null) {
                 staged.add(file);
                 continue;
             }
             try {
                 staged.add(new FileStagingSupport.StagedFile(file.containerPath(),
-                    part.format().carry(file.content(), held, part.owns()), file.mode()));
+                    part.format().carry(file.content(), held.text(), part.owns()), held.mode()));
             } catch (FileFormat.Unreadable unreadable) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_unreadable")
-                    .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
-                    .withArg("path", file.containerPath()).withArg("keys", String.join(", ", part.owns()))
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS
+                    .of(unreadable.own() ? "config_file_part_own_unreadable" : "config_file_part_unreadable")
+                    .withArg("name", name).withArg("path", file.containerPath())
+                    .withArg("keys", String.join(", ", part.owns()))
                     .withArg("line", unreadable.line()).withArg("column", unreadable.column()));
+            } catch (FileFormat.Taken taken) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_key_taken")
+                    .withArg("name", name).withArg("path", file.containerPath()).withArg("key", taken.key()));
             }
         }
         return staged;
     }
 
-    /** @return the text of the file the workload holds at the path, null when it holds nothing there */
-    private static @Nullable String heldText(@NonNull Row instance, @NonNull InstanceFileSupport files,
-                                             @NonNull String handle, @NonNull String path) throws IOException {
+    /** The file the workload holds at a path: its text and its mode. */
+    private record Held(@NonNull String text, @NonNull String mode) {
+    }
+
+    /** @return the file the workload holds at the path, null when it holds nothing there */
+    private static @Nullable Held held(@NonNull String name, @NonNull InstanceFileSupport files,
+                                       @NonNull String handle, @NonNull String path) throws IOException {
         InstanceFileSupport.Entry entry;
         try {
             entry = files.stat(handle, path);
@@ -128,16 +199,17 @@ public final class OwnedFileParts {
         }
         if (entry.kind() != FilesystemNodeKind.FILE) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_not_a_file")
-                .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME))).withArg("path", path));
+                .withArg("name", name).withArg("path", path));
         }
         byte[] held = files.readFile(handle, path, InstanceFiles.maxFileBytes());
         try {
             // Strict: a byte that is no UTF-8 would come back as another, and every byte but Hohenheim's is the owner's.
-            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(held)).toString();
+            return new Held(StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(held)).toString(),
+                entry.mode());
         } catch (CharacterCodingException notText) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("config_file_part_not_text")
-                .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME))).withArg("path", path));
+                .withArg("name", name).withArg("path", path));
         }
     }
 }

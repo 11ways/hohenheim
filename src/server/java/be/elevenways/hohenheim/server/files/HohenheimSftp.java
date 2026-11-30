@@ -196,6 +196,7 @@ public final class HohenheimSftp {
             .withArg("host", host == null ? "" : host)
             .withArg("port", String.valueOf(server.port()))
             .withArg("scopes", String.join(" ", InstanceSftpRealm.passwordScopes(reader, write)))
+            .withArg("own", String.valueOf(InstanceSftpRealm.passwordWorks(reader, write)))
             .withArg("max", ByteUnit.MEGABYTE.bytes(valueOf(HohenheimSettings.Sftp.MAX_FILE_MB)));
         InstanceSftpRealm.mountNames(InstanceModel.MODEL_ID, apps).forEach((app, mount) ->
             ways.put(app, way.withArg("user", email == null ? "" : InstanceSftpRealm.username(email, mount))));

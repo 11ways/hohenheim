@@ -5,12 +5,16 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimWidgets;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.instance.EnvironmentWhen;
 import be.elevenways.hohenheim.server.instance.FileFormat;
 import be.elevenways.hohenheim.server.instance.FileFormats;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.OwnedFilePart;
+import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.dry.ParserInputException;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -218,6 +222,24 @@ public final class GamePackages {
             InstanceTemplateModel.SETTINGS.getName(), InstanceTemplateModel.ID.getName(), true));
         InstanceModel.SCHEMA.addBeforeValidateHook(context -> judgeWrite(context.getRow(),
             InstanceModel.SETTINGS.getName(), InstanceModel.ID.getName(), false));
+        // The template's own copy of a file its package owns a part of is where the owned keys must have a place.
+        InstanceTemplateFileModel.SCHEMA.addBeforeWriteHook(context -> {
+            Row file = context.getRow();
+            if (file == null || !(file.isWritten(InstanceTemplateFileModel.CONTENT)
+                    || file.isWritten(InstanceTemplateFileModel.CONTAINER_PATH))) {
+                return;
+            }
+            Row stored = StoredRows.of(Models.get(InstanceTemplateFileModel.class), file);
+            Row template = file.afterWrite(InstanceTemplateFileModel.TEMPLATE_ID, stored) instanceof Integer id
+                ? Models.get(InstanceTemplateModel.class).findById(id) : null;
+            GamePackage declared = template == null ? null : ofTemplate(template);
+            Object path = file.afterWrite(InstanceTemplateFileModel.CONTAINER_PATH, stored);
+            Object content = file.afterWrite(InstanceTemplateFileModel.CONTENT, stored);
+            if (template != null && declared != null && path instanceof String at) {
+                requirePlaced(declared, RawValues.map(template.get(InstanceTemplateModel.SETTINGS)),
+                    Map.of(at, content == null ? "" : String.valueOf(content)), "content");
+            }
+        });
         InstanceTemplateModel.SCHEMA.addBeforeRemoveHook(context -> {
             Map<Integer, String> gone = new HashMap<>();
             for (Object key : context.doomedPrimaryKeys()) {
@@ -290,10 +312,20 @@ public final class GamePackages {
         }
         holdLineage();
         if (text != null) {
+            GamePackage parsed;
             try {
-                read(text, id != null ? Map.of(id, text) : Map.of(), writerReads);
+                parsed = read(text, id != null ? Map.of(id, text) : Map.of(), writerReads);
             } catch (Refused refused) {
                 throw Violations.ofField(entry, null, refused.words);
+            }
+            if (id != null) {
+                Map<String, String> files = new HashMap<>();
+                for (Row file : Models.get(InstanceTemplateFileModel.class).findByTemplateId(id)) {
+                    Object content = file.get(InstanceTemplateFileModel.CONTENT);
+                    files.put(file.get(InstanceTemplateFileModel.CONTAINER_PATH),
+                        content == null ? "" : String.valueOf(content));
+                }
+                requirePlaced(parsed, RawValues.map(row.get(settings)), files, entry);
             }
         }
         if (id != null) {
@@ -301,6 +333,36 @@ public final class GamePackages {
             if (!broken.isEmpty()) {
                 throw Violations.ofField(entry, null, HohenheimMicrocopy.VIOLATIONS.of("game_package_children")
                     .withArg("children", String.join(", ", broken)));
+            }
+        }
+    }
+
+    /**
+     * Refuses a part whose owned keys the owner's own copy of its file gives no place to: a carry would skip them
+     * without a word. A file the owner has no copy of, or one that does not read, is judged at staging.
+     *
+     * @param settings the owner's settings, which mount its volumes
+     * @param files    per container path, the content of the owner's own copy of that file
+     * @throws Violations {@code game_package_part_placeless} on {@code field}, naming the file and the keys
+     */
+    private static void requirePlaced(@NonNull GamePackage declared, @NonNull Map<String, ?> settings,
+                                      @NonNull Map<String, String> files, @NonNull String field) {
+        for (OwnedFilePart part : declared.ownedParts()) {
+            String root = OwnedFileParts.volumeRoot(settings, part.volume());
+            String path = root == null ? null : part.pathUnder(root);
+            String content = path == null ? null : files.get(path);
+            if (content == null) {
+                continue;
+            }
+            List<String> placeless;
+            try {
+                placeless = part.format().placeless(content, part.owns());
+            } catch (FileFormat.Unreadable unreadable) {
+                continue;
+            }
+            if (!placeless.isEmpty()) {
+                throw Violations.ofField(field, null, HohenheimMicrocopy.VIOLATIONS.of("game_package_part_placeless")
+                    .withArg("path", path).withArg("keys", String.join(", ", placeless)));
             }
         }
     }
@@ -927,7 +989,7 @@ public final class GamePackages {
             for (int index = 0; index < declared.size(); index++) {
                 String at = Tree.index("files", index);
                 Map<String, Object> entry = Tree.map(declared.get(index), at);
-                Tree.onlyKeys(entry, at, "volume", "file", "format", "owns");
+                Tree.onlyKeys(entry, at, "volume", "file", "format", "owns", "when");
                 String formatId = Tree.requiredString(entry, "format", at);
                 Identifier id = Identifier.tryParse(formatId);
                 FileFormat format = id == null ? null : FileFormats.REGISTRY.get(id);
@@ -935,10 +997,12 @@ public final class GamePackages {
                     throw unknown(Tree.child(at, "format"), formatId);
                 }
                 List<String> owns = Tree.stringList(entry, "owns", at);
-                if (owns.isEmpty() || owns.stream().anyMatch(key -> key.isBlank() || !GameInputKind.TEXT.admits(key))) {
+                if (owns.isEmpty()
+                        || owns.stream().anyMatch(key -> !format.names(key) || !GameInputKind.TEXT.admits(key))) {
                     throw shape(Tree.child(at, "owns"));
                 }
-                OwnedFilePart part = new OwnedFilePart(this.volume(entry, at), this.file(entry, at), format, owns);
+                OwnedFilePart part = new OwnedFilePart(this.volume(entry, at), this.file(entry, at), format, owns,
+                    this.when(entry, at));
                 if (parts.stream().anyMatch(other -> other.volume().equals(part.volume())
                         && other.file().equals(part.file()))) {
                     // One file, one declaration of what is Hohenheim's in it: two would leave one unsaid.
@@ -981,20 +1045,25 @@ public final class GamePackages {
                 if (!variable.matches(VARIABLE_NAME)) {
                     throw shape(Tree.child(at, "variable"));
                 }
-                Map<String, List<String>> when = new LinkedHashMap<>();
-                String whenAt = Tree.child(at, "when");
-                Map<String, Object> conditions = entry.get("when") == null ? Map.of()
-                    : Tree.map(entry.get("when"), whenAt);
-                for (String name : conditions.keySet()) {
-                    if (!name.matches(VARIABLE_NAME)) {
-                        throw shape(whenAt);
-                    }
-                    when.put(name, List.copyOf(Tree.stringList(conditions, name, whenAt)));
-                }
-                ways.add(new GamePackage.SecretWay(Collections.unmodifiableMap(when), variable,
+                ways.add(new GamePackage.SecretWay(this.when(entry, at), variable,
                     Tree.requiredString(entry, "label", at)));
             }
             return List.copyOf(ways);
+        }
+
+        /** @return the entry's {@code "when"}: per environment name the values one of which it holds; always when absent */
+        private @NonNull EnvironmentWhen when(@NonNull Map<String, Object> entry, @NonNull String at) {
+            Map<String, List<String>> when = new LinkedHashMap<>();
+            String whenAt = Tree.child(at, "when");
+            Map<String, Object> conditions = entry.get("when") == null ? Map.of()
+                : Tree.map(entry.get("when"), whenAt);
+            for (String name : conditions.keySet()) {
+                if (!name.matches(VARIABLE_NAME)) {
+                    throw shape(whenAt);
+                }
+                when.put(name, List.copyOf(Tree.stringList(conditions, name, whenAt)));
+            }
+            return new EnvironmentWhen(when);
         }
 
         /**

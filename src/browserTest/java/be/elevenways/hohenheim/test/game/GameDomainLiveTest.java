@@ -247,10 +247,17 @@ class GameDomainLiveTest {
                     .isNotZero();
 
                 // 7. Materialization ON CHANGE: repoint the mapping at the second
-                //    domain -- the file INSIDE the container and the DNS row both move.
+                //    domain -- the file INSIDE the container and the DNS row both move,
+                //    and the running proxy is asked to read it again whether or not a
+                //    console is open (its container's state decides, never a viewer).
                 Row change = Models.get(GameDomainModel.class).findById(mappingId);
                 change.set(GameDomainModel.SITE_DOMAIN_ID, domainTwo);
-                GameDomains.applyAuthorized(tenant, change);
+                String told = GameDomains.toldAround(() -> {
+                    GameDomains.applyAuthorized(tenant, change);
+                    return "";
+                }, tenant);
+                assertThat(told).as("step 7: the running proxy was told to reload")
+                    .contains("the running proxy was asked to read it again (velocity reload)");
                 String changed = exec(docker, proxyHandle, "cat", "/data/velocity.toml");
                 assertThat(changed)
                     .as("step 7: the rendered file INSIDE the running container changed"

@@ -220,7 +220,8 @@ public final class GameTemplateSeeder implements Seeder {
     /**
      * The backend's game package: the Minecraft server's own, asked on loopback ports that are no way in for players
      * (players come through the proxy), how it takes the proxy's forwarding secret per server type, and the keys of
-     * Paper's own config/paper-global.yml that are Hohenheim's (the rest is Paper's and its owner's).
+     * Paper's own config/paper-global.yml that are Hohenheim's (the rest is Paper's and its owner's), a file only the
+     * server types that read it get.
      */
     public static final String BACKEND_PACKAGE = """
         {
@@ -238,7 +239,8 @@ public final class GameTemplateSeeder implements Seeder {
           ],
           "files": [
             {"volume": "data", "file": "config/paper-global.yml", "format": "hohenheim:yaml",
-             "owns": ["proxies.velocity.enabled", "proxies.velocity.online-mode", "proxies.velocity.secret"]}
+             "owns": ["proxies.velocity.enabled", "proxies.velocity.online-mode", "proxies.velocity.secret"],
+             "when": {"TYPE": ["PAPER", "PURPUR"]}}
           ]
         }
         """;

@@ -314,8 +314,8 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         fileEdit.set(InstanceFileModel.CONTENT, "# mine\nmotd = \"Operator motd\"\n\n[servers]\nstale = \"x:1\"\n");
         Models.get(InstanceFileModel.class).save(fileEdit);
         assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
-            .as("step 4: the operator's lines kept, the servers Hohenheim's again")
-            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\n" + server
+            .as("step 4: the operator's lines kept, his own server among them, Hohenheim's servers written again")
+            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\nstale = \"x:1\"\n" + server
                 + "\ntry = [\"game-backend\"]\n\n[forced-hosts]\n\"" + HOST + "\" = [\"game-backend\"]\n");
         Row srvEdit = generatedSrvRow();
         srvEdit.set(DnsRecordModel.DATA,
@@ -337,7 +337,7 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         String changed = proxyFileRow().get(InstanceFileModel.CONTENT);
         assertThat(changed)
             .as("step 5: the re-rendered config aims the host at the NEW backend, the operator's lines kept")
-            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\n" + server + "\n"
+            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\nstale = \"x:1\"\n" + server + "\n"
                 + serverLine("game-backend-2", secondBackendId) + "\ntry = [\"game-backend\", \"game-backend-2\"]\n\n"
                 + "[forced-hosts]\n\"" + HOST + "\" = [\"game-backend-2\"]\n");
         assertThat(String.valueOf(RecordedChanges.of(Models.get(InstanceFileModel.class),
@@ -555,15 +555,16 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         assertThat(mappingCount()).as("step 2: the mapping is gone").isZero();
         assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
             .as("step 2: the operator's file stays, its backends still in it and no forced host left")
-            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\n" + serverLine("game-backend", backendId) + "\n"
+            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\nstale = \"x:1\"\n"
+                + serverLine("game-backend", backendId) + "\n"
                 + serverLine("game-backend-2", secondBackendId) + "\ntry = [\"game-backend\", \"game-backend-2\"]\n\n"
                 + "[forced-hosts]\n");
         for (Row backend : Models.get(GameProxyBackendModel.class).findByProxyId(proxyId)) {
             Models.get(GameProxyBackendModel.class).delete(backend);
         }
         assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
-            .as("step 2: its backends removed, no server is left in it")
-            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\ntry = []\n\n[forced-hosts]\n");
+            .as("step 2: its backends removed, only the operator's own server is left in it")
+            .isEqualTo("# mine\nmotd = \"Operator motd\"\n\n[servers]\nstale = \"x:1\"\ntry = []\n\n[forced-hosts]\n");
         assertThat(generatedSrvRow())
             .as("step 2: the generated SRV row died with the mapping")
             .isNull();
