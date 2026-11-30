@@ -127,9 +127,36 @@ public final class OwnedFileParts {
     }
 
     /**
+     * The app's config-file rows whose part's {@code when} its environment holds, every other one removed: a file only
+     * some server types read is no record of an app of another type, so nothing stages it and nothing guards it as
+     * managed (found 2026-11-30: a CUSTOM server kept the Paper-only paper-global.yml record, which file_delete then
+     * refused as managed).
+     *
+     * @return the rows that stay, in their order
+     */
+    public static @NonNull List<Row> applicable(@NonNull Row instance, @NonNull List<Row> files) {
+        Map<String, OwnedFilePart> parts = of(instance);
+        if (parts.isEmpty()) {
+            return files;
+        }
+        Map<String, String> environment = new InstanceVariables().startEnvironment(instance);
+        List<Row> kept = new ArrayList<>(files.size());
+        for (Row file : files) {
+            String path = file.get(InstanceFileModel.CONTAINER_PATH);
+            OwnedFilePart part = path == null ? null : parts.get(path.replaceAll("/+", "/"));
+            if (part != null && !part.when().holdsFor(environment)) {
+                Models.get(InstanceFileModel.class).delete(file);
+            } else {
+                kept.add(file);
+            }
+        }
+        return kept;
+    }
+
+    /**
      * The files as they are staged into the workload: each one whose part Hohenheim owns is the file the workload
-     * holds at that path with Hohenheim's keys carried in from the rendered row, in the mode the workload's file has;
-     * one whose part's {@code when} the app's environment does not hold is not staged at all.
+     * holds at that path with Hohenheim's keys carried in from the rendered row, in the mode the workload's file has
+     * (the rows of parts whose {@code when} fails are gone already: {@link #applicable}).
      *
      * @param rendered    the app's config files, rendered with its variables
      * @param withdrawing whether this staging carries a write whose rows were made from the files the workload holds
@@ -149,16 +176,12 @@ public final class OwnedFileParts {
         if (parts.isEmpty()) {
             return rendered;
         }
-        Map<String, String> environment = new InstanceVariables().startEnvironment(instance);
         String name = String.valueOf((Object) instance.get(InstanceModel.NAME));
         List<FileStagingSupport.StagedFile> staged = new ArrayList<>(rendered.size());
         for (FileStagingSupport.StagedFile file : rendered) {
             OwnedFilePart part = parts.get(file.containerPath().replaceAll("/+", "/"));
             if (part == null) {
                 staged.add(file);
-                continue;
-            }
-            if (!part.when().holdsFor(environment)) {
                 continue;
             }
             if (!(runtime instanceof InstanceFileSupport files)) {

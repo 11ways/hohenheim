@@ -581,8 +581,8 @@ public final class InstanceOperationHandlers {
 
     /**
      * THE console writer: the line asked of the server where its game package asks lines by a protocol that answers
-     * each (RCON, {@link InstanceFigures#askLine}), else typed through {@link InstanceConsoles}, then the activity
-     * line naming it, redacted.
+     * each (RCON, {@link InstanceFigures#askLine}), else typed through {@link InstanceConsoles}, with what the console
+     * printed in the moment after it, then the activity line naming it, redacted.
      *
      * AIDEV-NOTE: never both: a line asked whose reply did not come is not typed into the console as well, since the
      * server may have run it already; the answer says no reply was read.
@@ -590,13 +590,14 @@ public final class InstanceOperationHandlers {
     private static InstanceOperations.@NonNull LineSent sendConsoleLine(@NonNull Row instance,
                                                                        @NonNull String command) {
         int instanceId = instance.get(InstanceModel.ID);
-        InstanceOperations.LineSent asked = InstanceFigures.askLine(instance, command);
-        if (asked == null) {
-            InstanceConsoles.sendCommand(instanceId, command);
+        InstanceOperations.LineSent sent = InstanceFigures.askLine(instance, command);
+        if (sent == null) {
+            String printed = InstanceConsoles.sendCommandReading(instanceId, command);
+            sent = new InstanceOperations.LineSent(null, printed.isBlank() ? null : printed);
         }
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.CONSOLE_COMMAND,
             Map.of(HohenheimActivityAction.COMMAND_KEY, ConsoleRedaction.redactWhole(command.strip(), instanceId))));
-        return asked != null ? asked : new InstanceOperations.LineSent(null, null);
+        return sent;
     }
 
     /** @return the update script's bounded output, shown to the operator */

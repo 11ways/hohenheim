@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -457,8 +458,12 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 .contains("Hohenheim installs no mods.");
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "gypsum",
                 "backend_app", gypsumCode), "step 3"));
-            answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
-                "position", 0), "step 3"));
+            String first = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
+                "position", 0), "step 3");
+            answers.add(first);
+            assertThat(first).as("step 3: the answer says the try line as written, his name first")
+                .contains("The try line of " + PREFIX + "blackblock-" + tag
+                    + " now reads: try = [\"lobby\", \"heliodor\", \"gypsum\"]");
 
             // 4. His creative address, forced onto creative with spawn to fall back on: the file is his real shape,
             //    his own server, try name, forced host, settings and comments untouched.
@@ -488,7 +493,33 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 "fallbacks", List.of("nether")))).as("step 5: an unknown fallback")
                 .contains("nether is no backend of this address's proxy");
             assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
-                "remove", true))).as("step 5: a routed backend").contains("still routes to creative");
+                "remove", true))).as("step 5: a routed backend, naming the address that routes to it")
+                .contains("The game address " + creativeMapping + " (" + creativeHost + ") still routes to creative");
+            //    His file brought back by hand with his own gypsum: a backend of Hohenheim's under that name is named
+            //    by its code, to be renamed by tool, never a failed push.
+            String gypsumBackend = HohenheimMcpTest.code(GameProxyBackendModel.MODEL_ID,
+                backends.findPair(proxy, gypsum).get(GameProxyBackendModel.ID), reader);
+            assertThat(refusal(admin, "config_file_set", Map.of("owner", proxyCode, "path", HIS_CONFIG,
+                "content", shape.replace(line("gypsum", gypsum, 25565), "gypsum = \"10.0.0.9:25565\"\n"))))
+                .as("step 5: THE ASSERTION, the clash named on Hohenheim's record")
+                .contains("Hohenheim's backend " + gypsumBackend + " has that name too")
+                .contains("rename " + gypsumBackend + " with proxy_backend_set new_name");
+            //    A refused write touches no daemon: with both containers running, a new backend under his own name
+            //    makes no link network and attaches nothing.
+            FakeDockerDaemon daemon = new FakeDockerDaemon();
+            daemon.installContainerKind();
+            try {
+                daemon.seedRunning(handle(proxy));
+                daemon.seedRunning(handle(nether));
+                assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "lobby",
+                    "backend_app", netherCode))).as("step 5: his lobby").contains("lobby is already in");
+                assertThat(daemon.callCount("link-network:" + GameDomains.linkHandle(proxy, nether)))
+                    .as("step 5: THE ASSERTION, no link network made").isZero();
+                assertThat(daemon.linkNetworksOf(handle(proxy))).as("step 5: and the proxy joined nothing").isEmpty();
+            } finally {
+                FakeDockerDaemon.restore();
+                daemon.close();
+            }
             assertThat(proxyFile(proxy)).as("step 5: nothing refused changed the file").isEqualTo(shape);
 
             // 6. A rename reaches the fallbacks; renamed back, the file is as it was, every line in its place: a

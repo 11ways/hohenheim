@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.instance.StopKind;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -30,10 +31,11 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
+import java.util.Set;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -51,10 +53,15 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * NEVER imported: every imported template lands unapproved, and an operator act is what
  * makes it tenant-selectable.
  *
- * AIDEV-NOTE: an export WITHHOLDING secrets ({@link #exportWithheld}) leaves out every secret value (a secret setting
- * of the kind, a secret question's default, a config file's content, which is stored encrypted) and lists the places
- * left out under {@code withheld}, inside the checksummed body; an import refuses such a document rather than land a
- * template whose secrets and files are silently empty.
+ * AIDEV-NOTE: an export WITHHOLDING secrets ({@link #exportWithheld}) leaves out only the DECLARED secrets (a secret
+ * question's default, a single-valued secret setting of the kind) and lists the places left out under
+ * {@code withheld}, inside the checksummed body. A config file and the environment travel as written: a file names a
+ * secret by its question ({@code {{KEY}}}), never holds it (coordinator's ruling 2026-11-30, after a memory setting
+ * and a Paper config file were withheld and the import then refused the document). Such a document imports, each
+ * withheld question required with no default, so its create asks it again.
+ *
+ * AIDEV-NOTE: a runtime image travels by what it IS, its image reference ({@code runtime_image}), never by its local
+ * record id; an import refuses a document naming an image this server does not hold, in words naming it.
  *
  * AIDEV-NOTE: the canonical body is written by {@code util.Json}, never {@code Zenit.DRY.stringify}: DRY shares a
  * string that occurs twice by reference when it is the SAME instance, so its text, and the digest, followed which
@@ -123,6 +130,7 @@ public final class TemplatePortability {
         body.put("version", template.get(InstanceTemplateModel.VERSION));
         body.put("settings", withhold ? withoutSecrets(template, withheld)
             : template.get(InstanceTemplateModel.SETTINGS));
+        body.put("runtime_image", runtimeImageOf(template.get(InstanceTemplateModel.RUNTIME_IMAGE_ID)));
         body.put("install_image", template.get(InstanceTemplateModel.INSTALL_IMAGE));
         body.put("install_script", template.get(InstanceTemplateModel.INSTALL_SCRIPT));
         body.put("update_script", template.get(InstanceTemplateModel.UPDATE_SCRIPT));
@@ -160,8 +168,7 @@ public final class TemplatePortability {
         for (Row file : Models.get(InstanceTemplateFileModel.class).findByTemplateId(templateId)) {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("container_path", file.get(InstanceTemplateFileModel.CONTAINER_PATH));
-            if (withhold) withheld.add("files." + file.get(InstanceTemplateFileModel.CONTAINER_PATH) + ".content");
-            entry.put("content", withhold ? null : file.get(InstanceTemplateFileModel.CONTENT));
+            entry.put("content", file.get(InstanceTemplateFileModel.CONTENT));
             entry.put("mode", file.get(InstanceTemplateFileModel.MODE));
             files.add(entry);
         }
@@ -198,8 +205,9 @@ public final class TemplatePortability {
     }
 
     /**
-     * @return the template's settings with every secret setting of its kind holding a value left out, each place named
-     *     withheld; a secret map (the variables) keeps its keys, each value left out
+     * @return the template's settings with every single-valued secret setting of its kind holding a value left out,
+     *     each place named withheld; a secret map (the environment) travels as written, a secret in it being a
+     *     question it names
      */
     private static @NonNull Map<String, Object> withoutSecrets(@NonNull Row template, @NonNull List<String> withheld) {
         Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(template.get(InstanceTemplateModel.SETTINGS)));
@@ -207,20 +215,40 @@ public final class TemplatePortability {
         if (kind == null) return settings;
         for (Field<?, ?> field : kind.getSchema().getFields().values()) {
             Object value = settings.get(field.getName());
-            if (!field.isSecret() || trimmed(value).isEmpty()) continue;
-            if (value instanceof Map<?, ?> map) {
-                Map<String, Object> keys = new LinkedHashMap<>();
-                for (Object key : map.keySet()) {
-                    keys.put(String.valueOf(key), null);
-                    withheld.add("settings." + field.getName() + "." + key);
-                }
-                settings.put(field.getName(), keys);
-            } else {
-                settings.remove(field.getName());
-                withheld.add("settings." + field.getName());
-            }
+            if (!field.isSecret() || value instanceof Map<?, ?> || trimmed(value).isEmpty()) continue;
+            settings.remove(field.getName());
+            withheld.add("settings." + field.getName());
         }
         return settings;
+    }
+
+    /** @return the runtime image as what it is (its image references), null for none */
+    private static @Nullable Map<String, Object> runtimeImageOf(@Nullable Integer runtimeImageId) {
+        Row image = runtimeImageId == null ? null : Models.get(RuntimeImageModel.class).findById(runtimeImageId);
+        if (image == null) return null;
+        Map<String, Object> reference = new LinkedHashMap<>();
+        reference.put("docker_image", image.get(RuntimeImageModel.DOCKER_IMAGE));
+        reference.put("incus_image", image.get(RuntimeImageModel.INCUS_IMAGE));
+        return reference;
+    }
+
+    /**
+     * @return the id of this server's runtime image the document names by its references, null when it names none
+     * @throws Violations {@code template_import_runtime_image_missing} naming the references no image here holds
+     */
+    private static @Nullable Integer runtimeImageNamed(@Nullable Object named) {
+        if (!(named instanceof Map<?, ?> reference)) return null;
+        String docker = trimmed(reference.get("docker_image"));
+        String incus = trimmed(reference.get("incus_image"));
+        if (docker.isEmpty() && incus.isEmpty()) return null;
+        for (Row image : Models.get(RuntimeImageModel.class).find().all()) {
+            if (docker.equals(trimmed(image.get(RuntimeImageModel.DOCKER_IMAGE)))
+                    && incus.equals(trimmed(image.get(RuntimeImageModel.INCUS_IMAGE)))) {
+                return image.get(RuntimeImageModel.ID);
+            }
+        }
+        throw Violations.ofField("runtime_image", reference, HohenheimMicrocopy.VIOLATIONS.of(
+            "template_import_runtime_image_missing").withArg("image", docker.isEmpty() ? incus : docker));
     }
 
     /**
@@ -311,10 +339,16 @@ public final class TemplatePortability {
         if (declared == null || !SecureTokens.constantTimeEquals(declared, computed)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("template_import_checksum"));
         }
-        // A document an assistant was answered leaves secrets out: imported, its template would run without them.
-        if (body.get("withheld") instanceof List<?> withheld && !withheld.isEmpty()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("template_import_withheld")
-                .withArg("places", withheld.stream().map(String::valueOf).collect(Collectors.joining(", "))));
+        // A document an assistant was answered leaves the declared secrets out: each such question is asked again at
+        // create, required and without a default.
+        Set<String> askedAgain = new HashSet<>();
+        if (body.get("withheld") instanceof List<?> withheld) {
+            for (Object place : withheld) {
+                String said = String.valueOf(place);
+                if (said.startsWith("variables.") && said.endsWith(".default_value")) {
+                    askedAgain.add(said.substring("variables.".length(), said.length() - ".default_value".length()));
+                }
+            }
         }
 
         String name = trimmed(body.get("name"));
@@ -385,6 +419,7 @@ public final class TemplatePortability {
         if (RawValues.map(body.get("settings")).get(GamePackages.SETTING) instanceof String text && !text.isBlank()) {
             GamePackages.parse(text);
         }
+        Integer runtimeImageId = runtimeImageNamed(body.get("runtime_image"));
 
         InstanceTemplateModel templates = Models.get(InstanceTemplateModel.class);
         Row template = templates.createEmptyRow();
@@ -396,6 +431,7 @@ public final class TemplatePortability {
             RawValues.map(body.get("settings"))));
         template.set(InstanceTemplateModel.VERSION,
             body.get("version") instanceof Number v && v.intValue() > 0 ? v.intValue() : 1);
+        template.set(InstanceTemplateModel.RUNTIME_IMAGE_ID, runtimeImageId);
         template.set(InstanceTemplateModel.INSTALL_IMAGE, text(body.get("install_image")));
         template.set(InstanceTemplateModel.INSTALL_SCRIPT, text(body.get("install_script")));
         template.set(InstanceTemplateModel.UPDATE_SCRIPT, text(body.get("update_script")));
@@ -437,9 +473,9 @@ public final class TemplatePortability {
             row.set(InstanceTemplateVariableModel.DESCRIPTION, text(variable.get("description")));
             row.set(InstanceTemplateVariableModel.TYPE, trimmed(variable.get("type")));
             row.set(InstanceTemplateVariableModel.SETTINGS, variableSettings.get(index));
-            row.set(InstanceTemplateVariableModel.REQUIRED,
-                Boolean.TRUE.equals(variable.get("required")));
-            row.set(InstanceTemplateVariableModel.DEFAULT_VALUE, text(variable.get("default_value")));
+            boolean again = askedAgain.contains(trimmed(variable.get("key")));
+            row.set(InstanceTemplateVariableModel.REQUIRED, again || Boolean.TRUE.equals(variable.get("required")));
+            row.set(InstanceTemplateVariableModel.DEFAULT_VALUE, again ? null : text(variable.get("default_value")));
             // A role says what an answer does beyond its variable; an unknown one was refused above.
             row.set(InstanceTemplateVariableModel.ROLE, text(variable.get("role")));
             // The document lists the questions in the order they are asked, so its order is their place.

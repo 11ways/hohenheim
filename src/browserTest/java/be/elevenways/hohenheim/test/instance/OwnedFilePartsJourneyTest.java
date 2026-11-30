@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.game.ProxyConfigFile;
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -160,10 +162,28 @@ class OwnedFilePartsJourneyTest {
                 new DockerClient(linked), WorkloadNetworkPolicy.forHost("local")), handle, List.of(paper)))))
                 .as("step 4: refused").isEqualTo("config_file_part_not_a_file");
 
-            // 5. A server type that reads no such file gets none: the package's when is not held.
-            Row custom = Models.get(InstanceModel.class).findById(app("owned-parts-custom", BACKEND, "CUSTOM"));
-            assertThat(carried(custom, runtime, handle, List.of(paper, other)))
-                .as("step 5: only the file nobody owns a part of").containsExactly(other);
+            // 5. A server type that reads no such file keeps no record of it: the package's when is not held, so the
+            //    row goes at its staging, nothing stages it and no file tool refuses it as managed; the file nobody
+            //    owns a part of stays.
+            int customId = app("owned-parts-custom", BACKEND, "CUSTOM");
+            Row custom = Models.get(InstanceModel.class).findById(customId);
+            List<Row> rows = new ArrayList<>();
+            for (StagedFile each : List.of(paper, other)) {
+                Row file = Models.get(InstanceFileModel.class).createEmptyRow();
+                file.set(InstanceFileModel.INSTANCE_ID, customId);
+                file.set(InstanceFileModel.CONTAINER_PATH, each.containerPath());
+                file.set(InstanceFileModel.CONTENT, each.content());
+                file.set(InstanceFileModel.MODE, each.mode());
+                Models.get(InstanceFileModel.class).save(file);
+                rows.add(file);
+            }
+            assertThat(OwnedFileParts.applicable(custom, rows)).as("step 5: only the file nobody owns a part of")
+                .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
+                .containsExactly("/data/server.properties");
+            assertThat(Models.get(InstanceFileModel.class).findByInstanceId(customId))
+                .as("step 5: THE ASSERTION, the Paper-only record is gone")
+                .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
+                .containsExactly("/data/server.properties");
 
             // 6. A template whose package owns a TOML table its own copy of the file lacks is refused where that file
             //    is known, its write naming the table, never left to a staging that would skip it without a word.
@@ -321,6 +341,36 @@ class OwnedFilePartsJourneyTest {
             Models.get(InstanceModel.class).save(proxy);
             assertThat(Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(id)).all())
                 .as("step 9: THE ASSERTION, the secret under the new mount, no proxy file row left")
+                .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
+                .containsExactly("/home/container/forwarding.secret");
+
+            // 10. An install whose proxy moved its mount before the rows followed one: an app made from a template
+            //     mounting data at /data, its own mount /home/container, its template's rows still at /data. The boot's
+            //     one-time sweep moves them as the move would have; nothing is left for the container's layer.
+            Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
+            template.set(InstanceTemplateModel.NAME, "owned-parts-velocity-template");
+            template.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
+            template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag",
+                "latest", "volumes", Map.of("data", "/data"))));
+            Models.get(InstanceTemplateModel.class).save(template);
+            int imported = app("owned-parts-imported-proxy", GameTemplateSeeder.VELOCITY_PACKAGE, null);
+            Row importedRow = Models.get(InstanceModel.class).findById(imported);
+            Map<String, Object> mounted = new LinkedHashMap<>(InstanceModel.settingsOf(importedRow));
+            mounted.put("volumes", Map.of("data", "/home/container"));
+            importedRow.set(InstanceModel.SETTINGS, mounted);
+            importedRow.set(InstanceModel.TEMPLATE_ID, template.get(InstanceTemplateModel.ID));
+            Models.get(InstanceModel.class).save(importedRow);
+            for (String path : List.of("/data/velocity.toml", "/data/forwarding.secret")) {
+                Row file = Models.get(InstanceFileModel.class).createEmptyRow();
+                file.set(InstanceFileModel.INSTANCE_ID, imported);
+                file.set(InstanceFileModel.CONTAINER_PATH, path);
+                file.set(InstanceFileModel.CONTENT, "left by the template\n");
+                file.set(InstanceFileModel.MODE, "0644");
+                Models.get(InstanceFileModel.class).save(file);
+            }
+            GameDomains.followTemplateVolumes();
+            assertThat(Models.get(InstanceFileModel.class).findByInstanceId(imported))
+                .as("step 10: THE ASSERTION, followed at boot as a mount change would have")
                 .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
                 .containsExactly("/home/container/forwarding.secret");
         });

@@ -39,6 +39,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -47,6 +48,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -80,6 +83,15 @@ public final class InstanceConsoles {
 
     /** ... within this window stop the auto-restarts until the next manual deploy. */
     private static final long FLAP_WINDOW_MS = 60_000;
+
+    /** How long a typed line's console is read after it for what the server printed in answer, at most. */
+    private static final Duration PRINTED_WINDOW = Duration.ofMillis(1500);
+
+    /** How long a console that printed in answer may stay quiet before its answer is taken as said. */
+    private static final Duration PRINTED_QUIET = Duration.ofMillis(300);
+
+    /** The most characters of a typed line's printed answer that are kept. */
+    private static final int PRINTED_MOST = 4000;
 
     /** How many of the newest log lines a read returns when it asks for none. */
     public static final int DEFAULT_TAIL_LINES = 200;
@@ -607,19 +619,63 @@ public final class InstanceConsoles {
      * @throws Violations {@code console_send_failed} carrying the transport's reason
      */
     public static void sendCommand(int instanceId, @NonNull String command) {
+        sent(instanceId, command, false);
+    }
+
+    /**
+     * {@link #sendCommand}, then what the console printed in the moment after the line ({@link #PRINTED_WINDOW}),
+     * redacted as every viewer reads it and bounded: a console's output has no end a reply could be read to, so this
+     * is what the server said soon, never all it will say.
+     *
+     * @return the printed text, empty when the console printed nothing in that moment
+     * @throws Violations {@code console_send_failed} carrying the transport's reason
+     */
+    public static @NonNull String sendCommandReading(int instanceId, @NonNull String command) {
+        return sent(instanceId, command, true);
+    }
+
+    private static @NonNull String sent(int instanceId, @NonNull String command, boolean reading) {
         // THE console-write gate, on the funnel every surface reaches (CMS form,
         // automation API, schedule step) -- a per-handler copy is how the API ends up
         // a wider door than the UI (see HohenheimAccess.requireOperationCapability).
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.CONSOLE);
         InstanceConsoleSession session = ensureSession(instanceId);
+        LinkedBlockingQueue<String> printed = new LinkedBlockingQueue<>();
+        Consumer<String> reader = printed::add;
+        if (reading && !session.subscribe(reader)) {
+            // Released as idle between the ensure and this read: its successor takes the line.
+            session = ensureSession(instanceId);
+            session.subscribe(reader);
+        }
+        StringBuilder text = new StringBuilder();
         try {
+            // The subscribe replayed what the console printed before: only what follows the line is its answer.
+            printed.clear();
             session.sendCommand(command);
+            Now.Deadline window = Now.deadline(PRINTED_WINDOW);
+            while (reading && !window.passed() && text.length() < PRINTED_MOST) {
+                long wait = text.isEmpty() ? window.remainingNanos()
+                    : Math.min(window.remainingNanos(), PRINTED_QUIET.toNanos());
+                String chunk = printed.poll(wait, TimeUnit.NANOSECONDS);
+                if (chunk == null && !text.isEmpty()) {
+                    break;
+                }
+                if (chunk != null) {
+                    text.append(chunk);
+                }
+            }
         } catch (IOException e) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("console_send_failed")
                 .withArg("reason", HohenheimViolations.reasonOf(e)));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         } finally {
+            if (reading) {
+                session.unsubscribe(reader);
+            }
             releaseIfIdle(session);
         }
+        return text.length() > PRINTED_MOST ? text.substring(0, PRINTED_MOST) : text.toString();
     }
 
     /**

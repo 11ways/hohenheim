@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
@@ -294,14 +295,26 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(gameExport.error()).as("step 6b: a template with a secret exports: " + gameExport.text())
                 .isFalse();
             String gameDocument = documentOf(gameExport.text());
-            assertThat(gameDocument).as("step 6b: everything but the secret value")
-                .contains("ghcr.io/example/graalvm").contains("MC_VERSION").contains("MOTD").contains("RCON_PASSWORD")
-                .contains("variables.RCON_PASSWORD.default_value").doesNotContain(rconSecret)
-                .contains("settings.environment_variables.MC_VERSION").doesNotContain("1.21.4");
-            McpHttpSession.Answer withheld = admin.call("template_import", Map.of("document", gameDocument));
-            assertThat(withheld.error()).as("step 6b: a document leaving secrets out is not imported").isTrue();
-            assertThat(withheld.text()).as("step 6b: naming what it left out")
-                .contains("variables.RCON_PASSWORD.default_value");
+            assertThat(gameDocument).as("step 6b: everything but the secret value, its environment as written")
+                .contains("ghcr.io/example/graalvm").contains("MC_VERSION").contains("1.21.4").contains("MOTD")
+                .contains("RCON_PASSWORD").contains("variables.RCON_PASSWORD.default_value")
+                .doesNotContain(rconSecret).doesNotContain("settings.environment_variables");
+            // A document leaving the secret out imports: that question is asked again at create, the rest as written.
+            String regained = made(admin, "template_import", Map.of("document", gameDocument), "TP", "step 6b");
+            int regainedId = idOf(InstanceTemplateModel.MODEL_ID, regained);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceTemplateModel.class), regainedId));
+            Map<String, Row> questions = new LinkedHashMap<>();
+            Models.get(InstanceTemplateVariableModel.class).findByTemplateId(regainedId)
+                .forEach(row -> questions.put(row.get(InstanceTemplateVariableModel.KEY), row));
+            assertThat((Object) questions.get("RCON_PASSWORD").get(InstanceTemplateVariableModel.DEFAULT_VALUE))
+                .as("step 6b: THE ASSERTION, the withheld secret is empty").isNull();
+            assertThat((Boolean) questions.get("RCON_PASSWORD").get(InstanceTemplateVariableModel.REQUIRED))
+                .as("step 6b: and asked again at create").isTrue();
+            assertThat((String) questions.get("MOTD").get(InstanceTemplateVariableModel.DEFAULT_VALUE))
+                .as("step 6b: a plain default travels").isEqualTo("Welcome");
+            assertThat(RawValues.map(RawValues.map(Models.get(InstanceTemplateModel.class).findById(regainedId)
+                .get(InstanceTemplateModel.SETTINGS)).get("environment_variables")))
+                .as("step 6b: and so does its environment").containsEntry("MC_VERSION", "1.21.4");
             // Its questions are answered as named pairs, through the template's own form; a secret answer never echoes.
             String rconAnswer = "rcon-answer-" + tag;
             McpHttpSession.Answer createdGame = admin.call("app_create_from_template", Map.of("template", game,

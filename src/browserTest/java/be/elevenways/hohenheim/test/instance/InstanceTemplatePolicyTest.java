@@ -8,8 +8,10 @@ import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
 import be.elevenways.hohenheim.model.InstanceTemplateDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
@@ -433,6 +435,38 @@ class InstanceTemplatePolicyTest extends HohenheimHttpTestBase {
             assertThat(secondBody).as("step 6: %s exported again differs in its name alone", name)
                 .isEqualTo(renamed);
         }
+
+        // 7. A template running a runtime image names it by what it is, its image reference, never this server's
+        //    record id: imported, it runs the image held here under that reference; a document naming one this
+        //    server lacks is refused naming it, nothing created.
+        Row image = Models.get(RuntimeImageModel.class).find().all().stream()
+            .filter(row -> row.get(RuntimeImageModel.DOCKER_IMAGE) != null).findFirst()
+            .orElseThrow(() -> new AssertionError("step 7: a seeded runtime image"));
+        Row onImage = Models.get(InstanceTemplateModel.class).findById(templateId);
+        onImage.set(InstanceTemplateModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+        Models.get(InstanceTemplateModel.class).save(onImage);
+        Map<String, Object> named = documentOf(new TemplatePortability().export(
+            Models.get(InstanceTemplateModel.class).findById(templateId)));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> namedBody = (Map<String, Object>) named.get("template");
+        assertThat(RawValues.map(namedBody.get("runtime_image"))).as("step 7: THE ASSERTION, named by its reference")
+            .containsEntry("docker_image", image.get(RuntimeImageModel.DOCKER_IMAGE));
+        assertThat(Json.stringify(named)).as("step 7: never by its local id").doesNotContain("runtime_image_id");
+        int carried = new TemplatePortability().importDocument(Json.stringify(named), PREFIX + "on-image");
+        assertThat((Integer) Models.get(InstanceTemplateModel.class).findById(carried)
+            .get(InstanceTemplateModel.RUNTIME_IMAGE_ID)).as("step 7: it runs the image held here")
+            .isEqualTo((Integer) image.get(RuntimeImageModel.ID));
+        Map<String, Object> elsewhere = new LinkedHashMap<>(namedBody);
+        elsewhere.put("runtime_image", Map.of("docker_image", "registry.invalid/nowhere:1"));
+        Map<String, Object> lacking = new LinkedHashMap<>(named);
+        lacking.put("template", elsewhere);
+        lacking.put("checksum", Map.of("algorithm", "sha256", "value", TemplatePortability.checksumOf(elsewhere)));
+        long held = Models.get(InstanceTemplateModel.class).find().count();
+        assertThat(violationKeys(catchThrowable(() -> new TemplatePortability().importDocument(
+            Json.stringify(lacking), PREFIX + "elsewhere")))).as("step 7: an image this server lacks")
+            .contains("template_import_runtime_image_missing");
+        assertThat(Models.get(InstanceTemplateModel.class).find().count()).as("step 7: nothing created")
+            .isEqualTo(held);
     }
 
     /** @return an export document as a strict JSON reader reads it, its numbers as they are written */

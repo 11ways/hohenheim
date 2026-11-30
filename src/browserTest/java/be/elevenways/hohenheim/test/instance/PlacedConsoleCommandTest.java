@@ -266,8 +266,9 @@ class PlacedConsoleCommandTest {
             assertThat(stream.stdinWrites()).as("step 8: and no line reached the console").hasSize(beforeSpent);
 
             // 9. By tool: an assistant of the operator sends Change map with its map through game_command, the same
-            //    operation, its line recorded as a console line; an action the package does not declare is refused
-            //    in its own words and sends nothing.
+            //    operation, its line recorded as a console line, and is answered what the console printed in the moment
+            //    after it, as someone else's text; an action the package does not declare is refused in its own words
+            //    and sends nothing.
             URI endpoint = URI.create("http://127.0.0.1:" + APP.port() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
             McpHttpSession tools = HohenheimMcpTest.presetSession(server, endpoint,
@@ -275,12 +276,22 @@ class PlacedConsoleCommandTest {
             String code = HohenheimMcpTest.code(InstanceModel.MODEL_ID, instanceId, TenantConduits.operator());
             int beforeTool = stream.stdinWrites().size();
             int rowsBeforeTool = consoleRows(instanceId);
+            Thread answeringTool = Thread.ofVirtual().start(() -> {
+                Poll.until("step 9: the tool's line reached stdin", WAIT,
+                    () -> stream.stdinWrites().size() > beforeTool);
+                stream.push("Changing map to ctf_2fort\n");
+            });
             McpHttpSession.Answer sentByTool = tools.call("game_command", Map.of("code", code, "action", "change_map",
                 "text", "ctf_2fort", "request", UUID.randomUUID().toString()));
+            try {
+                answeringTool.join(WAIT);
+            } catch (InterruptedException interrupted) {
+                throw new IllegalStateException(interrupted);
+            }
             assertThat(sentByTool.error()).as("step 9: " + sentByTool.text()).isFalse();
-            assertThat(sentByTool.text()).as("step 9: a package without RCON types it, and says so")
-                .contains("sent: typed into the app's console");
-            Poll.until("step 9: the tool's line reached stdin", WAIT, () -> stream.stdinWrites().size() > beforeTool);
+            assertThat(sentByTool.text()).as("step 9: a package without RCON types it, and says what it printed")
+                .contains("sent: typed into the app's console; what it printed")
+                .contains("Changing map to ctf_2fort");
             assertThat(String.join("", stream.stdinWrites().subList(beforeTool, stream.stdinWrites().size())))
                 .as("step 9: Change map's line, its map filled in").startsWith("changelevel ctf_2fort");
             assertThat(consoleRows(instanceId)).as("step 9: recorded once, as a console line")

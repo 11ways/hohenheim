@@ -236,8 +236,9 @@ public final class InstanceOperations {
      * asking that answers each line (RCON), with what the server replied.
      *
      * @param askedBy the protocol that asked it ({@code GameAsk}), null when it was typed into the console
-     * @param reply   the server's reply as it said it, someone else's text; null when none was read, as for a line
-     *                typed into the console, whose output has no end a reply could be read to
+     * @param reply   the server's reply as it said it, someone else's text; for a line typed into the console what the
+     *                console printed in the moment after it (a console's output has no end a reply could be read to);
+     *                null when none was read
      */
     @HawkeyeClass
     public record LineSent(@Nullable Identifier askedBy, @Nullable String reply) {

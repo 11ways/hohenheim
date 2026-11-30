@@ -7505,6 +7505,10 @@
   "config_file_part_own_unreadable": {"text": "The config file of app {$name} at {$path}, Hohenheim's own copy whose keys {$keys} it writes into the app's file, cannot be read at line {$line :integer}, column {$column :integer}. Nothing was written; fix that config file (config_file_set, or its template's).", "scope": "violations"},
   "config_file_part_key_taken": {"text": "{$path} of app {$name} already holds {$key} as its owner's own entry, which Hohenheim never changes. Nothing was written; give Hohenheim's entry another name, or take the owner's out of the file first.", "scope": "violations"},
   "game_proxy_entry_taken": {"text": "{$key} is already in {$path} of {$proxy} as the proxy's own entry, which Hohenheim never changes. Nothing was written; pick another name, or take that entry out of the file first.", "scope": "violations"},
+  "game_proxy_entry_also_ours": [
+    {"text": "{$key} is the proxy's own entry in {$path} of {$proxy}, which Hohenheim never changes, and Hohenheim's backend {$code} has that name too. Nothing was written; rename {$code} on the proxy's Backends tab, or take the owner's entry out of the file first.", "scope": "violations"},
+    {"text": "{$key} is the proxy's own entry in {$path} of {$proxy}, which Hohenheim never changes, and Hohenheim's backend {$code} has that name too. Nothing was written; rename {$code} with proxy_backend_set new_name, or take the owner's entry out of the file first.", "scope": "violations", "target": "tool"}
+  ],
   "game_package_part_placeless": {"text": "The game package owns {$keys} of {$path}, but the template's own copy of that file has no such table, so Hohenheim would write nothing there. Nothing was saved; add the table to the file, or take the key out of the package's files.", "scope": "violations"},
   "files_unsupported": {
     "text": "The runtime of app {$name} cannot stage config files",
@@ -20788,7 +20792,8 @@
   "mcp_console": {"text": "Sends the line to the app's main process instead of running a new program.", "scope": "hohenheim"},
   "mcp_tool_game_command": {"text": "Sends one action of a game app's package to its console, its line filled in from what the action asks: a player's name or a text. The actions are the package's own (kick, ban, change_map); read code=AP12 lists each with what it asks, and the figures it last read (players online, version, its lists). It is marked as destroying, since some actions are (a ban). Needs the app's console right. Answers that the line was sent.", "scope": "hohenheim"},
   "mcp_code_game_command": {"text": "The game app to send the action to.", "scope": "hohenheim"},
-  "mcp_line_typed": {"text": "sent: typed into the app's console, whose output is not read here; the console shows what the server printed.", "scope": "hohenheim"},
+  "mcp_line_typed": {"text": "sent: typed into the app's console, which printed nothing in the next second and a half; a later answer shows in its console (app_logs).", "scope": "hohenheim"},
+  "mcp_line_typed_printed": {"text": "sent: typed into the app's console; what it printed in the next second and a half follows, which may hold other lines the server printed meanwhile.", "scope": "hohenheim"},
   "mcp_line_replied": {"text": "sent: by {$protocol}; the server's reply is below.", "scope": "hohenheim"},
   "mcp_line_replied_empty": {"text": "sent: by {$protocol}; the server replied with no text.", "scope": "hohenheim"},
   "mcp_line_unreplied": {"text": "asked by {$protocol}, and no reply was read within the wait: the server may not have received the line, or may have run it. Read the app's console before sending it again.", "scope": "hohenheim"},
@@ -20877,8 +20882,8 @@
   "mcp_tool_template_import": {"text": "Imports a template as a new one, from a document template_export made or from the community catalog shipped with Hohenheim. It never changes an existing template, and the new one is not approved: read it, then template_set approved=true. Administrators only. A document with a wrong checksum, another format or version, or an unknown kind, variable type or engine is refused and nothing is created. Give exactly one of document, catalog_app. Answers the new template's code (TP3).", "scope": "hohenheim"},
   "export_template": [{"text": "Export a template", "scope": "hohenheim"}, {"text": "{$actor} exported template {$subject}", "scope": "hohenheim", "target": "happened"}],
   "export_template_description": {"text": "Answers a template as the document its import reads, without its approval.", "scope": "hohenheim"},
-  "template_import_withheld": {"text": "This document leaves out secret values ({$places}), as an assistant is answered it; import the download from the template's page in the panel (Export) instead.", "scope": "violations"},
-  "mcp_tool_template_export": {"text": "Exports a template as a JSON document that template_import, here or on another Hohenheim, turns back into the same template: settings, scripts, readiness, stop, variables, config files, databases and volumes, with a checksum; not its approval. Administrators only. Secret values (a secret setting, a secret question's default, a config file's content) are left out and listed under withheld, since a secret never leaves in a tool answer; template_import refuses such a document: import the panel's download (Templates, Export) instead.", "scope": "hohenheim"},
+  "template_import_runtime_image_missing": {"text": "The document's template runs the runtime image {$image}, which this server does not hold. Add that runtime image first, then import it again.", "scope": "violations"},
+  "mcp_tool_template_export": {"text": "Exports a template as a JSON document that template_import, here or on another Hohenheim, turns back into the same template: settings, scripts, readiness, stop, variables, config files, databases, volumes and its runtime image (by its image reference), with a checksum; not its approval. Administrators only. A declared secret (a secret question's default, a secret setting) is left out and listed under withheld, since a secret never leaves in a tool answer; config files and environment values travel as written. template_import takes such a document: each left-out question becomes required with no default, so a create asks it again.", "scope": "hohenheim"},
   "mcp_code_template_export": {"text": "The template (TP3) to export.", "scope": "hohenheim"},
   "generate_instance_secret_description": {"text": "Has the server make a random secret for a key that holds no value yet; the value is never shown. The app sees it from its next deploy.", "scope": "hohenheim"},
   "delete_game_domain_description": {"text": "Deletes this game address mapping and the records it generated.", "scope": "hohenheim"},
@@ -22243,7 +22248,7 @@
   "proxy_backend_name_invalid": {"text": "{$name} is no name a proxy takes: a letter or digit, then letters, digits, - and _, at most 64, and never try", "scope": "violations"},
   "proxy_backend_name_taken": {"text": "This proxy already has a backend named {$name}", "scope": "violations"},
   "proxy_backend_port_range": {"text": "Give a port from 1 to 65535.", "scope": "violations"},
-  "proxy_backend_routed": {"text": "A game address still routes to {$name}: remove that address or give it another app first", "scope": "violations"},
+  "proxy_backend_routed": {"text": "The game address {$address} ({$hostname}) still routes to {$name}: remove that address or give it another app first", "scope": "violations"},
   "game_address_fallback_unknown": {"text": "{$name} is no backend of this address's proxy. Choose one of its backends.", "scope": "violations"},
   "game_address_fallback_own": {"text": "{$name} is this address's own backend; a fallback is another one", "scope": "violations"},
   "game_address_fallback_twice": {"text": "{$name} is named twice. Name each backend once.", "scope": "violations"},
@@ -22404,6 +22409,7 @@
   "told_secret_unnamed": {"text": "{$path} of {$proxy} names no forwarding secret file ({$key}), so no backend gets a secret from it.", "scope": "game_proxy_backend"},
   "told_secret_missing": {"text": "{$path} of {$proxy} names {$file} as its forwarding secret, which is not there or cannot be read now, so no backend gets a secret from it.", "scope": "game_proxy_backend"},
   "told_forced_host_dropped": {"text": "Also removed your forced host {$host} from {$path} of {$proxy}: it routed only to a backend that left it, and would have pointed at nothing.", "scope": "game_proxy_backend"},
+  "told_try_line": {"text": "The try line of {$proxy} now reads: {$line}", "scope": "game_proxy_backend"},
   "proxy_backend_written": [
     {"text": "Proxy backend written", "scope": "hohenheim", "target": "history_fact"},
     {"text": "{$actor} wrote a backend into proxy {$subject}", "scope": "hohenheim", "target": "happened"}

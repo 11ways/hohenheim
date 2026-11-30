@@ -7505,6 +7505,10 @@
   "config_file_part_own_unreadable": {"text": "Het configuratiebestand van app {$name} op {$path}, de eigen kopie van Hohenheim waarvan het de sleutels {$keys} in het bestand van de app schrijft, is onleesbaar op regel {$line :integer}, kolom {$column :integer}. Er is niets geschreven; herstel dat configuratiebestand (config_file_set, of dat van zijn sjabloon).", "scope": "violations"},
   "config_file_part_key_taken": {"text": "{$path} van app {$name} heeft {$key} al als eigen regel van de eigenaar, die Hohenheim nooit verandert. Er is niets geschreven; geef de regel van Hohenheim een andere naam, of haal die van de eigenaar eerst uit het bestand.", "scope": "violations"},
   "game_proxy_entry_taken": {"text": "{$key} staat al in {$path} van {$proxy} als eigen regel van de proxy, die Hohenheim nooit verandert. Er is niets geschreven; kies een andere naam, of haal die regel eerst uit het bestand.", "scope": "violations"},
+  "game_proxy_entry_also_ours": [
+    {"text": "{$key} is een eigen regel van de proxy in {$path} van {$proxy}, die Hohenheim nooit verandert, en Hohenheims backend {$code} heeft die naam ook. Er is niets geschreven; hernoem {$code} op het tabblad Backends van de proxy, of haal de regel van de eigenaar eerst uit het bestand.", "scope": "violations"},
+    {"text": "{$key} is een eigen regel van de proxy in {$path} van {$proxy}, die Hohenheim nooit verandert, en Hohenheims backend {$code} heeft die naam ook. Er is niets geschreven; hernoem {$code} met proxy_backend_set new_name, of haal de regel van de eigenaar eerst uit het bestand.", "scope": "violations", "target": "tool"}
+  ],
   "game_package_part_placeless": {"text": "Het spelpakket bezit {$keys} van {$path}, maar de eigen kopie van dat bestand in het sjabloon heeft zo'n tabel niet, dus Hohenheim zou daar niets schrijven. Er is niets bewaard; voeg de tabel aan het bestand toe, of haal de sleutel uit de bestanden van het pakket.", "scope": "violations"},
   "files_unsupported": {
     "text": "De runtime van app {$name} kan geen configuratiebestanden plaatsen",
@@ -20788,7 +20792,8 @@
   "mcp_console": {"text": "Stuurt de regel naar het hoofdproces van de app in plaats van een nieuw programma uit te voeren.", "scope": "hohenheim"},
   "mcp_tool_game_command": {"text": "Stuurt een actie uit het spelpakket van een game-app naar haar console, de regel ingevuld met wat de actie vraagt: de naam van een speler of een tekst. De acties zijn die van het pakket (kick, ban, change_map); read code=AP12 somt ze op met wat elk vraagt, en de cijfers die het laatst gelezen zijn (spelers online, versie, de lijsten). De tool staat als vernietigend gemarkeerd, omdat sommige acties dat zijn (een ban). Vraagt het consolerecht op de app. Antwoordt dat de regel verzonden is.", "scope": "hohenheim"},
   "mcp_code_game_command": {"text": "De game-app waar de actie naartoe gaat.", "scope": "hohenheim"},
-  "mcp_line_typed": {"text": "verstuurd: getypt in de console van de app, waarvan de uitvoer hier niet gelezen wordt; de console toont wat de server schreef.", "scope": "hohenheim"},
+  "mcp_line_typed": {"text": "verstuurd: getypt in de console van de app, die in de volgende anderhalve seconde niets schreef; een later antwoord staat in zijn console (app_logs).", "scope": "hohenheim"},
+  "mcp_line_typed_printed": {"text": "verstuurd: getypt in de console van de app; wat die in de volgende anderhalve seconde schreef volgt, met mogelijk andere regels die de server intussen schreef.", "scope": "hohenheim"},
   "mcp_line_replied": {"text": "verstuurd: via {$protocol}; het antwoord van de server staat hieronder.", "scope": "hohenheim"},
   "mcp_line_replied_empty": {"text": "verstuurd: via {$protocol}; de server antwoordde zonder tekst.", "scope": "hohenheim"},
   "mcp_line_unreplied": {"text": "gevraagd via {$protocol}, en binnen de wachttijd kwam geen antwoord: de server heeft de regel misschien niet ontvangen, of misschien al uitgevoerd. Lees de console van de app voor u hem opnieuw verstuurt.", "scope": "hohenheim"},
@@ -20877,8 +20882,8 @@
   "mcp_tool_template_import": {"text": "Importeert een sjabloon als een nieuw, uit een document dat template_export maakte of uit de community-catalogus die met Hohenheim meekomt. Het wijzigt nooit een bestaand sjabloon, en het nieuwe is niet goedgekeurd: lees het, dan template_set approved=true. Alleen beheerders. Een document met een verkeerde controlesom, een ander formaat of een andere versie, of een onbekende soort, variabelensoort of engine wordt geweigerd en er wordt niets aangemaakt. Geef precies een van document, catalog_app. Antwoordt de code van het nieuwe sjabloon (TP3).", "scope": "hohenheim"},
   "export_template": [{"text": "Een sjabloon exporteren", "scope": "hohenheim"}, {"text": "{$actor} exporteerde sjabloon {$subject}", "scope": "hohenheim", "target": "happened"}],
   "export_template_description": {"text": "Antwoordt een sjabloon als het document dat zijn import leest, zonder zijn goedkeuring.", "scope": "hohenheim"},
-  "template_import_withheld": {"text": "Dit document laat geheime waarden weg ({$places}), zoals een assistent het krijgt; importeer in plaats daarvan de download via de pagina van het sjabloon in het paneel (Exporteren).", "scope": "violations"},
-  "mcp_tool_template_export": {"text": "Exporteert een sjabloon als een JSON-document dat template_import, hier of op een andere Hohenheim, terug in hetzelfde sjabloon omzet: instellingen, scripts, gereedheid, stop, variabelen, configuratiebestanden, databases en volumes, met een controlesom; niet zijn goedkeuring. Alleen beheerders. Geheime waarden (een geheime instelling, de standaard van een geheime vraag, de inhoud van een configuratiebestand) worden weggelaten en onder `withheld` genoemd, want een geheim verlaat nooit een toolantwoord; template_import weigert zo'n document: importeer in plaats daarvan de download van het paneel (Sjablonen, Exporteren).", "scope": "hohenheim"},
+  "template_import_runtime_image_missing": {"text": "Het sjabloon van het document draait de runtime-image {$image}, die deze server niet heeft. Voeg die runtime-image eerst toe en importeer het dan opnieuw.", "scope": "violations"},
+  "mcp_tool_template_export": {"text": "Exporteert een sjabloon als een JSON-document dat template_import, hier of op een andere Hohenheim, terug in hetzelfde sjabloon omzet: instellingen, scripts, gereedheid, stop, variabelen, configuratiebestanden, databases, volumes en zijn runtime-image (via zijn image-referentie), met een controlesom; niet zijn goedkeuring. Alleen beheerders. Een opgegeven geheim (de standaard van een geheime vraag, een geheime instelling) wordt weggelaten en onder `withheld` genoemd, want een geheim verlaat nooit een toolantwoord; configuratiebestanden en omgevingswaarden reizen zoals ze geschreven zijn. template_import neemt zo'n document aan: elke weggelaten vraag wordt verplicht zonder standaard, zodat een aanmaak ze opnieuw vraagt.", "scope": "hohenheim"},
   "mcp_code_template_export": {"text": "Het sjabloon (TP3) om te exporteren.", "scope": "hohenheim"},
   "generate_instance_secret_description": {"text": "Laat de server een willekeurig geheim maken voor een sleutel die nog geen waarde heeft; de waarde wordt nooit getoond. De app ziet het vanaf de volgende deploy.", "scope": "hohenheim"},
   "delete_game_domain_description": {"text": "Verwijdert deze koppeling van een gameadres en de records die ze aanmaakte.", "scope": "hohenheim"},
@@ -22243,7 +22248,7 @@
   "proxy_backend_name_invalid": {"text": "{$name} is geen naam die een proxy aanneemt: een letter of cijfer, dan letters, cijfers, - en _, hoogstens 64, en nooit try", "scope": "violations"},
   "proxy_backend_name_taken": {"text": "Deze proxy heeft al een backend met de naam {$name}", "scope": "violations"},
   "proxy_backend_port_range": {"text": "Geef een poort van 1 tot 65535.", "scope": "violations"},
-  "proxy_backend_routed": {"text": "Een game-adres leidt nog naar {$name}: verwijder dat adres of geef het eerst een andere app", "scope": "violations"},
+  "proxy_backend_routed": {"text": "Het game-adres {$address} ({$hostname}) leidt nog naar {$name}: verwijder dat adres of geef het eerst een andere app", "scope": "violations"},
   "game_address_fallback_unknown": {"text": "{$name} is geen backend van de proxy van dit adres. Kies een van de backends van die proxy.", "scope": "violations"},
   "game_address_fallback_own": {"text": "{$name} is de eigen backend van dit adres; terugval is een andere", "scope": "violations"},
   "game_address_fallback_twice": {"text": "{$name} staat er twee keer in. Noem elke backend één keer.", "scope": "violations"},
@@ -22404,6 +22409,7 @@
   "told_secret_unnamed": {"text": "{$path} van {$proxy} noemt geen bestand voor het doorstuurgeheim ({$key}), dus geen backend krijgt er een geheim uit.", "scope": "game_proxy_backend"},
   "told_secret_missing": {"text": "{$path} van {$proxy} noemt {$file} als zijn doorstuurgeheim, dat er niet is of nu niet te lezen is, dus geen backend krijgt er een geheim uit.", "scope": "game_proxy_backend"},
   "told_forced_host_dropped": {"text": "Ook je forced host {$host} is uit {$path} van {$proxy} gehaald: die leidde alleen naar een backend die er vertrok, en zou naar niets wijzen.", "scope": "game_proxy_backend"},
+  "told_try_line": {"text": "De try-regel van {$proxy} luidt nu: {$line}", "scope": "game_proxy_backend"},
   "proxy_backend_written": [
     {"text": "Proxybackend geschreven", "scope": "hohenheim", "target": "history_fact"},
     {"text": "{$actor} schreef een backend in proxy {$subject}", "scope": "hohenheim", "target": "happened"}

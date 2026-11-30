@@ -59,13 +59,17 @@ final class HohenheimMcpAnswers {
     }
 
     /**
-     * How a console line was sent and what the server replied: typed into the console, or asked by the protocol its
-     * game package asks lines by, its reply in an untrusted block, or said to be missing (the line may have run).
+     * How a console line was sent and what the server replied: typed into the console with what it printed in the
+     * moment after, or asked by the protocol its game package asks lines by, its reply; a reply always in an untrusted
+     * block, or said to be missing (the line may have run).
      */
     static @NonNull McpResponse sent(@NonNull McpToolContext context, InstanceOperations.@Nullable LineSent sent) {
         if (sent == null) return McpResponse.create().line("sent: unknown");
         if (sent.askedBy() == null) {
-            return McpResponse.create().line(context.access().text(HohenheimMicrocopy.HOHENHEIM.of("mcp_line_typed")));
+            String printed = sent.reply() == null ? "" : TerminalText.plain(sent.reply());
+            McpResponse typed = McpResponse.create().line(context.access().text(HohenheimMicrocopy.HOHENHEIM.of(
+                printed.isBlank() ? "mcp_line_typed" : "mcp_line_typed_printed")));
+            return printed.isBlank() ? typed : typed.untrusted("printed", printed);
         }
         GameAsk protocol = GameAsks.REGISTRY.get(sent.askedBy());
         String by = protocol == null ? sent.askedBy().toString() : context.access().text(protocol.label());

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.text.SlugText;
@@ -16,6 +17,7 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -242,8 +244,15 @@ public final class GameProxyBackends {
             }
             for (Row mapping : mappings.findByProxyId(proxyId)) {
                 if (Objects.equals(mapping.get(GameDomainModel.BACKEND_INSTANCE_ID), backendId)) {
+                    // The address by its code and hostname, so the caller can remove or move that one.
+                    Row domain = Models.get(SiteDomainModel.class)
+                        .findById(mapping.get(GameDomainModel.SITE_DOMAIN_ID));
                     throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_routed")
-                        .withArg("name", name));
+                        .withArg("name", name)
+                        .withArg("address", String.valueOf(RecordCodes.codeUnjudged(GameDomainModel.MODEL_ID,
+                            String.valueOf((Object) mapping.get(GameDomainModel.ID)))))
+                        .withArg("hostname", domain == null ? "" : String.valueOf((Object) domain.get(
+                            SiteDomainModel.HOSTNAME))));
                 }
             }
             doomed.add(new Gone(proxyId, backendId, name));

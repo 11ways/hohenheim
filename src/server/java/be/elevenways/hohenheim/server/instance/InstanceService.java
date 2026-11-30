@@ -1015,7 +1015,8 @@ public final class InstanceService {
      */
     private static void stageConfigFiles(@NonNull Resolved resolved, int instanceId, boolean withdrawing)
             throws IOException {
-        List<Row> files = Models.get(InstanceFileModel.class).findByInstanceId(instanceId);
+        List<Row> files = OwnedFileParts.applicable(resolved.row(),
+            Models.get(InstanceFileModel.class).findByInstanceId(instanceId));
         if (files.isEmpty()) {
             return;
         }
