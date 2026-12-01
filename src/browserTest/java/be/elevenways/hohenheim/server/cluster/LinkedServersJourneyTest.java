@@ -259,6 +259,17 @@ class LinkedServersJourneyTest {
         HardDeletes.where(Models.get(NotificationChannelModel.class),
             NotificationChannelModel.NAME.eq("cluster-alerts"));
         HardDeletes.where(Models.get(SiteModel.class), SiteModel.NAME.in(List.of(OWN_SITE, CARRIED_SITE)));
+        forgetLinks();
+    }
+
+    /**
+     * Forgets every link this master holds and what it kept of each.
+     *
+     * AIDEV-NOTE: a journey that links Kuifje parts with it as one of its steps; a journey red before that step left
+     * its link behind, and the next journey's add was refused linked_server_name_taken (2026-12-01), so each journey
+     * linking Kuifje forgets what is left in its finally, as the class does at its end.
+     */
+    private static void forgetLinks() {
         awaitSyncs();
         for (Row linked : Models.get(LinkedServerModel.class).find().all()) {
             ClusterRecords.forget(linked.get(LinkedServerModel.ID));
@@ -460,9 +471,9 @@ class LinkedServersJourneyTest {
             }
             //    The master's list reads the same statements on the kept records and the links for a few of Kuifje's
             //    apps as for forty more, and with one linked server as with three.
-            DatasourceProbe.Statements fewApps = probe.statementsOf(() -> masterApps("site"));
+            DatasourceProbe.Statements fewApps = quietStatements(probe, () -> masterApps("site"));
             grow(writer, 33);
-            DatasourceProbe.Statements manyApps = probe.statementsOf(() -> masterApps("site"));
+            DatasourceProbe.Statements manyApps = quietStatements(probe, () -> masterApps("site"));
             //    Two more linked servers, one of them having told a state this build cannot read: that app stays
             //    listed, saying so, never left out.
             List<UUID> planted = new ArrayList<>();
@@ -473,7 +484,7 @@ class LinkedServersJourneyTest {
                 planted.add(plant("lagaffe", "https://lagaffe.cluster.test"));
                 keepState(String.valueOf(planted.getFirst()), "website-1", "gaston-site",
                     "{\"source\":\"from-a-newer-build\"}");
-                threeServers = probe.statementsOf(() -> masterApps("site"));
+                threeServers = quietStatements(probe, () -> masterApps("site"));
                 unreadable = rowOf(masterApps("gaston-site"), "gaston-site");
             } finally {
                 Models.get(PeerRecordModel.class).find().where(PeerRecordModel.PEER.in(
@@ -495,13 +506,13 @@ class LinkedServersJourneyTest {
             settle(kuifje);
             Map<String, DatasourceProbe.Statements> fewThings = new LinkedHashMap<>();
             for (String list : lists) {
-                fewThings.put(list, probe.statementsOf(() -> masterList(list, "estate")));
+                fewThings.put(list, quietStatements(probe, () -> masterList(list, "estate")));
             }
             assertThat(kuifje.ask("estate 39")).isEqualTo("ok");
             settle(kuifje);
             Map<String, DatasourceProbe.Statements> manyThings = new LinkedHashMap<>();
             for (String list : lists) {
-                manyThings.put(list, probe.statementsOf(() -> masterList(list, "estate")));
+                manyThings.put(list, quietStatements(probe, () -> masterList(list, "estate")));
             }
             Map<String, DatasourceProbe.Statements> threeServersThings = new LinkedHashMap<>();
             List<UUID> plantedAgain = new ArrayList<>();
@@ -509,7 +520,7 @@ class LinkedServersJourneyTest {
                 plantedAgain.add(plant("gaston", "https://gaston.cluster.test"));
                 plantedAgain.add(plant("lagaffe", "https://lagaffe.cluster.test"));
                 for (String list : lists) {
-                    threeServersThings.put(list, probe.statementsOf(() -> masterList(list, "estate")));
+                    threeServersThings.put(list, quietStatements(probe, () -> masterList(list, "estate")));
                 }
             } finally {
                 Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.in(plantedAgain)).delete();
@@ -689,7 +700,11 @@ class LinkedServersJourneyTest {
             assertThat(kept(peer)).as("step 8: nothing of Kuifje is kept").isEqualTo("counts ");
             assertThat(PeerRecords.read(peer, SiteModel.MODEL_ID, early)).isNull();
         } finally {
-            kuifje.close();
+            try {
+                kuifje.close();
+            } finally {
+                forgetLinks();
+            }
         }
     }
 
@@ -1751,7 +1766,11 @@ class LinkedServersJourneyTest {
 
             assertThat(remove(only())).isEqualTo(LinkedServers.Removal.LEFT.token());
         } finally {
-            kuifje.close();
+            try {
+                kuifje.close();
+            } finally {
+                forgetLinks();
+            }
         }
     }
 
@@ -1869,6 +1888,22 @@ class LinkedServersJourneyTest {
     /** Waits, the framework's way, until every sync this master asked ended. */
     private static void awaitSyncs() {
         assertThat(ClusterRecords.awaitIdle(Duration.ofSeconds(60))).as("the master's syncs ended").isTrue();
+    }
+
+    /**
+     * What a page read costs once warm, counted with this master's syncs and nudges settled first (DashboardAttention-
+     * JourneyTest's measure).
+     *
+     * AIDEV-NOTE: the page is served on the server's own thread, so the probe counts every thread while it is read; a
+     * nudge still on its way from an earlier write reads linked_servers once (ClusterNudge.tellMaster asks who the
+     * master is), and a cold first render may read what later renders find cached. Either landed in one count and not
+     * the next: the Domains list read linked_servers three times for few rows and twice for many (2026-12-01).
+     */
+    private static DatasourceProbe.Statements quietStatements(DatasourceProbe probe, Runnable read) {
+        assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("nudges settled before a count").isTrue();
+        awaitSyncs();
+        read.run();
+        return probe.statementsOf(read);
     }
 
     /** @return what the master keeps of a linked server, kind by kind, as Kuifje's "counts" answers its own */
@@ -2358,7 +2393,11 @@ class LinkedServersJourneyTest {
                 .isEqualTo(english(JoinRefusal.TOO_MANY_TRIES.message()));
             assertThat(LinkedServers.all()).as("step 12: no refused join linked anything").isEmpty();
         } finally {
-            kuifje.close();
+            try {
+                kuifje.close();
+            } finally {
+                forgetLinks();
+            }
         }
     }
 

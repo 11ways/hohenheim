@@ -1,6 +1,8 @@
-{#- Dev sessions tab on a dev-namespace site: the live tunnel registrations, and once a token made for the viewer. -#}
+{#- Dev sessions tab on a dev-namespace site: whose it is, the live tunnel registrations, and once a token made for the viewer. -#}
 {% declare title: String %}
 {% declare siteName: String %}
+{#- The people holding the namespace's manage grant, empty for nobody's (the operator's, registered with its token). -#}
+{% declare owner: String = "" %}
 {% declare sessions: List %}
 {% declare head: RecordHeadState = null %}
 {#- A registration token Hohenheim made for this viewer's account, shown once; empty when none waits. -#}
@@ -13,6 +15,7 @@
     {% if disclosedToken %}
     <pl-one-time-secret heading={% t("registration_token_disclosure_title", scope: "site") %} warning={% t("registration_token_disclosure_warning", scope: "site") %} value={% disclosedToken %}></pl-one-time-secret>
     {% /if %}
+    <p>{% if owner %}{{ t("dev_owned_by", scope: "dev_sessions", owner: owner) }}{% else %}{{ t("dev_owned_by_nobody", scope: "dev_sessions") }}{% /if %}</p>
 
     {% if sessions %}
     <pl-table>
@@ -21,6 +24,7 @@
             <pl-table-head>{{ t("url", scope: "dev_sessions") }}</pl-table-head>
             <pl-table-head>{{ t("connected_since", scope: "dev_sessions") }}</pl-table-head>
             <pl-table-head>{{ t("active_streams", scope: "dev_sessions") }}</pl-table-head>
+            <pl-table-head>{{ t("dev_from", scope: "dev_sessions") }}</pl-table-head>
         </pl-table-row></pl-table-header>
         <pl-table-body>
             {% each sessions as index, session %}
@@ -31,6 +35,7 @@
                 </pl-table-cell>
                 <pl-table-cell><pl-relative-time datetime={% session.get("registeredAtIso") %} units="one"></pl-relative-time></pl-table-cell>
                 <pl-table-cell>{{ session.get("streams") }}</pl-table-cell>
+                <pl-table-cell><code>{{ session.get("from") }}</code></pl-table-cell>
             </pl-table-row>
             {% /each %}
         </pl-table-body>

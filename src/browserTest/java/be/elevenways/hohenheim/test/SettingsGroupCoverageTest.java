@@ -76,7 +76,9 @@ class SettingsGroupCoverageTest {
         // The address blocks of the networks Hohenheim creates (2026-11-25).
         "networks",
         // How long the proxy's and the DNS server's traffic totals are kept (4bc90ff59).
-        "traffic");
+        "traffic",
+        // A person's dev namespace: the base domain handles sit under (docs/dev-tunnel.md).
+        "dev");
 
     @Test
     void everyDeclaredSettingsGroupIsGuaranteedBeforeValuesLoad() {

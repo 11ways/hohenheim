@@ -5,7 +5,9 @@ import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimPaths;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.api.ApiConduits;
+import be.elevenways.hohenheim.server.api.DevNamespaceApi;
 import be.elevenways.hohenheim.server.api.DnsZoneApi;
+import be.elevenways.hohenheim.server.devtunnel.DevNamespaceOperations;
 import be.elevenways.hohenheim.server.api.HostApi;
 import be.elevenways.hohenheim.server.api.PaasApi;
 import be.elevenways.hohenheim.server.application.DeployLogHandler;
@@ -76,6 +78,8 @@ public final class HohenheimHandlers {
         AppsSendingReads.registerPart();
         SiteControlHandlers.initInstanceConsole();
         SiteControlHandlers.initDevTunnel();
+        DevNamespaceOperations.init();
+        DevNamespaceApi.init();
         initApi();
         InstanceOperationHandlers.init();
         TemplateVariables.init();

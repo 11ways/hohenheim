@@ -26,7 +26,7 @@ import java.util.Map;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
- * A dev namespace: one wildcard domain (e.g. *.dev.example.com) whose
+ * A dev namespace: one wildcard domain (e.g. *.dev.example.com, or a person's *.roel.dev.example.com) whose
  * subdomains are served by remote dev servers that register themselves over
  * the outbound dev tunnel. The claimed first label picks the live lease; a
  * name without a lease renders the dev-offline page.
@@ -53,7 +53,10 @@ public class DevNamespaceUpstreamKind implements UpstreamKindHandler {
     @Override
     public Icon getIcon() { return Icon.of("flask"); }
 
-    /** A dev session creates its own namespace site; nobody puts one online by hand. */
+    /**
+     * Never put online as an app: an operator makes an unowned namespace as a site, and a person's own namespace is
+     * made by the ensure operation (DevNamespaces), on his first registration with a personal key.
+     */
     @Override
     public boolean offeredAsApp() { return false; }
 

@@ -171,8 +171,17 @@ public final class CertificateAuthority {
             this.system = system;
         }
 
+        /**
+         * The requester a live order acts as.
+         *
+         * AIDEV-NOTE: the context of declared system work ({@link AccessContext#systemIdentity}, what the operation
+         * pipeline hands a handler invoked {@code asSystem(identity, null)}: system authority, its authorization
+         * skipped) IS unattended work, so it is {@link #SYSTEM}. As a plain context it held no permission and no grant
+         * (a purpose carries no admin permission), so every name was refused NOT_MANAGED and told as the neutral
+         * UNAVAILABLE: a dev namespace's wildcard order (2026-12-01) was refused that way every time.
+         */
         public static @NonNull Requester of(@NonNull AccessContext context) {
-            return new Requester(context, null, false);
+            return context.systemIdentity() != null ? SYSTEM : new Requester(context, null, false);
         }
 
         /**

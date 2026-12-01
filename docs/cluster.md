@@ -150,7 +150,8 @@ services, and the backups and database dumps (which say what exists off the serv
 produces (artifact and build operations, artifact sources, blocked addresses, certificates, install media fetches,
 app logs and snapshots, port allocations, preview deployments, reconcile findings, release operations, released
 addresses, site outages and sessions, stack deployments, webhook deliveries) and what belongs to the install itself
-(its controller identity, its Spamservice installation, its system users, its linked servers and join codes). A kind
+(its controller identity, its Spamservice installation, its system users, its people's dev handles under its own dev
+base domain, its linked servers and join codes). A kind
 added later is not shared until someone declares it.
 
 The master takes in everything at once when a server is added, in the background. After that the managed server

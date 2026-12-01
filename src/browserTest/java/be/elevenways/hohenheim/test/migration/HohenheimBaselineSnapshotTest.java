@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.migration.M009_StorageChoices;
 import be.elevenways.hohenheim.migration.M010_GamePagesAndProjects;
 import be.elevenways.hohenheim.migration.M011_SharedRowsRetakenWithoutSecrets;
 import be.elevenways.hohenheim.migration.M012_ProjectDatabaseSwitch;
+import be.elevenways.hohenheim.migration.M013_KeptRowsRetakenWithBases;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -41,8 +42,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * touches it. It is history, never regenerated; an appended migration changes neither side. The baseline runs with
  * no other Hohenheim stream; core's baseline runs beside it because the published M006 depends on it, and zenit-auth's
  * because the published M009 reads its grants; their tables are left out of the compare (read from a database those
- * two baselines built alone). The published M002 to M010 run with it (a runner admits no chain short of its published
- * migration) and are rolled back through their own down() before the compare.
+ * two baselines built alone). The published M002 to M013 run with it (a runner admits no chain short of its published
+ * migration) and are rolled back through their own down() before the compare; M011's and M013's only clear core's
+ * kept model states, so they leave the compared schema as it was.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -68,8 +70,11 @@ class HohenheimBaselineSnapshotTest {
             M001_AuthBaseline::new, M001_HohenheimBaseline::new, M002_AfterBaseline::new,
             M003_CertificateSigningRequests::new, M004_SiteOutages::new, M005_LinkedServers::new,
             M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
-            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new);
+            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
+            M013_KeptRowsRetakenWithBases::new);
         new MigrationRunner(datasource, migrations).migrate().requireSuccess();
+        new MigrationRunner(datasource, migrations)
+            .rollback(MigrationKey.of(new M013_KeptRowsRetakenWithBases())).requireSuccess();
         new MigrationRunner(datasource, migrations)
             .rollback(MigrationKey.of(new M012_ProjectDatabaseSwitch())).requireSuccess();
         new MigrationRunner(datasource, migrations)

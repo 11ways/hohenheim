@@ -67,6 +67,7 @@ import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.browser.FailureCaptureExtension;
 import be.elevenways.protoblast.testsupport.browser.PlaywrightEngine;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -177,10 +178,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static be.elevenways.protoblast.testsupport.browser.FailureCaptureExtension.closeAfterTest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -2461,14 +2464,24 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 .isTrue();
             assertThat(shown.locator(defaultPick + " .pl-select-clear").count())
                 .as("step 6: THE ASSERTION -- where new ones go is never cleared, no x, " + width).isZero();
+            // Each box pressed is said ticked or not before what it asks follows: a lost press is named where it
+            // happens. What it asks follows at the settle: a box announces its change once the cascade that ticked it
+            // went idle and the form hands its values on behind a timer, both pending fills (run 558 read the pick at
+            // idle 13 ms before it hid).
+            String ticked = mysqlServers + " pl-checkbox[checked]";
             shown.click(thirdBox);
             waitForReactiveIdle(shown, "step 6: two MySQL servers");
+            assertThat(shown.locator(thirdBox + "[checked]").count()).as("step 6: the third box unticked, " + width)
+                .isZero();
+            assertThat(shown.locator(ticked).count()).as("step 6: its own and the general one ticked, " + width)
+                .isEqualTo(2);
             assertThat(shown.locator(defaultPick).isVisible())
                 .as("step 6: THE ASSERTION -- its own beside one other still asks where (S3.1), " + width).isTrue();
             shown.click(generalBox);
             waitForReactiveIdle(shown, "step 6: Mine's own alone");
-            assertThat(shown.locator(thirdBox + "[checked]").count()).as("step 6: the third box unticked, " + width)
-                .isZero();
+            assertThat(shown.locator(generalBox + "[checked]").count())
+                .as("step 6: the general box unticked, " + width).isZero();
+            assertThat(shown.locator(ticked).count()).as("step 6: its own alone ticked, " + width).isEqualTo(1);
             assertThat(shown.locator(defaultPick + " pl-select").count())
                 .as("step 6: THE ASSERTION -- one ticked asks nothing, nothing to pick (S2.1), " + width).isZero();
             assertThat(shown.locator(defaultPick + " [data-sole-choice]").allInnerTexts())
@@ -2478,8 +2491,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             shown.click(thirdBox);
             shown.click(generalBox);
             waitForReactiveIdle(shown, "step 6: three MySQL servers");
-            assertThat(shown.locator(thirdBox + "[checked]").count()).as("step 6: the third box ticked again, "
-                + width).isEqualTo(1);
+            assertThat(shown.locator(ticked).count()).as("step 6: the third and the general box ticked again, "
+                + width).isEqualTo(3);
             assertThat(shown.locator(defaultPick).isVisible())
                 .as("step 6: THE ASSERTION -- a second ticked asks where new ones go, " + width).isTrue();
             shot(shown, "db5-may-use-two");
@@ -2935,7 +2948,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
      *
      * AIDEV-NOTE: the browser reaches the address through the hermetic proxy as its HTTP proxy, so the request carries
      * the address as its Host, as a real one would; the session is the address's own cookie. This class is served
-     * without the suite's browser, so it launches one of its own.
+     * without the suite's browser, so it launches one of its own. A failed step leaves it open for the failure
+     * capture ({@link FailureCaptureExtension#closeAfterTest}), which shot nothing while the walk's own close came first
+     * (run 556: "no open page"); a walk that passed closes each page before the next width, and the browser after.
      *
      * @param port the proxy's port, null for the main address itself
      */
@@ -2947,22 +2962,25 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     private void inBrowser(@Nullable Integer port, String host, String session, int[] widths, PageSteps steps)
         throws Exception {
         Browser.NewContextOptions options = new Browser.NewContextOptions().setViewportSize(1440, 900);
-        try (Playwright playwright = Playwright.create();
-             Browser own = PlaywrightEngine.declared().launch(playwright);
-             BrowserContext context = own.newContext(port == null ? options
-                 : options.setProxy(new Proxy("http://127.0.0.1:" + port)))) {
-            context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
-                ? URI.create(baseUrl()).getHost() : host).setPath("/")));
-            for (int width : widths) {
-                Page shown = context.newPage();
-                try {
-                    shown.setViewportSize(width, width == 390 ? 844 : 900);
-                    steps.walk(shown, width);
-                } finally {
-                    shown.close();
-                }
-            }
+        Playwright playwright = Playwright.create();
+        AtomicBoolean open = new AtomicBoolean(true);
+        AutoCloseable closing = () -> {
+            if (open.getAndSet(false)) playwright.close();
+        };
+        closeAfterTest(closing);
+        Browser own = PlaywrightEngine.declared().launch(playwright);
+        BrowserContext context = own.newContext(port == null ? options
+            : options.setProxy(new Proxy("http://127.0.0.1:" + port)));
+        context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
+            ? URI.create(baseUrl()).getHost() : host).setPath("/")));
+        for (int width : widths) {
+            Page shown = context.newPage();
+            shown.setViewportSize(width, width == 390 ? 844 : 900);
+            steps.walk(shown, width);
+            shown.close();
         }
+        own.close();
+        closing.close();
     }
 
     /** @return the page's URL at the address, or on the main address itself without a proxy port */

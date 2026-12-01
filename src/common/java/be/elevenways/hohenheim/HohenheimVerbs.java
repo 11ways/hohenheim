@@ -22,6 +22,13 @@ public final class HohenheimVerbs {
     /** Stops the subject running; its data stays. */
     public static final OperationVerb STOP = OperationVerb.declare(HohenheimVerbs.class, "stop", Effect.WRITES);
 
+    /** Makes the subject when it is missing and answers it as it stands otherwise (a person's dev namespace). */
+    public static final OperationVerb ENSURE = OperationVerb.declare(HohenheimVerbs.class, "ensure", Effect.WRITES);
+
+    /** Lets a live claim go, so its holder stops being served (a dev tunnel's name). */
+    public static final OperationVerb RELEASE = OperationVerb.declare(HohenheimVerbs.class, "release",
+        Effect.WRITES);
+
     /** Stops and starts the subject again. */
     public static final OperationVerb RESTART = OperationVerb.declare(HohenheimVerbs.class, "restart", Effect.WRITES);
 

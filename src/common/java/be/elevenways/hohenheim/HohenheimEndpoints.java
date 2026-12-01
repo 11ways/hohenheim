@@ -1661,17 +1661,17 @@ public class HohenheimEndpoints {
         .handler(session -> null) // Placeholder: set in HohenheimHandlers.init(), at the MODULES stage
         .build();
 
-    // --- Dev-tunnel registration (remote dev servers; token-authenticated in-band) ---
+    // --- Dev-tunnel registration (remote dev servers; a namespace token in band, or a person's key) ---
 
     /**
      * How often a registered tunnel's site/token/namespace authorization is
      * re-resolved (revoked = 1008).
      *
-     * AIDEV-NOTE: the endpoint is deliberately DECLARED even though the handshake
-     * is anonymous. This connection authenticates IN BAND (the register frame's
+     * AIDEV-NOTE: the endpoint is deliberately DECLARED even though a token client's
+     * handshake is anonymous. That connection authenticates IN BAND (the register frame's
      * token, DevTunnelServerHandler.handleRegister), so
      * WebSocketRevalidator.intervalFor's identity test -- requiresAuthorization or a
-     * non-anonymous handshake principal -- is false here and would start NO
+     * non-anonymous handshake principal -- is false there and would start NO
      * revalidator at all, leaving a rotated token, a disabled site or a deleted site
      * with a live tunnel forever. Declaring an interval is what reaches the handler's
      * revalidate() hook, which is where the in-band credential is re-checked.
@@ -1683,13 +1683,58 @@ public class HohenheimEndpoints {
         .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
             .addStatic("ws").addDelimiter().addStatic("dev-tunnel").build())
         .revalidateEvery(DEV_TUNNEL_REVALIDATION_INTERVAL_MS)
-        // The handshake is anonymous BY DECISION: this connection authenticates IN BAND
-        // (the register frame's token, DevTunnelServerHandler.handleRegister), so the open
-        // handshake is declared deliberately rather than left as an omission. The framework
-        // now REFUSES a WebSocket endpoint that declares no auth stance at all; the in-band
-        // credential is re-checked on the revalidate() hook the interval above reaches.
+        // Two declared ways in, one endpoint: a client presenting nothing opens the socket anonymously and
+        // authenticates IN BAND (the register frame's namespace token, DevTunnelServerHandler.handleRegister); a
+        // client presenting a person's API key as its bearer header is signed in as that person at the upgrade (a
+        // key that signs nobody in is refused 401), and the framework asks the key again on every revalidation.
         .publiclyAccessible()
+        .bearerWhenPresented()
         .handler(session -> null) // Placeholder: set in HohenheimHandlers.init(), at the MODULES stage
+        .build();
+
+    // --- PaaS API v1: the caller's own dev namespace (DevNamespaceOperations through the pipeline) ---
+
+    /** Makes the key owner's dev namespace when missing. csrfExempt is safe: the handler refuses non-API-key principals. */
+    public static final Endpoint<Object> API_V1_DEV_NAMESPACE = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("api_v1_dev_namespace"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("v1").addDelimiter()
+            .addStatic("dev").addDelimiter().addStatic("namespace").build())
+        .requiresLogin()
+        .csrfExempt()
+        .rateLimit(ROUTE_WRITE_LIMIT)
+        .build();
+
+    /** The key owner's live dev names and the cap. */
+    public static final Endpoint<Object> API_V1_DEV_NAMES = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("api_v1_dev_names"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+            .addStatic("api").addDelimiter().addStatic("v1").addDelimiter()
+            .addStatic("dev").addDelimiter().addStatic("names").build())
+        .requiresLogin()
+        .rateLimit(PAAS_READ_LIMIT)
+        .build();
+
+    /** Releases one of the key owner's live dev names. csrfExempt is safe: the handler refuses non-API-key principals. */
+    public static final Endpoint<Object> API_V1_DEV_NAME_RELEASE = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("api_v1_dev_name_release"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("v1").addDelimiter()
+            .addStatic("dev").addDelimiter().addStatic("names").addDelimiter().addStatic("release").build())
+        .requiresLogin()
+        .csrfExempt()
+        .rateLimit(ROUTE_WRITE_LIMIT)
+        .build();
+
+    /** Changes the key owner's dev handle. csrfExempt is safe: the handler refuses non-API-key principals. */
+    public static final Endpoint<Object> API_V1_DEV_HANDLE = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("api_v1_dev_handle"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("v1").addDelimiter()
+            .addStatic("dev").addDelimiter().addStatic("handle").build())
+        .requiresLogin()
+        .csrfExempt()
+        .rateLimit(ROUTE_WRITE_LIMIT)
         .build();
 
     public static void init() {

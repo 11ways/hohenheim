@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DevHandleModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.InstallMediaFetchModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
@@ -109,6 +110,8 @@ class SharedKindsDriftTest {
         entry(SystemUserModel.class, "the install itself: the users of its own hosts"),
         entry(LinkedServerModel.class, "the install itself: the servers it is linked to"),
         entry(LinkedServerCodeModel.class, "the install itself: the join codes it issued"),
+        entry(DevHandleModel.class, "the install itself: a person's label under this server's own dev base domain,"
+            + " which only this server's tunnel, certificate and DNS serve"),
         entry(ProjectInvitationModel.class, "the install itself: a person's open answer to this server's project,"
             + " whose grants are this server's own"));
 

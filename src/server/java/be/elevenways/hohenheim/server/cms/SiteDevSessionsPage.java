@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.devtunnel.DevLease;
 import be.elevenways.hohenheim.server.devtunnel.DevLeases;
 import be.elevenways.hohenheim.server.upstream.kinds.DevNamespaceUpstreamKind;
@@ -25,10 +26,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * Dev sessions tab on a dev-namespace site: the live tunnel registrations currently claiming subdomains, and once a
- * registration token Hohenheim made for the viewer.
+ * Dev sessions tab on a dev-namespace site: whose namespace it is, the live tunnel registrations currently claiming
+ * subdomains, and once a registration token Hohenheim made for the viewer.
  */
 public final class SiteDevSessionsPage implements RecordTab.Rendered<Row> {
 
@@ -59,6 +61,7 @@ public final class SiteDevSessionsPage implements RecordTab.Rendered<Row> {
             entry.put("origin", lease.getOrigin());
             entry.put("registeredAtIso", lease.getRegisteredAt().toString());
             entry.put("streams", lease.getActiveStreams());
+            entry.put("from", lease.getRemoteDescription());
             sessions.add(entry);
         }
 
@@ -66,6 +69,11 @@ public final class SiteDevSessionsPage implements RecordTab.Rendered<Row> {
         vars.put("title", CmsSupport.pageTitle(conduit, HohenheimMicrocopy.DEV_SESSIONS,
             site.get(SiteModel.NAME)));
         vars.put("siteName", site.get(SiteModel.NAME));
+        // Whose namespace it is: the people holding its manage grant (a person's own namespace names him), else
+        // nobody's, the operator's, whose clients register with its token.
+        Set<String> owners = HohenheimAccess.manageSubjectsOf(siteId);
+        vars.put("owner", owners == null || owners.isEmpty() ? ""
+            : String.join(", ", HohenheimAccess.subjectLabels(owners).values()));
         vars.put("sessions", sessions);
         vars.put("head", recordHead(conduit));
         // A registration token Hohenheim made for this viewer's account, shown here once (SiteRegistrationTokens).

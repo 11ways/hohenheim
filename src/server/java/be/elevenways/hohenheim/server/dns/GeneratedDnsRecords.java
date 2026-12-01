@@ -39,6 +39,9 @@ public final class GeneratedDnsRecords {
     /** {@code generated_by} token for the game-domains materializer. */
     public static final String SOURCE_GAME_DOMAIN = "game_domain";
 
+    /** {@code generated_by} token for a person's dev namespace's wildcard address rows. */
+    public static final String SOURCE_DEV_NAMESPACE = "dev_namespace";
+
     private static volatile boolean installed;
 
     private GeneratedDnsRecords() {

@@ -1,10 +1,13 @@
 package be.elevenways.hohenheim.server.mcp;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.HohenheimHostWiring;
 import be.elevenways.hohenheim.server.cms.*;
+import be.elevenways.hohenheim.server.devtunnel.DevNamespaceOperations;
+import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.ai.server.mcp.host.McpDescribeTool;
@@ -13,7 +16,10 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpListTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpRecordTools;
+import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
+import be.elevenways.zenit.ai.server.mcp.host.McpText;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolCollection;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolContext;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSet;
 import be.elevenways.zenit.ai.server.mcp.host.UploadTools;
 import be.elevenways.zenit.auth.model.ShareLinkModel;
@@ -149,6 +155,21 @@ public final class HohenheimMcpModule implements ZenitModule {
         return spamLists;
     }
 
+    /** The caller's live dev names, one line each (name, public origin, since when, from where), under the cap. */
+    private static @NonNull McpResponse devNames(@NonNull McpToolContext context,
+                                                 DevNamespaces.@Nullable LiveNames live) {
+        McpText text = context.text();
+        DevNamespaces.LiveNames names = Objects.requireNonNull(live, "a read answers the names");
+        McpResponse response = McpResponse.create().line(text.words(HohenheimMicrocopy.DEV_SESSIONS
+            .of("dev_live_count").withArg("live", names.names().size()).withArg("cap", names.cap())
+            .withArg("wildcard", names.namespace() == null ? "" : names.namespace().wildcard())));
+        for (DevNamespaces.LiveName name : names.names()) {
+            response.line(text.words(HohenheimMicrocopy.DEV_SESSIONS.of("dev_live_name").withArg("name", name.name())
+                .withArg("url", name.origin()).withArg("since", name.since()).withArg("from", name.from())));
+        }
+        return response;
+    }
+
     /** Registers the server once per process; a second call changes nothing. */
     public static synchronized void install() {
         if (McpHostServers.get(SERVER_NAME) != null) return;
@@ -172,7 +193,12 @@ public final class HohenheimMcpModule implements ZenitModule {
         // Every tool of the server names its record by code, as the hand-declared ones do (SPEC-RULES "Parameters").
         McpToolSet.Builder set = McpToolSet.builder().namesRecordsByCode()
             .lists(sources.toArray(new RecordSource<?>[0]))
-            .places(placed.toArray(new Operation<?, ?, ?>[0]));
+            .places(placed.toArray(new Operation<?, ?, ?>[0]))
+            // The caller's own dev namespace (docs/dev-tunnel.md): the same operations the REST API runs.
+            .answersInWords(DevNamespaceOperations.ENSURE)
+            .answersWith(DevNamespaceOperations.NAMES, HohenheimMcpModule::devNames)
+            .answersInWords(DevNamespaceOperations.RELEASE)
+            .answersInWords(DevNamespaceOperations.CHANGE_HANDLE);
         tools = set.build();
         HohenheimTools hand = HohenheimTools.build();
         declared = hand;

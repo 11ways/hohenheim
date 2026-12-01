@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.devtunnel;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.upstream.kinds.DevNamespaceUpstreamKind;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -13,6 +15,13 @@ import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.ActingPrincipal;
+import be.elevenways.zenit.common.security.Principal;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.websocket.WebSocketHandshake;
 import be.elevenways.zenit.common.websocket.WebSocketHandler;
 import be.elevenways.zenit.common.websocket.WebSocketSession;
 import be.elevenways.zenit.server.devtunnel.TunnelFrames;
@@ -21,34 +30,36 @@ import be.elevenways.zenit.server.devtunnel.TunnelStream;
 import be.elevenways.zenit.server.devtunnel.TunnelTransport;
 import be.elevenways.zenit.server.http.HostPattern;
 import be.elevenways.zenit.server.security.SecureTokens;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.channels.SocketChannel;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Pattern;
 
 /**
- * Server half of one dev-tunnel connection: authenticates the register
- * message against a dev-namespace site's registration token, claims the name
- * lease (newest registration wins), bridges Undertow proxy connections onto
- * tunnel streams, and answers heartbeats.
+ * Server half of one dev-tunnel connection: authenticates the register message (a dev-namespace site's registration
+ * token, or the person a personal API key signed in at the upgrade), claims the name lease (newest registration
+ * wins; a person's namespace under its cap), bridges Undertow proxy connections onto tunnel streams, and answers
+ * heartbeats.
  *
- * The WebSocket handshake itself is unauthenticated; a connection that has
- * not registered within the auth window is dropped, and a registered one has
- * its credential re-resolved on every {@link #revalidate()} tick. All frame handling
- * arrives on the connection's serial receive lane (zenit's WS dispatch), so
- * control handling needs no extra ordering locks.
+ * The handshake signs in a presented bearer key and admits a client presenting none as nobody; a connection that has
+ * not registered within the auth window is dropped, and a registered one has its credential re-resolved on every
+ * {@link #revalidate()} tick. All frame handling arrives on the connection's serial receive lane (zenit's WS
+ * dispatch), so control handling needs no extra ordering locks.
  */
 public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTransport {
 
     private static final long AUTH_TIMEOUT_MS = 10_000;
     private static final long IDLE_TIMEOUT_MS = 90_000;
     private static final int MAX_PRE_AUTH_CONNECTIONS = 32;
-    private static final Pattern NAME_PATTERN =
-        Pattern.compile("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$");
+    // AIDEV-NOTE: a claimed name is one DNS label, the same rule a person's handle obeys (DevNamespaces.isLabel).
 
     /**
      * One shared scheduler for all connections' auth/idle timers: the endpoint is
@@ -70,6 +81,8 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
     private volatile @Nullable DevLease lease;
     /** sha256 of the token this connection registered with; never the token itself. */
     private volatile @Nullable String tokenDigest;
+    /** The person whose key registered this connection, null on the token path. */
+    private volatile @Nullable UUID accountId;
     private volatile @Nullable DevTunnelBridge bridge;
     private volatile long lastSeenAt = Now.millis();
     private volatile boolean closed;
@@ -185,6 +198,19 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
             return !this.closed;
         }
 
+        UUID account = this.accountId;
+        if (account != null) {
+            // The key itself (revoked, expired, its account disabled) the framework asks again before this hook;
+            // here: the person may still have a namespace, and it is still the one the lease is served under.
+            AccessContext person = personOf(this.session.getPrincipal());
+            String base = DevNamespaces.baseDomain();
+            DevNamespaces.Namespace namespace = person == null || base == null
+                || !person.hasPermission(HohenheimAccess.DEV_TUNNEL) ? null
+                : DevNamespaces.standing(DevNamespaces.handleRowOf(account), base);
+            return namespace != null && namespace.siteId() == current.getSiteId()
+                && current.getOrigin().equals(namespace.originOf(current.getName()));
+        }
+
         String digest = this.tokenDigest;
         Row site = digest == null ? null : findNamespaceSite(digest);
         if (site == null) {
@@ -221,26 +247,45 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
         }
 
         String name = msg.getName();
-        if (name == null || !NAME_PATTERN.matcher(name).matches()) {
+        if (!DevNamespaces.isLabel(name)) {
             refuse("invalid name: use lowercase letters, digits and inner dashes");
             return;
         }
 
+        // One endpoint, two declared ways to say which namespace is meant: a namespace token in this frame, or the
+        // person a personal key signed in at the upgrade. Never both, never a third.
         String token = msg.getToken();
-        if (token == null || token.isEmpty()) {
+        AccessContext person = personOf(session.getPrincipal());
+        boolean tokened = token != null && !token.isEmpty();
+        if (person != null && tokened) {
+            refuse("send either a namespace token or a personal key, not both");
+            return;
+        }
+        if (person == null && !tokened) {
             refuse("missing token");
             return;
         }
 
-        String digest = SecureTokens.sha256Hex(token);
-        Row site = findNamespaceSite(digest);
-        if (site == null) {
-            Blast.log("Dev tunnel: registration for '" + name + "' refused (unknown token)");
-            refuse("invalid token");
-            return;
+        Integer siteId;
+        String digest = null;
+        UUID account = null;
+        if (person != null) {
+            account = person.accountId();
+            siteId = personalNamespace(person);
+            if (siteId == null) {
+                return;
+            }
+        } else {
+            digest = SecureTokens.sha256Hex(token);
+            Row site = findNamespaceSite(digest);
+            if (site == null) {
+                Blast.log("Dev tunnel: registration for '" + name + "' refused (unknown token)");
+                refuse("invalid token");
+                return;
+            }
+            siteId = site.get(SiteModel.ID);
         }
 
-        Integer siteId = site.get(SiteModel.ID);
         String wildcardBase = firstWildcardBase(siteId);
         if (wildcardBase == null) {
             refuse("dev namespace has no wildcard domain configured");
@@ -258,7 +303,7 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
             return;
         }
 
-        DevLease newLease = new DevLease(siteId, name, origin, this, createdBridge, remoteDescription());
+        DevLease newLease = new DevLease(siteId, name, origin, account, this, createdBridge, remoteDescription());
         DevLease replaced;
         // Publish bridge + lease + registry claim under the same lock teardown
         // uses to set `closed`: the auth timer firing mid-registration (the DB
@@ -271,18 +316,35 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
                 return;
             }
             this.bridge = createdBridge;
-            // Before the lease: revalidate() reads the digest only when a lease
+            // Before the lease: revalidate() reads the credential only when a lease
             // exists, so publishing it first keeps the pair consistent.
             this.tokenDigest = digest;
+            this.accountId = account;
             // Lease is visible BEFORE the claim races anyone: a racing claim for
             // the same name replaces us immediately, and replacedBy() must see
             // the lease to log it (the bridge is closed via the bridge field).
             this.lease = newLease;
-            replaced = DevLeases.claim(newLease);
+            if (person == null) {
+                replaced = DevLeases.claim(newLease);
+            } else {
+                DevLeases.Capped capped = DevLeases.claimWithin(newLease, DevNamespaces.cap());
+                if (!capped.taken()) {
+                    this.lease = null;
+                    this.accountId = null;
+                    String full = person.text(HohenheimMicrocopy.DEV_SESSIONS.of("dev_cap_reached")
+                        .withArg("cap", DevNamespaces.cap()));
+                    // The bridge goes with the teardown the refusal runs; the lease was never claimed.
+                    sendControlQuietly(TunnelMessage.error(full));
+                    teardownConnection("registration refused: " + full, true, false);
+                    return;
+                }
+                replaced = capped.replaced();
+            }
         }
         releasePreAuthSlot();
-        // The handshake carried no principal, so no account names this connection: its authorization reads the site,
-        // and a committed write of that site or its domains asks it again at once (SiteAccessChanges).
+        // The site's own writes (a rotated token, a disable, a moved handle's domain) ask this tunnel again at once
+        // (SiteAccessChanges); a key's revocation and its account's changes ask it through the framework's own
+        // announcements of the principal the upgrade signed in.
         session.revalidateOnChangeOf(SiteModel.MODEL_ID, siteId);
 
         if (replaced != null) {
@@ -303,14 +365,64 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
         teardown("registration refused: " + reason, true);
     }
 
+    /** @return the account the upgrade's key signed in, as its own access; null for nobody or no account */
+    private static @Nullable AccessContext personOf(@Nullable Principal principal) {
+        if (ActingPrincipal.accountBehind(principal) == null) {
+            return null;
+        }
+        AccessContext person = AccessContext.detached(principal);
+        return person.accountId() == null ? null : person;
+    }
+
     /**
-     * Constant-time match of a token DIGEST over the enabled dev-namespace sites.
+     * The person's namespace, made the first time he registers: through the ensure operation, so its gate and its
+     * refusals are the ones its REST route and its assistant tool answer.
+     *
+     * @return the namespace's site, null when refused (the connection is then torn down)
+     */
+    private @Nullable Integer personalNamespace(@NonNull AccessContext person) {
+        if (!person.hasPermission(HohenheimAccess.DEV_TUNNEL)) {
+            refuse("this key may not open the dev tunnel: its owner and its scopes both need "
+                + HohenheimAccess.DEV_TUNNEL.value());
+            return null;
+        }
+        try {
+            OperationPipeline.invoke(OperationRequest.of(DevNamespaceOperations.ENSURE,
+                ZenitPlacementSurface.HTTP_API).caller(person));
+        } catch (DomainRefusal refused) {
+            refuse(person.text(refused.shown()));
+            return null;
+        } catch (Violations refused) {
+            refuse(refused.getMessage());
+            return null;
+        } catch (RuntimeException failed) {
+            // Transient: a race with the person's other first registration, a database hiccup; the client retries.
+            Blast.log("Dev tunnel: ensuring the namespace failed:", failed.getMessage());
+            sendControlQuietly(TunnelMessage.transientError("the dev namespace could not be made now"));
+            teardown("namespace not ensured: " + failed.getMessage(), true);
+            return null;
+        }
+        String base = DevNamespaces.baseDomain();
+        DevNamespaces.Namespace namespace = base == null ? null
+            : DevNamespaces.standing(DevNamespaces.handleRowOf(Objects.requireNonNull(person.accountId())), base);
+        if (namespace == null) {
+            refuse(person.text(HohenheimMicrocopy.DEV_SESSIONS.of("dev_namespace_disabled")));
+            return null;
+        }
+        return namespace.siteId();
+    }
+
+    /**
+     * Constant-time match of a token DIGEST over the enabled dev-namespace sites; a person's namespace answers no
+     * token.
      *
      * AIDEV-NOTE: digests, not the token, because revalidation re-runs this
      * resolution for the lifetime of the connection and a live tunnel must not
      * retain its registration secret in memory to do so. findEnabled() already
      * excludes disabled and soft-deleted sites, so this ONE resolution answers
-     * registration and revalidation identically.
+     * registration and revalidation identically. A person's namespace is registered under by its owner's key alone
+     * (his permission, his key's scope, the cap): a token stored in its settings would bypass all three, so it
+     * matches nothing here.
      */
     private static @Nullable Row findNamespaceSite(String tokenDigest) {
         String typeId = DevNamespaceUpstreamKind.ID.toString();
@@ -330,7 +442,7 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
                 match = site;
             }
         }
-        return match;
+        return match != null && DevNamespaces.isPersonal(match.get(SiteModel.ID)) ? null : match;
     }
 
     /** The ".dev.example.com" tail of the site's first wildcard domain, or null. */
@@ -346,9 +458,9 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
     }
 
     private String remoteDescription() {
-        // The WS handshake gives no peer info through the session API yet; keep a
-        // stable placeholder rather than inventing one.
-        return "tunnel client";
+        WebSocketHandshake handshake = session.getHandshake();
+        String address = handshake == null ? null : handshake.remoteIp();
+        return address == null || address.isEmpty() ? "unknown" : address;
     }
 
     // ------------------------------------------------------------------
@@ -430,6 +542,12 @@ public final class DevTunnelServerHandler implements WebSocketHandler, TunnelTra
         sendControlQuietly(TunnelMessage.replaced());
         // The lease was already removed from the registry by the new claim.
         teardownConnection("replaced by a newer registration", true, false);
+    }
+
+    /** The namespace's owner released this name: tell the client (final, so it stops) and close. */
+    void releasedByOwner() {
+        sendControlQuietly(TunnelMessage.error("released by the namespace's owner"));
+        teardown("released by the namespace's owner", true);
     }
 
     private void teardown(String reason, boolean closeSession) {

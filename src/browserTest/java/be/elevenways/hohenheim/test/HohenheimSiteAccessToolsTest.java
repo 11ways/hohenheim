@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.DevHandleModel;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.BanModel;
@@ -8,6 +10,7 @@ import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.types.ProteusAuthProviderType;
 import be.elevenways.hohenheim.server.cms.SiteRegistrationTokens;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -16,18 +19,25 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.devtunnel.DevTunnelClient;
+import be.elevenways.protoblast.common.text.SlugText;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -347,6 +357,90 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             assertThat(own.error()).as("step 11: " + own.text()).isTrue();
             assertThat(own.text()).as("step 11: the refusal names it").contains("ip");
         } finally {
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+        }
+    }
+
+    /**
+     * A person's own dev namespace by tools alone, as the REST API runs the same operations: ensured, read with its
+     * live names, a name released, the handle changed and the namespace moved with it.
+     */
+    @Test
+    void aPersonKeepsHisOwnDevNamespaceByTools() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = HohenheimMcpTest.letters();
+        String base = "tools-" + tag + ".example.test";
+        UUID adminId = TenantConduits.operatorUser().get(UserModel.ID);
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        DevTunnelClient client = null;
+        try {
+            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
+            cleanUp.push(() -> {
+                Row handle = Models.get(DevHandleModel.class).find().where(DevHandleModel.ACCOUNT_ID.eq(adminId))
+                    .first();
+                if (handle != null) {
+                    Integer siteId = handle.get(DevHandleModel.SITE_ID);
+                    if (siteId != null) HardDeletes.byId(Models.get(SiteModel.class), siteId);
+                    HardDeletes.byId(Models.get(DevHandleModel.class), handle.get(DevHandleModel.ID));
+                }
+            });
+            cleanUp.push(() -> {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dev.BASE_DOMAIN, null);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_HOOK_COMMAND, null);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, null);
+            });
+
+            // 1. No base domain: the ensure is refused in words naming the setting.
+            McpHttpSession.Answer off = admin.call("dev_namespace_ensure", Map.of());
+            assertThat(off.error()).as("step 1: refused").isTrue();
+            assertThat(off.text()).as("step 1: naming the setting").contains("hohenheim.dev.base_domain");
+
+            // 2. With a base (its zone published by the DNS hook), the caller's namespace is made under his handle.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dev.BASE_DOMAIN, base);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_HOOK_COMMAND, "/bin/true");
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, false);
+            McpHttpSession.Answer made = admin.call("dev_namespace_ensure", Map.of());
+            assertThat(made.error()).as("step 2: " + made.text()).isFalse();
+            String handle = Models.get(DevHandleModel.class).find().where(DevHandleModel.ACCOUNT_ID.eq(adminId))
+                .first().get(DevHandleModel.HANDLE);
+            assertThat(handle).as("step 2: his handle, his name folded")
+                .isEqualTo(SlugText.slugify(UserModel.personName(TenantConduits.operatorUser())));
+            assertThat(made.text()).as("step 2: its wildcard and an example")
+                .isEqualTo("Your dev namespace is *." + handle + "." + base + ": a project registers as"
+                    + " https://myproject." + handle + "." + base);
+
+            // 3. A project registered with his personal key is read back: its name, origin, since and address.
+            String key = ApiKeyService.create(adminId, "dev-" + tag, List.of(HohenheimAccess.DEV_TUNNEL.value()),
+                null).plaintext();
+            client = new DevTunnelClient(baseUrl().replaceFirst("^http", "ws") + "/ws/dev-tunnel",
+                DevTunnelClient.Credential.key(key), "folio", 1);
+            client.start();
+            DevTunnelClient registering = client;
+            Poll.until("step 3: registered", Duration.ofSeconds(10), registering::isRegistered);
+            assertThat(admin.call("dev_names_read", Map.of()).text()).as("step 3: the live name")
+                .startsWith("1 of 10 dev names live under *." + handle + "." + base)
+                .contains("folio: https://folio." + handle + "." + base + ", since ").contains(", from 127.0.0.1");
+
+            // 4. Releasing a name it does not serve is refused by its name; releasing folio ends its tunnel.
+            McpHttpSession.Answer none = admin.call("dev_name_release", Map.of("name", "shop"));
+            assertThat(none.error()).as("step 4: refused").isTrue();
+            assertThat(none.text()).as("step 4: by its name").contains("no name shop");
+            McpHttpSession.Answer released = admin.call("dev_name_release", Map.of("name", "folio"));
+            assertThat(released.text()).as("step 4: " + released.text())
+                .isEqualTo("folio is released: https://folio." + handle + "." + base + " is no longer served");
+            assertThat(admin.call("dev_names_read", Map.of()).text()).as("step 4: nothing live")
+                .isEqualTo("0 of 10 dev names live under *." + handle + "." + base);
+
+            // 5. A handle that is no DNS label is refused; a new one moves the namespace's wildcard with it.
+            McpHttpSession.Answer wrong = admin.call("dev_handle_change", Map.of("handle", "Not A Label"));
+            assertThat(wrong.error()).as("step 5: refused").isTrue();
+            assertThat(admin.call("dev_handle_change", Map.of("handle", "ops-" + tag)).text())
+                .as("step 5: changed").isEqualTo("Your dev handle is now ops-" + tag);
+            assertThat(admin.call("dev_names_read", Map.of()).text()).as("step 5: the namespace moved")
+                .isEqualTo("0 of 10 dev names live under *.ops-" + tag + "." + base);
+        } finally {
+            if (client != null) client.stop();
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
     }

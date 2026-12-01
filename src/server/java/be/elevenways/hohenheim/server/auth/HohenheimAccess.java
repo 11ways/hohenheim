@@ -107,6 +107,17 @@ public final class HohenheimAccess {
     public static final Permission FILES_ALL = Permission.declare("hohenheim.instances.files_all",
         HohenheimMicrocopy.PERMISSION.of("hohenheim_instances_files_all"), Permission.Delegation.NOT_DELEGABLE);
 
+    /**
+     * Having a personal dev namespace (*.handle.dev.base) and registering dev servers under it; also THE scope a
+     * person's API key carries to open the dev tunnel with it (docs/dev-tunnel.md).
+     *
+     * AIDEV-NOTE: a key's scopes narrow only what a permission walk asks, so the tunnel and the dev namespace
+     * operations ask this permission, and a key opens the tunnel only when its owner holds it AND its scopes cover it.
+     * DELEGABLE, as every Hohenheim permission but the system one (HohenheimHost.installAuthBaselines).
+     */
+    public static final Permission DEV_TUNNEL = Permission.declare("hohenheim.dev.tunnel",
+        HohenheimMicrocopy.PERMISSION.of("hohenheim_dev_tunnel"), Permission.Delegation.DELEGABLE);
+
     /** How a packed subject set separates its entries; no subject token can contain it. */
     public static final String SUBJECT_SEPARATOR = "\n";
 

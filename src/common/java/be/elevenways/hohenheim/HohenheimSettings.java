@@ -1776,6 +1776,32 @@ public class HohenheimSettings {
             .build();
     }
 
+    // --- Personal dev namespaces: <project>.<handle>.<base_domain> ---
+    public abstract class Dev {
+        public static final SettingGroup GROUP = HOHENHEIM.createGroup("dev")
+            .label(Microcopy.of("settings.hohenheim.dev.label"))
+            .describe(Microcopy.of("settings.hohenheim.dev.help"))
+            .icon("flask");
+
+        public static final SettingDefinition<String> BASE_DOMAIN = GROUP
+            .buildSetting("base_domain", String.class)
+            .inputName("dev_base_hostname")
+            .description("The fixed tail of every person's dev namespace: a person with the handle roel gets every "
+                + "name one label under roel.<base_domain>, and a project folio registered by him is served at "
+                + "folio.roel.<base_domain>. Unset turns personal dev namespaces off; a registration with a "
+                + "personal key is then refused saying so")
+            .build();
+
+        public static final SettingDefinition<Integer> NAMES_PER_ACCOUNT = GROUP
+            .buildSetting("names_per_account", Integer.class)
+            .inputName("dev_names_per_account")
+            .defaultValue(10)
+            .description("How many names one person's dev namespace may serve at once; a registration past it is "
+                + "refused until a name is released. Re-registering a name already live never counts twice. "
+                + "Values below 1 fall back to the default")
+            .build();
+    }
+
     // --- Instance file manager ---
     public abstract class Files {
         public static final SettingGroup GROUP = HOHENHEIM.createGroup("files")

@@ -493,10 +493,15 @@ public final class CertificateOperationHandlers {
         return new ZoneReach(unhosted, replicated, owningPeer);
     }
 
+    /** @return whether this server's own DNS server runs: hosted DNS-01 publishing needs it, whatever zones it holds */
+    public static boolean dnsServerRunning() {
+        var dnsServer = ServerMain.getDnsServer();
+        return dnsServer != null && dnsServer.isRunning();
+    }
+
     /** Hosted DNS publishes only into zones this server is the primary of. */
     private static void refuseUnhostedZones(@NonNull List<String> hostnames) {
-        var dnsServer = ServerMain.getDnsServer();
-        if (dnsServer == null || !dnsServer.isRunning()) {
+        if (!dnsServerRunning()) {
             throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("dns_server_disabled"));
         }
         ZoneReach reach = zoneReach(hostnames);

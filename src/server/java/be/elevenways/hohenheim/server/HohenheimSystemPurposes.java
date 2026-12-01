@@ -30,6 +30,8 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose ACME = declare("acme");
     public static final @NonNull SystemPurpose STACK = declare("stack");
     public static final @NonNull SystemPurpose PREVIEW_DEPLOY = declare("preview_deploy");
+    /** A person's dev namespace made or moved for him: its site, its address, its DNS rows and its certificate. */
+    public static final @NonNull SystemPurpose DEV_NAMESPACE = declare("dev_namespace");
     public static final @NonNull SystemPurpose BAN_WRITER = declare("ban_writer");
     public static final @NonNull SystemPurpose NFT_RESYNC = declare("nft_resync");
     public static final @NonNull SystemPurpose DNS_NOTIFY = declare("dns_notify");
