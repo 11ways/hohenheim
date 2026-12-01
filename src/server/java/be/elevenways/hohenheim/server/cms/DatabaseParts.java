@@ -29,7 +29,6 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
-import be.elevenways.hohenheim.HohenheimPickRules;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
@@ -222,11 +221,8 @@ public final class DatabaseParts {
         .add(DatabaseCreateChoices.kindEntry())
         // Which database server of its kind, for a shared one. Blank means the project's default, else the general
         // server of its kind on its host, created on demand. The host follows from the server named, so the pick waits
-        // on the kind alone.
-        .add(RelationPick.of(DatabaseModel.ENGINE_ID, DatabaseEngineModel.MODEL_ID).creatable(false)
-            .rulesFromSiblings(new HohenheimPickRules.DatabaseServerRules(DatabaseModel.ENGINE.getName()),
-                DatabaseModel.ENGINE.getName())
-            .build())
+        // on the kind alone, and opens on the project's default of it once both are chosen.
+        .add(DatabaseCreateChoices.operatorServerEntry())
         .add(DatabaseCreateChoices.whereEntry())
         // See InstanceParts: a host is enrolled deliberately, never inline.
         .add(RelationPick.of(DatabaseModel.HOST_ID, HostModel.MODEL_ID).creatable(false).build())

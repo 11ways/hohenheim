@@ -370,7 +370,7 @@ control CREATE%20project at=0 kind=zenitforms:form/select input=number required=
 control CREATE%20name at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20used_by at=2 kind=zenitforms:form/select input=number required=false readonly=false options=1,2 binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20engine at=3 kind=zenitforms:form/select input=select required=false readonly=false options=mysql,postgres,mongo,redis binding=searchable:false,clearable:true,presentation:SEGMENTS
-control CREATE%20engine_id at=4 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.database_engine,rules:,siblings:engine,resolver:be.elevenways.hohenheim.HohenheimPickRules$DatabaseServerRules,clearable:true,creatable:false
+control CREATE%20engine_id at=4 kind=zenitforms:form/select input=number required=false readonly=false options=<host> binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20placement at=5 kind=zenitforms:form/select input=select required=false readonly=false options=shared,dedicated binding=searchable:false,clearable:true,presentation:CARDS
 control CREATE%20server_id at=6 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.server,rules:,siblings:,resolver:,clearable:true,creatable:false
 control CREATE%20db_name at=7 kind=zenitforms:control/string input=text required=false readonly=false options= binding=

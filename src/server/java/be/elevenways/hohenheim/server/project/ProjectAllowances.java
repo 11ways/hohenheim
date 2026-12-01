@@ -398,6 +398,33 @@ public final class ProjectAllowances {
     }
 
     /**
+     * @param servers every database server, in name order: the rows each project's allowed ones are taken from
+     * @return what a create into each project may make databases on ({@link #offerOf}), by project id, in two reads
+     *         beside the servers given
+     */
+    public static @NonNull Map<Integer, Offer> offersOf(@NonNull Collection<Row> projects,
+                                                        @NonNull List<Row> servers) {
+        Set<UUID> groups = new LinkedHashSet<>();
+        for (Row project : projects) {
+            UUID group = project.get(ProjectModel.GROUP_ID);
+            if (group != null) groups.add(group);
+        }
+        Map<UUID, Allowance> allowances = ofGroups(groups);
+        Map<Integer, Offer> offers = new LinkedHashMap<>();
+        for (Row project : projects) {
+            UUID group = project.get(ProjectModel.GROUP_ID);
+            Databases databases = group == null ? new Allowance(Set.of(), Set.of()).databases()
+                : allowances.get(group).databases();
+            List<Row> allowed = new ArrayList<>();
+            for (Row server : servers) {
+                if (databases.servers().contains(server.get(DatabaseEngineModel.ID))) allowed.add(server);
+            }
+            offers.put(project.get(ProjectModel.ID), new Offer(project, allowed, databases));
+        }
+        return offers;
+    }
+
+    /**
      * Makes a database server for everyone, or the one project's own: no other project keeps it, or its default, and
      * the project named is allowed it (its new databases of its kind then go to it unless the operator picked another).
      *

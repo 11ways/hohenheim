@@ -125,6 +125,44 @@ final class DatabaseCreateChoices {
             .presentation(Select.Presentation.CARDS).help(record -> Microcopy.literal("")).build();
     }
 
+    /**
+     * The operator's pick of a shared database's server: every database server, each offered beside its kind and
+     * opened on once the project chosen beside it has it as its default of that kind (S1 9), so the pick shows where
+     * a blank write puts the database: the same Offer.defaultOf ProjectAllowances.databasePlace places it by.
+     *
+     * @return the pick
+     */
+    static @NonNull Select<Integer> operatorServerEntry() {
+        return Select.of(DatabaseModel.ENGINE_ID).options(OptionSource.dynamic(DatabaseCreateChoices::everyServer))
+            .build();
+    }
+
+    /** @return every database server by name, offered beside its kind, opened on beside the projects it is default of */
+    private static @NonNull List<FieldOption<Integer>> everyServer(@NonNull EditContext context) {
+        List<Row> servers = Models.get(DatabaseEngineModel.class).find()
+            .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
+        Map<Integer, List<String>> preferring = new LinkedHashMap<>();
+        ProjectAllowances.offersOf(Projects.visibleTo(context.accessContext()), servers).forEach((project, offer) -> {
+            for (String kind : offer.kinds()) {
+                Row chosen = offer.defaultOf(kind);
+                if (chosen == null) continue;
+                preferring.computeIfAbsent(chosen.get(DatabaseEngineModel.ID), ignored -> new ArrayList<>())
+                    .add(String.valueOf(project));
+            }
+        });
+        List<FieldOption<Integer>> options = new ArrayList<>();
+        for (Row server : servers) {
+            Integer id = server.get(DatabaseEngineModel.ID);
+            FieldOption<Integer> option = FieldOption.of(id,
+                    Microcopy.literal(String.valueOf((Object) server.get(DatabaseEngineModel.NAME))))
+                .offeredWhen(KIND, String.valueOf((Object) server.get(DatabaseEngineModel.ENGINE)));
+            List<String> projects = preferring.get(id);
+            options.add(projects == null ? option
+                : option.preferredWhen(DatabaseRecordWrites.PROJECT.getName(), projects.toArray(String[]::new)));
+        }
+        return options;
+    }
+
     /** @return the twin's create form */
     static @NonNull FormSpec form(@NonNull Microcopy title) {
         return FormSpec.builder()

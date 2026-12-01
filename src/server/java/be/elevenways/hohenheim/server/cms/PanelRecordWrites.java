@@ -19,7 +19,7 @@ import be.elevenways.zenit.cms.server.panel.ResourceVerbs;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.FormEntry;
-import be.elevenways.zenit.common.edit.FormCondition;
+import be.elevenways.zenit.common.edit.submit.InactiveEntries;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.operation.Operation;
@@ -611,40 +611,34 @@ public final class PanelRecordWrites {
     }
 
     /**
-     * Refuses an argument the call writes whose entry the resource's form takes only while a sibling holds a value
-     * it does not hold, or only while a sibling holds none: the form lane drops such an entry unwritten, as the panel's
-     * form hides it, so the call would answer done for a value nothing stored.
+     * Refuses an argument the call writes whose entry the resource's form leaves inactive under the values the write
+     * holds (InactiveEntries, worded by argument and by the words a caller gives): the form lane drops such an entry
+     * unwritten, as the panel's form hides it, so the call would answer done for a value nothing stored.
      *
      * @param values  what the form judges its conditions on, as the write holds them: on a create the create's own
      *                judged values (ResourceWrites.createJudgedValues), on a change the posted ones over the record's
      * @param written the arguments the write carries
-     * @throws Violations {@code argument_applies_when}, naming the argument, the sibling and the values it needs, or
-     *         {@code argument_applies_unset}, naming the argument and the sibling it needs left out
+     * @throws Violations naming the argument and the sibling answer it needs
      */
     private void requireApplies(@NonNull PanelResource<Row> resource, @NonNull Map<String, Object> values,
                                 @NonNull Set<String> written, boolean onTwin) {
         FormSpec spec = PartsForms.formSpec(resource);
+        InactiveEntries.Naming naming = new InactiveEntries.Naming() {
+            @Override
+            public @NonNull String entry(@NonNull String name) {
+                Part part = partAt(name, onTwin);
+                return part == null ? name : part.argument();
+            }
+
+            @Override
+            public @NonNull String token(@NonNull String selector, @NonNull Object token) {
+                Part chooser = partAt(selector, onTwin);
+                return String.valueOf(chooser == null ? token : chooser.shown(token));
+            }
+        };
         for (Part part : this.parts) {
             if (!written.contains(part.argument()) || part.container() != null) continue;
-            String entry = part.column(onTwin).getInputName();
-            if (spec.findEntry(entry) == null || spec.matches(entry, values)) continue;
-            for (FormCondition condition : spec.conditionFactsFor(entry)) {
-                if (condition.selector() == null || condition.matches(values)) continue;
-                Part chooser = this.partAt(condition.selector(), onTwin);
-                String sibling = chooser == null ? condition.selector() : chooser.argument();
-                if (condition.empty()) {
-                    throw Violations.ofField(part.argument(), null, HohenheimMicrocopy.VIOLATIONS
-                        .of("argument_applies_unset").withArg("name", part.argument()).withArg("sibling", sibling));
-                }
-                List<String> words = new ArrayList<>();
-                for (Object token : condition.accepted()) {
-                    words.add(String.valueOf(chooser == null ? token : chooser.shown(token)));
-                }
-                throw Violations.ofField(part.argument(), null, HohenheimMicrocopy.VIOLATIONS
-                    .of("argument_applies_when").withArg("name", part.argument())
-                    .withArg("sibling", sibling)
-                    .withArg("values", String.join(" or ", words)));
-            }
+            InactiveEntries.requireActive(spec, part.column(onTwin).getInputName(), values, naming);
         }
     }
 

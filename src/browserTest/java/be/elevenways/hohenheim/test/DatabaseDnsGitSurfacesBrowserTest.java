@@ -247,8 +247,9 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
     }
 
     /**
-     * A capture with every generated fixture id declared at the bindings a destination carries it, and the peer and
-     * project Selects' choices (every stored peer and project, other classes' included) written as host elements.
+     * A capture with every generated fixture id declared at the bindings a destination carries it, and the peer,
+     * project and database server Selects' choices (every stored one, other classes' included) written as host
+     * elements.
      */
     private static PanelSurfaces capture(SurfaceCase fixture) {
         List<String> enabledPeers = new ArrayList<>();
@@ -263,9 +264,14 @@ class DatabaseDnsGitSurfacesBrowserTest extends HohenheimTestBase {
         for (Row project : Models.get(ProjectModel.class).find().all()) {
             projects.add(String.valueOf((Object) project.get(ProjectModel.ID)));
         }
+        List<String> engines = new ArrayList<>();
+        for (Row engine : Models.get(DatabaseEngineModel.class).find().all()) {
+            engines.add(String.valueOf((Object) engine.get(DatabaseEngineModel.ID)));
+        }
         SurfaceCase keyed = fixture.hostOptions("peer_id", enabledPeers)
             .hostOptions(DnsZoneModel.PRIMARY_PEER_ID.getInputName(), allPeers)
             .hostOptions(DatabaseRecordWrites.PROJECT.getName(), projects)
+            .hostOptions(DatabaseModel.ENGINE_ID.getName(), engines)
             .key(GIT_PROVIDERS, "shared_provider", sharedProviderId)
             .key(GIT_PROVIDERS, "tenant_provider", tenantProviderId)
             .key(GAME_DOMAINS, "mapping", gameDomainId)

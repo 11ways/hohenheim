@@ -1983,8 +1983,10 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(ProjectAllowances.of(mine).databases().defaults()).as("step 4: none stored again").isEmpty();
         assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_default_postgres",
             serverCode(postgres), "request", UUID.randomUUID().toString())).text())
-            .as("step 4: THE ASSERTION -- a default named where one server is all there is is refused in words")
-            .contains(PREFIX + "Mine may use at most one PostgreSQL database server, so there is nothing to pick");
+            .as("step 4: THE ASSERTION -- a default named where one server is all there is is refused in words, the"
+                + " core patch rule naming the answer that hides it")
+            .contains("database_default_postgres applies only while database_servers_postgres holds at least 2"
+                + " values.");
 
         // 5. A server of a database's own only where Mine allows one: refused and not shown, then offered with the
         //    memory it takes of Mine's.
@@ -2063,6 +2065,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         String backups = "pl-card.zf-form-section[data-section='backups']";
         String operatorNew = "/admin/" + HohenheimSlugs.DATABASES + "/new";
         List<String> derived = List.of("db_name", "password", "backup_target_id");
+        Row mineMysql = ProjectAllowances.offerOf(mine).defaultOf("mysql");
+        assertThat(mineMysql).as("step 5b: Mine has a MySQL server its new ones go to").isNotNull();
         inBrowser(null, "", sessionToken, (shown, width) -> {
             shown.navigate(url(null, "", operatorNew));
             settled(shown);
@@ -2092,6 +2096,15 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             assertThat(shown.locator("[data-cms-unsaved-count]").getAttribute("data-cms-unsaved-count"))
                 .as("step 5b: THE ASSERTION -- one unsaved change, the project, " + width).isEqualTo("1");
             shot(shown, "db7-operator-new-database-project");
+            // The kind picked beside Mine, the server pick opens on Mine's default of it (S1 9): where a blank pick
+            // puts the database anyway (ProjectAllowances.databasePlace), now shown.
+            shown.locator("pl-toggle-group[name='engine'] pl-toggle-group-item[data-value='mysql']").click();
+            waitForReactiveIdle(shown, "step 5b: MySQL picked");
+            assertThat(String.valueOf(shown.evaluate("() => new FormData(document.querySelector("
+                + "\"pl-field[data-path='engine_id']\").closest('form')).get('engine_id')")))
+                .as("step 5b: THE ASSERTION -- the pick opens on Mine's default MySQL server, " + width)
+                .isEqualTo(String.valueOf((Object) mineMysql.get(DatabaseEngineModel.ID)));
+            shot(shown, "db7-operator-new-database-default-server");
         });
         Row kept = Models.get(DatabaseModel.class).createEmptyRow();
         Map.<String, Object>of(DatabaseModel.NAME.getName(), PREFIX + "mine_site", DatabaseModel.ENGINE.getName(),

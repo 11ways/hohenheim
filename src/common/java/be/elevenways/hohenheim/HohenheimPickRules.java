@@ -56,8 +56,7 @@ public final class HohenheimPickRules {
         if (new SiblingEqualsRules("k", "f") == null
                 || new RuntimeImageRules("k", List.of(), List.of()) == null
                 || new UpstreamInstanceRules("k", "v", List.of()) == null
-                || new EnvironmentProjectRules("p") == null
-                || new DatabaseServerRules("k") == null) {
+                || new EnvironmentProjectRules("p") == null) {
             throw new IllegalStateException("pick-rules resolvers failed to initialise");
         }
         return true;
@@ -253,22 +252,6 @@ public final class HohenheimPickRules {
         @Override
         public @NonNull Collection<Microcopy> reasons() {
             return List.of(ENVIRONMENT_EMPTY_CHOSEN_PROJECT);
-        }
-    }
-
-    /**
-     * The database servers of the kind chosen beside the pick, on any host: a database lives on its server's host, so
-     * the host follows from the server and never narrows it; unresolved until a kind is chosen.
-     */
-    @HawkeyeClass
-    public record DatabaseServerRules(
-        @NonNull String kindSibling
-    ) implements SiblingRulesResolver {
-
-        @Override
-        public @Nullable Condition resolve(@NonNull Map<String, Object> siblingValues) {
-            String kind = chosen(siblingValues, this.kindSibling);
-            return kind == null ? null : Condition.all(Condition.test("engine", CoreTypes.EQUALS, Operand.of(kind)));
         }
     }
 }

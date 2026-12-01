@@ -465,15 +465,6 @@ public final class ProjectAllowanceParts {
                 servers.addAll(named);
             }
             if (given.contains(defaultOf(kind))) {
-                if (ids(input.get(serversOf(kind))).size() < CHOICE) {
-                    // Named where the kind holds one server alone (showWhenHolding): nothing to pick, said so. The
-                    // patch lane keeps such an entry's base value unsaid (AIDEV-TODO: core should refuse a patch
-                    // naming an entry its other values leave inactive; then this check goes).
-                    throw Violations.ofField(defaultOf(kind), null, HohenheimMicrocopy.VIOLATIONS
-                        .of("database_default_no_choice")
-                        .withArg("kind", CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind.token()))
-                        .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))));
-                }
                 defaults.removeAll(ofKind(databases.defaults(), kinds, kind));
                 Object chosen = input.get(defaultOf(kind));
                 defaults.addAll(ids(chosen == null ? List.of() : List.of(chosen)));
