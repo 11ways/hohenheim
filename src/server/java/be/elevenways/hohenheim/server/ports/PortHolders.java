@@ -1,10 +1,9 @@
 package be.elevenways.hohenheim.server.ports;
 
-import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortLedger;
-import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.ReadableRecords;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.operation.AssistantNoun;
@@ -40,9 +39,8 @@ public final class PortHolders {
         String ownerModel = claim.get(PortAllocationModel.OWNER_MODEL);
         Integer ownerId = claim.get(PortAllocationModel.OWNER_ID);
         Identifier model = ownerModel == null ? null : Identifier.tryParse(ownerModel);
-        boolean readable = TenantWrites.systemOrCaller(ctx -> HohenheimAccess.isAdmin(ctx)
-            || (model != null && ctx.actsAsPerson()
-                && HohenheimAccess.reachesRecord(ctx, model, ownerId, HohenheimCapabilities.VIEW)));
+        boolean readable = model == null || ownerId == null ? TenantWrites.actsAsOperator()
+            : ReadableRecords.readable(model, ownerId);
         if (!readable) return null;
         String code = model == null || ownerId == null ? null
             : RecordCodes.codeUnjudged(model, String.valueOf(ownerId));
