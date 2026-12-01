@@ -181,7 +181,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -218,6 +217,15 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     private static ProxyServer proxy;
     private static Integer previousPort;
     private static String previousMainUrl;
+    /** The class's one browser, launched at its first walk and closed after the class; each walk a context of it. */
+    private static @Nullable Playwright playwright;
+    private static @Nullable Browser browser;
+
+    /** A page or form at a desk and on a phone, the two layouts it takes; a laptop's 1280 lays it out as 1440 does. */
+    private static final int[] DESK_AND_PHONE = {1440, 390};
+
+    /** A list at a desk, at a laptop's 1280, where its table may need to give way, and on a phone, as cards. */
+    private static final int[] LIST_WIDTHS = {1440, 1280, 390};
 
     @BeforeAll
     static void startProxy() {
@@ -234,6 +242,11 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         if (proxy != null) {
             proxy.stop();
             proxy = null;
+        }
+        if (playwright != null) {
+            playwright.close();
+            playwright = null;
+            browser = null;
         }
         Zenit.SETTINGS_VALUES.setValue(ServerSettings.Network.PORT, previousPort);
         Zenit.SETTINGS_VALUES.setValue(ServerSettings.Network.MAIN_URL, previousMainUrl);
@@ -612,10 +625,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         // The rail is the viewport's height and stays in view while the page scrolls under it (sticky, as on every
         // panel page): scrolled to its end, the tall account page still has the rail's whole panel beside it. A full
         // page screenshot draws it only as tall as the first screen, the viewport it is sized by.
-        inBrowser(port, DOOR, member, (shown, width) -> {
-            if (width != 1440) {
-                return;
-            }
+        inBrowser(port, DOOR, member, new int[] {1440}, (shown, width) -> {
             shown.navigate(url(port, DOOR, "/account"));
             settled(shown);
             shown.evaluate("() => window.scrollTo(0, document.scrollingElement.scrollHeight)");
@@ -692,7 +702,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             shown.navigate(url(null, "", lookTab));
             settled(shown);
             shot(shown, "f32-address-and-look");
-            String mark = switch (width) { case 1440 -> "G"; case 1280 -> "H"; default -> "F"; };
+            String mark = width == 1440 ? "G" : "F";
             shown.locator("pl-field[data-path='mark'] input:not([type='hidden'])").first().fill(mark);
             waitForReactiveIdle(shown, "step 15: the mark typed");
             shot(shown, "f32-address-and-look-unsaved");
@@ -738,7 +748,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         // breaks between its words within two lines in a table and wraps whole in a card.
         String addressPath = "/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.ADDRESS;
         String httpsLines = "pl-table-cell[data-column='hostname'] [data-cms-second-line]";
-        inBrowser(null, "", sessionToken, (shown, width) -> {
+        inBrowser(null, "", sessionToken, LIST_WIDTHS, (shown, width) -> {
             shown.navigate(url(null, "", addressPath));
             settled(shown);
             assertThat(shown.locator(httpsLines + " .hh-state-line").count())
@@ -2412,10 +2422,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         // 5d. On a phone the list's rows stand as cards under the search box, edge to edge with it, and each card keeps
         //     its kept action, Download backup, a button on it (a card has no column a button could cover); the
         //     compact menu folds it no more.
-        inBrowser(port, MINE, creatorSession, (shown, width) -> {
-            if (width != 390) {
-                return;
-            }
+        inBrowser(port, MINE, creatorSession, new int[] {390}, (shown, width) -> {
             shown.navigate(url(port, MINE, "/manage/" + HohenheimSlugs.DATABASES));
             settled(shown);
             shown.waitForCondition(() -> shown.locator(".cms-table-scroll[data-pl-fit-stack]").count() > 0);
@@ -2548,7 +2555,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             }
             // The page's Save stands in its heading beside the unsaved count while the tab is changed, and saves it.
             shown.locator("pl-field[data-path='max_disk_gb'] input:not([type='hidden'])").first()
-                .fill(switch (width) { case 1440 -> "500"; case 1280 -> "550"; default -> "600"; });
+                .fill(width == 1440 ? "500" : "600");
             waitForReactiveIdle(shown, "step 6: a disk quota typed");
             shot(shown, "f32-may-use-unsaved");
             Response saved = shown.waitForResponse(response -> response.url().contains("project_allowance_set")
@@ -2969,35 +2976,35 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Walks steps in a browser of its own signed in with the session, at 1440x900, at 1280x900 (a laptop) and 390
-     * wide, each width a page of its own laid out from the start at that width, as
-     * a phone would load it.
+     * Walks steps signed in with the session at a desk's 1440x900 and a phone's 390 wide, each width a page of its own
+     * laid out from the start at that width, as a phone would load it.
      *
      * AIDEV-NOTE: the browser reaches the address through the hermetic proxy as its HTTP proxy, so the request carries
      * the address as its Host, as a real one would; the session is the address's own cookie. This class is served
-     * without the suite's browser, so it launches one of its own. A failed step leaves it open for the failure
-     * capture ({@link FailureCaptureExtension#closeAfterTest}), which shot nothing while the walk's own close came first
-     * (run 556: "no open page"); a walk that passed closes each page before the next width, and the browser after.
+     * without the suite's browser, so it launches one of its own, once: each walk is a context of it, with its proxy
+     * and cookie (a launch per walk cost the class about half a second each, eleven times). A failed step leaves its
+     * context open for the failure capture ({@link FailureCaptureExtension#closeAfterTest}), which shot nothing while
+     * the walk's own close came first (run 556: "no open page"); a walk that passed closes it before the next one.
      *
      * @param port the proxy's port, null for the main address itself
      */
     private void inBrowser(@Nullable Integer port, String host, String session, PageSteps steps) throws Exception {
-        inBrowser(port, host, session, new int[] {1440, 1280, 390}, steps);
+        inBrowser(port, host, session, DESK_AND_PHONE, steps);
     }
 
-    /** {@link #inBrowser(Integer, String, String, PageSteps)} at the given widths. */
+    /**
+     * {@link #inBrowser(Integer, String, String, PageSteps)} at the given widths: a width is walked only by the steps
+     * whose outcome its layout decides.
+     */
     private void inBrowser(@Nullable Integer port, String host, String session, int[] widths, PageSteps steps)
         throws Exception {
+        if (browser == null) {
+            playwright = Playwright.create();
+            browser = PlaywrightEngine.declared().launch(playwright);
+        }
         Browser.NewContextOptions options = new Browser.NewContextOptions().setViewportSize(1440, 900);
-        Playwright playwright = Playwright.create();
-        AtomicBoolean open = new AtomicBoolean(true);
-        AutoCloseable closing = () -> {
-            if (open.getAndSet(false)) playwright.close();
-        };
-        closeAfterTest(closing);
-        Browser own = PlaywrightEngine.declared().launch(playwright);
-        BrowserContext context = own.newContext(port == null ? options
-            : options.setProxy(new Proxy("http://127.0.0.1:" + port)));
+        BrowserContext context = closeAfterTest(Objects.requireNonNull(browser).newContext(port == null ? options
+            : options.setProxy(new Proxy("http://127.0.0.1:" + port))));
         context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
             ? URI.create(baseUrl()).getHost() : host).setPath("/")));
         for (int width : widths) {
@@ -3006,8 +3013,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             steps.walk(shown, width);
             shown.close();
         }
-        own.close();
-        closing.close();
+        context.close();
     }
 
     /** @return the page's URL at the address, or on the main address itself without a proxy port */
