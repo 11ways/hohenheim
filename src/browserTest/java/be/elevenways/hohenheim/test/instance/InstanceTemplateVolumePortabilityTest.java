@@ -133,7 +133,7 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
         //    honoured by any instance, so importing it would be importing dead data.
         assertThat(violationKeys(refusedImport(document, body -> {
                 body.put("name", PREFIX + "wrong-kind");
-                body.put("kind", "hohenheim:system_container");
+                body.put("kind", "hohenheim:static_site");
             })))
             .as("step 6: a volume beside a kind that mounts none is refused, named")
             .contains("template_volume_kind_unsupported");

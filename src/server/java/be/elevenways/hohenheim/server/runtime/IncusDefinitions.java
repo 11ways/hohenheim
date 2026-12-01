@@ -126,14 +126,25 @@ public final class IncusDefinitions {
         }
     }
 
+    /** The name every Hohenheim folder's disk device carries, numbered after it: what a converge rewrites. */
+    static final String BIND_DEVICE_PREFIX = "hohvol";
+
+    /** @return whether a device of an instance is one of its Hohenheim folders ({@link #bindDevices}) */
+    static boolean isBindDevice(@NonNull String deviceName) {
+        return deviceName.startsWith(BIND_DEVICE_PREFIX);
+    }
+
     /**
-     * The Hohenheim-owned host directories of a spec as {@code disk} devices.
+     * The Hohenheim-owned host directories of a spec as {@code disk} devices: in a system container a bind of the
+     * folder, in a virtual machine a shared directory its guest agent mounts at the path.
      *
-     * AIDEV-NOTE: {@code shift=true} is what makes the files usable from inside an
-     * unprivileged container -- the daemon idmaps the host directory onto the container's
-     * uid range instead of the workload seeing everything as {@code nobody}. Without it a
-     * workspace's home directory would mount and then refuse every write, which reads as a
-     * broken image rather than as a missing mount option.
+     * AIDEV-NOTE: never {@code shift=true}. Both live twins report an EMPTY kernel_features set, so the daemon never
+     * idmaps the mount and the option is silently inert -- a folder then reads as the raw host uid from inside an
+     * unprivileged container (root's folder as nobody) and refuses every write. The controller gives the folder to the
+     * host uid the container's own user maps to instead ({@code WorkspaceUids.incusHostUid}: a workspace's user, a
+     * system container's root), which needs no kernel feature at all; on a kernel that does idmap, a shifted mount of
+     * that folder would read as unmapped, so the two are never combined. A VM has no user namespace: its guest sees the
+     * folder's host uids as they are.
      *
      * AIDEV-NOTE: these ARE {@code spec.volumes()}'s counterpart on this driver, and until
      * now a spec carrying volumes deployed on Incus lost them without a word -- the one
@@ -168,16 +179,7 @@ public final class IncusDefinitions {
             device.put("type", "disk");
             device.put("source", bind.getKey());
             device.put("path", bind.getValue());
-            // AIDEV-NOTE: no {@code shift} for a workspace. Both live twins report an
-            // EMPTY kernel_features set, so the daemon never idmaps the mount and the
-            // option is silently inert -- a workspace's home then reads as the raw host
-            // uid from inside and refuses every write. The controller chowns the directory
-            // to the host uid the namespace id maps to instead
-            // (WorkspaceUids.incusHostUid), which needs no kernel feature at all.
-            if (spec.runUser() == null) {
-                device.put("shift", "true");
-            }
-            devices.put("hohvol" + (++index), device);
+            devices.put(BIND_DEVICE_PREFIX + (++index), device);
         }
 
         return devices;

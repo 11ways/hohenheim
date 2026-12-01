@@ -4,11 +4,13 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
@@ -16,17 +18,20 @@ import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.StringMapField;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 import java.util.Set;
@@ -150,16 +155,71 @@ public final class SystemContainerKind implements InstanceKindHandler {
             Egress.OPEN, IncusWorkloadType.CONTAINER, serverName);
     }
 
+    /**
+     * Its declared Hohenheim folders are disk devices of the container ({@link InstanceVolumes}), the same folders a
+     * container app's volumes are.
+     */
     @Override
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
         boolean privileged = RawValues.isOn(settings, PRIVILEGED_FLAG);
-        // No command override (a system container boots its init), no named volumes
-        // (the rootfs IS the persistent state) and no port publication yet (proxy
-        // devices are a later mechanism) -- each absence is structural, not an omission.
+        // No command override (a system container boots its init), and no port publication yet (proxy devices are a
+        // later mechanism); its folders ride the spec's binds, its rootfs is its own disk.
         return IncusSpecs.spec(instanceId, settings, defaultFootprintMb(settings),
                 privileged ? PRIVILEGED : UNPRIVILEGED)
             .env(EnvVars.toMap(settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES)))
+            .binds(InstanceVolumes.declaredMounts(instanceId))
             .build();
+    }
+
+    /** A system container that declares a folder mounts it; its rootfs stays its own disk. */
+    @Override
+    public boolean supportsVolumes() {
+        return true;
+    }
+
+    @Override
+    public boolean keepsOwnDisk() {
+        return true;
+    }
+
+    /** One that declares no folder places on any Incus host; one that declares one needs a quota-capable root. */
+    @Override
+    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                   boolean declaresVolumes) {
+        InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
+    }
+
+    /** Materialize every declared folder, given to the host uid the container's root maps to, before its device. */
+    @Override
+    public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                         @NonNull Map<String, Object> settings) {
+        if (InstanceVolumes.declaresAny(instanceId)) {
+            InstanceVolumes.materializeAll(instanceId, serverName, volumeOwnerUid(instanceId, serverName));
+        }
+        return Map.of();
+    }
+
+    /**
+     * The host uid of the container's root: an unprivileged container's root is the first uid of the range its host
+     * delegates ({@link WorkspaceUids#incusHostUid}), a privileged one's is the host's root, which owns a new folder
+     * already.
+     *
+     * AIDEV-NOTE: the folder's root directory is given to the container's root, so root inside reads and writes it
+     * whatever the kernel can idmap; the files the container makes in it keep the host uids its users map to. A restore
+     * or a host move gives every carried file to this uid (the workspace contract the hook states), so a folder whose
+     * files several of the container's users own comes back owned by its root.
+     */
+    @Override
+    public @Nullable Integer volumeOwnerUid(int instanceId, @NonNull String serverName) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        if (instance == null || RawValues.isOn(InstanceModel.settingsOf(instance), PRIVILEGED_FLAG)) {
+            return null;
+        }
+        Row server = Models.get(HostModel.class).findByName(serverName);
+        if (server == null) {
+            return null;
+        }
+        return WorkspaceUids.incusHostUid(0, WorkspaceUids.incusSubuidBase(serverName, HostShell.forHost(server)));
     }
 
     /** A system container shares the host kernel: its floor is its userland, not a guest OS. */

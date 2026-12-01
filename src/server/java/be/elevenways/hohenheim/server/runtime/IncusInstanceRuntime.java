@@ -323,7 +323,14 @@ public final class IncusInstanceRuntime
     /** PID 1 of a workspace container; shipped by every runtime image (images/README.md). */
     public static final String WORKSPACE_INIT = "/sbin/hohenheim-init";
 
-    /** Rewrite the managed config of an existing OWNED instance; the rootfs is untouched. */
+    /**
+     * Rewrite the managed config of an existing OWNED instance and its Hohenheim folders' devices; the rootfs is
+     * untouched.
+     *
+     * AIDEV-NOTE: the folders are written here too, not only in the create body: a folder declared after the machine
+     * was made would otherwise never appear in it. The daemon applies a changed disk device to a running system
+     * container at once; whether a running virtual machine takes one before its next start is the daemon's to say.
+     */
     private void converge(@NonNull InstanceSpec spec) throws IOException {
         this.incus.editInstance(spec.handle(), (config, devices) -> {
             // volatile.* and image.* keys ride along unchanged (read-modify-write, the
@@ -334,6 +341,8 @@ public final class IncusInstanceRuntime
             // The isolating NIC override is (re)written every converge: a reboot or an
             // operator edit that dropped it is repaired here, not silently tolerated.
             applyNetworkDevices(spec, devices);
+            devices.keySet().removeIf(IncusDefinitions::isBindDevice);
+            devices.putAll(IncusDefinitions.bindDevices(spec));
         });
     }
 

@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.HostService;
@@ -22,6 +23,7 @@ import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
@@ -254,26 +256,70 @@ public final class VmKind implements InstanceKindHandler {
             && !text.isBlank() ? text : null;
         boolean secureBoot = RawValues.isOn(settings, SECURE_BOOT);
         boolean guestAgent = RawValues.isOn(settings, GUEST_AGENT);
-        // No command override (a VM boots its own kernel), no env (nothing injects
-        // into a guest's init -- cloud-init is the provisioning lane), no named
-        // volumes (attached disks are instance_devices rows) -- each absence is structural.
+        // No command override (a VM boots its own kernel), no env (nothing injects into a guest's init -- cloud-init
+        // is the provisioning lane); attached disks are instance_devices rows, its declared Hohenheim folders shared
+        // directories its guest agent mounts.
         return IncusSpecs.spec(instanceId, settings, defaultFootprintMb(settings), VM)
             .cloudInitUserData(cloudInit)
             .secureBoot(secureBoot)
             .guestAgent(guestAgent)
             .publications(publicationsOf(settings))
             .networkMode(GuestNetworkMode.of(settings))
+            .binds(InstanceVolumes.declaredMounts(instanceId))
             .build();
+    }
+
+    /** A VM that declares a folder gets it as a shared directory; its root disk stays its own. */
+    @Override
+    public boolean supportsVolumes() {
+        return true;
+    }
+
+    @Override
+    public boolean keepsOwnDisk() {
+        return true;
+    }
+
+    /**
+     * AIDEV-NOTE: a host folder reaches a guest as a shared directory (virtiofs, or 9p where the host has no
+     * virtiofsd) that the guest's incus agent mounts at its path. A guest without the agent mounts nothing by itself,
+     * so a folder given to it would never appear: it is refused before one is offered, never declared and left absent.
+     */
+    @Override
+    public @Nullable Microcopy foldersRefusal(@NonNull Row instance) {
+        return RawValues.isOn(InstanceModel.settingsOf(instance), GUEST_AGENT) ? null
+            : HohenheimMicrocopy.VIOLATIONS.of("vm_folders_need_agent")
+                .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)));
+    }
+
+    /**
+     * Materialize every declared folder before its device, after refusing a guest without the agent that would mount
+     * them (a template's folders reach a VM without the Volumes tab's refusal).
+     */
+    @Override
+    public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                         @NonNull Map<String, Object> settings) {
+        if (!InstanceVolumes.declaresAny(instanceId)) {
+            return Map.of();
+        }
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        Microcopy refused = instance == null ? null : foldersRefusal(instance);
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
+        InstanceVolumes.materializeAll(instanceId, serverName, null);
+        return Map.of();
     }
 
     /**
      * Refuse a host that cannot put a guest on its local network when the settings ask for it: one with no
-     * {@code lan_parent}, or one whose daemon does not admit it (IncusLanParent.admit, the rule the driver applies).
+     * {@code lan_parent}, or one whose daemon does not admit it (IncusLanParent.admit, the rule the driver applies);
+     * and one without a quota-capable volume root for a guest that declares a folder.
      */
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                    boolean declaresVolumes) {
-        InstanceKindHandler.super.requirePlaceableOn(serverName, settings, declaresVolumes);
+        InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
         if (GuestNetworkMode.of(settings).carriesIsolationAcl()) {
             return;
         }

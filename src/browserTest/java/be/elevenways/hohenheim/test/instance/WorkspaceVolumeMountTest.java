@@ -3,19 +3,25 @@ package be.elevenways.hohenheim.test.instance;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.cms.VolumeParts;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.model.DeployTrigger;
+import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceExec;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SystemContainerKind;
+import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -36,10 +42,12 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.SocketTimeoutException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -270,6 +278,114 @@ class WorkspaceVolumeMountTest {
                 .as("step 3: three distinct paths mount three directories")
                 .hasSize(3);
         });
+    }
+
+    /**
+     * A system container and a virtual machine take Hohenheim folders the way a container app does: their declared
+     * volumes are disk devices of the machine, written at its create and again at every converge, so a folder declared
+     * after the machine was made appears in it; a guest without the agent that mounts them is refused one in words,
+     * and a machine's own disk is one line beside its folders.
+     */
+    @Test
+    void aSystemContainerAndAVirtualMachineMountTheirDeclaredFoldersLikeAContainerApp() {
+        Db.run(datasource, () -> {
+            // 1. A system container declaring a folder: its spec binds it, and the Incus driver makes it a disk device
+            //    of the container, never shifted (the controller gives the folder to the uid its root maps to).
+            Map<String, Object> lxcSettings = Map.of("image", "debian/12");
+            int lxc = machine("lxc-folders", SystemContainerKind.ID.toString(), lxcSettings);
+            InstanceVolumes.declare(lxc, "data", "/srv/data", null, false);
+            String data = DATA_PATH + "/volumes/" + lxc + "/data";
+            InstanceKindHandler lxcKind = InstanceKinds.getHandler(SystemContainerKind.ID.toString());
+            InstanceSpec lxcSpec = lxcKind.specFor(lxc, lxcSettings);
+            assertThat(lxcSpec.binds()).as("step 1: the container's spec binds its declared folder")
+                .containsExactly(Map.entry(data, "/srv/data"));
+            FakeIncusTransport incus = new FakeIncusTransport();
+            IncusInstanceRuntime containers = new IncusInstanceRuntime(new IncusClient(incus), Egress.OPEN,
+                IncusWorkloadType.CONTAINER, null);
+            createOn(containers, lxcSpec);
+            assertThat(foldersOf(incus, lxcSpec.handle())).as("step 1: a disk device of the container")
+                .containsExactly(Map.entry(data, "/srv/data"));
+            assertThat(String.valueOf(incus.lastCreateBody.get("devices")))
+                .as("step 1: never shifted, which an inert kernel feature would leave unwritable").doesNotContain("shift");
+
+            // 2. A folder declared after the machine was made: its next deploy's converge writes it as a device too.
+            InstanceVolumes.declare(lxc, "logs", "/var/log/app", null, false);
+            createOn(containers, lxcKind.specFor(lxc, lxcSettings));
+            assertThat(foldersOf(incus, lxcSpec.handle())).as("step 2: THE ASSERTION, both folders are devices now")
+                .containsEntry(data, "/srv/data")
+                .containsEntry(DATA_PATH + "/volumes/" + lxc + "/logs", "/var/log/app")
+                .hasSize(2);
+
+            // 3. A virtual machine declaring a folder: the same declaration, the same device, which its guest agent
+            //    mounts at the path.
+            Map<String, Object> vmSettings = Map.of("image", "alpine/3.22");
+            int vm = machine("vm-folders", VmKind.ID.toString(), vmSettings);
+            InstanceVolumes.declare(vm, "data", "/srv/data", null, false);
+            InstanceSpec vmSpec = InstanceKinds.getHandler(VmKind.ID.toString()).specFor(vm, vmSettings);
+            FakeIncusTransport vms = new FakeIncusTransport();
+            createOn(new IncusInstanceRuntime(new IncusClient(vms), Egress.OPEN, IncusWorkloadType.VIRTUAL_MACHINE,
+                null), vmSpec);
+            assertThat(foldersOf(vms, vmSpec.handle())).as("step 3: a shared directory of the guest")
+                .containsExactly(Map.entry(DATA_PATH + "/volumes/" + vm + "/data", "/srv/data"));
+
+            // 4. A guest without the agent mounts no folder: it is refused one in words before one is offered, and a
+            //    folder its template declared refuses its deploy, never a folder that silently never appears.
+            Map<String, Object> agentless = Map.of("image", "alpine/3.22", "guest_agent", false);
+            int bare = machine("vm-agentless", VmKind.ID.toString(), agentless);
+            Row bareRow = Models.get(InstanceModel.class).findById(bare);
+            assertThat(MicrocopyText.say(Objects.requireNonNull(new VmKind().foldersRefusal(bareRow))))
+                .as("step 4: the refusal says why").contains("vm-agentless").contains("never appear");
+            assertThat(new VmKind().foldersRefusal(Models.get(InstanceModel.class).findById(vm)))
+                .as("step 4: a guest with the agent is given folders").isNull();
+            InstanceVolumes.declare(bare, "data", "/srv/data", null, false);
+            Throwable refused = catchThrowable(() -> new VmKind().prepareForDeploy(bare, "local", agentless));
+            assertThat(((Violations) refused).all().getFirst().message().key())
+                .as("step 4: its deploy is refused by name").isEqualTo("vm_folders_need_agent");
+
+            // 5. A machine's own disk is no folder: one line beside them, as its runtime last measured it.
+            Row measured = Models.get(InstanceModel.class).findById(vm);
+            measured.set(InstanceModel.DISK_USED_BYTES, 3L * 1024 * 1024 * 1024);
+            measured.set(InstanceModel.DISK_LIMIT_BYTES, 20L * 1024 * 1024 * 1024);
+            measured.set(InstanceModel.DISK_OBSERVED_AT, Instant.parse("2026-12-01T10:00:00Z"));
+            assertThat(MicrocopyText.say(VolumeParts.ownDisk(measured)))
+                .as("step 5: used of its size, kept with the machine")
+                .contains("The machine's own disk").contains(" used of ").contains("kept with the machine");
+            assertThat(new SystemContainerKind().keepsOwnDisk() && new VmKind().keepsOwnDisk()
+                    && !new DockerContainerKind().keepsOwnDisk())
+                .as("step 5: the Incus machines keep one, a container app none").isTrue();
+        });
+    }
+
+    /** Creates (or converges) the spec's machine on the fake daemon. */
+    private static void createOn(IncusInstanceRuntime driver, InstanceSpec spec) {
+        try {
+            driver.create(spec);
+        } catch (IOException refused) {
+            throw new IllegalStateException("the fake incus daemon refused the create", refused);
+        }
+    }
+
+    /** The folder devices the daemon holds for a machine now, as host source -> path inside it. */
+    private static Map<String, String> foldersOf(FakeIncusTransport incus, String handle) {
+        Map<String, String> sources = new LinkedHashMap<>();
+        if (incus.instances.get(handle).get("devices") instanceof Map<?, ?> devices) {
+            for (Object value : devices.values()) {
+                if (value instanceof Map<?, ?> device && device.get("source") != null) {
+                    sources.put(String.valueOf(device.get("source")), String.valueOf(device.get("path")));
+                }
+            }
+        }
+        return sources;
+    }
+
+    /** A machine row of an Incus kind, stored on no host: what its declarations and spec read. */
+    private static int machine(String name, String kind, Map<String, Object> settings) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, kind);
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
+        Models.get(InstanceModel.class).save(row);
+        return row.get(InstanceModel.ID);
     }
 
     // -- fixtures ---------------------------------------------------------------
