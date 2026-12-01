@@ -109,8 +109,13 @@ public final class InstanceConsoles {
 
     /**
      * The pumps and readiness checks: a runtime member whose stop first closes every session as the hub's own close
-     * ({@link #closeAllAtStop}), so each pump writes its episode down and ends before the datasources close, and a
+     * ({@link #closeAll}), so each pump writes its episode down and ends before the datasources close, and a
      * readiness check still pending is cancelled.
+     *
+     * AIDEV-NOTE: DRAIN is right although a pump is a loop living as long as its console: the stop's hook ends every
+     * console before the stop waits, and the stop then waits for each pump to write its episode down, which an
+     * interrupting CANCEL stop would cut off mid-write. Whatever ends a controller's run WITHOUT a stop (a test class's
+     * database leaving the shared runtime) must run that same {@link #closeAll}, or the pumps outlive it.
      */
     private static final JobRunnerGroup.Member PUMPS = consolePool();
 
@@ -283,8 +288,13 @@ public final class InstanceConsoles {
         @Override
         public void run() {
             InstanceConsoleSession current = this.watching;
+            if (!isCurrent(current)) {
+                // Closed or replaced (closeSession, closeAll): the line is no longer awaited by this generation, whose
+                // stamp would be refused anyway, and its record's database may be gone.
+                return;
+            }
             if (current.isEnded() && !current.readinessMatched() && this.watch.session() == null
-                    && isCurrent(current) && !current.closedByHub()) {
+                    && !current.closedByHub()) {
                 this.watching = reattachForReadiness(this.watch, this.instanceId, current);
             }
             if (this.watching.readinessMatched()) {
@@ -823,18 +833,26 @@ public final class InstanceConsoles {
     }
 
     /**
-     * The console pool's stop hook: every session ends as the hub's own close, so its pump writes the episode down
-     * and ends (no exit policy runs), and the bumped generations keep any late callback from stamping.
+     * Ends every session as the hub's own close: each pump writes its episode down and ends (no exit policy runs), and
+     * the bumped generations keep any late callback from stamping and end every readiness watch, a watch whose
+     * session already ended by itself included. The pool's stop runs it, and so must whatever ends a controller's
+     * run without one.
      */
-    private static void closeAllAtStop() {
-        for (String key : List.copyOf(SESSIONS.keySet())) {
+    public static void closeAll() {
+        // Every key a session was ever opened under: an ended session left SESSIONS, but its watch may still run.
+        for (String key : List.copyOf(GENERATIONS.keySet())) {
             closeKey(key);
         }
     }
 
+    /** @return the runtime member the pumps and readiness checks run on */
+    public static JobRunnerGroup.@NonNull Member pumps() {
+        return PUMPS;
+    }
+
     private static JobRunnerGroup.@NonNull Member consolePool() {
         JobRunnerGroup.Member pool = RuntimeJobs.GROUP.member("hh-instance-console", JobRunnerGroup.StopMode.DRAIN);
-        pool.whenStopped(InstanceConsoles::closeAllAtStop);
+        pool.whenStopped(InstanceConsoles::closeAll);
         return pool;
     }
 
@@ -872,6 +890,8 @@ public final class InstanceConsoles {
         // the placeholder, the failure logged), never a stream that could carry a secret raw.
         String handle = resolved.spec().handle();
         String key = key(instanceId);
+        // Known from now on, so closeAll reaches this key's watches even once the session left SESSIONS.
+        GENERATIONS.putIfAbsent(key, 0L);
         InstanceConsoleSession session = new InstanceConsoleSession(instanceId, key,
             handle, console, support.consoleExclusive(), (cols, rows) -> support.resizeConsole(handle, cols, rows),
             stopCommand, ConsoleRedaction.redactorFor(instanceId),

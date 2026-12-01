@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimHost;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
+import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.test.live.LiveNamespaces;
 import be.elevenways.zenit.auth.SessionStoreKind;
 import be.elevenways.zenit.auth.test.AuthServedApp;
@@ -53,7 +54,20 @@ public final class HohenheimServedApp {
             // the force-SSL availability tests switch it on themselves.
             .withSetting(HohenheimSettings.Proxy.FORCE_HTTPS, false)
             .with(new FullNodeRoles())
-            .with(new FreshControllerIdentity());
+            .with(new FreshControllerIdentity())
+            .with(new ConsolesEndWithTheDatabase());
+    }
+
+    /**
+     * Hands the database a fresh controller identity: from now on it is another controller's, which shares no
+     * controller-scoped name (a workload handle, a console) with the one before.
+     */
+    public static void anotherController(@NonNull SqlDatasource database) {
+        Db.run(database, () -> Models.get(ControllerIdentityModel.class).find().all()
+            .forEach(row -> Models.get(ControllerIdentityModel.class).delete(row.get(ControllerIdentityModel.ID))));
+        ControllerIdentity.forgetForTest();
+        ControllerIdentity.resolve();
+        LiveNamespaces.note(ControllerIdentity.token());
     }
 
     /** The harness declares its role set instead of inheriting it by omission; the host's settings load snapshots it. */
@@ -87,11 +101,23 @@ public final class HohenheimServedApp {
 
         @Override
         public void bind(@NonNull SqlDatasource database) {
-            Db.run(database, () -> Models.get(ControllerIdentityModel.class).find().all()
-                .forEach(row -> Models.get(ControllerIdentityModel.class).delete(row.get(ControllerIdentityModel.ID))));
-            ControllerIdentity.forgetForTest();
-            ControllerIdentity.resolve();
-            LiveNamespaces.note(ControllerIdentity.token());
+            anotherController(database);
+        }
+    }
+
+    /**
+     * A class database leaving the runtime ends its controller's run without a stop, so it closes every console as the
+     * runtime's stop does: each pump writes its episode into the database while it is open and ends before it closes.
+     */
+    private static final class ConsolesEndWithTheDatabase implements ServedAppBinding {
+
+        @Override
+        public void bind(@NonNull SqlDatasource database) {
+        }
+
+        @Override
+        public void unbind() {
+            InstanceConsoles.closeAll();
         }
     }
 }

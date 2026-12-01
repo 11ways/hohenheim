@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -39,7 +40,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A console's late callbacks belong to its own generation: once a redeploy replaced the console, neither its readiness
- * timer nor its exit policy may stamp, release ports for or otherwise act on the deployment that replaced it.
+ * timer nor its exit policy may stamp, release ports for or otherwise act on the deployment that replaced it; and
+ * every console, with the pump reading it, ends with its controller's run.
  *
  * @author Jelle De Loecker
  * @since 0.9.0
@@ -214,24 +216,34 @@ class InstanceConsoleGenerationTest {
 
     /**
      * The console registries are keyed by the controller-scoped workload name: another controller's record of the
-     * same id (another database, as every test class sharing a JVM has) never reads this one's console. Runs last:
-     * the second fresh datasource closes this class's own.
+     * same id (every test class sharing a JVM is another controller) never reads this one's console. The consoles end
+     * with the controller's run as the runtime's stop ends them, and the pumps with them. Runs last: it hands the
+     * class's database another controller.
      */
     @Test
     @Order(Integer.MAX_VALUE)
-    void anotherControllersRecordOfTheSameIdNeverSharesThisOnesConsole() throws Exception {
-        int[] ids = new int[1];
+    void anotherControllersRecordOfTheSameIdNeverSharesThisOnesConsole() {
         Db.run(datasource, () -> {
             // 1. Controller A's record runs with a console.
-            ids[0] = instanceRecord("scoped-console", template("scoped-console", "ready", null));
-            new InstanceService().deploy(ids[0]);
-            assertThat(InstanceConsoles.peek(ids[0])).as("step 1: A's record has its console").isNotNull();
-        });
+            int id = instanceRecord("scoped-console", template("scoped-console", "ready", null));
+            new InstanceService().deploy(id);
+            assertThat(InstanceConsoles.peek(id)).as("step 1: A's record has its console").isNotNull();
+            FakeNativeDaemons.ScriptedStream consoleA = FakeNativeDaemons.CONSOLE_STREAMS
+                .get(FakeNativeDaemons.handleOf(id));
 
-        // 2. Controller B (a fresh database) asks for its record of the same id: there is no console of B's.
-        SqlDatasource other = APP.renewDatabase();
-        Db.run(other, () -> assertThat(InstanceConsoles.peek(ids[0]))
-            .as("step 2: B's record of the same id has no console; it never reads A's").isNull());
+            // 2. Controller B asks for its record of the same id while A's console still lives: there is none of B's.
+            HohenheimServedApp.anotherController(datasource);
+            assertThat(InstanceConsoles.peek(id))
+                .as("step 2: B's record of the same id has no console; it never reads A's").isNull();
+            assertThat(consoleA.isClosed()).as("step 2: while A's console still lives").isFalse();
+
+            // 3. The run ends as a class database leaves the runtime, or as the runtime's stop ends it: every console
+            //    closes, and the pumps reading them are idle within the stop's budget.
+            InstanceConsoles.closeAll();
+            assertThat(consoleA.isClosed()).as("step 3: A's console closed").isTrue();
+            assertThat(InstanceConsoles.pumps().awaitIdle(Duration.ofMillis(RuntimeJobs.STOP_TIMEOUT_MS)))
+                .as("step 3: the pumps ended within the stop's budget").isTrue();
+        });
     }
 
     private static @Nullable String status(int instanceId) {
