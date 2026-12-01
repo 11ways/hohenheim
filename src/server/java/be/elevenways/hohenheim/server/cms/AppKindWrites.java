@@ -153,10 +153,9 @@ public final class AppKindWrites {
 
     private static @NonNull Kind declare(@NonNull Identifier kind, @NonNull Schema schema,
                                          @NonNull String @NonNull ... needs) {
-        String word = kind.getPath();
-        String tool = "app_" + word + "_set";
-        return APPS.kind(kind, schema, word + "_app", tool, HohenheimMicrocopy.HOHENHEIM.of("mcp_tool_" + tool),
-            HohenheimMicrocopy.HOHENHEIM.of("app_thing_" + word), needs);
+        String stem = kind.getPath();
+        return APPS.kind(kind, schema, stem + "_app", stem, HohenheimMicrocopy.HOHENHEIM.of("app_thing_" + stem),
+            needs);
     }
 
     /**

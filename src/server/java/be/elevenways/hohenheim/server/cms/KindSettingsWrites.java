@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.submit.InactiveEntries;
+import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
@@ -250,15 +251,19 @@ public final class KindSettingsWrites {
 
         /**
          * Declares one kind: its create and change operations, ids {@code create_<word>} and {@code change_<word>},
-         * labelled and described by the Hohenheim microcopy of those ids.
+         * labelled and described by the Hohenheim microcopy of those ids, and its tool {@code <noun>_<stem>_set} named
+         * by the model's assistant noun, described by the catalog key {@code mcp_tool_<family>_<stem>_set}.
          *
+         * @param word  the stored operation word, never renamed
+         * @param stem  the kind's part of its tool name
          * @param needs the arguments a create cannot do without besides the name
          */
         public @NonNull Kind kind(@NonNull Identifier id, @NonNull Schema schema, @NonNull String word,
-                                  @NonNull String tool, @NonNull Microcopy described, @NonNull Microcopy thing,
-                                  @NonNull String @NonNull ... needs) {
+                                  @NonNull String stem, @NonNull Microcopy thing, @NonNull String @NonNull ... needs) {
             Objects.requireNonNull(this.creator, "a family declares its writers before its kinds");
             Objects.requireNonNull(this.creates, "a family declares its commands before its kinds");
+            String tool = AssistantNoun.of(this.model) + "_" + stem + "_set";
+            Microcopy described = HohenheimMicrocopy.HOHENHEIM.of("mcp_tool_" + this.noun + "_" + stem + "_set");
             List<Field<?, ?>> declared = List.copyOf(this.settings.apply(schema));
             FormSpec.Builder created = FormSpec.builder();
             FormSpec.Builder changed = FormSpec.builder();

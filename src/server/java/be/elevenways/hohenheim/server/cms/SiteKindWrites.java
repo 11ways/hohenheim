@@ -28,7 +28,6 @@ import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.server.page.ResourceWrites;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.Plain;
-import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -140,10 +139,8 @@ public final class SiteKindWrites {
      */
     private static @NonNull Kind declare(@NonNull Identifier kind, @NonNull Schema schema, @NonNull String suffix,
                                          @NonNull String @NonNull ... needs) {
-        String word = "site_" + suffix;
-        return SITES.kind(kind, schema, word, AssistantNoun.of(SiteModel.MODEL_ID) + "_" + suffix + "_set",
-            HohenheimMicrocopy.HOHENHEIM.of("mcp_tool_" + word + "_set"),
-            HohenheimMicrocopy.HOHENHEIM.of("site_thing_" + word), needs);
+        return SITES.kind(kind, schema, "site_" + suffix, suffix,
+            HohenheimMicrocopy.HOHENHEIM.of("site_thing_site_" + suffix), needs);
     }
 
     /** @return whether a site of the kind is reached on public ports of its own, never at an address */
