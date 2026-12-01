@@ -45,7 +45,6 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
-import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.PatchBase;
@@ -381,21 +380,29 @@ public final class ProjectAllowanceParts {
 
     /**
      * @return the database servers of the kind the project on screen may be allowed, each saying who may use it
-     *         ("Everyone may use it", "Only for" the project); without a project (a tool's schema) every one for
-     *         everyone
+     *         ("Everyone may use it", "Only for" the project); the project's own held, since it stays allowed to it
+     *         until the server's own Only for changes (S2.2, S4.1: ticked and unchangeable, a list leaving it out
+     *         refused in words); without a project (a tool's schema) every one for everyone
      */
     private static @NonNull List<FieldOption<String>> serverOptions(@NonNull EditContext context,
                                                                     ManagedDatabase.@NonNull Engine kind) {
-        List<Row> servers = context.record() instanceof Row project ? ProjectAllowances.offeredTo(project)
+        Row project = context.record() instanceof Row row ? row : null;
+        List<Row> servers = project != null ? ProjectAllowances.offeredTo(project)
             : Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.FOR_EVERYONE.eq(true))
                 .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
         Map<Integer, Row> owners = ProjectAllowances.ownersOf(servers);
+        Set<Integer> own = project == null ? Set.of() : ProjectAllowances.ownAmong(servers);
+        String projectName = project == null ? "" : String.valueOf((Object) project.get(ProjectModel.NAME));
         List<FieldOption<String>> options = new ArrayList<>();
         for (Row server : servers) {
             if (!kind.token().equals(server.get(DatabaseEngineModel.ENGINE))) continue;
-            options.add(FieldOption.of(String.valueOf((Object) server.get(DatabaseEngineModel.ID)),
-                    Microcopy.literal(String.valueOf((Object) server.get(DatabaseEngineModel.NAME))))
-                .withDescription(DatabaseParts.audience(server, owners.get(server.get(DatabaseEngineModel.ID)))));
+            String name = String.valueOf((Object) server.get(DatabaseEngineModel.NAME));
+            FieldOption<String> option = FieldOption.of(String.valueOf((Object) server.get(DatabaseEngineModel.ID)),
+                    Microcopy.literal(name))
+                .withDescription(DatabaseParts.audience(server, owners.get(server.get(DatabaseEngineModel.ID))));
+            options.add(!own.contains(server.get(DatabaseEngineModel.ID)) ? option
+                : option.heldBecause(HohenheimMicrocopy.VIOLATIONS.of("database_server_own_kept")
+                    .withArg("server", name).withArg("project", projectName)));
         }
         return options;
     }
@@ -466,23 +473,10 @@ public final class ProjectAllowanceParts {
         List<Row> offered = ProjectAllowances.offeredTo(project);
         Set<Integer> owned = ProjectAllowances.ownAmong(offered);
         for (ManagedDatabase.Engine kind : SHARED_KINDS) {
+            // A list leaving out the project's own server is refused by its held option before this runs.
             if (given.contains(serversOf(kind))) {
-                Set<Integer> named = ids(input.get(serversOf(kind)));
-                // The project's own server stays allowed until its Only for changes on the server (S2.2): a list
-                // naming other servers but not it names it away and is refused in words, never quietly kept; an
-                // empty list names no other server, which keeps it alone.
-                for (Row server : offered) {
-                    Integer id = server.get(DatabaseEngineModel.ID);
-                    if (!named.isEmpty() && owned.contains(id)
-                            && kind.token().equals(server.get(DatabaseEngineModel.ENGINE)) && !named.contains(id)) {
-                        throw Violations.ofField(serversOf(kind), null, HohenheimMicrocopy.VIOLATIONS
-                            .of("database_server_own_kept")
-                            .withArg("server", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
-                            .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))));
-                    }
-                }
                 servers.removeAll(ofKind(databases.servers(), kinds, kind));
-                servers.addAll(named);
+                servers.addAll(ids(input.get(serversOf(kind))));
             }
             if (given.contains(defaultOf(kind))) {
                 defaults.removeAll(ofKind(databases.defaults(), kinds, kind));

@@ -137,6 +137,7 @@ import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
+import com.microsoft.playwright.Response;
 import com.microsoft.playwright.Route;
 import com.microsoft.playwright.options.Cookie;
 import com.microsoft.playwright.options.LoadState;
@@ -1989,7 +1990,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("database_default_postgres applies only while database_servers_postgres holds at least 2"
                 + " values.");
         // 4b. By tool (S4.7): a chosen default is taken back by null or "", which says where new ones go now (Mine's
-        //     own again); an empty list of servers means no other server and keeps Mine's own alone.
+        //     own again). A list leaving out Mine's own, an empty one too, is refused in words: a call does what it says
+        //     or is refused, and Mine's own held alone is named as itself.
         for (Object cleared : Arrays.asList(null, "")) {
             assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_default_mysql",
                 serverCode(general), "request", UUID.randomUUID().toString())).error())
@@ -2007,14 +2009,27 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         }
         McpHttpSession.Answer noOther = admin.call("project_allowance_set", Map.of("code", mineCode,
             "database_servers_mysql", List.of(), "request", UUID.randomUUID().toString()));
-        assertThat(noOther.error()).as("step 4b: THE ASSERTION -- [] is no other server, " + noOther.text())
-            .isFalse();
+        assertThat(noOther.error()).as("step 4b: THE ASSERTION -- [] leaves Mine's own out, " + noOther.text())
+            .isTrue();
+        assertThat(noOther.text()).as("step 4b: refused in the held option's words")
+            .contains(PREFIX + "mysql-second is only for " + PREFIX + "Mine and stays allowed to it");
+        McpHttpSession.Answer ownAlone = admin.call("project_allowance_set", Map.of("code", mineCode,
+            "database_servers_mysql", List.of(serverCode(second)), "request", UUID.randomUUID().toString()));
+        assertThat(ownAlone.error()).as("step 4b: Mine's own named alone, " + ownAlone.text()).isFalse();
         assertThat(ProjectAllowances.of(mine).databases().servers()).as("step 4b: Mine's own alone of MySQL")
             .contains(id(second)).doesNotContain(id(general));
         assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_servers_mysql",
             List.of(serverCode(general), serverCode(second)), "request", UUID.randomUUID().toString())).error())
             .as("step 4b: general allowed again").isFalse();
-
+        // 4c. A default Mine is not offered is refused naming what it is offered, each server by its code and name,
+        //     Mine's own among them (S4.7: "must be one of: 6", an internal number, Mine's own left out).
+        McpHttpSession.Answer notOffered = admin.call("project_allowance_set", Map.of("code", mineCode,
+            "database_default_mysql", serverCode(rivals), "request", UUID.randomUUID().toString()));
+        assertThat(notOffered.error()).as("step 4c: " + notOffered.text()).isTrue();
+        assertThat(notOffered.text()).as("step 4c: THE ASSERTION -- by code and name, Mine's own too")
+            .contains("must be one of: " + serverCode(general) + " (" + PREFIX + "mysql-general), "
+                + serverCode(second) + " (" + PREFIX + "mysql-second) (got: " + serverCode(rivals) + ")");
+        assertThat(ProjectAllowances.of(mine).databases().defaults()).as("step 4c: nothing stored").isEmpty();
 
         // 5. A server of a database's own only where Mine allows one: refused and not shown, then offered with the
         //    memory it takes of Mine's.
@@ -2272,6 +2287,27 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             assertThat(shown.locator(defaultPick).isVisible())
                 .as("step 6: THE ASSERTION -- a second ticked asks where new ones go, " + width).isTrue();
             shot(shown, "db5-may-use-two");
+            // Mine's own is held (S4.1): ticked and unchangeable, "Only for" Mine under it; pressing its box changes
+            // nothing, it is posted whatever its box says, where new ones go stays asked, and the tab saves with it.
+            String ownBox = mysqlServers + " pl-field[data-value='" + id(second) + "'][data-held] pl-checkbox";
+            assertThat(shown.locator(ownBox + "[checked][disabled]").count())
+                .as("step 6: THE ASSERTION -- Mine's own ticked and unchangeable, " + width).isEqualTo(1);
+            shown.locator(ownBox).click(new Locator.ClickOptions().setForce(true));
+            waitForReactiveIdle(shown, "step 6: Mine's own pressed");
+            assertThat(shown.locator(ownBox + "[checked]").count()).as("step 6: still ticked, " + width).isEqualTo(1);
+            assertThat(String.valueOf(shown.evaluate("() => new FormData(document.querySelector(\"" + mysqlServers
+                + "\").closest('form')).getAll('database_servers_mysql').join(',')")))
+                .as("step 6: it is posted, " + width).contains(String.valueOf(id(second)));
+            assertThat(shown.locator(defaultPick).isVisible())
+                .as("step 6: THE ASSERTION -- where new ones go stays asked, " + width).isTrue();
+            shot(shown, "f20-may-use-own-held");
+            Response saved = shown.waitForResponse(response -> response.url().contains("project_allowance_set")
+                    && "POST".equals(response.request().method()),
+                () -> shown.locator("form:has(" + mysqlServers + ") [data-cms-page-action-submit]").first().click());
+            assertThat(saved.status()).as("step 6: THE ASSERTION -- the tab saves, Mine's own kept, " + width)
+                .isLessThan(400);
+            assertThat(ProjectAllowances.of(mine).databases().servers()).as("step 6: all three kept, " + width)
+                .contains(id(general), id(second), id(third));
         });
         // A refused save of the tab comes back to the tab, the field's error at its field, never a bare invoke page
         // (S2.1): a server no choice of Mine's, as a forged post names it.
