@@ -1,11 +1,14 @@
 package be.elevenways.hohenheim.test.instance;
+
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
-import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.instance.InstanceInstalls;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -24,6 +27,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -98,7 +103,7 @@ class InstanceReinstallTest extends HohenheimHttpTestBase {
      * credentials to a reinstall is the failure class InstanceInstalls exists to prevent.
      */
     @Test
-    void reinstallClearsExactlyWhatThePolicyDeclaresAndNeverTheVariables() {
+    void reinstallClearsExactlyWhatThePolicyDeclaresAndNeverTheVariables() throws Exception {
         int preserveTemplate = template(PREFIX + "preserve",
             InstanceTemplateModel.REINSTALL_PRESERVE);
         int clearTemplate = template(PREFIX + "clear", InstanceTemplateModel.REINSTALL_CLEAR);
@@ -136,7 +141,8 @@ class InstanceReinstallTest extends HohenheimHttpTestBase {
                 "tenant-file", "the tenant's own bytes", "runs", "2"));
 
         // 3. CLEAR, on a second instance: the workload is DESTROYED before the step runs,
-        //    so the data it held is gone -- the rootfs-stateful wipe.
+        //    so the data it held is gone -- the rootfs-stateful wipe -- and so is what its declared Hohenheim folder
+        //    held, the folder itself kept declared (found 2026-12-01: a clear reinstall kept them).
         int clearId = instanceRecord(PREFIX + "clear-box", clearTemplate);
         String clearHandle = FakeNativeDaemons.handleOf(clearId);
         service.deploy(clearId);
@@ -144,7 +150,22 @@ class InstanceReinstallTest extends HohenheimHttpTestBase {
         variable(clearId, "DB_PASSWORD", "hunter2");
         new InstanceInstalls().install(clearId);
         daemon.get(clearHandle).data.put("tenant-file", "the tenant's own bytes");
-        new InstanceInstalls().reinstall(clearId);
+        FakeHostVolumes storage = FakeHostVolumes.install();
+        try {
+            String hostName = HostModel.nameOf(hostId);
+            InstanceVolumes.declare(clearId, "data", "/data", null, false);
+            InstanceVolumes.mountsFor(clearId, hostName, null);
+            Path world = storage.directoryOf(hostName, InstanceVolumes.hostPathFor(clearId, "data"))
+                .resolve("world.dat");
+            Files.writeString(world, "the tenant's world");
+            new InstanceInstalls().reinstall(clearId);
+            assertThat(world).as("step 3: THE ASSERTION, its folder's files are gone too").doesNotExist();
+            assertThat(InstanceVolumes.declaredPaths(clearId)).as("step 3: and the folder stays declared")
+                .containsEntry("data", "/data");
+        } finally {
+            FakeHostVolumes.uninstall();
+        }
+        Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(clearId)).delete();
         assertThat(Map.of(
                 "workload", String.valueOf(daemon.containsKey(clearHandle)),
                 "runs", String.valueOf(FakeNativeDaemons.INSTALL_RUNS.get(clearHandle).size()),

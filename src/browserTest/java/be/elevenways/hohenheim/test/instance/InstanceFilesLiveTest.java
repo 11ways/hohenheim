@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -16,6 +17,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -109,14 +111,16 @@ class InstanceFilesLiveTest {
             "no private netns: the instance tier refuses to deploy unprotected");
 
         AtomicReference<String> handleRef = new AtomicReference<>();
-        AtomicReference<String> volumeRef = new AtomicReference<>();
+        AtomicReference<Integer> idRef = new AtomicReference<>();
         try {
             Db.run(datasource, () -> {
                 HostFixtures.admitLocal();
-                int id = instanceRecord("files-journey", volumeSettings());
+                LiveLane.requireLocalVolumeRoot();
+                int id = instanceRecord("files-journey", appSettings());
+                TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
                 String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
                 handleRef.set(handle);
-                volumeRef.set(handle + "-vol-data");
+                idRef.set(id);
 
                 new InstanceService().deploy(id);
                 InstanceFiles files = new InstanceFiles();
@@ -288,7 +292,11 @@ class InstanceFilesLiveTest {
                 new InstanceService().destroy(id);
             });
         } finally {
-            cleanup(docker, handleRef.get(), volumeRef.get());
+            cleanup(docker, handleRef.get());
+            if (idRef.get() != null) {
+                Db.run(datasource, () -> InstanceVolumes.destroyAll(idRef.get(),
+                    HostModel.nameOf(HostModel.localHostId())));
+            }
         }
     }
 
@@ -363,11 +371,10 @@ class InstanceFilesLiveTest {
 
     // -- plumbing -------------------------------------------------------------
 
-    private static Map<String, Object> volumeSettings() {
+    private static Map<String, Object> appSettings() {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", TestImages.ALPINE);
         settings.put("command", "sleep 600");
-        settings.put("volumes", Map.of("data", "/data"));
         return settings;
     }
 
@@ -437,7 +444,7 @@ class InstanceFilesLiveTest {
         return all.isEmpty() ? "" : all.get(0).message().key();
     }
 
-    private static void cleanup(DockerClient docker, String container, String volume) {
+    private static void cleanup(DockerClient docker, String container) {
         if (container == null) {
             return;
         }
@@ -450,13 +457,6 @@ class InstanceFilesLiveTest {
             docker.removeNetwork(WorkloadNetworks.networkName(container));
         } catch (IOException ignored) {
             // a deploy that never reached the network has none to remove
-        }
-        if (volume != null) {
-            try {
-                docker.removeVolume(volume, true);
-            } catch (IOException ignored) {
-                // already gone
-            }
         }
     }
 }

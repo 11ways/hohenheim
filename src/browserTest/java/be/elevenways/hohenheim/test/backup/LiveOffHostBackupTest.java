@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveRemoteHost;
+import be.elevenways.hohenheim.test.instance.TestWorkloads;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -189,6 +190,7 @@ class LiveOffHostBackupTest {
                 .as("step 1: the health check created the base directory ON THE REMOTE")
                 .isEqualTo("YES");
 
+            LiveLane.requireLocalVolumeRoot();
             int id = instanceRecord("offhost-source", alpineSettings());
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
                 .assign(InstanceModel.BACKUP_TARGET_ID,
@@ -352,7 +354,9 @@ class LiveOffHostBackupTest {
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.SETTINGS, settings);
         Models.get(InstanceModel.class).save(row);
-        return row.get(InstanceModel.ID);
+        int id = row.get(InstanceModel.ID);
+        TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
+        return id;
     }
 
     private static Map<String, Object> alpineSettings() {
@@ -360,7 +364,6 @@ class LiveOffHostBackupTest {
         settings.put("image", TestImages.ALPINE);
         settings.put("command", "sleep 300");
         settings.put("container_port", 8080);
-        settings.put("volumes", Map.of("data", "/data"));
         return settings;
     }
 
@@ -385,9 +388,10 @@ class LiveOffHostBackupTest {
         }
     }
 
+    /** Destroys the instance with its data folder; the daemon-level cleanup after it is the backstop. */
     private static void destroyQuietly(InstanceService service, int id) {
         try {
-            service.destroy(id);
+            service.destroyWithData(id);
         } catch (RuntimeException ignored) {
             // the daemon-level cleanup below is the backstop
         }
@@ -396,11 +400,6 @@ class LiveOffHostBackupTest {
     private static void cleanup(DockerClient docker, String handle) {
         try {
             docker.removeContainer(handle, true);
-        } catch (IOException ignored) {
-            // already gone
-        }
-        try {
-            docker.removeVolume(handle + "-vol-data", true);
         } catch (IOException ignored) {
             // already gone
         }

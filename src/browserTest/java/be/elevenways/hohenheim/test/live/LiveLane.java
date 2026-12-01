@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test.live;
 
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Assumptions;
 
@@ -68,7 +70,13 @@ public final class LiveLane {
          * nothing that needs a denied write, so a test proving a failure path cannot be
          * driven there.
          */
-        UNPRIVILEGED_FS("unprivileged-fs");
+        UNPRIVILEGED_FS("unprivileged-fs"),
+
+        /**
+         * This machine's own host record keeps Hohenheim folders on a quota-capable volume root (btrfs or ZFS): a
+         * container app with volumes has nowhere else to keep them.
+         */
+        VOLUME_ROOT("volume-root");
 
         private final @NonNull String key;
 
@@ -92,7 +100,7 @@ public final class LiveLane {
         public boolean reachesAnotherMachine() {
             return switch (this) {
                 case INCUS_HOST, REMOTE_HOST -> true;
-                case DOCKER_SOCKET, DOCKER_IMAGE, NETNS, SSH_TOOLS, NODE, UNPRIVILEGED_FS -> false;
+                case DOCKER_SOCKET, DOCKER_IMAGE, NETNS, SSH_TOOLS, NODE, UNPRIVILEGED_FS, VOLUME_ROOT -> false;
             };
         }
 
@@ -135,6 +143,16 @@ public final class LiveLane {
         if (!satisfied) {
             skip(need, reason);
         }
+    }
+
+    /**
+     * {@link #require} {@link Need#VOLUME_ROOT}: this machine's volume root detected afresh and stored on its host
+     * record, as the host page's check does, which a container app's folders are then made on.
+     */
+    public static void requireLocalVolumeRoot() {
+        VolumeBackends.Detection detection = VolumeBackends.runAndStore(HostModel.nameOf(HostModel.localHostId()));
+        require(Need.VOLUME_ROOT, detection.backend().supportsQuota(),
+            "this machine's volume root " + detection.root() + " is not btrfs or ZFS: " + detection.detail());
     }
 
     /**

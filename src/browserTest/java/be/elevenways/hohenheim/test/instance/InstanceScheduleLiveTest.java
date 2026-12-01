@@ -6,14 +6,17 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.docker.TestImages;
@@ -138,11 +141,12 @@ class InstanceScheduleLiveTest {
         // No command: alpine's /bin/sh reads console lines from OpenStdin stdin.
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", TestImages.ALPINE);
-        settings.put("volumes", Map.of("data", "/data"));
         row.set(InstanceModel.SETTINGS, settings);
         row.set(InstanceModel.TEMPLATE_ID, template.get(InstanceTemplateModel.ID));
         Models.get(InstanceModel.class).save(row);
-        return row.get(InstanceModel.ID);
+        int id = row.get(InstanceModel.ID);
+        TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
+        return id;
     }
 
     private static int schedule(int instanceId, String name, UUID runAs) {
@@ -243,6 +247,7 @@ class InstanceScheduleLiveTest {
 
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
+            LiveLane.requireLocalVolumeRoot();
             int id = consoleInstance("schedule-journey");
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
             InstanceService service = new InstanceService();
@@ -337,6 +342,10 @@ class InstanceScheduleLiveTest {
                 assertThat(backup.get(InstanceBackupModel.STATUS))
                     .as("step 5: and it is complete")
                     .isEqualTo(InstanceBackupModel.STATUS_COMPLETE);
+                assertThat(RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY))
+                        .get(InstanceBackupModel.SUMMARY_SNAPSHOT))
+                    .as("step 5: its app, saying nothing of how it is held still, was stopped for the snapshot alone")
+                    .isEqualTo("stopped");
                 assertThat(Files.isRegularFile(
                         targetDir.resolve(backup.get(InstanceBackupModel.REMOTE_KEY))))
                     .as("step 5: the artifact really exists at the target").isTrue();
@@ -364,11 +373,11 @@ class InstanceScheduleLiveTest {
                 } catch (RuntimeException ignored) {
                     // Already destroyed in step 6; leave no container behind either way.
                 }
-                // Destroy KEEPS volumes by design (orphan doctrine); the test tidies its own.
+                // Destroy KEEPS the data folder by design (orphan doctrine); the test tidies its own.
                 try {
-                    docker.removeVolume(handle + "-vol-data", true);
-                } catch (IOException ignored) {
-                    // never created
+                    InstanceVolumes.destroyAll(id, HostModel.nameOf(HostModel.localHostId()));
+                } catch (RuntimeException ignored) {
+                    // never made
                 }
                 Now.setOffset(clockOffset);
             }

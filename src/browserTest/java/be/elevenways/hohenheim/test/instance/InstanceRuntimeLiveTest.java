@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
@@ -42,10 +43,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The instance tier against a REAL local daemon: deploy/stop/redeploy/destroy as one
- * journey, asserting HOST state (container present/absent, labels at birth, volume
- * labels, port bound) beside every API answer -- in this codebase "the API refused"
+ * journey, asserting HOST state (container present/absent, labels at birth, its data
+ * folder bound, port bound) beside every API answer -- in this codebase "the API refused"
  * and "nothing happened" are independent facts. Skips (loudly, via assumptions) only
- * where no daemon or no local alpine image exists.
+ * where no daemon, no local alpine image or no quota-capable volume root exists.
  */
 @Tag("slow") // live lane: needs a real daemon/host/image; runs via `zenit-dev test --all`
 class InstanceRuntimeLiveTest {
@@ -100,15 +101,16 @@ class InstanceRuntimeLiveTest {
 
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
+            LiveLane.requireLocalVolumeRoot();
             int localId = HostModel.localHostId();
             Map<String, Object> settings = new LinkedHashMap<>();
             settings.put("image", TestImages.ALPINE);
             settings.put("command", "sleep 300");
             settings.put("container_port", 8080);
-            settings.put("volumes", Map.of("data", "/data"));
             int id = instanceRecord("live-journey", settings);
+            TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
-            String volumeName = handle + "-vol-data";
+            Path folder = Path.of(InstanceVolumes.hostPathFor(id, "data"));
             InstanceService service = new InstanceService();
             Map<String, String> ownerLabels = OwnerLabels.of(InstanceModel.MODEL_ID, id);
 
@@ -124,18 +126,16 @@ class InstanceRuntimeLiveTest {
                     .as("step 1: the record was stamped running")
                     .isEqualTo(InstanceModel.STATUS_RUNNING);
 
-                // 2. HOST state: the container exists, born with BOTH owner labels; the
-                //    named volume exists and was born with them too (Docker never
-                //    relabels a volume -- this is the one chance, and it must be taken).
+                // 2. HOST state: the container exists, born with BOTH owner labels, and binds its data volume's
+                //    Hohenheim folder, which its deploy made on this machine.
                 Map<String, Object> inspect = inspect(docker, handle);
                 assertThat(labelsOf(inspect.get("Config")))
                     .as("step 2: container labels stamped at create")
                     .containsAllEntriesOf(ownerLabels);
-                Map<String, Object> volume = inspectVolume(docker, volumeName);
-                assertThat(volume.get("Labels"))
-                    .as("step 2: volume labels stamped at BIRTH")
-                    .isInstanceOfSatisfying(Map.class, labels ->
-                        assertThat(labels).containsAllEntriesOf(ownerLabels));
+                assertThat(Files.isDirectory(folder)).as("step 2: its data folder exists").isTrue();
+                assertThat(String.valueOf(inspect.get("Mounts")))
+                    .as("step 2: and the container binds it at /data")
+                    .contains(folder.toString()).contains("/data");
 
                 // 3. Ledger state: the observed port is claimed by THIS instance (record-
                 //    after), spelled through the canonical loopback claim key.
@@ -183,7 +183,7 @@ class InstanceRuntimeLiveTest {
                     .containsExactly(deployed.publishedPort());
 
                 // 6. Destroy: verified teardown -- container observed gone AT THE DAEMON,
-                //    claims released, record soft-deleted, volume KEPT (an operator
+                //    claims released, record soft-deleted, data folder KEPT (an operator
                 //    decision, surfaced by the reconciler as an orphan).
                 service.destroy(id);
                 assertThat(catchThrowable(() -> docker.inspectContainer(handle)))
@@ -195,26 +195,21 @@ class InstanceRuntimeLiveTest {
                 Row record = StoredRows.byId(Models.get(InstanceModel.class), id);
                 assertThat((Object) record.get(InstanceModel.DELETED_AT))
                     .as("step 6: the record is soft-deleted, not erased").isNotNull();
-                assertThat(inspectVolume(docker, volumeName))
-                    .as("step 6: the data volume SURVIVES destroy (removal is a human act)")
-                    .isNotNull();
+                assertThat(Files.isDirectory(folder))
+                    .as("step 6: the data folder SURVIVES destroy (removal is a human act)").isTrue();
 
-                // 7. DELETE WITH DATA on the already-destroyed record: the human act.
-                //    The named daemon volume goes WITH it, verified absent at the
-                //    daemon and named in the removal report -- the wording of the
-                //    dialog ("every volume it owns") used to promise exactly this while
-                //    only host-directory rows were ever removed.
+                // 7. DELETE WITH DATA on the already-destroyed record: the human act. Its
+                //    folder goes WITH it, verified absent on this machine and named in the
+                //    removal report.
                 List<String> removed = service.destroyWithData(id);
                 assertThat(removed)
-                    .as("step 7: the removal report names the named volume")
-                    .contains(volumeName);
-                assertThat(catchThrowable(() -> docker.inspectVolume(volumeName)))
-                    .as("step 7: the named volume is ABSENT at the daemon after delete"
-                        + " with data")
-                    .isInstanceOfSatisfying(DockerClient.ApiException.class,
-                        e -> assertThat(e.isNotFound()).isTrue());
+                    .as("step 7: the removal report names the data folder")
+                    .contains(folder.toString());
+                assertThat(Files.exists(folder))
+                    .as("step 7: the data folder is ABSENT after delete with data").isFalse();
             } finally {
-                cleanup(docker, handle, volumeName);
+                cleanup(docker, handle);
+                InstanceVolumes.destroyAll(id, HostModel.nameOf(localId));
             }
         });
     }
@@ -267,7 +262,7 @@ class InstanceRuntimeLiveTest {
                     .as("step 3: the foreign container survives, still label-less")
                     .doesNotContainKey(OwnerLabels.MODEL);
             } finally {
-                cleanup(docker, handle, null);
+                cleanup(docker, handle);
             }
         });
     }
@@ -282,21 +277,13 @@ class InstanceRuntimeLiveTest {
         }
     }
 
-    private static Map<String, Object> inspectVolume(DockerClient docker, String name) {
-        try {
-            return docker.inspectVolume(name);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-    }
-
     @SuppressWarnings("unchecked")
     private static Map<String, Object> labelsOf(Object config) {
         Object labels = config instanceof Map<?, ?> c ? c.get("Labels") : null;
         return labels instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
     }
 
-    private static void cleanup(DockerClient docker, String container, String volume) {
+    private static void cleanup(DockerClient docker, String container) {
         try {
             docker.removeContainer(container, true);
         } catch (IOException ignored) {
@@ -306,13 +293,6 @@ class InstanceRuntimeLiveTest {
             docker.removeNetwork(WorkloadNetworks.networkName(container));
         } catch (IOException ignored) {
             // a deploy that never reached the network has none to remove
-        }
-        if (volume != null) {
-            try {
-                docker.removeVolume(volume, true);
-            } catch (IOException ignored) {
-                // already gone
-            }
         }
     }
 }

@@ -1,10 +1,12 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.ApiWire;
@@ -76,7 +78,6 @@ class ApiWireFilesLiveTest extends HohenheimTestBase {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", TestImages.ALPINE);
         settings.put("command", "sleep 600");
-        settings.put("volumes", Map.of("data", "/data"));
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, "wire-files");
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
@@ -84,6 +85,7 @@ class ApiWireFilesLiveTest extends HohenheimTestBase {
         row.set(InstanceModel.CREATED_AT, T0);
         Models.get(InstanceModel.class).save(row);
         instanceId = row.get(InstanceModel.ID);
+        TestWorkloads.declareVolumes(instanceId, Map.of("data", "/data"));
         handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);
 
         for (String capability : List.of(HohenheimCapabilities.MANAGE, HohenheimCapabilities.FILES_READ,
@@ -116,9 +118,9 @@ class ApiWireFilesLiveTest extends HohenheimTestBase {
                 // a deploy that never reached the network has none to remove
             }
             try {
-                docker.removeVolume(handle + "-vol-data", true);
-            } catch (IOException ignored) {
-                // never created, or already gone
+                InstanceVolumes.destroyAll(instanceId, HostModel.nameOf(HostModel.localHostId()));
+            } catch (RuntimeException ignored) {
+                // never made, or already gone
             }
         }
         PrivateNetns.uninstall(netns);
@@ -134,6 +136,7 @@ class ApiWireFilesLiveTest extends HohenheimTestBase {
         LiveLane.requireImage(docker, TestImages.ALPINE);
         LiveLane.require(LiveLane.Need.NETNS, netns != null,
             "no private netns: the instance tier refuses to deploy unprotected");
+        LiveLane.requireLocalVolumeRoot();
 
         // 1. A deployed container whose volume holds one non-empty directory and one file, every timestamp T0.
         new InstanceService().deploy(instanceId);

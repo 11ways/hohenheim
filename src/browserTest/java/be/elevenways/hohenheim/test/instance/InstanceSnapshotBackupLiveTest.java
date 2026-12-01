@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -148,7 +149,9 @@ class InstanceSnapshotBackupLiveTest {
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.SETTINGS, settings);
         Models.get(InstanceModel.class).save(row);
-        return row.get(InstanceModel.ID);
+        int id = row.get(InstanceModel.ID);
+        TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
+        return id;
     }
 
     /**
@@ -172,6 +175,7 @@ class InstanceSnapshotBackupLiveTest {
         template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
         Models.get(InstanceTemplateModel.class).save(template);
         int templateId = template.get(InstanceTemplateModel.ID);
+        TestWorkloads.declareTemplateVolumes(templateId, Map.of("data", "/data"));
 
         Row secret = Models.get(InstanceTemplateVariableModel.class).createEmptyRow();
         secret.set(InstanceTemplateVariableModel.TEMPLATE_ID, templateId);
@@ -197,7 +201,6 @@ class InstanceSnapshotBackupLiveTest {
         settings.put("image", TestImages.ALPINE);
         settings.put("command", "sleep 300");
         settings.put("container_port", 8080);
-        settings.put("volumes", Map.of("data", "/data"));
         settings.put("environment_variables", Map.of("GAME_TOKEN", "s3cret-token"));
         return settings;
     }
@@ -228,33 +231,35 @@ class InstanceSnapshotBackupLiveTest {
 
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
+            LiveLane.requireLocalVolumeRoot();
             int id = instanceRecord("snapshot-journey", alpineSettings());
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
             InstanceService service = new InstanceService();
             InstanceSnapshots snapshots = new InstanceSnapshots();
             try {
-                // 1. Deploy and plant the marker INSIDE the volume.
+                // 1. Deploy and plant the marker INSIDE its data folder.
                 service.deploy(id);
                 run(() -> execRun(docker, handle, "echo v1 > /data/marker"));
 
-                // 2. Snapshot: cold capture, then the instance is RUNNING again.
+                // 2. Snapshot: alpine says nothing of how it is held still, so it is stopped for its folder's snapshot
+                //    instant alone and RUNNING again after; the folder is read from that snapshot.
                 int snapshotId = snapshots.create(id, "before-mutation");
                 Row snapshot = Models.get(InstanceSnapshotModel.class).findById(snapshotId);
                 assertThat((String) snapshot.get(InstanceSnapshotModel.STATUS))
                     .as("step 2: snapshot row is complete")
                     .isEqualTo(InstanceSnapshotModel.STATUS_COMPLETE);
                 Path payload = Path.of((String) snapshot.get(InstanceSnapshotModel.DIRECTORY))
-                    .resolve("data.tar");
+                    .resolve("host-volumes").resolve("host-volume-1.tar");
                 assertThat(Files.isRegularFile(payload))
                     .as("step 2: the payload tar exists on the controller filesystem").isTrue();
                 assertThat((Object) snapshot.get(InstanceSnapshotModel.TOTAL_BYTES))
                     .as("step 2: real bytes were captured")
                     .satisfies(total -> assertThat(((Number) total).longValue()).isGreaterThan(0));
                 assertThat(service.liveStatus(id).state())
-                    .as("step 2: the instance is RUNNING again after the cold capture")
+                    .as("step 2: the instance is RUNNING again after the snapshot's instant")
                     .isEqualTo(ContainerState.RUNNING);
 
-                // 3. Mutate the volume: change the marker AND add a new file.
+                // 3. Mutate the folder: change the marker AND add a new file.
                 run(() -> execRun(docker, handle, "echo v2 > /data/marker"));
                 run(() -> execRun(docker, handle, "echo after > /data/created-after-snapshot"));
 
@@ -292,11 +297,11 @@ class InstanceSnapshotBackupLiveTest {
                     .as("step 7: deleting the snapshot removes its payload files").isFalse();
             } finally {
                 try {
-                    service.destroy(id);
+                    service.destroyWithData(id);
                 } catch (RuntimeException ignored) {
                     // cleanup below
                 }
-                cleanup(docker, handle, handle + "-vol-data");
+                cleanup(docker, handle);
             }
         });
     }
@@ -326,6 +331,7 @@ class InstanceSnapshotBackupLiveTest {
 
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
+            LiveLane.requireLocalVolumeRoot();
             Path targetDir = workRoot.resolve("target");
 
             // A configured filesystem target (REAL target semantics, SIMULATED
@@ -493,12 +499,12 @@ class InstanceSnapshotBackupLiveTest {
                         + " the restored secret substituted into it")
                     .isEqualTo("forwarding-secret = \"" + FORWARDING_SECRET + "\"");
 
-                // 9. And the DATA is intact in the NEW instance's OWN volume.
+                // 9. And the DATA is intact in the NEW instance's OWN folder.
                 assertThat(run(() -> execRead(docker, finalNewHandle, "cat /data/marker")))
                     .as("step 9: the volume data restored into the new instance")
                     .isEqualTo("precious");
-                assertThat(run(() -> (Object) docker.inspectVolume(finalNewHandle + "-vol-data")))
-                    .as("step 9: the new instance has its own volume").isNotNull();
+                assertThat(Files.isDirectory(Path.of(InstanceVolumes.hostPathFor(newId, "data"))))
+                    .as("step 9: the new instance has its own data folder").isTrue();
 
                 // 10. CORRUPTION GATE: flip one byte of the committed artifact; restore
                 //    must refuse BEFORE creating anything.
@@ -522,10 +528,10 @@ class InstanceSnapshotBackupLiveTest {
                     .as("step 10: no container appeared at the daemon").isEqualTo(containersBefore);
             } finally {
                 destroyQuietly(service, id);
-                cleanup(docker, handle, handle + "-vol-data");
+                cleanup(docker, handle);
                 if (newId != null) {
                     destroyQuietly(service, newId);
-                    cleanup(docker, newHandle, newHandle + "-vol-data");
+                    cleanup(docker, newHandle);
                 }
             }
         });
@@ -542,6 +548,7 @@ class InstanceSnapshotBackupLiveTest {
 
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
+            LiveLane.requireLocalVolumeRoot();
             Path targetDir = workRoot.resolve("interrupted-target");
             DyingUploadStorage failing = new DyingUploadStorage(targetDir);
             StorageAdapter real = new LocalDiskStorageAdapter(targetDir);
@@ -592,7 +599,7 @@ class InstanceSnapshotBackupLiveTest {
                     .isEqualTo(ContainerState.RUNNING);
             } finally {
                 destroyQuietly(service, id);
-                cleanup(docker, handle, handle + "-vol-data");
+                cleanup(docker, handle);
             }
         });
     }
@@ -627,15 +634,16 @@ class InstanceSnapshotBackupLiveTest {
         return run(() -> (long) docker.listContainers(true).size());
     }
 
+    /** Destroys the instance with its data folders; the container cleanup after it is the fallback. */
     private static void destroyQuietly(InstanceService service, int id) {
         try {
-            service.destroy(id);
+            service.destroyWithData(id);
         } catch (RuntimeException ignored) {
             // container cleanup below is the fallback
         }
     }
 
-    private static void cleanup(DockerClient docker, String container, String volume) {
+    private static void cleanup(DockerClient docker, String container) {
         try {
             docker.removeContainer(container, true);
         } catch (IOException ignored) {
@@ -645,13 +653,6 @@ class InstanceSnapshotBackupLiveTest {
             docker.removeNetwork(WorkloadNetworks.networkName(container));
         } catch (IOException ignored) {
             // never created
-        }
-        if (volume != null) {
-            try {
-                docker.removeVolume(volume, true);
-            } catch (IOException ignored) {
-                // already gone
-            }
         }
     }
 

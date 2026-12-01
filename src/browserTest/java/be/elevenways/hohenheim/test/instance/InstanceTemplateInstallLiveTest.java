@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
@@ -19,6 +20,7 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -89,6 +91,7 @@ class InstanceTemplateInstallLiveTest {
 
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
+            LiveLane.requireLocalVolumeRoot();
 
             // 1. The template: alpine workload with a data volume, an install step that
             //    appends to /data/runs, a generated secret + a defaulted plain variable,
@@ -100,7 +103,6 @@ class InstanceTemplateInstallLiveTest {
                 "template-live", null,
                 Map.of("GREETING", "hello-hohenheim"), null);
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
-            String volumeName = handle + "-vol-data";
             InstanceService service = new InstanceService();
 
             try {
@@ -175,7 +177,7 @@ class InstanceTemplateInstallLiveTest {
                     .as("step 5: the resumed install ran the script ONCE onto the volume")
                     .isEqualTo("install-ran");
 
-                // 6. Reinstall under PRESERVE: the volume's data survives, the script
+                // 6. Reinstall under PRESERVE: the data folder's contents survive, the script
                 //    appends a second line.
                 service.stop(id);
                 InstanceOperationLock.production().exclusive(id, InstanceOperationLock.Contention.QUEUE,
@@ -187,8 +189,8 @@ class InstanceTemplateInstallLiveTest {
                     .as("step 6: PRESERVE kept the volume -- both runs are on it")
                     .isEqualTo("install-ran\ninstall-ran");
 
-                // 7. Reinstall under CLEAR: the volume is wiped (owner-verified) before
-                //    the step re-runs, so exactly one line remains.
+                // 7. Reinstall under CLEAR: the data folder is emptied before the step re-runs,
+                //    so exactly one line remains.
                 template.set(InstanceTemplateModel.REINSTALL_POLICY,
                     InstanceTemplateModel.REINSTALL_CLEAR);
                 Models.get(InstanceTemplateModel.class).save(template);
@@ -208,7 +210,8 @@ class InstanceTemplateInstallLiveTest {
 
                 service.stop(id);
             } finally {
-                cleanup(docker, handle, volumeName);
+                cleanup(docker, handle);
+                InstanceVolumes.destroyAll(id, HostModel.nameOf(HostModel.localHostId()));
             }
         });
     }
@@ -219,7 +222,6 @@ class InstanceTemplateInstallLiveTest {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", TestImages.ALPINE);
         settings.put("command", "sleep 300");
-        settings.put("volumes", Map.of("data", "/data"));
 
         Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
         template.set(InstanceTemplateModel.NAME, "template-live-fixture");
@@ -237,6 +239,7 @@ class InstanceTemplateInstallLiveTest {
         template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
         Models.get(InstanceTemplateModel.class).save(template);
         int templateId = template.get(InstanceTemplateModel.ID);
+        TestWorkloads.declareTemplateVolumes(templateId, Map.of("data", "/data"));
 
         Row secret = Models.get(InstanceTemplateVariableModel.class).createEmptyRow();
         secret.set(InstanceTemplateVariableModel.TEMPLATE_ID, templateId);
@@ -275,7 +278,7 @@ class InstanceTemplateInstallLiveTest {
         }
     }
 
-    private static void cleanup(DockerClient docker, String container, String volume) {
+    private static void cleanup(DockerClient docker, String container) {
         for (String name : new String[] { container + "-install", container }) {
             try {
                 docker.removeContainer(name, true);
@@ -287,11 +290,6 @@ class InstanceTemplateInstallLiveTest {
             docker.removeNetwork(WorkloadNetworks.networkName(container));
         } catch (IOException ignored) {
             // a deploy that never reached the network has none to remove
-        }
-        try {
-            docker.removeVolume(volume, true);
-        } catch (IOException ignored) {
-            // already gone
         }
     }
 }

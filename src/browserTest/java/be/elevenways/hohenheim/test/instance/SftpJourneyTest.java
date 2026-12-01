@@ -8,6 +8,7 @@ import be.elevenways.zenit.sftp.server.SftpSessionInfo;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -16,6 +17,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.security.NftService;
@@ -175,7 +177,7 @@ class SftpJourneyTest {
             "no private netns: the instance tier refuses to deploy unprotected");
 
         AtomicReference<String> handleRef = new AtomicReference<>();
-        AtomicReference<String> volumeRef = new AtomicReference<>();
+        AtomicReference<Integer> idRef = new AtomicReference<>();
         List<SecurityEvent> events = new CopyOnWriteArrayList<>();
         SecurityEventSink sink = events::add;
         SecurityEvents.addSink(sink);
@@ -183,7 +185,7 @@ class SftpJourneyTest {
         try {
             Db.run(datasource, () -> {
                 try {
-                    journey(docker, client, events, handleRef, volumeRef);
+                    journey(docker, client, events, handleRef, idRef);
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }
@@ -192,7 +194,11 @@ class SftpJourneyTest {
             client.close();
             SecurityEvents.removeSink(sink);
             HohenheimSftp.stop();
-            cleanup(docker, handleRef.get(), volumeRef.get());
+            cleanup(docker, handleRef.get());
+            if (idRef.get() != null) {
+                Db.run(datasource, () -> InstanceVolumes.destroyAll(idRef.get(),
+                    HostModel.nameOf(HostModel.localHostId())));
+            }
         }
     }
 
@@ -222,6 +228,7 @@ class SftpJourneyTest {
         try {
             Db.run(datasource, () -> {
                 try {
+                    LiveLane.requireLocalVolumeRoot();
                     importJourney(docker, client, image, handleRef);
                 } catch (IOException | GeneralSecurityException e) {
                     throw new RuntimeException(e);
@@ -238,7 +245,7 @@ class SftpJourneyTest {
                     // the destroy removed it
                 }
             }
-            cleanup(docker, handle, handle == null ? null : handle + "-vol-data");
+            cleanup(docker, handle);
             docker.removeImage(image + ":latest", true);
         }
     }
@@ -263,6 +270,7 @@ class SftpJourneyTest {
         AtomicReference<String> handleRef = new AtomicReference<>();
         try {
             Db.run(datasource, () -> {
+                LiveLane.requireLocalVolumeRoot();
                 int id = TestWorkloads.fromApprovedTemplate(image, "fresh-writer");
                 String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
                 handleRef.set(handle);
@@ -283,7 +291,7 @@ class SftpJourneyTest {
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }
-                new InstanceService().destroy(id);
+                new InstanceService().destroyWithData(id);
             });
         } finally {
             String handle = handleRef.get();
@@ -294,7 +302,7 @@ class SftpJourneyTest {
                     // no sibling was left
                 }
             }
-            cleanup(docker, handle, handle == null ? null : handle + "-vol-data");
+            cleanup(docker, handle);
             docker.removeImage(image + ":latest", true);
         }
     }
@@ -497,7 +505,7 @@ class SftpJourneyTest {
             assertThat(v6.stat("/data/server.jar").getOwner()).as("step 5b: a version 4+ client's stat of the one"
                 + " file names the owner its listing names").isNotBlank().isEqualTo(listedOwner);
         }
-        new InstanceService().destroy(id);
+        new InstanceService().destroyWithData(id);
     }
 
     /** Starts the app's archive unpack as {@code who}, as the Files tab's Extract here does. */
@@ -533,13 +541,15 @@ class SftpJourneyTest {
     }
 
     private static void journey(DockerClient docker, SftpTestClient client, List<SecurityEvent> events,
-                                AtomicReference<String> handleRef, AtomicReference<String> volumeRef)
+                                AtomicReference<String> handleRef, AtomicReference<Integer> idRef)
         throws IOException {
         HostFixtures.admitLocal();
+        LiveLane.requireLocalVolumeRoot();
         int id = instanceRecord();
+        TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
         String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
         handleRef.set(handle);
-        volumeRef.set(handle + "-vol-data");
+        idRef.set(id);
         new InstanceService().deploy(id);
         inContainer(docker, handle, "printf 'hello\\n' > /data/hello.txt && ln -sfn /etc /data/etcdir");
 
@@ -745,7 +755,6 @@ class SftpJourneyTest {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", TestImages.ALPINE);
         settings.put("command", "sleep 600");
-        settings.put("volumes", Map.of("data", "/data"));
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, "sftp-journey");
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
@@ -778,7 +787,7 @@ class SftpJourneyTest {
         }
     }
 
-    private static void cleanup(DockerClient docker, String container, String volume) {
+    private static void cleanup(DockerClient docker, String container) {
         if (container == null) {
             return;
         }
@@ -791,13 +800,6 @@ class SftpJourneyTest {
             docker.removeNetwork(WorkloadNetworks.networkName(container));
         } catch (IOException ignored) {
             // a deploy that never reached the network has none to remove
-        }
-        if (volume != null) {
-            try {
-                docker.removeVolume(volume, true);
-            } catch (IOException ignored) {
-                // already gone
-            }
         }
     }
 }
