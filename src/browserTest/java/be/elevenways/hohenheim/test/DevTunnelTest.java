@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.upstream.kinds.DevNamespaceUpstreamKind;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -690,7 +691,8 @@ class DevTunnelTest {
      * A person's namespace over its REST API and its DNS: the ensure writes the wildcard's address row into the base's
      * zone this server serves and places the wildcard's certificate order once, a key without the scope is refused on
      * every route, a taken handle is refused by name, a handle change moves the row and the live name, a token never
-     * registers under a person's namespace, a release ends a name, and a changed base closes the live tunnels at once.
+     * registers under a person's namespace, a release ends a name, a changed base closes the live tunnels at once, and
+     * no order is left running when the journey hands its database back.
      */
     @Test
     void aPersonsNamespaceIsPublishedOrderedAndManagedOverItsApi() throws Exception {
@@ -716,6 +718,7 @@ class DevTunnelTest {
         servers.save(local);
         String savedDirectory = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL);
         String savedEmail = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_EMAIL);
+        Integer savedPropagation = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.DNS_PROPAGATION_SECONDS);
         ProxyServer adoptedBefore = ServerMain.getProxyServer();
         HttpServer target = startTarget("ines' app".getBytes(StandardCharsets.UTF_8), null);
         try (FakeAcmeServer ca = new FakeAcmeServer()) {
@@ -726,6 +729,9 @@ class DevTunnelTest {
             // This test runs no DNS server, so hosted DNS-01 cannot publish: the operator's hook does. The order is
             // placed through the proxy this test runs, as a server places it through its own.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_HOOK_COMMAND, "/bin/true");
+            // The hook answers at once here: an order waiting out the default propagation (30 s) would outlive the
+            // class's database, which closes at the class's end while the runtime runs on.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_PROPAGATION_SECONDS, 0);
             ServerMain.adoptProxyServer(proxy);
 
             // 1. A key of hers without the dev tunnel's scope is refused on every route of the API; nothing is made.
@@ -814,12 +820,19 @@ class DevTunnelTest {
 
             // 8. The second ensure of step 2 ordered no more: her first wildcard still has its one order.
             assertThat(certificates("*.ines." + base)).as("step 8: still the one order").hasSize(1);
+
+            // 9. Every order the journey placed (the first wildcard's, and the one the handle move of step 4 placed
+            //    for *.inez) has ended: the background pool they run on is idle, so none writes after the class's
+            //    database closes.
+            assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(10)))
+                .as("step 9: no certificate order is still running").isTrue();
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dev.BASE_DOMAIN, null);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, null);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, savedDirectory);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_EMAIL, savedEmail);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_HOOK_COMMAND, null);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_PROPAGATION_SECONDS, savedPropagation);
             ServerMain.adoptProxyServer(adoptedBefore);
             local = servers.findById(HostModel.localHostId());
             local.set(HostModel.PUBLIC_IPV4, declaredV4);

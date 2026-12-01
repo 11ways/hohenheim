@@ -99,6 +99,41 @@ public class AcmeService {
         this.pollPause = Objects.requireNonNull(pause);
     }
 
+    /** Thrown where an order's wait ended because the runner the order runs on began to stop. */
+    private static final class OrderStopped extends Exception {
+        OrderStopped() {
+            super("the runner this order runs on is stopping");
+        }
+    }
+
+    /**
+     * Waits out {@code delay} unless the runner the calling order runs on begins to stop.
+     *
+     * @throws OrderStopped when that runner is stopping, before or during the wait; the order then removes what it
+     *                      published while the datasource is still open, and writes nothing more
+     */
+    private static void pauseUnlessStopping(Pace.Pause pause, Duration delay)
+            throws InterruptedException, OrderStopped {
+        pause.pause(delay, JobRunner::currentThreadStopping);
+        if (JobRunner.currentThreadStopping()) {
+            throw new OrderStopped();
+        }
+    }
+
+    /**
+     * Whether a failed order ended because its runner is stopping, logged once when it did: such an order writes
+     * nothing more, leaving its certificate row as a stopped process leaves it (a fresh order's row pending, which
+     * {@link #findRenewalCandidates} takes up once stale; a renewal's or a manual order's row as it was).
+     */
+    private static boolean endedByStop(List<String> hostnames) {
+        if (!JobRunner.currentThreadStopping()) {
+            return false;
+        }
+        Blast.log("ACME: the order for", String.join(", ", hostnames), "ended with its runner's stop; its certificate"
+            + " row stays as it was for the next attempt");
+        return true;
+    }
+
     /**
      * One order attempt's budget for the poll waits a CA names beyond the three-second cadence.
      *
@@ -650,6 +685,9 @@ public class AcmeService {
             return RequestOutcome.issued(certId);
 
         } catch (Exception e) {
+            if (endedByStop(hostnames)) {
+                return RequestOutcome.failed(certId);
+            }
             String reason = failureReason(e);
             Blast.log("ACME: certificate request failed for", String.join(", ", hostnames), "-", reason);
 
@@ -1080,6 +1118,10 @@ public class AcmeService {
             return pending.certificateId();
         } catch (Exception e) {
             pending.flight().result().completeExceptionally(e);
+            if (endedByStop(pending.order().hostnames())) {
+                // The row keeps its order's address, so the next process asks the CA for it again.
+                return -1;
+            }
             recordRenewalFailure(certRow, failureReason(e));
             certRow.set(CertificateModel.ACME_ORDER_URL, null);
             certModel.save(certRow);
@@ -1203,6 +1245,9 @@ public class AcmeService {
             Collections.shuffle(due);
 
             for (Row cert : due) {
+                if (JobRunner.currentThreadStopping()) {
+                    break;
+                }
                 renewCertificate(cert, certModel);
             }
         } catch (Exception e) {
@@ -1335,6 +1380,9 @@ public class AcmeService {
             return true;
 
         } catch (Exception e) {
+            if (endedByStop(hostnames)) {
+                return false;
+            }
             String reason = failureReason(e);
             Blast.log("ACME: renewal failed for", niceName, "-", reason);
             recordRenewalFailure(certRow, reason);
@@ -1484,9 +1532,9 @@ public class AcmeService {
                 }
                 int propagation = Zenit.SETTINGS_VALUES.getValue(
                     HohenheimSettings.Ssl.DNS_PROPAGATION_SECONDS);
-                if (propagation > 0 && !publisher.servesImmediately()) {
-                    Pace.sleep(Duration.ofSeconds(propagation));
-                }
+                // Asked even without a wait: an order whose runner stops gives up before it asks the CA to validate.
+                pauseUnlessStopping(Pace.Pause.REAL, propagation > 0 && !publisher.servesImmediately()
+                    ? Duration.ofSeconds(propagation) : Duration.ZERO);
                 PollBudget polls = new PollBudget();
                 completeDnsAuthorizations(context.authorizations(), polls);
                 return finalizeOrder(context, polls);
@@ -1605,7 +1653,7 @@ public class AcmeService {
                 Challenge failed = auth.findChallenge(Dns01Challenge.class).orElse(challenge);
                 throw challengeFailure(auth.getIdentifier().getDomain(), failed);
             }
-            this.pollPause.pause(polls.next(Now.instant(), retryAt));
+            pauseUnlessStopping(this.pollPause, polls.next(Now.instant(), retryAt));
         }
         throw new RuntimeException("Challenge timed out for " + auth.getIdentifier().getDomain());
     }
@@ -1624,7 +1672,7 @@ public class AcmeService {
             if (order.getStatus() == Status.VALID) {
                 break;
             }
-            this.pollPause.pause(polls.next(Now.instant(), retryAt));
+            pauseUnlessStopping(this.pollPause, polls.next(Now.instant(), retryAt));
         }
 
         if (order.getStatus() != Status.VALID) {
@@ -1662,7 +1710,7 @@ public class AcmeService {
                     Challenge failed = auth.findChallenge(Http01Challenge.class).orElse(challenge);
                     throw challengeFailure(auth.getIdentifier().getDomain(), failed);
                 }
-                this.pollPause.pause(polls.next(Now.instant(), retryAt));
+                pauseUnlessStopping(this.pollPause, polls.next(Now.instant(), retryAt));
             }
 
             throw new RuntimeException("Challenge timed out for " + auth.getIdentifier().getDomain());

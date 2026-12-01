@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.server.tls.DnsTxtPublisher;
 import be.elevenways.hohenheim.server.tls.DnsTxtRecord;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import java.time.Duration;
@@ -229,7 +230,11 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
             if (Now.millis() >= deadline) {
                 break;
             }
-            Pace.sleep(Duration.ofMillis(PROPAGATION_POLL_MS));
+            Pace.sleep(Duration.ofMillis(PROPAGATION_POLL_MS), JobRunner::currentThreadStopping);
+            if (JobRunner.currentThreadStopping()) {
+                // The order gives up at its next step and removes what it published (AcmeService).
+                return;
+            }
         }
         Blast.log("ACME: replica of", origin, "did not serve the challenge for",
             record.name(), "within the propagation window");
@@ -309,6 +314,9 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
 
         long deadline = Now.millis() + PROPAGATION_TIMEOUT_MS;
         for (DnsZonePeers.Linked linked : links) {
+            if (JobRunner.currentThreadStopping()) {
+                return;
+            }
             Row peer = linked.peer();
             String host = peer.get(DnsPeerModel.TRANSFER_HOST);
             if (host == null || host.isBlank()) {
@@ -327,10 +335,13 @@ public final class InternalDnsTxtPublisher implements DnsTxtPublisher {
                 return;
             }
             try {
-                Pace.sleep(Duration.ofMillis(PROPAGATION_POLL_MS));
+                Pace.sleep(Duration.ofMillis(PROPAGATION_POLL_MS), JobRunner::currentThreadStopping);
             }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                return;
+            }
+            if (JobRunner.currentThreadStopping()) {
                 return;
             }
         }

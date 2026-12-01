@@ -21,9 +21,16 @@ public final class RecordingTxtPublisher implements DnsTxtPublisher {
     public final List<DnsTxtRecord> removed = new CopyOnWriteArrayList<>();
 
     private final String id;
+    private final boolean servesImmediately;
 
     public RecordingTxtPublisher(@NonNull String id) {
+        this(id, true);
+    }
+
+    /** @param servesImmediately false for a publisher whose records an order waits the propagation window out for */
+    public RecordingTxtPublisher(@NonNull String id, boolean servesImmediately) {
         this.id = id;
+        this.servesImmediately = servesImmediately;
     }
 
     @Override
@@ -43,7 +50,7 @@ public final class RecordingTxtPublisher implements DnsTxtPublisher {
 
     @Override
     public boolean servesImmediately() {
-        return true;
+        return this.servesImmediately;
     }
 
     /** The value published for one record name, or null. */

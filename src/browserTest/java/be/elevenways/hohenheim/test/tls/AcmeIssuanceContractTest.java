@@ -12,8 +12,11 @@ import be.elevenways.hohenheim.server.tls.CertificateAuthority;
 import be.elevenways.hohenheim.server.tls.CertificateStore;
 import be.elevenways.hohenheim.server.tls.DnsTxtPublishers;
 import be.elevenways.hohenheim.server.tls.DnsTxtRecord;
+import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
+import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -36,6 +39,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -73,6 +77,8 @@ class AcmeIssuanceContractTest {
     private static FakeAcmeServer ca;
     private static AcmeService acme;
     private static RecordingTxtPublisher publisher;
+    /** A publisher whose records an order waits the propagation window out for. */
+    private static RecordingTxtPublisher propagating;
     private static String savedDirectory;
     private static Integer savedPropagation;
 
@@ -94,6 +100,8 @@ class AcmeIssuanceContractTest {
         acme = new AcmeService(new CertificateStore());
         publisher = new RecordingTxtPublisher("recording_txt");
         DnsTxtPublishers.INSTANCE.register(publisher);
+        propagating = new RecordingTxtPublisher("recording_txt_propagating", false);
+        DnsTxtPublishers.INSTANCE.register(propagating);
     }
 
     @AfterAll
@@ -361,8 +369,8 @@ class AcmeIssuanceContractTest {
     /**
      * DNS-01 for a WILDCARD: the TXT record is published under the BASE identifier (the ACME
      * identifier of {@code *.x} is {@code x}), the value is the challenge digest, and the
-     * record is removed again whatever happens -- a left-behind TXT is a standing
-     * authorization for anyone who can order.
+     * record is removed again whatever happens, an order its runner's stop ends included -- a
+     * left-behind TXT is a standing authorization for anyone who can order.
      */
     @Test
     void aWildcardDnsOrderPublishesTheDigestAndCleansItUp() {
@@ -425,6 +433,56 @@ class AcmeIssuanceContractTest {
             assertThat((String) stored.get(CertificateModel.CHALLENGE_TYPE))
                 .as("step 4: recorded as the DNS-01 order it was")
                 .isEqualTo(CertificateModel.CHALLENGE_DNS);
+
+            // 5. The same order through a publisher whose records need the 30-second propagation window, run on a
+            //    runner of its own: inside that window the runner's stop begins, and the order ends well inside the
+            //    stop's budget, so nothing of it is left to write once its owner closes the datasource.
+            domain(siteId, "*.stopped.test");
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_PROPAGATION_SECONDS, 30);
+            JobRunnerGroup owner = new JobRunnerGroup("acme-stop");
+            JobRunnerGroup.Member orders = owner.member("acme-stop-orders", JobRunnerGroup.StopMode.DRAIN);
+            AtomicReference<AcmeService.RequestOutcome> stopped = new AtomicReference<>();
+            try {
+                orders.get().fireAndForget(() -> Db.run(datasource, () -> stopped.set(acme.requestCertificate(
+                    List.of("*.stopped.test"), "ACME stopped", null, CertificateModel.CHALLENGE_DNS, propagating.id(),
+                    CertificateAuthority.Requester.SYSTEM))));
+                Poll.until("step 5: the order published its record and waits out the window", Duration.ofSeconds(10),
+                    () -> !propagating.published.isEmpty());
+                Now.Stopwatch stopping = Now.stopwatch();
+                assertThat(owner.stop(RuntimeJobs.STOP_TIMEOUT_MS))
+                    .as("step 5: the order's runner ended within the stop's budget").isEmpty();
+                assertThat(Duration.ofNanos(stopping.elapsedNanos()))
+                    .as("step 5: long before its window would have passed").isLessThan(Duration.ofSeconds(5));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("step 5: the stop was interrupted", interrupted);
+            } finally {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_PROPAGATION_SECONDS, 0);
+            }
+
+            // 6. It removed what it published, through the publisher it used.
+            assertThat(propagating.published).extracting(DnsTxtRecord::name)
+                .as("step 6: the one record of the stopped order").containsExactly("_acme-challenge.stopped.test.");
+            assertThat(propagating.removed).as("step 6: is removed again").containsExactlyElementsOf(
+                propagating.published);
+
+            // 7. Its row stays as a stopped process leaves it: pending, holding no certificate and no failure, and
+            //    the renewal sweep takes it up once it is stale.
+            assertThat(stopped.get().issued()).as("step 7: the stopped order issued nothing").isFalse();
+            Row stoppedRow = latestCertificateNamed("ACME stopped");
+            assertThat(stopped.get().certificateId()).as("step 7: it names its own row")
+                .isEqualTo(stoppedRow.get(CertificateModel.ID));
+            assertThat((String) stoppedRow.get(CertificateModel.STATUS)).as("step 7: the row stays pending")
+                .isEqualTo(CertificateModel.STATUS_PENDING);
+            assertThat((String) stoppedRow.get(CertificateModel.CERTIFICATE_PEM)).as("step 7: with no certificate")
+                .isNull();
+            assertThat((String) stoppedRow.get(CertificateModel.RENEWAL_ERROR))
+                .as("step 7: and no failure: a stop is no CA's refusal").isNull();
+            assertThat(AcmeService.findRenewalCandidates(Models.get(CertificateModel.class),
+                    Now.instant().plus(Duration.ofDays(1))))
+                .extracting(row -> (Object) row.get(CertificateModel.ID))
+                .as("step 7: a day later the renewal sweep orders it again")
+                .contains((Object) stoppedRow.get(CertificateModel.ID));
         });
     }
 
