@@ -8,7 +8,6 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
-import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -636,8 +635,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             EngineHandles.plantEngine(oddEngineId, PREFIX + "cell-odd-engine", "mysql", InstanceModel.STATUS_RUNNING);
             Row oddPlanted = Objects.requireNonNull(
                 OwnedInstances.soleOwnedBy(DatabaseEngineModel.MODEL_ID, oddEngineId));
-            cleanup.add(() -> OwnedInstances.inScopeUnchecked(DatabaseEngines.SOURCE, DatabaseEngineModel.MODEL_ID,
-                oddEngineId, () -> HardDeletes.row(Models.get(InstanceModel.class), oddPlanted)));
+            cleanup.add(() -> EngineHandles.unplantEngine(oddEngineId, oddPlanted));
             int onOddId = database(cleanup, "cell-on-odd", oddEngine).get(DatabaseModel.ID);
             Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.ID.eq(oddEngineId))
                 .assign(DatabaseEngineModel.ENGINE, "grp2h-unknown").updateAll();
@@ -763,8 +761,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             int runningId = engines.get(0).get(DatabaseEngineModel.ID);
             EngineHandles.plantEngine(runningId, PREFIX + "cell-e0", "mysql", InstanceModel.STATUS_RUNNING);
             Row planted = Objects.requireNonNull(OwnedInstances.soleOwnedBy(DatabaseEngineModel.MODEL_ID, runningId));
-            cleanup.add(() -> OwnedInstances.inScopeUnchecked(DatabaseEngines.SOURCE, DatabaseEngineModel.MODEL_ID,
-                runningId, () -> HardDeletes.row(Models.get(InstanceModel.class), planted)));
+            cleanup.add(() -> EngineHandles.unplantEngine(runningId, planted));
             Map<String, Integer> engineReads = Map.of("instances", 1, "servers", 1);
             Cells oneEngine = cells(HohenheimSlugs.DATABASE_ENGINES, "state", engines, "instances", "servers");
             assertThat(oneEngine.statements()).as("step 2: one engine row").isEqualTo(engineReads);

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseEngines;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 
@@ -127,6 +129,18 @@ public final class EngineHandles {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * Removes an engine instance {@link #plantEngine} planted, its declared data folder first, through the engine's
+     * owner scope the guard demands.
+     */
+    public static void unplantEngine(int engineId, Row planted) {
+        OwnedInstances.inScopeUnchecked(DatabaseEngines.SOURCE, DatabaseEngineModel.MODEL_ID, engineId, () -> {
+            int instanceId = planted.get(InstanceModel.ID);
+            Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(instanceId)).delete();
+            HardDeletes.byId(Models.get(InstanceModel.class), instanceId);
+        });
     }
 
     /** The engine container handle serving a shared engine row, or an AssertionError. */

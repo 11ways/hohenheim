@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -73,6 +74,11 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource())) {
             HostFixtures.makeLocalPlaceable(16L * 1024);
+            // A restored database's engine keeps its data in a Hohenheim folder: the host holds a quota for it, on a
+            // hermetic storage.
+            HostFixtures.giveLocalVolumeQuota();
+            FakeHostVolumes.install();
+            cleanUp.push(FakeHostVolumes::uninstall);
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 

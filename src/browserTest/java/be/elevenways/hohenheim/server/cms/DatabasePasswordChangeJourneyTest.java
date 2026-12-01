@@ -13,7 +13,6 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
-import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseService;
@@ -142,8 +141,7 @@ class DatabasePasswordChangeJourneyTest extends HohenheimHttpTestBase {
             String handle = EngineHandles.plantEngine(engineId, PREFIX + "engine", "postgres",
                 InstanceModel.STATUS_RUNNING);
             Row planted = DatabaseInstances.ownedBy(EngineHost.ofEngine(engine));
-            cleanup.add(() -> OwnedInstances.inScopeUnchecked(DatabaseEngines.SOURCE, DatabaseEngineModel.MODEL_ID,
-                engineId, () -> HardDeletes.row(instances, planted)));
+            cleanup.add(() -> EngineHandles.unplantEngine(engineId, planted));
             this.daemon.seedRunning(handle);
             Row shop = database(cleanup, engineId, "shop", OLD_PASSWORD);
             int shopId = shop.get(DatabaseModel.ID);

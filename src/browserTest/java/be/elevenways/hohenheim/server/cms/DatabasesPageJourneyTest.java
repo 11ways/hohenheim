@@ -9,7 +9,6 @@ import be.elevenways.hohenheim.app.DashboardStat;
 import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
-import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.test.database.EngineHandles;
@@ -382,9 +381,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             Row engineInstance = DatabaseInstances.owned(shared.get(DatabaseModel.ID));
             assertThat(engineInstance).as("step 1: the planted engine serves the shared database (" + engineHandle
                 + ")").isNotNull();
-            cleanup.add(() -> OwnedInstances.inScopeUnchecked(DatabaseEngines.SOURCE, DatabaseEngineModel.MODEL_ID,
-                engine.get(DatabaseEngineModel.ID),
-                () -> HardDeletes.row(Models.get(InstanceModel.class), engineInstance)));
+            cleanup.add(() -> EngineHandles.unplantEngine(engine.get(DatabaseEngineModel.ID), engineInstance));
             Row shopApp = app(cleanup, PREFIX + "shared-shop-app", shared);
             app(cleanup, PREFIX + "shared-blog-app", shared);
             int sharedId = shared.get(DatabaseModel.ID);
