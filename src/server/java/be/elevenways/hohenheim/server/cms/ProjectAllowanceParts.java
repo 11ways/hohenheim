@@ -98,8 +98,11 @@ public final class ProjectAllowanceParts {
     private static final List<ManagedDatabase.Engine> SHARED_KINDS = Arrays.stream(ManagedDatabase.Engine.values())
         .filter(ManagedDatabase.Engine::supportsLogicalDatabases).toList();
 
-    /** How many servers of a kind make where its new databases go a choice: the pick is drawn, and named, from it. */
-    private static final int CHOICE = 2;
+    /**
+     * How many ticked servers of a kind say where its new databases go: one is said as a line, its name (zenit-forms
+     * draws a never-cleared pick offered one option so, S5.1), more are a pick among them.
+     */
+    private static final int SAID = 1;
 
     /** The Databases card's switch, on unless switched off: off, the project's people make no database. */
     private static final BooleanField MAY_MAKE_DATABASES = BooleanField.builder(DATABASES).defaultValue(true)
@@ -265,9 +268,9 @@ public final class ProjectAllowanceParts {
                         .withArg("project", String.valueOf((Object) project.get(ProjectModel.NAME))) : null));
         for (ManagedDatabase.Engine kind : SHARED_KINDS) {
             // Per kind a table's line under the card's heads: the kind's name, its servers as a checklist, each saying
-            // who may use it (the project's own ticked, "Only for" it), and where new databases go, a pick among the
-            // ticked once there is a choice (board FO135 Project-May-Use: one ticked server draws no pick, its own
-            // beside another does); a kind no server holds draws no line, and with the switch off the card says
+            // who may use it (the project's own ticked, "Only for" it), and where new databases go: one ticked server
+            // said by its name, never an empty column (S5.1), a pick among the ticked once there is a choice (board
+            // FO135 Project-May-Use); a kind no server holds draws no line, and with the switch off the card says
             // nothing more.
             Microcopy named = CmsSupport.enumValueLabel(DatabaseEngineModel.ENGINE, kind.token());
             form.add(choice(serversOf(kind), DATABASES,
@@ -277,7 +280,7 @@ public final class ProjectAllowanceParts {
                 .add(defaultPick(kind, named))
                 .row(FormRow.of(serversOf(kind), defaultOf(kind)).weights(3, 2).titled(named, 1).under(KIND_COLUMNS))
                 .showWhen(serversOf(kind), DATABASES, "true")
-                .showWhenHolding(defaultOf(kind), serversOf(kind), CHOICE);
+                .showWhenHolding(defaultOf(kind), serversOf(kind), SAID);
         }
         form.add(Plain.of(ProjectModel.OWN_DATABASE_SERVERS).inGroup(DATABASES)
                 .withHelp(record -> record instanceof Row project

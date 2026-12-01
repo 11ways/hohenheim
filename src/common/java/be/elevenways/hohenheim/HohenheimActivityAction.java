@@ -178,9 +178,11 @@ public enum HohenheimActivityAction implements ActivityAction {
     /** A delete that was forced past a failed teardown: the record went, the host may keep leftovers. */
     FORCED("forced"),
     /** A project was given an address or had one taken from it, by the address's host name. */
-    PROJECT_ADDRESS_CHANGED("project_address_changed"),
+    PROJECT_ADDRESS_CHANGED("project_address_changed", ActivitySeverity.CHANGED),
     /** What a project may use was changed: the parts a save changed ({@link ProjectAllowancePart}). */
-    PROJECT_ALLOWANCE_CHANGED("project_allowance_changed");
+    PROJECT_ALLOWANCE_CHANGED("project_allowance_changed", ActivitySeverity.CHANGED),
+    /** A person of a project was given a role in it, or taken out of it, by the person's name or address. */
+    PROJECT_PERSON_CHANGED("project_person_changed", ActivitySeverity.CHANGED);
 
     /** A text key: a name, path, hostname or command as the act named it. */
     public static final String NAME_KEY = "name";
@@ -242,9 +244,9 @@ public enum HohenheimActivityAction implements ActivityAction {
     public static final String WARNING_VERSION_KEY = "warning_version";
     /** The server a peer act came from, as it names itself ({@code DnsFederationKeys.localName}). */
     public static final String SERVER_KEY = "server";
-    /** The person a peer act was done for, by the name the forwarding server knows them by. */
+    /** The person a peer act was done for, by the name the forwarding server knows them by; a project's person. */
     public static final String PERSON_KEY = "person";
-    /** Whether a project's address was taken from it, never given. */
+    /** Whether a project's address was taken from it, or a person taken out of it, never given. */
     public static final String TAKEN_KEY = "taken";
     /** The parts of what a project may use a save changed, {@link ProjectAllowancePart#stored}. */
     public static final String PARTS_KEY = "parts";
@@ -359,36 +361,48 @@ public enum HohenheimActivityAction implements ActivityAction {
     private final @NonNull ErrorPhase errorPhase;
     private final @NonNull HistoryVisibility visibility;
     private final @NonNull RestartWithheld restartWithheld;
+    private final @NonNull ActivitySeverity severity;
 
     HohenheimActivityAction(@NonNull String value) {
         this(value, ErrorCause.NONE, ErrorPhase.RUNNING, Grouping.SINGLE, HistoryVisibility.LISTED,
-            RestartWithheld.NONE);
+            RestartWithheld.NONE, ActivitySeverity.NEUTRAL);
     }
 
     HohenheimActivityAction(@NonNull String value, @NonNull ErrorCause errorCause) {
-        this(value, errorCause, ErrorPhase.RUNNING, Grouping.SINGLE, HistoryVisibility.LISTED, RestartWithheld.NONE);
+        this(value, errorCause, ErrorPhase.RUNNING, Grouping.SINGLE, HistoryVisibility.LISTED, RestartWithheld.NONE,
+            ActivitySeverity.NEUTRAL);
     }
 
     HohenheimActivityAction(@NonNull String value, @NonNull ErrorCause errorCause,
                             @NonNull RestartWithheld restartWithheld) {
-        this(value, errorCause, ErrorPhase.RUNNING, Grouping.SINGLE, HistoryVisibility.LISTED, restartWithheld);
+        this(value, errorCause, ErrorPhase.RUNNING, Grouping.SINGLE, HistoryVisibility.LISTED, restartWithheld,
+            ActivitySeverity.NEUTRAL);
     }
 
     HohenheimActivityAction(@NonNull String value, @NonNull ErrorCause errorCause, @NonNull ErrorPhase errorPhase) {
-        this(value, errorCause, errorPhase, Grouping.SINGLE, HistoryVisibility.LISTED, RestartWithheld.NONE);
+        this(value, errorCause, errorPhase, Grouping.SINGLE, HistoryVisibility.LISTED, RestartWithheld.NONE,
+            ActivitySeverity.NEUTRAL);
     }
 
     HohenheimActivityAction(@NonNull String value, @NonNull Grouping grouping) {
-        this(value, ErrorCause.NONE, ErrorPhase.RUNNING, grouping, HistoryVisibility.LISTED, RestartWithheld.NONE);
+        this(value, ErrorCause.NONE, ErrorPhase.RUNNING, grouping, HistoryVisibility.LISTED, RestartWithheld.NONE,
+            ActivitySeverity.NEUTRAL);
     }
 
     HohenheimActivityAction(@NonNull String value, @NonNull HistoryVisibility visibility) {
-        this(value, ErrorCause.NONE, ErrorPhase.RUNNING, Grouping.SINGLE, visibility, RestartWithheld.NONE);
+        this(value, ErrorCause.NONE, ErrorPhase.RUNNING, Grouping.SINGLE, visibility, RestartWithheld.NONE,
+            ActivitySeverity.NEUTRAL);
+    }
+
+    /** A verb that changes its record, marked as every change of a record is ({@link #icon()}). */
+    HohenheimActivityAction(@NonNull String value, @NonNull ActivitySeverity severity) {
+        this(value, ErrorCause.NONE, ErrorPhase.RUNNING, Grouping.SINGLE, HistoryVisibility.LISTED,
+            RestartWithheld.NONE, severity);
     }
 
     HohenheimActivityAction(@NonNull String value, @NonNull ErrorCause errorCause, @NonNull ErrorPhase errorPhase,
                             @NonNull Grouping grouping, @NonNull HistoryVisibility visibility,
-                            @NonNull RestartWithheld restartWithheld) {
+                            @NonNull RestartWithheld restartWithheld, @NonNull ActivitySeverity severity) {
         this.value = value;
         this.id = HohenheimIds.id(value);
         this.errorCause = errorCause;
@@ -396,6 +410,7 @@ public enum HohenheimActivityAction implements ActivityAction {
         this.grouping = grouping;
         this.visibility = visibility;
         this.restartWithheld = restartWithheld;
+        this.severity = severity;
     }
 
     /** @return why no automatic restart followed the stop this cause verb records */
@@ -492,6 +507,8 @@ public enum HohenheimActivityAction implements ActivityAction {
             case TAKEN_OVER, HANDED_OVER, TAKE_OVER_UNDONE -> FactShape.of(FactShape.key(SERVER_KEY, CoreTypes.TEXT));
             case PROJECT_ADDRESS_CHANGED -> FactShape.of(FactShape.key(HOSTNAME_KEY, CoreTypes.TEXT),
                 FactShape.key(TAKEN_KEY, CoreTypes.BOOLEAN));
+            case PROJECT_PERSON_CHANGED -> FactShape.of(FactShape.key(PERSON_KEY, CoreTypes.TEXT),
+                FactShape.key(TAKEN_KEY, CoreTypes.BOOLEAN));
             case PROJECT_ALLOWANCE_CHANGED -> FactShape.of(FactShape.wordedKey(PARTS_KEY, ProjectAllowancePart::listed),
                 FactShape.key(COUNT_KEY, CoreTypes.INTEGER));
             case RECORDS_FORWARDED -> FactShape.of(FactShape.key(SERVER_KEY, CoreTypes.TEXT),
@@ -560,7 +577,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                  POSTURE_RISK_ACCEPTED, ADMISSION_CORDONED, ADMISSION_UNCORDONED, ADMISSION_ADMITTED ->
                 List.of(HostModel.MODEL_ID);
             case FORCED -> List.of(DatabaseModel.MODEL_ID, DatabaseEngineModel.MODEL_ID);
-            case PROJECT_ADDRESS_CHANGED, PROJECT_ALLOWANCE_CHANGED -> List.of(ProjectModel.MODEL_ID);
+            case PROJECT_ADDRESS_CHANGED, PROJECT_ALLOWANCE_CHANGED, PROJECT_PERSON_CHANGED ->
+                List.of(ProjectModel.MODEL_ID);
             case MOVE_SHARED, BACKUP_DOWNLOADED -> List.of(DatabaseModel.MODEL_ID);
             case RESTORED_BACKUP -> List.of(InstanceModel.MODEL_ID, DatabaseModel.MODEL_ID);
             case DYNDNS_UPDATE, DYNDNS_TOKEN_MINTED, DYNDNS_TOKEN_REVOKED, RELEASED_HOSTNAME_DISABLED ->
@@ -598,12 +616,19 @@ public enum HohenheimActivityAction implements ActivityAction {
 
     @Override
     public @NonNull ActivitySeverity severity() {
-        return ActivitySeverity.NEUTRAL;
+        return this.severity;
     }
 
+    /**
+     * A verb that changes its record wears the pencil a record's own edit wears (HistoryText.mark of an UPDATE), so a
+     * change reads as one kind of line whichever writes it (S5.6); every other verb is information.
+     */
     @Override
     public @NonNull Icon icon() {
-        return Icon.of("circle-info");
+        return switch (this.severity) {
+            case CHANGED -> Icon.of("pen");
+            case NEUTRAL, CREATED, REMOVED, REVERSED -> Icon.of("circle-info");
+        };
     }
 
     @Override

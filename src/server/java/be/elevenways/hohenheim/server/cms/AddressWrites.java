@@ -137,25 +137,37 @@ public final class AddressWrites {
 
     /**
      * Orders a new address's certificate as chosen, else as the wizard's default, once the write that made it is
-     * committed: THE way every new address of an administrator gets its certificate by itself, a project's included.
+     * committed: THE way every new address of the operator's Domains list gets its certificate by itself.
+     *
+     * AIDEV-TODO: the panel form's create runs as the framework's transactional mutation command, so the order runs
+     * after that command, its writes acts of their own beside the create (a bare "changed" line, S5.6); a project's
+     * address add runs its order in its act (an outside-transaction command). The same shape for this create needs
+     * zenit-cms to run a row-lane create as an outside-transaction command: owning the envelope runs it bare, with no
+     * command and no Undo at all.
      *
      * @param chosen the HTTPS choice's token, null for the default
      */
     public static void orderOnceCommitted(int addressId, @Nullable Object chosen, @NonNull AccessContext caller) {
-        HttpsChoice choice = HttpsChoice.ofToken(String.valueOf(chosen != null ? chosen : HTTPS.getDefaultValue()));
         Models.get(SiteDomainModel.class).getResolvedDatasource()
-            .afterCommit(() -> order(addressId, choice, caller));
+            .afterCommit(() -> order(addressId, chosen, caller));
     }
 
     /**
-     * Orders the address's certificate as chosen, through the wizard's own orderer; an address no certificate is
-     * ordered for (a pattern, one excluded from Let's Encrypt, one on a TLS passthrough site) orders none, and neither
-     * does a caller who is no administrator.
+     * Orders the address's certificate as chosen, else as the wizard's default, through the wizard's own orderer, now;
+     * an address no certificate is ordered for (a pattern, one excluded from Let's Encrypt, one on a TLS passthrough
+     * site) orders none, and neither does a caller who is no administrator.
+     *
+     * AIDEV-NOTE: called inside an act that runs outside a transaction (CmsCommands.EXTERNAL, a project's address add)
+     * the order's writes are that act's changes; ordered after a commit they are acts of their own, a bare "changed"
+     * line among them (S5.6).
+     *
+     * @param chosen the HTTPS choice's token, null for the default
      */
-    static void order(int addressId, @Nullable HttpsChoice choice, @NonNull AccessContext caller) {
+    static void order(int addressId, @Nullable Object chosen, @NonNull AccessContext caller) {
         if (CertificateOperationHandlers.adminRefusal(caller) != null) return;
         Row address = Models.get(SiteDomainModel.class).findById(addressId);
         if (address == null || !CertificateOperationHandlers.certifiable(address)) return;
+        HttpsChoice choice = HttpsChoice.ofToken(String.valueOf(chosen != null ? chosen : HTTPS.getDefaultValue()));
         PutOnlineHandlers.certificate(String.valueOf((Object) address.get(SiteDomainModel.HOSTNAME)),
             new PutOnline.HttpsAnswer(choice, null, null, null), caller);
     }

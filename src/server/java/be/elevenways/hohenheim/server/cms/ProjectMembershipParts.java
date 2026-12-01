@@ -1,11 +1,11 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.KeptFromAssistants;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
-import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.ProjectInvitationModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -69,6 +69,8 @@ import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
@@ -216,7 +218,7 @@ public final class ProjectMembershipParts {
     /** Gives the person an address names a role in a project, adding him when he is not in it yet, or removes him. */
     public static final Operation<Void, SetInput, Microcopy> SET = Operation.declare(
             HohenheimIds.id("project_person_set"))
-        .happened(OperationSentences.of("project_person_set"))
+        .happened(HohenheimActivityAction.PROJECT_PERSON_CHANGED.happened())
         .label(HohenheimMicrocopy.PROJECT.of("person_add"))
         .description(HohenheimMicrocopy.PROJECT.of("person_set_description"))
         .icon(Icon.of("user-plus"))
@@ -235,7 +237,7 @@ public final class ProjectMembershipParts {
     /** Gives a listed person of a project another role, or other rights. */
     public static final Operation<Membership, RoleInput, String> CHANGE = Operation.declare(
             HohenheimIds.id("project_person_role"))
-        .happened(OperationSentences.of("project_person_role"))
+        .happened(HohenheimActivityAction.PROJECT_PERSON_CHANGED.happened())
         .label(HohenheimMicrocopy.PROJECT.of("person_change"))
         .icon(Icon.of("pen-to-square"))
         .one(SUBJECT)
@@ -252,7 +254,7 @@ public final class ProjectMembershipParts {
     /** Removes a listed person from a project: his rights and his membership. */
     public static final Operation<Membership, Void, String> REMOVE = Operation.declare(
             HohenheimIds.id("project_person_remove"))
-        .happened(OperationSentences.of("project_person_remove"))
+        .happened(HohenheimActivityAction.PROJECT_PERSON_CHANGED.happened())
         .label(HohenheimMicrocopy.PROJECT.of("person_remove"))
         .icon(Icon.of("xmark"))
         .one(SUBJECT)
@@ -287,6 +289,8 @@ public final class ProjectMembershipParts {
                 AccessContext access = Objects.requireNonNull(call.access(), "a set has its caller");
                 Row project = Objects.requireNonNull(projectOf(input.project(), access), "authorized above");
                 String email = String.valueOf(input.email());
+                // The act names the person and the project before the write, so it heads the act's lines (S5.6).
+                told(project, email, Boolean.TRUE.equals(input.remove()));
                 if (Boolean.TRUE.equals(input.remove())) {
                     ProjectPeople.removeByAddress(access, project, input.email());
                     return HohenheimMicrocopy.PROJECT.of("person_removed").withArg("name", email);
@@ -312,6 +316,7 @@ public final class ProjectMembershipParts {
             .handle(call -> {
                 RoleInput input = Objects.requireNonNull(call.input(), "the role form is the input");
                 Membership person = call.subject();
+                told(projectRow(person), person.member(), false);
                 ProjectPeople.setRole(Objects.requireNonNull(call.access(), "a change has its caller"),
                     projectRow(person), tagOf(person), roleOf(input.role()), picks(input.console_power(),
                         input.files(), input.backups(), input.config(), input.shell()));
@@ -322,6 +327,7 @@ public final class ProjectMembershipParts {
             .authorize(ProjectMembershipParts::managesPeopleOf)
             .handle(call -> {
                 Membership person = call.subject();
+                told(projectRow(person), person.member(), true);
                 ProjectPeople.remove(Objects.requireNonNull(call.access(), "a removal has its caller"),
                     projectRow(person), tagOf(person));
                 return person.member();
@@ -355,6 +361,13 @@ public final class ProjectMembershipParts {
     }
 
     private ProjectMembershipParts() {}
+
+    /** Records on the project that the person was given a role in it, or taken out of it ({@code taken}). */
+    private static void told(@NonNull Row project, @NonNull String person, boolean taken) {
+        History.event(Models.get(ProjectModel.class), project.get(ProjectModel.ID),
+            Change.fact(HohenheimActivityAction.PROJECT_PERSON_CHANGED, Map.of(HohenheimActivityAction.PERSON_KEY,
+                person, HohenheimActivityAction.TAKEN_KEY, taken)));
+    }
 
     /** @return the operator's People, listed on each project's page and never in the sidebar */
     public static @NonNull PanelResource<Membership> admin() {

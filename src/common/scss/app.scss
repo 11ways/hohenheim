@@ -181,9 +181,12 @@
 
     // In a list row a state cell is ONE line like every list cell (zenit-cms's .cms-cell-clamp): the badge, then the
     // facts behind it (a certificate's name, its expiry). The record's page keeps the stacked form with the whole text.
+    // Its facts break as their cell does: nowhere in a figure's column (a project's Addresses list, so a list without
+    // room for the whole line is cards), between words elsewhere and in a stacked card.
     .cms-resource-list-table .hh-state-line,
     .cms-resource-list-table .hh-state-line-detail {
         display: inline;
+        white-space: inherit;
     }
 
     .cms-resource-list-table .hh-state-line-detail {

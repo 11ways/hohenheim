@@ -145,7 +145,9 @@ public final class ProjectAddressParts {
             values.get("hostname") instanceof String hostname ? hostname : null,
             values.get(REMOVE_ARGUMENT) instanceof Boolean remove ? remove : null)))
         .result(String.class)
-        .command(CmsCommands.TRANSACTIONAL)
+        // Outside a transaction, so the certificate the add orders is this act's change, never acts of its own (S5.6);
+        // the address itself, or a removal, is still written in one transaction.
+        .command(CmsCommands.EXTERNAL)
         .register();
 
     /** Takes an address from a project: the panel's row action, as the set's {@code remove} does by tool. */
@@ -168,7 +170,8 @@ public final class ProjectAddressParts {
             String hostname = Objects.requireNonNull(input.hostname(), "the address is required");
             AccessContext caller = Objects.requireNonNull(call.access(), "an add has its caller");
             if (Boolean.TRUE.equals(input.remove())) {
-                return caller.text(remove(call.subject(), hostname, caller));
+                return Models.get(SiteDomainModel.class).getResolvedDatasource()
+                    .inTransaction(() -> caller.text(remove(call.subject(), hostname, caller)));
             }
             add(call.subject(), hostname, caller);
             return hostname;
@@ -308,27 +311,31 @@ public final class ProjectAddressParts {
 
     /**
      * Adds the address to the project's address site, making that site with it, the operator's and naming the
-     * project, when the project has none yet; its certificate is ordered as any new address's is
-     * ({@link AddressWrites#orderOnceCommitted}), so the address answers over HTTPS without a hand-made order.
+     * project, when the project has none yet, in one transaction; then its certificate is ordered as any new address's
+     * is ({@link AddressWrites#order}), in this act, so the address answers over HTTPS without a hand-made order and
+     * the activity says one thing happened.
      */
     static void add(@NonNull Row project, @NonNull String hostname, @NonNull AccessContext caller) {
-        told(project, hostname.trim().toLowerCase(Locale.ROOT), false);
-        List<Row> sites = ProjectDoors.addressSitesOf(project);
-        int siteId;
-        if (!sites.isEmpty()) {
-            siteId = sites.getFirst().get(SiteModel.ID);
-            SiteOperationHandlers.createFirstDomain(siteId, hostname);
-        } else {
-            String name = String.valueOf((Object) project.get(ProjectModel.NAME));
-            siteId = SiteOperationHandlers.createSite(new SiteWrites.CreateInput(name, hostname,
-                PanelUpstreamKind.ID.toString(), null, Map.of(PanelUpstreamKind.PROJECT.getName(),
-                    project.get(ProjectModel.ID)), null, true, null, null, null), caller);
-        }
-        // The site's newest address is the one just made, as its model canonicalized the hostname.
-        Row address = Objects.requireNonNull(Models.get(SiteDomainModel.class).find()
-            .where(SiteDomainModel.SITE_ID.eq(siteId))
-            .orderBy(SiteDomainModel.ID, SortOrder.DESC).first(), "the address was just made");
-        AddressWrites.orderOnceCommitted(address.get(SiteDomainModel.ID), null, caller);
+        int addressId = Models.get(SiteDomainModel.class).getResolvedDatasource().inTransaction(() -> {
+            told(project, hostname.trim().toLowerCase(Locale.ROOT), false);
+            List<Row> sites = ProjectDoors.addressSitesOf(project);
+            int siteId;
+            if (!sites.isEmpty()) {
+                siteId = sites.getFirst().get(SiteModel.ID);
+                SiteOperationHandlers.createFirstDomain(siteId, hostname);
+            } else {
+                String name = String.valueOf((Object) project.get(ProjectModel.NAME));
+                siteId = SiteOperationHandlers.createSite(new SiteWrites.CreateInput(name, hostname,
+                    PanelUpstreamKind.ID.toString(), null, Map.of(PanelUpstreamKind.PROJECT.getName(),
+                        project.get(ProjectModel.ID)), null, true, null, null, null), caller);
+            }
+            // The site's newest address is the one just made, as its model canonicalized the hostname.
+            Row address = Objects.requireNonNull(Models.get(SiteDomainModel.class).find()
+                .where(SiteDomainModel.SITE_ID.eq(siteId))
+                .orderBy(SiteDomainModel.ID, SortOrder.DESC).first(), "the address was just made");
+            return (int) address.get(SiteDomainModel.ID);
+        });
+        AddressWrites.order(addressId, null, caller);
     }
 
     /**
@@ -431,7 +438,9 @@ public final class ProjectAddressParts {
     /** @return the operator's list of a project's addresses, listed on the project's page and never in the sidebar */
     public static @NonNull PanelResource<Address> admin() {
         // The certificate line stands under each address (board FO135 Project-Address-Look), the Domains list's very
-        // HTTPS cell: the column is the address's second line, never a column of its own.
+        // HTTPS cell: the column is the address's second line, never a column of its own, and as a second line it is
+        // never cut while two lines hold it and wraps whole in a card (S5.7: "Works B..." cut in a two-column table at
+        // 390 when it was a column beside the address).
         TableSpec<Address> table = TableSpec.<Address>builder()
             .column(ColumnSpec.fromField(HOSTNAME).subtext(HTTPS_COLUMN).build())
             .column(ColumnSpec.virtual(HTTPS_COLUMN, HohenheimMicrocopy.SITE_DOMAINS.of("https_column"))

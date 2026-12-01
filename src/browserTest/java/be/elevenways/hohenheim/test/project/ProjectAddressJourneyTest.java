@@ -114,6 +114,7 @@ import be.elevenways.zenit.common.orm.history.HistoryEntry;
 import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.quota.Quotas;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -273,6 +274,18 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 .form(Map.of("hostname", DOOR))).value();
             assertThat(ca.requestCount("/new-order"))
                 .as("step 1: THE ASSERTION -- its certificate is ordered by itself").isEqualTo(1);
+            // The order is the add's own act: every change of the certificate it made (its row, its issue, its
+            // "requested") is a change of the act that gave Feeny the address, so the activity says one thing
+            // happened, never a bare "You changed <address>" beside it (S5.6).
+            Row ordered = Objects.requireNonNull(Models.get(CertificateModel.class).find()
+                .where(CertificateModel.NICE_NAME.eq(DOOR)).orderBy(CertificateModel.ID, SortOrder.DESC).first(),
+                "step 1: the certificate the add ordered");
+            HistoryEntry gave = RecordHistory.withFact(Models.get(ProjectModel.class), feeny.get(ProjectModel.ID),
+                HohenheimActivityAction.PROJECT_ADDRESS_CHANGED).getLast();
+            assertThat(RecordHistory.of(Models.get(CertificateModel.class), ordered.get(CertificateModel.ID)))
+                .extracting(entry -> entry.action().id())
+                .as("step 1: THE ASSERTION -- the certificate's every change is the address add's act").isNotEmpty()
+                .containsOnly(gave.action().id());
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, letsEncryptWas);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, directoryWas);
@@ -697,6 +710,22 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         playCertificate.set(CertificateModel.AUTO_RENEW, true);
         playCertificate.set(CertificateModel.EXPIRES_ON, Now.instant().plus(Duration.ofDays(60)));
         Models.get(CertificateModel.class).save(playCertificate);
+        // In a browser, at each width, every address draws its HTTPS line under it, never cut short of its words (S5.7:
+        // "Works B..." in a two-column table at 390): the line is the address's second line (board FO135), which
+        // breaks between its words within two lines in a table and wraps whole in a card.
+        String addressPath = "/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.ADDRESS;
+        String httpsLines = "pl-table-cell[data-column='hostname'] [data-cms-second-line]";
+        inBrowser(null, "", sessionToken, (shown, width) -> {
+            shown.navigate(url(null, "", addressPath));
+            settled(shown);
+            assertThat(shown.locator(httpsLines + " .hh-state-line").count())
+                .as("step 15: every address draws its HTTPS line under it at " + width).isEqualTo(2);
+            assertThat(((Number) shown.evaluate("() => [...document.querySelectorAll(\"" + httpsLines + "\")]"
+                    + ".filter(c => c.scrollWidth > c.clientWidth + 1 || c.scrollHeight > c.clientHeight + 1)"
+                    + ".length")).intValue())
+                .as("step 15: THE ASSERTION -- no HTTPS line is cut at " + width).isZero();
+            shot(shown, "f30-project-addresses");
+        });
         Object removed = OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD,
                 ZenitPlacementSurface.HTTP_API)
             .caller(TenantConduits.operator())
@@ -793,6 +822,15 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(roleIn(feeny, leaverId)).as("step 18: taken out by his address").isNull();
         assertThat(Projects.directMembersOf(feeny)).as("step 18: his membership is gone too")
             .doesNotContain(user(leaverId));
+        // The activity names the person and the project of each act, each marked as a change (S5.6: "You set a
+        // person's role in a project", an info icon beside the pencil of a record's own edit).
+        List<String> personActs = actLines(feeny, HohenheimActivityAction.PROJECT_PERSON_CHANGED, 4);
+        assertThat(personActs.get(0)).as("step 18: THE ASSERTION -- a listed person's change names him and the project")
+            .contains("set the role of ").contains(" in " + PREFIX + "Feeny");
+        assertThat(personActs.get(1)).as("step 18: THE ASSERTION -- a set by address names the address")
+            .contains("set the role of " + PREFIX + "newcomer@door.test in " + PREFIX + "Feeny");
+        assertThat(personActs.get(3)).as("step 18: THE ASSERTION -- and a removal says he was taken out")
+            .contains("took " + PREFIX + "leaver@door.test out of " + PREFIX + "Feeny");
         for (String nobody : List.of(PREFIX + "leaver@door.test", PREFIX + "no-account@door.test")) {
             assertThatThrownBy(() -> ProjectPeople.removeByAddress(doorReader, feeny, nobody))
                 .as("step 18: removing " + nobody + " says the same as any address of nobody here")
@@ -1339,6 +1377,52 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(ExecutionIdentity.supply(ExecutionIdentity.caller(memberOnMain, CallerChannel.of(memberOnMain)),
                 () -> ReleasedClaims.refusalFor(claimKey, SiteDomainModel.MATCH_EXACT, fresh)))
             .as("step 31: on the main address he, its former owner, may take it back").isNull();
+
+        // 32. The operator's People list is a table where it has room and cards on a phone, no role or right it names
+        //     ever cut (S5.3: cards at every width beside a person named by a long address, one holding four rights of
+        //     a server, one who signed in 22 days and 23 hours ago, unconfirmed addresses offering "Confirm address").
+        //     A name that is one long word (the address of a person who gave no name) gives way first: it breaks
+        //     inside itself over two lines and holds its column at the title's floor, so at 1280 the list is a table
+        //     (its 950 px card needed 985 with that name held whole). Each width prints the list laid out whole as the
+        //     stack measures it (every share whole) and every column at its least; 1024 is printed, not judged.
+        UUID nobodyId = ApiSupport.user(PREFIX + "rehearsal-nobody@example.invalid");
+        ProjectPeople.setRole(TenantConduits.operator(), other, user(nobodyId), ProjectRoles.MANAGER, List.of());
+        UUID tenantId = ApiSupport.user(PREFIX + "tenant@door.test", PREFIX + "Test Tenant");
+        for (String right : List.of(HohenheimCapabilities.CONSOLE, HohenheimCapabilities.POWER,
+                HohenheimCapabilities.CONFIG, HohenheimCapabilities.EXEC)) {
+            RecordGrants.grant(GrantSubjectType.USER, tenantId, InstanceModel.MODEL_ID, feenyServer, right, true);
+        }
+        Row tenant = Objects.requireNonNull(Models.get(UserModel.class).findById(tenantId), "step 32: the tenant");
+        tenant.set(UserModel.LAST_LOGIN_AT, Now.instant().minus(Duration.ofDays(22).plusHours(23)));
+        Models.get(UserModel.class).save(tenant);
+        inBrowser(null, "", sessionToken, new int[] {1440, 1280, 1024, 390}, (shown, width) -> {
+            shown.navigate(url(null, "", "/admin/users?text=" + PREFIX));
+            settled(shown);
+            shown.locator("pl-table-row[data-row-key='" + tenantId + "']").waitFor();
+            shown.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))");
+            System.out.println("step 32 people-list " + width + " " + shown.evaluate(PEOPLE_LIST_LAYOUT));
+            shot(shown, "f30-operator-people");
+            if (width != 1024) {
+                assertThat(shown.locator(".cms-table-scroll[data-pl-fit-stack]").count())
+                    .as("step 32: THE ASSERTION -- the people are " + (width == 390 ? "cards" : "a table") + " at "
+                        + width).isEqualTo(width == 390 ? 1 : 0);
+            }
+            // A name with room is whole; a one-word name without it takes two lines, broken inside the word, and what
+            // they do not hold rides its hover. At 1440 even the 37-character address is whole on its two lines.
+            assertThat((List<?>) shown.evaluate("strict => [...document.querySelectorAll('pl-table-body"
+                + " .zn-auth-person-name-words')].filter(n => n.scrollWidth > n.clientWidth + 1"
+                + " || n.scrollHeight > n.clientHeight + 1).filter(n => strict || n.textContent.trim().includes(' ')"
+                + " || getComputedStyle(n).webkitLineClamp !== '2'"
+                + " || n.closest('.cms-cell-words').title !== n.textContent.trim()).map(n => n.textContent.trim())",
+                width == 1440)).as("step 32: THE ASSERTION -- no name is cut past its two lines, the one-word address"
+                    + " of rehearsal-nobody included, at " + width).isEmpty();
+            assertThat(shown.locator("pl-table-row[data-row-key='" + tenantId + "'] pl-table-cell[data-column='role']"
+                + " .cms-record-links").count()).as("step 32: the tenant's four rights are listed at " + width).isOne();
+            assertThat((List<?>) shown.evaluate("() => [...document.querySelectorAll('pl-table-body pl-table-cell"
+                + "[data-column=\"role\"] .cms-cell-clamp')].filter(c => c.scrollWidth > c.clientWidth + 1"
+                + " || c.scrollHeight > c.clientHeight + 1).map(c => c.textContent.trim())"))
+                .as("step 32: THE ASSERTION -- no role and nothing held is cut at " + width).isEmpty();
+        });
     }
 
     /**
@@ -1883,8 +1967,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .doesNotContain(PREFIX + "mysql-rival")
             .as("step 3: per kind its servers as a checklist, each saying whose it is under its name")
             .contains("class=\"zf-array-checklist\"").contains("Everyone may use it")
-            .as("step 3: THE ASSERTION -- one MySQL server ticked is no question: no pick (board FO135, S2.1)")
-            .doesNotContainPattern("data-conditional-entry=\"database_default_mysql\"(?![^>]*hidden)[^>]*>")
+            .as("step 3: THE ASSERTION -- one MySQL server ticked is no question: where new ones go is said by its"
+                + " name, never an empty column nor a lone pick (board FO135, S2.1, S5.1)")
+            .containsPattern("data-conditional-entry=\"database_default_mysql\"(?![^>]*hidden)[^>]*>")
+            .containsPattern("data-sole-choice=\"" + id(general) + "\"[^>]*>(\\s*<[^>]*>)*\\s*"
+                + Pattern.quote(PREFIX + "mysql-general"))
+            .doesNotContain("<pl-select name=\"database_default_mysql\"")
             .as("step 3: switched off, what was chosen stays, said of nothing below it (S2.15)")
             .contains("what you chose for it stays").doesNotContain("what you chose below stays");
         assertThat(admin.call("read", Map.of("codes", List.of(mineCode))).text())
@@ -2012,9 +2100,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(adminGet("/admin/projects/" + mine.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.USE)
                 .body())
             .as("step 4: THE ASSERTION -- the tab asks where new ones go of a kind with two ticked, the default picked;"
-                + " one ticked asks nothing (S2.1)")
+                + " one ticked says its one server (S2.1, S5.1)")
             .containsPattern("data-conditional-entry=\"database_default_mysql\"(?![^>]*hidden)[^>]*>")
-            .doesNotContainPattern("data-conditional-entry=\"database_default_postgres\"(?![^>]*hidden)[^>]*>");
+            .contains("<pl-select name=\"database_default_mysql\"")
+            .containsPattern("data-sole-choice=\"" + id(postgres) + "\"[^>]*>(\\s*<[^>]*>)*\\s*"
+                + Pattern.quote(PREFIX + "postgres-general"))
+            .doesNotContain("<pl-select name=\"database_default_postgres\"");
         screens(port, MINE, newDatabase, creatorSession, "db5-new-database-two");
         screens(null, "", "/admin/projects/" + mine.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.USE,
             sessionToken, "db5-project-may-use");
@@ -2073,12 +2164,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             serverCode(second), "request", UUID.randomUUID().toString())).error())
             .as("step 4: back to Mine's own, which needs no choice").isFalse();
         assertThat(ProjectAllowances.of(mine).databases().defaults()).as("step 4: none stored again").isEmpty();
-        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_default_postgres",
-            serverCode(postgres), "request", UUID.randomUUID().toString())).text())
-            .as("step 4: THE ASSERTION -- a default named where one server is all there is is refused in words, the"
-                + " core patch rule naming the answer that hides it")
-            .contains("database_default_postgres applies only while database_servers_postgres holds at least 2"
-                + " values.");
+        McpHttpSession.Answer onlyOne = admin.call("project_allowance_set", Map.of("code", mineCode,
+            "database_default_postgres", serverCode(postgres), "request", UUID.randomUUID().toString()));
+        assertThat(onlyOne.error()).as("step 4: THE ASSERTION -- the one server named where it is all there is says"
+            + " what the tab says, " + onlyOne.text()).isFalse();
+        assertThat(ProjectAllowances.of(mine).databases().defaults()).as("step 4: and is stored as no choice made")
+            .isEmpty();
         // 4b. By tool (S4.7): a chosen default is taken back by null or "", which says where new ones go now (Mine's
         //     own again). A list leaving out Mine's own, an empty one too, is refused in words: a call does what it says
         //     or is refused, and Mine's own held alone is named as itself.
@@ -2120,6 +2211,18 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("must be one of: " + serverCode(general) + " (" + PREFIX + "mysql-general), "
                 + serverCode(second) + " (" + PREFIX + "mysql-second) (got: " + serverCode(rivals) + ")");
         assertThat(ProjectAllowances.of(mine).databases().defaults()).as("step 4c: nothing stored").isEmpty();
+        // 4d. A server LIST naming one Mine is not offered is refused the same way, the item by its place in the list
+        //     (S5.5: "database_servers_mysql.1: Choose one of the offered options", no server named).
+        McpHttpSession.Answer listRefused = admin.call("project_allowance_set", Map.of("code", mineCode,
+            "database_servers_mysql", List.of(serverCode(second), serverCode(rivals)),
+            "request", UUID.randomUUID().toString()));
+        assertThat(listRefused.error()).as("step 4d: " + listRefused.text()).isTrue();
+        assertThat(listRefused.text()).as("step 4d: THE ASSERTION -- the list's item by code and name too")
+            .contains("Parameter 'database_servers_mysql.1' must be one of: " + serverCode(general) + " (" + PREFIX
+                + "mysql-general), " + serverCode(second) + " (" + PREFIX + "mysql-second) (got: "
+                + serverCode(rivals) + ")");
+        assertThat(ProjectAllowances.of(mine).databases().servers()).as("step 4d: nothing changed")
+            .contains(id(general), id(second));
 
         // 5. A server of a database's own only where Mine allows one: refused and not shown, then offered with the
         //    memory it takes of Mine's.
@@ -2366,8 +2469,11 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             waitForReactiveIdle(shown, "step 6: Mine's own alone");
             assertThat(shown.locator(thirdBox + "[checked]").count()).as("step 6: the third box unticked, " + width)
                 .isZero();
-            assertThat(shown.locator(defaultPick).isVisible())
-                .as("step 6: THE ASSERTION -- one ticked asks nothing, nothing to pick (S2.1), " + width).isFalse();
+            assertThat(shown.locator(defaultPick + " pl-select").count())
+                .as("step 6: THE ASSERTION -- one ticked asks nothing, nothing to pick (S2.1), " + width).isZero();
+            assertThat(shown.locator(defaultPick + " [data-sole-choice]").allInnerTexts())
+                .as("step 6: THE ASSERTION -- and says where new ones go by its name, never an empty column (S5.1), "
+                    + width).containsExactly(PREFIX + "mysql-second");
             shot(shown, "db5-may-use-one");
             shown.click(thirdBox);
             shown.click(generalBox);
@@ -2823,8 +2929,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Walks steps in a browser of its own signed in with the session, once at 1440x900 and once 390 wide, each width
-     * a page of its own laid out from the start at that width, as a phone would load it.
+     * Walks steps in a browser of its own signed in with the session, at 1440x900, at 1280x900 (a laptop) and 390
+     * wide, each width a page of its own laid out from the start at that width, as
+     * a phone would load it.
      *
      * AIDEV-NOTE: the browser reaches the address through the hermetic proxy as its HTTP proxy, so the request carries
      * the address as its Host, as a real one would; the session is the address's own cookie. This class is served
@@ -2833,6 +2940,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
      * @param port the proxy's port, null for the main address itself
      */
     private void inBrowser(@Nullable Integer port, String host, String session, PageSteps steps) throws Exception {
+        inBrowser(port, host, session, new int[] {1440, 1280, 390}, steps);
+    }
+
+    /** {@link #inBrowser(Integer, String, String, PageSteps)} at the given widths. */
+    private void inBrowser(@Nullable Integer port, String host, String session, int[] widths, PageSteps steps)
+        throws Exception {
         Browser.NewContextOptions options = new Browser.NewContextOptions().setViewportSize(1440, 900);
         try (Playwright playwright = Playwright.create();
              Browser own = PlaywrightEngine.declared().launch(playwright);
@@ -2840,7 +2953,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                  : options.setProxy(new Proxy("http://127.0.0.1:" + port)))) {
             context.addCookies(List.of(new Cookie(SessionCookies.name(), session).setDomain(port == null
                 ? URI.create(baseUrl()).getHost() : host).setPath("/")));
-            for (int width : new int[] {1440, 390}) {
+            for (int width : widths) {
                 Page shown = context.newPage();
                 try {
                     shown.setViewportSize(width, width == 390 ? 844 : 900);
@@ -2863,6 +2976,34 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         shown.waitForFunction("() => document.fonts.status === 'loaded'");
         waitForReactiveIdle(shown, "the page settles");
     }
+
+    /**
+     * The first list's layout as its stack measures it, for a run's log: its area and register, the table laid out
+     * whole with every share whole ("whole", each head's width), then squeezed to nothing ("least", each column's least
+     * width and the words of the cell that holds it there), its register put back after, in one task.
+     */
+    private static final String PEOPLE_LIST_LAYOUT = "() => { const s = document.querySelector('.cms-table-scroll');"
+        + " const v = s.querySelector('.viewport'); const t = s.querySelector('.cms-resource-list-table');"
+        + " const stack = s.getAttribute('data-pl-fit-stack'); const share = s.getAttribute('data-pl-fit-share');"
+        + " const said = 'area=' + v.clientWidth + ' stack=' + stack + ' compact='"
+        + " + s.getAttribute('data-pl-fit-compact') + ' share=' + share;"
+        + " s.removeAttribute('data-pl-fit-stack'); s.setAttribute('data-pl-fit-share', '1');"
+        + " s.style.setProperty('--pl-fit-share', '1');"
+        + " const heads = () => [...t.querySelectorAll('pl-table-header pl-table-head')]"
+        + ".map(h => (h.dataset.column || 'lane') + '=' + Math.round(h.getBoundingClientRect().width)).join(' ');"
+        + " const whole = 'whole=' + v.scrollWidth + ' ' + heads();"
+        + " t.style.inlineSize = '0px'; t.style.minInlineSize = '0px';"
+        + " const widest = {}; for (const row of t.querySelectorAll('pl-table-body pl-table-row')) {"
+        + " [...row.children].forEach((c, i) => { const w = c.getBoundingClientRect().width;"
+        + " const key = c.dataset.column || ('#' + i); if (!widest[key] || widest[key].w < c.scrollWidth) {"
+        + " widest[key] = { w: c.scrollWidth, words: c.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60) }; } }); }"
+        + " const least = 'least=' + t.getBoundingClientRect().width + ' ' + heads() + ' cells '"
+        + " + Object.entries(widest).map(([k, c]) => k + '=' + c.w + ' \"' + c.words + '\"').join(' ');"
+        + " t.style.inlineSize = ''; t.style.minInlineSize = '';"
+        + " if (stack != null) { s.setAttribute('data-pl-fit-stack', stack); }"
+        + " if (share != null) { s.setAttribute('data-pl-fit-share', share); s.style.setProperty('--pl-fit-share', share); }"
+        + " else { s.removeAttribute('data-pl-fit-share'); s.style.removeProperty('--pl-fit-share'); }"
+        + " return said + ' | ' + whole + ' | ' + least; }";
 
     /** A full-page screenshot as the page stands, at its width, into {@code build/screens/} under hohenheim.screens. */
     private static void shot(Page shown, String name) throws Exception {

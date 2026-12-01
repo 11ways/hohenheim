@@ -517,9 +517,10 @@ public final class DomainParts {
         CertCoverage coverage = AppHealth.httpsOf(domain, passthrough, working, certificates);
         Row cert = coverage.hasCertificate()
             ? CertificateCoverage.coveringCertificate(domain.get(SiteDomainModel.HOSTNAME), certificates.get()) : null;
+        // The cell carries the words its row draws: its hover where a list cuts it, and its column's floor (S5.7).
         StateLineCell cell = StateLineCell.of(coverage, httpsDetail(domain, coverage, cert));
         if (cert == null) {
-            return cell;
+            return cell.withWords(access);
         }
         Instant expiresOn = cert.get(CertificateModel.EXPIRES_ON);
         Integer certId = cert.get(CertificateModel.ID);
@@ -528,7 +529,7 @@ public final class DomainParts {
             cell = cell.withLink(String.valueOf((Object) cert.get(CertificateModel.NICE_NAME)),
                 CmsRoutes.detail(panelSlug, HohenheimSlugs.CERTIFICATES, certId).toUrl());
         }
-        return cell.withNote(expiresOn != null ? CertificateExpiry.of(expiresOn) : null);
+        return cell.withNote(expiresOn != null ? CertificateExpiry.of(expiresOn) : null).withWords(access);
     }
 
     /**

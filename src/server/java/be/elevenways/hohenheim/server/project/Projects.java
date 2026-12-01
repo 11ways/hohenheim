@@ -503,8 +503,7 @@ public final class Projects {
         List<String> permissions = membershipPermissionsOf(projects);
         List<String> asked = new ArrayList<>();
         for (String permission : new LinkedHashSet<>(permissions)) {
-            asked.add(permission);
-            asked.add(GroupMembershipToken.throughRights(GroupMembershipToken.slugOf(permission)));
+            asked.addAll(GroupMembershipToken.spellings(GroupMembershipToken.slugOf(permission)));
         }
         Map<String, Map<SubjectTag, Boolean>> bySlug = new HashMap<>();
         for (List<String> chunk : BlastCollection.batches(asked, OrmConstants.KEY_CHUNK)) {
@@ -657,7 +656,7 @@ public final class Projects {
         String slug = group == null ? null : group.get(PermissionGroupModel.SLUG);
         // A slug-less group names no membership token, so there is nothing to sweep.
         if (slug != null) {
-            List<String> permissions = List.of(GroupMembershipToken.of(slug), GroupMembershipToken.throughRights(slug));
+            List<String> permissions = GroupMembershipToken.spellings(slug);
             List<UUID> doomed = new ArrayList<>();
             for (Row grant : Models.get(GrantModel.class).find()
                     .where(GrantModel.PERMISSION.in(permissions)).all()) {
