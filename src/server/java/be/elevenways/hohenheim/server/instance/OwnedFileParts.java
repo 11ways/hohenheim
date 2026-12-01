@@ -194,6 +194,10 @@ public final class OwnedFileParts {
      * judged as his write of the file is ({@link #ownersContent}): a change of a key of Hohenheim's is refused naming
      * it, a key the content lacks is carried in from the stored row, told. Runs before a proxy's splice
      * (HohenheimWriteHooks), so the splice never quietly writes a changed entry of Hohenheim's back.
+     *
+     * AIDEV-NOTE: a stored row Hohenheim cannot read holds no key it could carry, and its refusal
+     * (config_file_part_own_unreadable) names this very set as the repair: the set then replaces it, read alone as the
+     * new copy. Judging it against the unreadable row refused every repair (GameDomainIntegrityTest).
      */
     private static void judgeOwnersSet(@NonNull Row row, @NonNull Row stored) {
         Object appId = row.afterWrite(InstanceFileModel.INSTANCE_ID, stored);
@@ -209,8 +213,28 @@ public final class OwnedFileParts {
         }
         String own = stored.get(InstanceFileModel.CONTENT);
         String set = row.get(InstanceFileModel.CONTENT);
+        if (unreadableAlone(part, own == null ? "" : own) != null) {
+            FileFormat.Unreadable replacement = unreadableAlone(part, set == null ? "" : set);
+            if (replacement != null) {
+                throw refusal(replacement, app, path, part);
+            }
+            return;
+        }
         String carried = ownersContent(app, path, part, own == null ? "" : own, set == null ? "" : set);
         row.setIfChanged(InstanceFileModel.CONTENT, carried);
+    }
+
+    /** @return why the format cannot read the document alone as Hohenheim's copy, null when it can */
+    private static FileFormat.@Nullable Unreadable unreadableAlone(@NonNull OwnedFilePart part,
+                                                                   @NonNull String document) {
+        try {
+            part.format().carry(document, document, part.owns(), false);
+            return null;
+        } catch (FileFormat.Unreadable unreadable) {
+            return unreadable;
+        } catch (FileFormat.Taken read) {
+            return null;
+        }
     }
 
     /**

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.RecordedChanges;
@@ -572,12 +573,23 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
             .as("step 2: the hand-authored SRV row was never adopted or deleted")
             .isNotNull();
 
-        // 3. An operator file Hohenheim cannot read refuses the next mapping, naming nothing it would guess at, and
-        //    nothing lands; a readable one is taken as it is, Hohenheim's tables added to it.
+        // 3. An owner's set Hohenheim cannot read is refused by its words, nothing stored. A file stored unreadable
+        //    before that judgement (an older version's row) refuses the next mapping, naming nothing it would guess
+        //    at, and nothing lands; a readable one set over it is taken as it is, Hohenheim's tables added to it.
         var files = Models.get(InstanceFileModel.class);
+        String before = proxyFileRow().get(InstanceFileModel.CONTENT);
+        Row broken = proxyFileRow();
+        broken.set(InstanceFileModel.CONTENT, "motd = \"\"\"never closed\n");
+        assertThat(catchThrowable(() -> files.save(broken)))
+            .as("step 3: the owner's unreadable set is refused by its words")
+            .isInstanceOfSatisfying(Violations.class, violations -> assertThat(violations.all())
+                .anySatisfy(violation -> assertThat(violation.message().key())
+                    .isEqualTo("config_file_part_unreadable")));
+        assertThat((String) proxyFileRow().get(InstanceFileModel.CONTENT))
+            .as("step 3: and nothing of it is stored").isEqualTo(before);
         Row unreadable = proxyFileRow();
         unreadable.set(InstanceFileModel.CONTENT, "motd = \"\"\"never closed\n");
-        files.save(unreadable);
+        OwnedFileParts.byHohenheim(() -> files.save(unreadable));
         Throwable refused = catchThrowable(() -> GameDomains.applyAuthorized(actor,
             mappingRow(domainId, backendId, proxyId)));
         assertThat(refused)
