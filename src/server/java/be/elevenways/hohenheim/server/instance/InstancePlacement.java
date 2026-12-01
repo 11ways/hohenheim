@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Permission;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * WHERE a new instance lands, and who gets to decide.
@@ -336,7 +338,7 @@ public final class InstancePlacement {
                     .withArg("held", InstanceCapacity.heldOn(Objects.requireNonNull(emptiestFull))));
             }
             if (unmeasured != null) {
-                throw Violations.ofForm(capacityUnproven(unmeasured));
+                throw Violations.ofForm(capacityUnproven(HostModel.labelOf(unmeasured)));
             }
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("no_placement_available").withArg("hosts",
                 TenantWrites.isTenantOriginated() ? List.of(HohenheimMicrocopy.VIOLATIONS.of("placement_hosts_withheld"))
@@ -346,9 +348,12 @@ public final class InstancePlacement {
         return chosen;
     }
 
-    /** @return the chooser's refusal of a host it cannot ration: no memory reading inside the freshness bound */
-    private static @NonNull Microcopy capacityUnproven(int serverId) {
-        return PlacementRefusal.CAPACITY_UNPROVEN.text().withArg("name", HostModel.labelOf(serverId));
+    /**
+     * @param name the host's name ({@link HostModel#labelOf})
+     * @return the chooser's refusal of a host it cannot ration: no memory reading inside the freshness bound
+     */
+    private static @NonNull Microcopy capacityUnproven(@NonNull String name) {
+        return PlacementRefusal.CAPACITY_UNPROVEN.text().withArg("name", name);
     }
 
     /**
@@ -368,21 +373,51 @@ public final class InstancePlacement {
      * @return the first refusal in the gate's own words, null when an ordinary new app could land here
      */
     public static @Nullable Microcopy hostRefusal(@NonNull Row server) {
+        return hostRefusals(List.of(server)).apply(server);
+    }
+
+    /**
+     * {@link #hostRefusal} of each of these hosts, the workloads they hold and the memory booked on them read once for
+     * all of them: a list of hosts reads as many statements for one host as for many.
+     *
+     * @return the verdict of each of these hosts; one bad host record throws for that host alone
+     */
+    public static @NonNull Function<Row, @Nullable Microcopy> hostRefusals(@NonNull List<Row> servers) {
+        List<Integer> ids = new ArrayList<>();
+        for (Row server : servers) {
+            Integer id = server.get(HostModel.ID);
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        Map<Integer, List<Row>> residents = KeyedRows.byAsked(Models.get(InstanceModel.class).find()
+            .orderBy(InstanceModel.ID, SortOrder.ASC), InstanceModel.HOST_ID, ids);
+        Map<Integer, Long> booked = InstanceCapacity.bookedMbOn(ids);
+        return server -> hostRefusal(server, residents, booked);
+    }
+
+    /**
+     * @param residents the workloads on each host, by server id
+     * @param booked    the memory booked on each host, by server id
+     */
+    private static @Nullable Microcopy hostRefusal(@NonNull Row server, @NonNull Map<Integer, List<Row>> residents,
+                                                   @NonNull Map<Integer, Long> booked) {
         Integer serverId = server.get(HostModel.ID);
         if (serverId == null) {
             return PlacementRefusal.NOT_ADMITTED.text()
                 .withArg("name", String.valueOf((Object) server.get(HostModel.NAME)));
         }
-        Row resident = Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(serverId)).first();
-        String owner = resident == null ? OwnerBudget.INSTANCES.operatorBucket()
-            : resident.get(InstanceModel.QUOTA_BUCKET);
+        List<Row> held = residents.getOrDefault(serverId, List.of());
+        String owner = held.isEmpty() ? OwnerBudget.INSTANCES.operatorBucket()
+            : held.get(0).get(InstanceModel.QUOTA_BUCKET);
         Microcopy first = null;
         String runtime = HostModel.runtimeOf(server);
         for (WorkloadIsolation isolation : InstanceKinds.isolationsOn(runtime)) {
-            Microcopy refusal = HostAdmission.instancePlacementRefusal(serverId, isolation, owner);
+            Microcopy refusal = HostAdmission.instancePlacementRefusal(server, isolation, owner, () -> held);
             if (refusal == null) {
-                return InstanceCapacity.budgetMbOf(server) == null ? capacityUnproven(serverId)
-                    : InstanceCapacity.fullRefusal(serverId, smallestNewAppMbOn(runtime));
+                return InstanceCapacity.budgetMbOf(server) == null ? capacityUnproven(HostModel.labelOf(server))
+                    : InstanceCapacity.fullRefusal(server, booked.getOrDefault(serverId, 0L),
+                        smallestNewAppMbOn(runtime));
             }
             if (first == null) {
                 first = refusal;

@@ -37,7 +37,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.nio.file.FileStore;
-import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -110,9 +109,11 @@ public final class HostAttention {
 
     /** @param heldBack what each host holds back ({@link AppHealth#heldBackByHost}), read once for the tier */
     static void hostsTakingNoApps(List<AttentionItem> items, Map<Integer, AppHealth.HeldBack> heldBack) {
-        for (Row server : Models.get(HostModel.class).find().all()) {
+        List<Row> servers = Models.get(HostModel.class).find().all();
+        Map<Integer, HostVerdict> verdicts = HostVerdict.ofAll(servers);
+        for (Row server : servers) {
             int id = server.get(HostModel.ID);
-            HostVerdict verdict = HostVerdict.of(server);
+            HostVerdict verdict = verdicts.get(id);
             AppHealth.HeldBack held = heldBack.get(id);
             AttentionSeverity raised = verdict.standing().severity();
             if (raised == null && held == null) {
@@ -168,7 +169,7 @@ public final class HostAttention {
         for (Supplier<String> setting : List.<Supplier<String>>of(() -> DataDirectory.path().toString(),
                 () -> DatabaseBackups.backupRoot().toString())) {
             Path path = pathOf(setting);
-            FileStore store = path == null ? null : storeOf(path);
+            FileStore store = path == null ? null : DiskSpace.storeOf(path);
             DiskSpace space = store == null || !seen.add(store) ? null : measure.apply(store);
             if (space == null) {
                 continue;
@@ -185,7 +186,7 @@ public final class HostAttention {
             return;
         }
         Path volumeRoot = pathOf(VolumeBackends::volumeRoot);
-        FileStore localVolumes = volumeRoot == null ? null : storeOf(volumeRoot);
+        FileStore localVolumes = volumeRoot == null ? null : DiskSpace.storeOf(volumeRoot);
         for (Row server : Models.get(HostModel.class).find().all()) {
             if (HostMode.LOCAL.declaredBy(server) && localVolumes != null && measured.contains(localVolumes)) {
                 continue;
@@ -215,20 +216,6 @@ public final class HostAttention {
         } catch (InvalidPathException unusable) {
             return null;
         }
-    }
-
-    /** @return the filesystem holding {@code path}, or its nearest existing parent; null when none answers */
-    private static @Nullable FileStore storeOf(@NonNull Path path) {
-        for (Path at = path.toAbsolutePath(); at != null; at = at.getParent()) {
-            if (Files.exists(at)) {
-                try {
-                    return Files.getFileStore(at);
-                } catch (IOException unreadable) {
-                    return null;
-                }
-            }
-        }
-        return null;
     }
 
     /** @return the filesystem's size and what an unprivileged writer may use, null when it cannot say */

@@ -86,7 +86,7 @@ final class HohenheimHostTools {
             .route(HostParts.CLEAN_LEFTOVERS, HohenheimMcpAnswers::said)
             .build();
         McpHostTool images = McpCodeTool.single("image_cleanup", HohenheimTools.words("mcp_tool_image_cleanup"),
-            HohenheimTools.destroys(), StackOperations.RECLAIM_IMAGES, HohenheimHostTools::cleanupStarted);
+            HohenheimTools.destroys(), StackOperations.RECLAIM_IMAGES, HohenheimMcpAnswers::said);
         // One effect per tool: removing a medium destroys, a fetch only writes; the tool says destroy.
         McpHostTool media = McpCodeTool.builder("host_media_set", HohenheimTools.words("mcp_tool_host_media_set"),
                 HohenheimTools.destroys())
@@ -151,11 +151,6 @@ final class HohenheimHostTools {
             .build();
         return List.of(hostSet, admission, trust, keyReset, leftovers, images, media, projectSet, personSet,
             addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet, purge);
-    }
-
-    /** The image cleanup runs on after the call: what it removed reaches only Hohenheim's own log. */
-    private static @NonNull McpResponse cleanupStarted(@NonNull McpToolContext context, @Nullable Void none) {
-        return McpResponse.create().line("image cleanup started");
     }
 
     /** A purge is queued on the stack's worker; its history records it once it settled. */

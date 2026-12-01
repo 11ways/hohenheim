@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
-import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -9,8 +8,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.host.HostCapacityView;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
-import be.elevenways.hohenheim.server.auth.HohenheimAccess;
-import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.auth.ReadableRecords;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.PlacementRefusal;
@@ -31,6 +29,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -124,6 +123,19 @@ public final class InstanceCapacity {
     /** How much workload memory (MB) is currently booked on a host. */
     public static long bookedMbOn(int serverId) {
         return Quotas.usedOf(bucketOf(serverId));
+    }
+
+    /** {@link #bookedMbOn(int)} of several hosts in one read of the ledger, by server id. */
+    public static @NonNull Map<Integer, Long> bookedMbOn(@NonNull Collection<Integer> serverIds) {
+        Map<String, Integer> byBucket = new HashMap<>();
+        for (Integer serverId : serverIds) {
+            byBucket.put(bucketOf(serverId), serverId);
+        }
+        Map<Integer, Long> booked = new HashMap<>();
+        if (!byBucket.isEmpty()) {
+            Quotas.usedOf(byBucket.keySet()).forEach((bucket, used) -> booked.put(byBucket.get(bucket), used));
+        }
+        return booked;
     }
 
     /**
@@ -369,12 +381,14 @@ public final class InstanceCapacity {
      * Why this host takes no new app at all, or null: {@link #roomRefusal}'s rule asked for the smallest new app, worded
      * for a reader with no workload in hand (the Hosts list, the host pick's line).
      *
+     * @param server     the host's row, already read
+     * @param bookedMb   what is booked on it now ({@link #bookedMbOn})
      * @param smallestMb what the smallest new app books at its kind's default; 0 when none books memory (never full)
      */
-    public static @Nullable Microcopy fullRefusal(int serverId, long smallestMb) {
-        long free = freeMbOn(serverId);
+    public static @Nullable Microcopy fullRefusal(@NonNull Row server, long bookedMb, long smallestMb) {
+        long free = limitMbOn(server, server.get(HostModel.ID)) - bookedMb;
         return fits(smallestMb, free) ? null : PlacementRefusal.FULL.text()
-            .withArg("name", HostModel.labelOf(serverId))
+            .withArg("name", HostModel.labelOf(server))
             .withArg("free", ByteUnit.MEGABYTE.bytes(Math.max(0, free)))
             .withArg("smallest", ByteUnit.MEGABYTE.bytes(smallestMb));
     }
@@ -391,7 +405,11 @@ public final class InstanceCapacity {
 
     /** @return the cap {@link #reserve} judges a booking on this host against; unbounded without a usable reading */
     private static long limitMbOn(int serverId) {
-        Row server = Models.get(HostModel.class).findById(serverId);
+        return limitMbOn(Models.get(HostModel.class).findById(serverId), serverId);
+    }
+
+    /** @param server the host's row, null for one that is gone */
+    private static long limitMbOn(@Nullable Row server, int serverId) {
         Long budget = server == null ? null : budgetMbOf(server);
         return budget == null ? Long.MAX_VALUE : bookableMbOn(serverId, budget) + pendingReleaseOn(serverId);
     }
@@ -458,9 +476,7 @@ public final class InstanceCapacity {
     /** @return an app by its code and name, null when the work in flight may not read it */
     private static @Nullable String appSaid(@NonNull Row app) {
         Integer id = app.get(InstanceModel.ID);
-        boolean readable = id != null && TenantWrites.systemOrCaller(ctx -> HohenheimAccess.isAdmin(ctx)
-            || (ctx.actsAsPerson() && HohenheimAccess.reachesRecord(ctx, InstanceModel.MODEL_ID, id,
-                HohenheimCapabilities.VIEW)));
+        boolean readable = ReadableRecords.readable(InstanceModel.MODEL_ID, id);
         if (!readable) return null;
         String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
         String name = String.valueOf((Object) app.get(InstanceModel.NAME));

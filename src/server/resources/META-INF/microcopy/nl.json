@@ -5891,8 +5891,24 @@
     "text": "Losse images en vervangen versies van beheerde images verwijderen? Images die in gebruik zijn blijven staan, en wat verdwijnt wordt bij de volgende deploy die het nodig heeft opnieuw gedownload.",
     "scope": "stack"
   },
-  "reclaim_images_started": {
-    "text": "Images opruimen gestart; het resultaat verschijnt in de serverlog",
+  "image_sweep_done": {
+    "text": ".match {$removed :integer}\none {{De image-opruiming verwijderde 1 image en won {$bytes :bytes} terug; per host: {$hosts}. Alleen de images die stacks gebruiken worden opgeruimd.}}\n* {{De image-opruiming verwijderde {$removed :integer} images en won {$bytes :bytes} terug; per host: {$hosts}. Alleen de images die stacks gebruiken worden opgeruimd.}}",
+    "scope": "stack"
+  },
+  "image_sweep_host": {
+    "text": "{$name} {$removed :integer} verwijderd ({$bytes :bytes}) en {$left :integer} voorlopig behouden",
+    "scope": "stack"
+  },
+  "image_sweep_no_stack": {
+    "text": "{$name} ongemoeid omdat er geen stack draait",
+    "scope": "stack"
+  },
+  "image_sweep_deploying": {
+    "text": "{$name} ongemoeid terwijl er een stack deployt",
+    "scope": "stack"
+  },
+  "image_sweep_unreachable": {
+    "text": "{$name} ongemoeid omdat zijn Docker-daemon niet antwoordde",
     "scope": "stack"
   },
   "deploy_queued": [
@@ -21279,7 +21295,7 @@
   "mcp_client_key_kind": {"text": "ssh maakt een nieuwe SSH-clientsleutel; incus maakt een nieuw Incus-clientcertificaat. Een soort die de host niet heeft, wordt geweigerd.", "scope": "hohenheim"},
   "mcp_tool_host_leftover_cleanup": {"text": "Verwijdert van een Incus-host de gedeelde objecten (isolatie-ACL, brug voor extra netwerkkaarten, aanwezigheidsmerk) die ANDERE Hohenheim-controllers achterlieten, ook die zonder aanwezigheidsstempel, die de geplande opruiming nooit aanraakt. Objecten van deze Hohenheim worden nooit verwijderd, en de daemon weigert er een te verwijderen dat nog gebruikt wordt. Dit kan niet ongedaan worden; oude images zijn image_cleanup. Antwoordt hoeveel objecten verwijderd en hoeveel geweigerd werden.", "scope": "hohenheim"},
   "mcp_code_incus_host": {"text": "De Incus-host, met zijn code (SR1).", "scope": "hohenheim"},
-  "mcp_tool_image_cleanup": {"text": "Start de opruiming van images op elke host die een stack draait, nu in plaats van bij de nachtelijke run: losse images en vervangen versies van de images die stacks gebruiken, worden verwijderd. Images in gebruik, en images jonger dan de minimumleeftijd die de app-instellingen bewaren, blijven; een verwijderd image wordt opnieuw opgehaald bij de volgende deploy die het nodig heeft. Alleen beheerders. Wat andere Hohenheims op een Incus-host achterlieten, is host_leftover_cleanup. Antwoordt meteen dat ze startte; wat ze verwijderde, staat alleen in het eigen logboek van Hohenheim.", "scope": "hohenheim"},
+  "mcp_tool_image_cleanup": {"text": "Start de opruiming van images op elke host die een stack draait, nu in plaats van bij de nachtelijke run: losse images en vervangen versies van de images die stacks gebruiken, worden verwijderd. Images in gebruik, en images jonger dan de minimumleeftijd die de app-instellingen bewaren, blijven; een verwijderd image wordt opnieuw opgehaald bij de volgende deploy die het nodig heeft. Alleen beheerders. Wat andere Hohenheims op een Incus-host achterlieten, is host_leftover_cleanup. Antwoordt wat ze op elke host verwijderde en terugwon, en waarom een host ongemoeid bleef.", "scope": "hohenheim"},
   "mcp_tool_host_media_set": {"text": "Zet een installatiemedium (een ISO waarvan een nieuwe virtuele machine opstart) op een Incus-host door het van een publieke URL op te halen, of verwijdert er een. Het vraagt het recht om installatiemedia te beheren. Een ophaling wordt meteen gecontroleerd en downloadt dan op de achtergrond; het tabblad Installatiemedia van de host toont de voortgang. Een bestaand medium wordt nooit vervangen: verwijder het eerst. Een medium dat aan een app hangt, kan niet verwijderd worden; verwijderen kan niet ongedaan worden. Een ISO uploaden kan alleen in het paneel. Antwoordt dat de ophaling startte of het medium verwijderd werd.", "scope": "hohenheim"},
   "mcp_code_media_host": {"text": "De Incus-host die het medium bewaart, met zijn code (SR1).", "scope": "hohenheim"},
   "mcp_remove_media": {"text": "Waar verwijdert het medium met de naam name van de host; neemt geen url.", "scope": "hohenheim"},
@@ -22459,6 +22475,10 @@
   "instance_backup_past_room": {"text": "De gegevens van {$name} zijn groter dan de werkmap {$folder} kan houden terwijl een back-up gemaakt wordt (tweemaal de gegevens: wat vastgelegd wordt, en het versleutelde archief ernaast; nu {$free :bytes} vrij). Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
   "instance_backup_no_room_for_data": {"text": "{$name} wordt niet geback-upt en blijft draaien: een back-up van zijn {$data :bytes} heeft {$needed :bytes} vrij nodig in de werkmap {$folder} (wat vastgelegd wordt, het versleutelde archief ernaast, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
   "backup_restore_in_place_no_room": {"text": "{$name} wordt niet hersteld en blijft draaien: {$backup} ter plaatse herstellen heeft op zijn volst {$needed :bytes} vrij nodig in de werkmap {$folder} (eerst een verse back-up van zijn {$data :bytes}, dan het archief van {$archive :bytes} en de {$restored :bytes} die het uitpakt, elk opgeruimd voor het volgende, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij. Maak daar ruimte vrij, vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen), of herstel naar een nieuwe app.", "scope": "violations"},
+  "staging_kept": [{"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is op de lijsten Back-ups en Databaseback-ups.", "scope": "violations"}, {"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is met delete en zijn code.", "scope": "violations", "target": "tool"}],
+  "staging_kept_nothing": {"text": "Hohenheim houdt geen back-up of dump op die schijf.", "scope": "violations"},
+  "staging_kept_item": {"text": "{$code} ({$size :bytes})", "scope": "violations"},
+  "staging_kept_others": {"text": ".match {$count :integer}\none {{nog 1 ({$size :bytes})}}\n* {{nog {$count :integer} ({$size :bytes})}}", "scope": "violations"},
   "role_off": {"text": "Deze server bedient dat niet: zijn rol staat hier uit ({$settings}). Een beheerder zet ze aan in de instellingen, onder Rollen; dat werkt na een herstart.", "scope": "violations"},
   "app_files_way_sftp": {"text": ".match {$own :string}\ntrue {{Grote bestanden gaan erin via SFTP: {$host}, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, en de sleutel waarmee je nu aanroept is er een, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}\n* {{Grote bestanden gaan erin via SFTP: {$host}, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}", "scope": "hohenheim"},
   "app_files_way_sftp_here": {"text": ".match {$own :string}\ntrue {{Grote bestanden gaan erin via SFTP: het eigen adres van deze server, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, en de sleutel waarmee je nu aanroept is er een, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}\n* {{Grote bestanden gaan erin via SFTP: het eigen adres van deze server, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}", "scope": "hohenheim"},

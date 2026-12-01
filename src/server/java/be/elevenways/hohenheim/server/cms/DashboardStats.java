@@ -100,13 +100,13 @@ final class DashboardStats {
             panel, HohenheimSlugs.APPS);
     }
 
-    /** Every host, tallied by its verdict's standing (the Hosts list's state cell). */
+    /** Every host, tallied by its verdict's standing (the Hosts list's state cell), the verdicts read for all at once. */
     private static @NonNull DashboardStat hosts(@NonNull Panel panel, @NonNull AccessContext access,
                                                 AppDirectory.@NonNull Wording words) {
         List<Row> servers = AppDirectory.listed(panel, HohenheimSlugs.HOSTS, access);
         Map<HostStanding, Integer> tally = new EnumMap<>(HostStanding.class);
-        for (Row server : servers) {
-            tally.merge(HostVerdict.of(server).standing(), 1, Integer::sum);
+        for (HostVerdict verdict : HostVerdict.ofAll(servers).values()) {
+            tally.merge(verdict.standing(), 1, Integer::sum);
         }
         List<Microcopy> parts = new ArrayList<>(tally.size());
         tally.forEach((standing, count) -> parts.add(standing.tally(count)));

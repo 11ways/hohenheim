@@ -11,7 +11,10 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 
 /**
@@ -35,11 +38,37 @@ record HostVerdict(@NonNull HostStanding standing, @Nullable Microcopy reason,
 
     /** @return this host's verdict, read from its stored row and the gate */
     static @NonNull HostVerdict of(@NonNull Row server) {
+        return of(server, InstancePlacement::hostRefusal);
+    }
+
+    /**
+     * @return the verdict of each of these hosts, by server id, the gate's reads asked once for all of them
+     *         ({@link InstancePlacement#hostRefusals}): a list of hosts reads as many statements for one as for many
+     */
+    static @NonNull Map<Integer, HostVerdict> ofAll(@NonNull List<Row> servers) {
+        Function<Row, @Nullable Microcopy> refusals;
+        try {
+            refusals = InstancePlacement.hostRefusals(servers);
+        } catch (RuntimeException unreadable) {
+            // The reads every host shares failed: each host reads as unreadable, as one bad record does on its own.
+            refusals = server -> {
+                throw unreadable;
+            };
+        }
+        Map<Integer, HostVerdict> verdicts = new HashMap<>();
+        for (Row server : servers) {
+            verdicts.put(server.get(HostModel.ID), of(server, refusals));
+        }
+        return verdicts;
+    }
+
+    /** @param refusals the gate's refusal of an admitted host, null when it takes new apps */
+    private static @NonNull HostVerdict of(@NonNull Row server, @NonNull Function<Row, @Nullable Microcopy> refusals) {
         String admission = server.get(HostModel.ADMISSION);
         if (HostModel.ADMISSION_ADMITTED.equals(admission)) {
             Microcopy refusal;
             try {
-                refusal = InstancePlacement.hostRefusal(server);
+                refusal = refusals.apply(server);
             } catch (RuntimeException unreadable) {
                 // One bad host record must never take a list or the dashboard down; it takes nothing either.
                 return new HostVerdict(HostStanding.REFUSING, null, PlacementRefusal.Remedy.OPEN_HOST);

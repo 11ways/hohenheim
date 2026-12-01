@@ -57,7 +57,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -383,7 +382,7 @@ final class AppHealth {
         Row instance = facts.instances.get(site.get(SiteModel.INSTANCE_ID));
         if (instance != null) {
             Verdict workload = workloadVerdict(instance, facts.runtimes.get(instance.get(InstanceModel.ID)), delegated,
-                viewer);
+                viewer, facts.placements());
             if (workload != null) {
                 return workload;
             }
@@ -471,10 +470,11 @@ final class AppHealth {
      * @param runtime the row whose status speaks for the workload's runtime (ApplicationReleases.runtimeRows)
      */
     private static @Nullable Verdict workloadVerdict(@NonNull Row instance, @NonNull Row runtime, boolean delegated,
-                                                     @Nullable AccessContext viewer) {
-        Microcopy refusal = OwnedInstances.placementReasonOf(instance, delegated, viewer);
+                                                     @Nullable AccessContext viewer,
+                                                     OwnedInstances.@NonNull Placements placements) {
+        Microcopy refusal = OwnedInstances.placementReasonOf(instance, delegated, viewer, placements);
         if (refusal != null) {
-            return Verdict.heldBy(OwnedInstances.placementHost(instance),
+            return Verdict.heldBy(placements.hostOf(instance),
                 RecordHealth.broken(Headline.ERROR_PAGE.copy()).detail(refusal));
         }
         InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
@@ -1177,13 +1177,11 @@ final class AppHealth {
                                  @NonNull Supplier<Map<Integer, Instant>> deploys,
                                  @NonNull Supplier<Map<Integer, Row>> staleCredentials,
                                  @NonNull Function<Row, @Nullable String> staleNamed,
-                                 @NonNull Map<String, Optional<Microcopy>> placements,
-                                 @NonNull Map<String, Integer> placementHosts) {
+                                 OwnedInstances.@NonNull Placements placements) {
 
-        /** @return the host this instance's placement asks, read once per stored host for the page */
+        /** @return the host this instance's placement asks, read once for the page */
         int placementHost(@NonNull Row instance) {
-            return this.placementHosts.computeIfAbsent(String.valueOf((Object) instance.get(InstanceModel.HOST_ID)),
-                ignored -> OwnedInstances.placementHost(instance));
+            return this.placements.hostOf(instance);
         }
 
         static @NonNull InstanceFacts of(@NonNull List<Row> instances) {
@@ -1207,7 +1205,7 @@ final class AppHealth {
                 () -> deploys.updateAndGet(read -> read != null ? read : lastDeploys(instances)), staleRead,
                 database -> staleNames.updateAndGet(read -> read != null ? read
                     : TenantDatabases.shownNamesOf(List.copyOf(staleRead.get().values()))).apply(database),
-                new HashMap<>(), new HashMap<>());
+                OwnedInstances.Placements.of(instances));
         }
 
         /** @return the row whose status speaks for this instance's runtime, the instance itself when none other */
@@ -1268,7 +1266,8 @@ final class AppHealth {
                              @NonNull Map<Integer, Row> instances, @NonNull Map<Integer, Row> runtimes,
                              @NonNull Map<Integer, SiteHealth> live,
                              @NonNull Map<Integer, List<RoutingProblem>> problems, @NonNull Set<String> working,
-                             @NonNull Supplier<List<Row>> certificates) {
+                             @NonNull Supplier<List<Row>> certificates,
+                             OwnedInstances.@NonNull Placements placements) {
 
         static @NonNull SiteFacts of(@NonNull List<Row> sites) {
             return of(sites, null);
@@ -1315,7 +1314,8 @@ final class AppHealth {
                 }
             }
             return new SiteFacts(domains, paths, instances, ApplicationReleases.runtimeRows(new ArrayList<>(
-                instances.values())), live, problems, workingNames(), certificateRows(access));
+                instances.values())), live, problems, workingNames(), certificateRows(access),
+                OwnedInstances.Placements.of(instances.values()));
         }
     }
 }

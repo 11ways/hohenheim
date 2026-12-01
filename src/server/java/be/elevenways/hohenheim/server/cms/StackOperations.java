@@ -11,12 +11,11 @@ import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
-import be.elevenways.hohenheim.server.docker.DockerReclaim;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.server.task.ReclaimDockerImages;
 import be.elevenways.protoblast.common.Blast;
-import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
@@ -31,7 +30,6 @@ import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -124,8 +122,8 @@ public final class StackOperations {
         .command(CmsCommands.EXTERNAL)
         .register();
 
-    /** Starts the image reclaim sweep over every daemon, the nightly ReclaimDockerImages task's own. */
-    public static final Operation<Void, Void, Void> RECLAIM_IMAGES =
+    /** Runs the image reclaim sweep over every daemon, the nightly ReclaimDockerImages task's own, and says its result. */
+    public static final Operation<Void, Void, Microcopy> RECLAIM_IMAGES =
         Operation.declare(HohenheimIds.id("reclaim_images"))
             .happened(OperationSentences.of("reclaim_images"))
             .label(HohenheimMicrocopy.STACK.of("reclaim_images"))
@@ -135,6 +133,7 @@ public final class StackOperations {
             .verb(HohenheimVerbs.RECLAIM_IMAGES)
             .noun(HostModel.REF)
             .gate(HohenheimSources.OPERATOR)
+            .result(Microcopy.class)
             .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE)
             .command(CmsCommands.EXTERNAL)
             .register();
@@ -197,10 +196,12 @@ public final class StackOperations {
         });
         OperationHandlers.attach(REFRESH)
             .handle(call -> StackRuntime.get().refreshStatus(call.subject().get(StackModel.ID)));
-        OperationHandlers.attach(RECLAIM_IMAGES).handle(call -> {
-            reclaimInBackground();
-            return null;
-        });
+        // AIDEV-NOTE: the reclaim runs on the caller's thread so its answer is what it removed and reclaimed on each
+        // host and why a host was left alone, never only "started" with the outcome in the server log (brief F27). A
+        // sweep is a few daemon round-trips and image removals; the nightly task runs the same sweep unattended.
+        OperationHandlers.attach(RECLAIM_IMAGES).handle(call -> StackRuntime.Sweep.said(StackRuntime.get()
+            .reclaimImages(ReclaimDockerImages.minimumAge(),
+                HohenheimSettings.isOn(HohenheimSettings.Stacks.RECLAIM_UNTRACKED))));
         OperationHandlers.attach(DELETE_STACK).handle(call -> deleteStack(call.subject()));
         OperationHandlers.attach(DELETE_SERVICE).handle(call -> deleteService(call.subject()));
     }
@@ -211,21 +212,6 @@ public final class StackOperations {
     /** Loads the class, declaring the operations and attaching their handlers; idempotent. */
     public static void init() {
         // The static initializer did the work.
-    }
-
-    /**
-     * A sweep visits every daemon and can remove multi-GB images, so it never runs on the request thread; the outcome
-     * lands in the server log exactly like the nightly task's, and a runtime stop waits for a sweep under way.
-     */
-    private static void reclaimInBackground() {
-        HandlerSupport.inBackground(() -> {
-            Map<String, DockerReclaim.Outcome> outcomes = StackRuntime.get().reclaimImages(
-                ReclaimDockerImages.minimumAge(), HohenheimSettings.isOn(HohenheimSettings.Stacks.RECLAIM_UNTRACKED));
-            DockerReclaim.Outcome total = outcomes.values().stream()
-                .reduce(DockerReclaim.Outcome.EMPTY, DockerReclaim.Outcome::plus);
-            Blast.log("DOCKER RECLAIM: manual sweep removed", total.removed(), "images,", total.megabytes(),
-                "MiB, skipped", total.skipped());
-        });
     }
 
     /**

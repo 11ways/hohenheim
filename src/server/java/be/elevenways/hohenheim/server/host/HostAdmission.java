@@ -24,6 +24,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The placement gate the host record exists for: NEW tenant-authored workloads
@@ -60,8 +61,17 @@ public final class HostAdmission {
     public static void requireInstancePlacement(int serverId,
                                                 @NonNull WorkloadIsolation isolation,
                                                 @Nullable String ownerBucket) {
+        refusedInTenantWords(() -> placementChecks(serverId, isolation, ownerBucket));
+    }
+
+    /**
+     * Runs the gate's checks, a refusal a tenant caused said without the host's name.
+     *
+     * @throws Violations the checks' refusal, worded for its caller
+     */
+    private static void refusedInTenantWords(@NonNull Runnable checks) {
         try {
-            placementChecks(serverId, isolation, ownerBucket);
+            checks.run();
         } catch (Violations refused) {
             // AIDEV-NOTE: EVERY refusal below interpolates the host's NAME, and a tenant
             // reaches this gate by clicking Deploy on their own instance -- the /manage
@@ -86,6 +96,14 @@ public final class HostAdmission {
             throw Violations.ofForm(PlacementRefusal.NOT_ADMITTED.text()
                 .withArg("name", String.valueOf(serverId)));
         }
+        placementChecks(server, serverId, isolation, ownerBucket, () -> residentsOn(serverId));
+    }
+
+    /** @param residents every workload on the host, read only when its dedication asks */
+    private static void placementChecks(@NonNull Row server, int serverId,
+                                        @NonNull WorkloadIsolation isolation,
+                                        @Nullable String ownerBucket,
+                                        @NonNull Supplier<List<Row>> residents) {
         String admission = server.get(HostModel.ADMISSION);
         if (!HostModel.ADMISSION_ADMITTED.equals(admission)) {
             throw Violations.ofForm(PlacementRefusal.NOT_ADMITTED.text()
@@ -102,7 +120,7 @@ public final class HostAdmission {
                 .withArg("name", String.valueOf((Object) server.get(HostModel.NAME))));
         }
         requirePostureSatisfies(server, isolation);
-        requireDedicationRespected(server, serverId, ownerBucket);
+        requireDedicationRespected(server, ownerBucket, residents);
         requireKernelTruth(server);
         requirePreflightVerdictForPosture(server);
         requireRecentContact(server);
@@ -197,18 +215,27 @@ public final class HostAdmission {
      */
     public static void requireDedicationRespected(@NonNull Row server, int serverId,
                                                   @Nullable String ownerBucket) {
+        requireDedicationRespected(server, ownerBucket, () -> residentsOn(serverId));
+    }
+
+    /** @param residents every workload on the host, read only for a dedicated one */
+    private static void requireDedicationRespected(@NonNull Row server, @Nullable String ownerBucket,
+                                                   @NonNull Supplier<List<Row>> residents) {
         if (!HostModel.POSTURE_DEDICATED.equals(server.get(HostModel.POSTURE))) {
             return;
         }
-        for (Row instance : Models.get(InstanceModel.class).find()
-                .where(InstanceModel.HOST_ID.eq(serverId))
-                .all()) {
+        for (Row instance : residents.get()) {
             String charged = instance.get(InstanceModel.QUOTA_BUCKET);
             if (charged == null || !charged.equals(ownerBucket)) {
                 throw Violations.ofForm(PlacementRefusal.DEDICATED_TO_OTHER.text()
                     .withArg("name", String.valueOf((Object) server.get(HostModel.NAME))));
             }
         }
+    }
+
+    /** @return every workload on this host, as the dedication check reads them */
+    public static @NonNull List<Row> residentsOn(int serverId) {
+        return Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(serverId)).all();
     }
 
     /**
@@ -464,8 +491,28 @@ public final class HostAdmission {
     public static @Nullable Microcopy instancePlacementRefusal(int serverId,
                                                                @NonNull WorkloadIsolation isolation,
                                                                @Nullable String ownerBucket) {
+        return refusalOf(() -> requireInstancePlacement(serverId, isolation, ownerBucket), serverId);
+    }
+
+    /**
+     * {@link #instancePlacementRefusal(int, WorkloadIsolation, String)} of a host whose row is already read: what a
+     * list of hosts asks of each one without reading it again.
+     *
+     * @param residents every workload on the host, as {@link #residentsOn} reads them; asked only of a dedicated host
+     */
+    public static @Nullable Microcopy instancePlacementRefusal(@NonNull Row server,
+                                                               @NonNull WorkloadIsolation isolation,
+                                                               @Nullable String ownerBucket,
+                                                               @NonNull Supplier<List<Row>> residents) {
+        int serverId = server.get(HostModel.ID);
+        return refusalOf(() -> refusedInTenantWords(() -> placementChecks(server, serverId, isolation, ownerBucket,
+            residents)), serverId);
+    }
+
+    /** @return the first refusal's message of the gate {@code gate} runs, or null when it passes */
+    private static @Nullable Microcopy refusalOf(@NonNull Runnable gate, int serverId) {
         try {
-            requireInstancePlacement(serverId, isolation, ownerBucket);
+            gate.run();
             return null;
         } catch (Violations refused) {
             List<Violation> all = refused.all();

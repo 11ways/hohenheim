@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.files;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.PosixPaths;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.validation.Violation;
@@ -31,8 +32,10 @@ import java.util.function.Supplier;
  * {@link InstanceFilePath}'s one refusal, because they lie outside every volume.
  *
  * AIDEV-NOTE: the service's capability refusals ({@code instance_not_permitted}, {@code site_files_not_permitted})
- * reach the client as PERMISSION_DENIED in their own words; every other refusal is a worded failure. A site's tree
- * has the one root "/", so no directory of it is virtual.
+ * reach the client as PERMISSION_DENIED in their own words; every other refusal is a worded failure, in the words a
+ * tool's caller reads ({@link McpToolSurface#forTool}): a file-transfer client has no screen, so a refusal pointing at
+ * a tab ("the proxy's Backends tab") names the tool that does it instead. A site's tree has the one root "/", so no
+ * directory of it is virtual.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -174,7 +177,8 @@ final class InstanceSftpMount implements SftpMount {
 
 
     /**
-     * Runs one file-manager call, turning the capability refusal into the permission refusal SFTP reports.
+     * Runs one file-manager call, turning the capability refusal into the permission refusal SFTP reports and every
+     * other refusal into the words a tool's caller reads.
      *
      * AIDEV-NOTE: the violation's key is compared with {@link HohenheimRefusalReason#code()}, which IS the key the
      * service gates throw ({@code OperationGates}), so the mapping reads the refusal's home instead of a literal.
@@ -183,6 +187,7 @@ final class InstanceSftpMount implements SftpMount {
         try {
             return call.get();
         } catch (Violations refused) {
+            List<Violation> worded = new ArrayList<>();
             for (Violation violation : refused) {
                 String key = violation.message().key();
                 if (HohenheimRefusalReason.INSTANCE_NOT_PERMITTED.code().equals(key)
@@ -190,8 +195,10 @@ final class InstanceSftpMount implements SftpMount {
                     throw new DomainRefusal(ZenitRefusalReason.PERMISSION_DENIED,
                         "The file manager refused the capability this SFTP request needs", violation.message());
                 }
+                worded.add(new Violation(violation.fieldName(), violation.path(), violation.value(),
+                    McpToolSurface.forTool(violation.message()), violation.subject(), violation.proposal()));
             }
-            throw refused;
+            throw new Violations(worded);
         }
     }
 }

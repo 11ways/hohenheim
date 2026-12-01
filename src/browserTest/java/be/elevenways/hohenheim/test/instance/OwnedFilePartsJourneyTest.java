@@ -584,9 +584,11 @@ class OwnedFilePartsJourneyTest {
                         SftpTestClient.refusal(catchThrowable(() -> SftpTestClient.writeBytes(his.sftp(), path,
                             motd.replace("\"craftmine\", \"beta\"", "\"beta\", \"craftmine\"")
                                 .getBytes(StandardCharsets.UTF_8))));
-                        assertThat(his.said()).as("step 4b: THE ASSERTION, Hohenheim's line refused in words")
+                        assertThat(his.said()).as("step 4b: THE ASSERTION, Hohenheim's line refused in words naming "
+                                + "the way a file-transfer user can take, the tool, never a tab he has no screen for")
                             .anySatisfy(line -> assertThat(line).contains("is Hohenheim's")
-                                .contains("Nothing was written"));
+                                .contains("Nothing was written").contains("proxy_backend_set")
+                                .doesNotContain("Backends tab"));
                         assertThat(daemon.text(path)).as("step 4b: nothing written").isEqualTo(motd);
                     }
                 } finally {

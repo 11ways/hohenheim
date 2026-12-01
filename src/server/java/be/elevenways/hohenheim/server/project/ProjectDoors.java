@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.project;
 
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.ProjectModel;
@@ -23,10 +24,13 @@ import be.elevenways.zenit.common.brand.BrandEndpoints;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.ErrorResponse;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.Endpoint;
+import be.elevenways.zenit.server.http.Doors;
 import be.elevenways.zenit.server.http.ErrorPageProviders;
+import be.elevenways.zenit.server.http.Middleware;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -37,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A project's addresses as doors of its permission group (zenit-auth {@link GroupDoors}): the exact hostnames of an
@@ -61,6 +66,9 @@ public final class ProjectDoors {
 
     /** The panels' own error page, which draws a refusal in the shell of the panel pinned on the request. */
     private static final CmsErrorPageProvider PANEL_ERRORS = new CmsErrorPageProvider();
+
+    /** The installed pin of the address's panel, once per JVM. */
+    private static final AtomicReference<Middleware> DOOR_PANEL = new AtomicReference<>();
 
     /** What a host's door is read from: its domain, its site, the site's holders, the project's name. */
     private static final Set<Identifier> READS = Set.of(
@@ -95,9 +103,28 @@ public final class ProjectDoors {
         // At its address the person's own account stands in the address's shell, its rail beside it like every other
         // page there (board FO135); elsewhere it keeps zenit-auth's card.
         AccountFrame.SEAM.install(new AccountFrame(ProjectDoors::accountFrame));
-        // A refusal at the address that names no page of it (/admin, an unserved route) is drawn in the address's own
-        // shell, as one of its own pages' is: one not-found there.
+        // A refusal at the address is drawn in the address's own shell, as one of its own pages' is: one not-found
+        // there for everyone. A route naming another panel (/admin) is that panel's no more there, so the panels' own
+        // error page, asked first, draws its refusal in the address's shell even for an operator who may open the
+        // other panel; a route naming no panel is drawn there by this module's error page.
+        Middleware.installOnce(DOOR_PANEL, HohenheimIds.id("project_door_panel"), Doors.WEIGHT - 1,
+            (middlePath, conduit) -> pinDoorPanel(conduit));
         ErrorPageProviders.register(ProjectDoors::errorPage);
+    }
+
+    /**
+     * Pins the address's panel on a request at a project's address whose route names another panel: the door's gate
+     * refuses that route, and its refusal is the address's.
+     *
+     * @return null, so the request goes on to the door's gate
+     */
+    private static @Nullable ActionResult<?> pinDoorPanel(@NonNull Conduit conduit) {
+        Panel named = CmsShellFunctions.currentPanel(conduit);
+        Panel manage = named == null ? null : doorPanel(conduit);
+        if (manage != null && named != manage) {
+            CmsShellFunctions.pinPanel(conduit, manage);
+        }
+        return null;
     }
 
     /**
@@ -114,13 +141,13 @@ public final class ProjectDoors {
     }
 
     /**
-     * @return a refusal at a project's address on a route naming no page of its panel, drawn as that panel's own
-     *         refusals are, in its shell for whoever may open it; null elsewhere and on the panel's own routes, which
-     *         the panels' error page draws itself
+     * @return a refusal at a project's address on a route naming no panel, drawn as the address panel's own refusals
+     *         are, in its shell for whoever may open it; null elsewhere and on a route naming a panel, which the
+     *         panels' error page draws itself (another panel's in the address's shell, {@link #pinDoorPanel})
      */
     private static @Nullable RenderTemplateResult errorPage(@NonNull Conduit conduit, @NonNull ErrorResponse error) {
         Panel manage = doorPanel(conduit);
-        if (manage == null || CmsShellFunctions.currentPanel(conduit) == manage) {
+        if (manage == null || CmsShellFunctions.currentPanel(conduit) != null) {
             return null;
         }
         CmsShellFunctions.pinPanel(conduit, manage);

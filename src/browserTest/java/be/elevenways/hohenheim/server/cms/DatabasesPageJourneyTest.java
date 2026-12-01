@@ -309,17 +309,15 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 InstanceBackupModel.SIZE_BYTES.getName(), 4L * 1024 * 1024));
             assertThat(backupsTile()).as("step 5: and its completed backup counts it backed up")
                 .containsExactly(apps[0] + 1, apps[1] + 1);
-            // The tile alone, beside the list of apps it reads (AppDirectory.listed, the Apps list's own source): it
-            // adds no statement per app to what that list costs.
+            // The tile alone reads flat as apps grow: the apps it lists, their newest backups and the databases' dumps
+            // each in one read, whatever their number.
             Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
             AccessContext operator = TenantConduits.operator();
             AppDirectory.Wording words = AppDirectory.Wording.of(operator);
             Runnable backupsTileAlone = () -> DashboardStats.backups(admin, operator, words);
-            Runnable listing = () -> AppDirectory.listed(admin, HohenheimSlugs.INSTANCES, operator);
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource());
-            List<Integer> tileReads = new ArrayList<>();
-            List<Integer> listingReads = new ArrayList<>();
+            List<DatasourceProbe.Statements> reads = new ArrayList<>();
             for (int round = 0; round < 2; round++) {
                 for (int more = 0; round == 1 && more < 3; more++) {
                     app(cleanup, "follows-default-" + more);
@@ -327,12 +325,11 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 // Counted warm, the master nudge the writes asked for settled first (InstanceAttentionTest's measure).
                 assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("step 5: nudges settled").isTrue();
                 backupsTileAlone.run();
-                tileReads.add(probe.statementsOf(backupsTileAlone).prepared().size());
-                listingReads.add(probe.statementsOf(listing).prepared().size());
+                try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                    reads.add(probe.statementsOf(backupsTileAlone));
+                }
             }
-            assertThat(tileReads.get(1) - tileReads.get(0)).as("step 5: THE ASSERTION, the tile adds no read per app "
-                + "to the listing it reads (tile %s, listing %s)", tileReads, listingReads)
-                .isEqualTo(listingReads.get(1) - listingReads.get(0));
+            reads.get(0).requireFlat(reads.get(1), "step 5: THE ASSERTION, the tile reads flat as apps grow");
             assertThat(backupsTile()).as("step 5: the three counted, none backed up")
                 .containsExactly(apps[0] + 1, apps[1] + 4);
         } finally {

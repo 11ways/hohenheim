@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.DatabaseDumpModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
@@ -23,6 +25,7 @@ import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.ReadableRecords;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
@@ -41,8 +44,10 @@ import be.elevenways.hohenheim.server.backup.BackupManifest.InstanceProfile;
 import be.elevenways.hohenheim.server.backup.BackupManifest.TemplateRef;
 import be.elevenways.hohenheim.server.backup.BackupManifest.VariableEntry;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.files.FileFailure;
+import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.project.Projects;
@@ -61,6 +66,7 @@ import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.Zenit;
@@ -72,6 +78,7 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -80,12 +87,14 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -1914,14 +1923,14 @@ public final class InstanceBackups {
         String name = String.valueOf((Object) owner.get(InstanceModel.NAME));
         String folder = staging.toAbsolutePath().toString();
         if (cap <= 0) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room")
+            throw noRoom(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room")
                 .withArg("name", name).withArg("free", freeBytes).withArg("needed", reserve)
-                .withArg("folder", folder));
+                .withArg("folder", folder), staging);
         }
         if (dataBytes != null && backupRoom(dataBytes) > freeBytes) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room_for_data")
+            throw noRoom(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room_for_data")
                 .withArg("name", name).withArg("data", dataBytes).withArg("needed", backupRoom(dataBytes))
-                .withArg("reserve", reserve).withArg("free", freeBytes).withArg("folder", folder));
+                .withArg("reserve", reserve).withArg("free", freeBytes).withArg("folder", folder), staging);
         }
         return cap;
     }
@@ -1929,6 +1938,95 @@ public final class InstanceBackups {
     /** @return the staging room a backup of {@code dataBytes} needs at its fullest: its copies and the reserve */
     public static long backupRoom(long dataBytes) {
         return Math.addExact(Math.multiplyExact(STAGED_COPIES, dataBytes), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+    }
+
+    /** How many of the largest backups and dumps a refusal for room names one by one; the rest are summed. */
+    private static final int KEPT_NAMED = 5;
+
+    /**
+     * A refusal for room on a staging disk, with what this server keeps on that disk said as its own second sentence.
+     *
+     * AIDEV-NOTE: two violations, never the kept sentence as an argument of the first: each is then worded for its
+     * surface on its own (a tool's caller reads "with delete and its code" where a screen says the lists, through the
+     * catalog's tool target), which an argument nested in a message is not.
+     */
+    private static @NonNull Violations noRoom(@NonNull Microcopy words, @NonNull Path staging) {
+        Violations refused = Violations.ofForm(words);
+        refused.addAll(Violations.ofForm(keptBeside(staging)));
+        return refused;
+    }
+
+    /**
+     * What this server keeps on the disk of a staging folder, as a refusal for room says it: the backups and dumps
+     * stored in a folder of this server on that disk, largest first, each by its code and size where the work in
+     * flight may read it, the rest summed, with the way to delete them.
+     *
+     * AIDEV-NOTE: only what the records know (a storage's folder, a row's stored size), never a scan of the disk: what
+     * else fills it (another program's files, an app's volumes) is not Hohenheim's to name.
+     */
+    static @NonNull Microcopy keptBeside(@NonNull Path staging) {
+        FileStore disk = DiskSpace.storeOf(staging);
+        List<Integer> folders = new ArrayList<>();
+        if (disk != null) {
+            for (Row target : Models.get(BackupTargetModel.class).find().all()) {
+                Path folder = HohenheimStorages.localFolderOf(target);
+                if (folder != null && disk.equals(DiskSpace.storeOf(folder))) {
+                    folders.add(target.get(BackupTargetModel.ID));
+                }
+            }
+        }
+        List<Kept> kept = new ArrayList<>();
+        if (!folders.isEmpty()) {
+            for (Row backup : Models.get(InstanceBackupModel.class).find()
+                    .where(InstanceBackupModel.TARGET_ID.in(folders)).all()) {
+                Long size = backup.get(InstanceBackupModel.SIZE_BYTES);
+                Integer instance = backup.get(InstanceBackupModel.INSTANCE_ID);
+                if (size != null && size > 0) {
+                    kept.add(new Kept(InstanceBackupModel.MODEL_ID, backup.get(InstanceBackupModel.ID),
+                        InstanceModel.MODEL_ID, instance, size));
+                }
+            }
+            for (Row dump : Models.get(DatabaseDumpModel.class).find()
+                    .where(DatabaseDumpModel.TARGET_ID.in(folders)).all()) {
+                Long size = dump.get(DatabaseDumpModel.SIZE_BYTES);
+                if (size != null && size > 0) {
+                    kept.add(new Kept(DatabaseDumpModel.MODEL_ID, dump.get(DatabaseDumpModel.ID),
+                        DatabaseModel.MODEL_ID, dump.get(DatabaseDumpModel.DATABASE_ID), size));
+                }
+            }
+        }
+        if (kept.isEmpty()) {
+            return HohenheimMicrocopy.VIOLATIONS.of("staging_kept_nothing");
+        }
+        kept.sort(Comparator.comparingLong(Kept::bytes).reversed());
+        List<Microcopy> named = new ArrayList<>();
+        int others = 0;
+        long othersBytes = 0;
+        for (Kept one : kept) {
+            String code = named.size() < KEPT_NAMED && ReadableRecords.readable(one.readModel(), one.readId())
+                ? RecordCodes.codeUnjudged(one.model(), String.valueOf(one.id())) : null;
+            if (code == null) {
+                others++;
+                othersBytes += one.bytes();
+            } else {
+                named.add(HohenheimMicrocopy.VIOLATIONS.of("staging_kept_item").withArg("code", code)
+                    .withArg("size", one.bytes()));
+            }
+        }
+        if (others > 0) {
+            named.add(HohenheimMicrocopy.VIOLATIONS.of("staging_kept_others").withArg("count", others)
+                .withArg("size", othersBytes));
+        }
+        return HohenheimMicrocopy.VIOLATIONS.of("staging_kept").withArg("kept", List.copyOf(named));
+    }
+
+    /**
+     * One backup or dump kept in a folder of this server.
+     *
+     * @param readModel the record whose reading lets a refusal name it: the app a backup is of, the database of a dump
+     */
+    private record Kept(@NonNull Identifier model, int id, @NonNull Identifier readModel, @Nullable Integer readId,
+                        long bytes) {
     }
 
     /**
@@ -1968,13 +2066,13 @@ public final class InstanceBackups {
         }
         long needed = restoreInPlaceRoom(archive, restoredBytes.longValue(), dataBytes);
         if (needed > free) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_in_place_no_room")
+            throw noRoom(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_in_place_no_room")
                 .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
                 .withArg("backup", InstanceBackupModel.title(backup)).withArg("needed", needed)
                 .withArg("data", dataBytes).withArg("archive", archive.longValue())
                 .withArg("restored", restoredBytes.longValue())
                 .withArg("reserve", DatabaseBackups.DUMP_FREE_RESERVE_BYTES).withArg("free", free)
-                .withArg("folder", root.toAbsolutePath().toString()));
+                .withArg("folder", root.toAbsolutePath().toString()), root);
         }
     }
 

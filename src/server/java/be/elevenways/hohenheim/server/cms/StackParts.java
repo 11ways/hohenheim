@@ -358,9 +358,10 @@ public final class StackParts {
                     (request, status) -> CmsActionResult.refreshWithToast(
                         HohenheimMicrocopy.STACK_STATUS.of(status)))
                 .build(),
-            // Disk reclaim is per DAEMON, not per stack, so it belongs on the page rather than on a row.
-            PanelAction.<Row, Void>places(StackOperations.RECLAIM_IMAGES, ActionPlacement.HEADER,
-                    queued("reclaim_images_started"))
+            // Disk reclaim is per DAEMON, not per stack, so it belongs on the page rather than on a row; its toast is
+            // what it removed on each host.
+            PanelAction.<Row, Microcopy>places(StackOperations.RECLAIM_IMAGES, ActionPlacement.HEADER,
+                    (request, told) -> CmsActionResult.refreshWithToast(told))
                 .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.STACK.of("reclaim_images"),
                     HohenheimMicrocopy.STACK.of("reclaim_images_confirm"), ActionStyle.DEFAULT))
                 .build());

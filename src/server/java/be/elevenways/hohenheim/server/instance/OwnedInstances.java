@@ -10,6 +10,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -18,9 +19,12 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -267,27 +271,98 @@ public final class OwnedInstances {
      * migrate page, and a bad host record must never kill an instance's landing page or a list of its buttons.
      */
     public static @Nullable Microcopy placementRefusal(@NonNull Row instance) {
-        return placementRefusal(instance, new HashMap<>());
+        return Placements.of(List.of(instance)).refusalOf(instance);
     }
 
     /**
-     * {@link #placementRefusal(Row)} keeping each host's answer in {@code asked}, by the instance's stored host, its
-     * isolation and its bucket (everything the gate reads), so a page of instances asks each host once.
+     * The placement answers of one page of instances: every host they name read once, the workloads on the dedicated
+     * ones among those hosts read once for all of them (the only hosts whose answer reads them), and each host's answer
+     * asked once per isolation and bucket (everything the gate reads), so a page reads as many statements for one
+     * host as for many.
      */
-    private static @Nullable Microcopy placementRefusal(@NonNull Row instance,
-                                                        @NonNull Map<String, Optional<Microcopy>> asked) {
-        try {
-            InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
-            // An unknown kind is its own story, and resolving it would throw here.
-            if (handler == null || !isPlacementGated(handler, instance)) {
+    public static final class Placements {
+
+        private final List<Row> instances;
+        private final Map<String, Optional<Microcopy>> asked = new HashMap<>();
+        private @Nullable Map<Integer, Row> hosts;
+        private @Nullable Map<Integer, List<Row>> residents;
+        private @Nullable Set<Integer> residentsAsked;
+
+        private Placements(@NonNull List<Row> instances) {
+            this.instances = instances;
+        }
+
+        /** @param instances the page's instances, whose hosts are read together on the first question */
+        public static @NonNull Placements of(@NonNull Collection<Row> instances) {
+            return new Placements(List.copyOf(instances));
+        }
+
+        /** {@link OwnedInstances#placementRefusal(Row)} of one of the page's instances, a bad host record read as none. */
+        public @Nullable Microcopy refusalOf(@NonNull Row instance) {
+            try {
+                InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
+                // An unknown kind is its own story, and resolving it would throw here.
+                if (handler == null || !isPlacementGated(handler, instance)) {
+                    return null;
+                }
+                String bucket = instance.get(InstanceModel.QUOTA_BUCKET);
+                String key = instance.get(InstanceModel.HOST_ID) + "|" + handler.isolation() + "|" + bucket;
+                return this.asked.computeIfAbsent(key, ignored -> {
+                    Row server = this.serverOf(instance);
+                    int serverId = server.get(HostModel.ID);
+                    return Optional.ofNullable(HostAdmission.instancePlacementRefusal(server, handler.isolation(),
+                        bucket, () -> this.residentsOn(serverId)));
+                }).orElse(null);
+            } catch (RuntimeException failed) {
                 return null;
             }
-            String bucket = instance.get(InstanceModel.QUOTA_BUCKET);
-            String key = instance.get(InstanceModel.HOST_ID) + "|" + handler.isolation() + "|" + bucket;
-            return asked.computeIfAbsent(key, ignored -> Optional.ofNullable(HostAdmission.instancePlacementRefusal(
-                placementHost(instance), handler.isolation(), bucket))).orElse(null);
-        } catch (RuntimeException failed) {
-            return null;
+        }
+
+        /**
+         * {@link OwnedInstances#placementHost} of one of the page's instances.
+         *
+         * @throws IllegalArgumentException when the instance names a host that does not exist
+         */
+        public int hostOf(@NonNull Row instance) {
+            return this.serverOf(instance).get(HostModel.ID);
+        }
+
+        /** @throws IllegalArgumentException when the instance names a host that does not exist */
+        private @NonNull Row serverOf(@NonNull Row instance) {
+            Integer stored = instance.get(InstanceModel.HOST_ID);
+            if (this.hosts == null) {
+                Set<Integer> ids = new HashSet<>();
+                for (Row row : this.instances) {
+                    ids.add(row.get(InstanceModel.HOST_ID));
+                }
+                ids.add(stored);
+                this.hosts = new HashMap<>(HostModel.hostsByStoredId(ids));
+            } else if (!this.hosts.containsKey(stored)) {
+                // An instance beyond the page's own: its host alone.
+                this.hosts.putAll(HostModel.hostsByStoredId(Collections.singletonList(stored)));
+            }
+            Row server = this.hosts.get(stored);
+            if (server == null) {
+                throw new IllegalArgumentException("No server with id " + stored);
+            }
+            return server;
+        }
+
+        /** @return the workloads on this host, read for every dedicated host of the page at once */
+        private @NonNull List<Row> residentsOn(int serverId) {
+            if (this.residents == null) {
+                this.residentsAsked = new HashSet<>();
+                for (Row server : Objects.requireNonNull(this.hosts).values()) {
+                    if (HostModel.POSTURE_DEDICATED.equals(server.get(HostModel.POSTURE))) {
+                        this.residentsAsked.add(server.get(HostModel.ID));
+                    }
+                }
+                this.residentsAsked.add(serverId);
+                this.residents = KeyedRows.byAsked(Models.get(InstanceModel.class).find(), InstanceModel.HOST_ID,
+                    this.residentsAsked);
+            }
+            return Objects.requireNonNull(this.residentsAsked).contains(serverId)
+                ? this.residents.getOrDefault(serverId, List.of()) : HostAdmission.residentsOn(serverId);
         }
     }
 
@@ -310,21 +385,21 @@ public final class OwnedInstances {
      */
     public static @Nullable Microcopy placementReasonOf(@NonNull Row instance, boolean delegated,
                                                         @Nullable AccessContext viewer) {
-        return placementReasonOf(instance, delegated, viewer, new HashMap<>());
+        return placementReasonOf(instance, delegated, viewer, Placements.of(List.of(instance)));
     }
 
     /**
-     * {@link #placementReasonOf(Row, boolean, AccessContext)} for one of a page of instances, the hosts' answers kept
-     * in {@code asked} across the page.
+     * {@link #placementReasonOf(Row, boolean, AccessContext)} for one of a page of instances, the hosts' answers read
+     * once for the page.
      */
     public static @Nullable Microcopy placementReasonOf(@NonNull Row instance, boolean delegated,
                                                         @Nullable AccessContext viewer,
-                                                        @NonNull Map<String, Optional<Microcopy>> asked) {
+                                                        @NonNull Placements placements) {
         // A workload another server holds is placed there: that server judges its placement when the call arrives.
         if (instance instanceof HeldRow) {
             return null;
         }
-        Microcopy refusal = placementRefusal(instance, asked);
+        Microcopy refusal = placements.refusalOf(instance);
         return refusal == null ? null : placementReason(refusal, delegated, viewer);
     }
 

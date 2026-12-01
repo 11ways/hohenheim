@@ -17,7 +17,6 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Reclaims the disk that superseded images occupy on every server hosting a stack.
@@ -63,13 +62,11 @@ public class ReclaimDockerImages extends ScheduledTask {
             return;
         }
 
-        Map<String, DockerReclaim.Outcome> outcomes =
-            StackRuntime.get().reclaimImages(minimumAge(),
-                HohenheimSettings.isOn(HohenheimSettings.Stacks.RECLAIM_UNTRACKED));
-        for (Map.Entry<String, DockerReclaim.Outcome> entry : outcomes.entrySet()) {
-            DockerReclaim.Outcome outcome = entry.getValue();
-            if (outcome.removed() > 0 || outcome.skipped() > 0) {
-                Blast.log("DOCKER RECLAIM:", entry.getKey(), "- removed", outcome.removed(),
+        for (StackRuntime.Sweep sweep : StackRuntime.get().reclaimImages(minimumAge(),
+                HohenheimSettings.isOn(HohenheimSettings.Stacks.RECLAIM_UNTRACKED))) {
+            DockerReclaim.Outcome outcome = sweep.outcome();
+            if (outcome != null && (outcome.removed() > 0 || outcome.skipped() > 0)) {
+                Blast.log("DOCKER RECLAIM:", sweep.server(), "- removed", outcome.removed(),
                     "images,", outcome.megabytes(), "MiB, skipped", outcome.skipped());
             }
         }

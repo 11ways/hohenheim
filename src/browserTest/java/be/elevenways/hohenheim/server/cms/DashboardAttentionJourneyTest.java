@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.host.HostPreflight;
@@ -45,6 +46,7 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.TaskCatalog;
@@ -53,6 +55,7 @@ import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.server.task.TaskRunErrors;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -106,6 +109,7 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
         ProxyServer proxy = null;
         List<Row> instances = new ArrayList<>();
         List<Row> sites = new ArrayList<>();
+        List<Integer> hosts = new ArrayList<>();
         int local = HostModel.localHostId();
         AttentionSubject localHost = AttentionSubject.host(local);
         try {
@@ -294,6 +298,41 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             assertThat(DashboardAttention.fold(admitted.checklist(), List.of(root, held, orphan)).attention())
                 .as("step 9: the root stays, its consequence folds, a rootless consequence stays")
                 .containsExactly(root, orphan);
+
+            // 10. The tiles and the apps they count read as many statements for few apps on one host as for many
+            //     apps on many hosts: every app's host is named, and every host's verdict asked, once for all of them
+            //     (the Apps tile once read the servers three times per app). Counted with no proxy running: a routed
+            //     site's live health reads its workload through the model cache, whose hits and misses vary from one
+            //     read to the next by timing alone, and no site is added here.
+            ServerMain.adoptProxyServer(previous);
+            proxy.stop();
+            proxy = null;
+            Runnable tiles = () -> {
+                AccessContext viewer = TenantConduits.operator();
+                DashboardStats.read(admin, AppDirectory.read(admin, viewer), viewer);
+            };
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(InstanceModel.class)
+                .getResolvedDatasource());
+            DatasourceProbe.Statements few = warmStatements(probe, tiles);
+            for (int i = 1; i <= 2; i++) {
+                instances.add(instance(PREFIX + "more-" + i, local));
+            }
+            few.requireFlat(warmStatements(probe, tiles), "step 10: THE ASSERTION, the tiles read flat as apps grow");
+            for (int i = 1; i <= 2; i++) {
+                hosts.add(HostFixtures.admittedDockerHost(PREFIX + "host-" + i, 16L * 1024));
+                instances.add(instance(PREFIX + "on-host-" + i, hosts.getLast()));
+            }
+            few.requireFlat(warmStatements(probe, tiles), "step 10: THE ASSERTION, and as hosts grow");
+            String grown = adminGet("/admin/dashboard").body();
+            assertThat(tile(grown, "hosts")).as("step 10: each host counted by its own verdict")
+                .contains(">3<").contains("2 take new apps").contains("1 refuses new apps");
+            assertThat(tile(grown, "apps")).as("step 10: every app counted").contains(">7<");
+            assertThat(AppDirectory.read(admin, TenantConduits.operator()).stream()
+                    .filter(app -> app.cells().name().startsWith(PREFIX + "on-host-"))
+                    .map(app -> app.cells().name() + "@" + app.cells().host()).toList())
+                .as("step 10: each app names the host it runs on")
+                .containsExactlyInAnyOrder(PREFIX + "on-host-1@" + PREFIX + "host-1",
+                    PREFIX + "on-host-2@" + PREFIX + "host-2");
         } finally {
             ServerMain.adoptProxyServer(previous);
             if (proxy != null) {
@@ -305,6 +344,9 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             }
             for (Row instance : instances) {
                 HardDeletes.row(Models.get(InstanceModel.class), instance);
+            }
+            for (int host : hosts) {
+                HardDeletes.row(Models.get(HostModel.class), Models.get(HostModel.class).findById(host));
             }
             captured.restore();
         }
@@ -1262,6 +1304,33 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             InstanceModel.HOST_ID.getName(), serverId).forEach(app::set);
         Models.get(InstanceModel.class).save(app);
         return app;
+    }
+
+    /**
+     * What the work reads once warm, counted on this thread alone, the master nudges the writes asked for settled first
+     * (DatabasesPageJourneyTest's measure).
+     *
+     * AIDEV-NOTE: a model cache's freshness check (one primary-key read of {@code zenit_model_generations} per cached
+     * answer it validates) is left out of the count: the translations' and the models' caches validate on their own
+     * clock, and in the runs of 2026-12-01 the counts before and after rows were added differed by these checks alone
+     * (88 to 92 statements, fewer after as often as more), never in step with the rows. Every statement that reads a
+     * row is counted.
+     *
+     * @return the statements the work prepared and executed, cache freshness checks left out
+     */
+    private static DatasourceProbe.Statements warmStatements(DatasourceProbe probe, Runnable work) {
+        assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("nudges settled before a count").isTrue();
+        work.run();
+        DatasourceProbe.Statements all;
+        try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+            all = probe.statementsOf(work);
+        }
+        return new DatasourceProbe.Statements(readsOfRows(all.prepared()), readsOfRows(all.executed()));
+    }
+
+    /** @return the statements that are no model cache's freshness check */
+    private static List<String> readsOfRows(List<String> statements) {
+        return statements.stream().filter(sql -> !sql.contains("\"zenit_model_generations\"")).toList();
     }
 
     /**

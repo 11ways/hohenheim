@@ -966,16 +966,34 @@ public class HostModel extends Model {
      */
     public static @NonNull Map<@Nullable Integer, Integer> canonicalHostIds(
             @NonNull Collection<@Nullable Integer> ids) {
-        Map<Integer, Row> servers = hostsByStoredId(ids);
         Map<Integer, Integer> canonical = new HashMap<>();
+        canonicalServers(ids).forEach((id, server) -> canonical.put(id, server.get(ID)));
+        return canonical;
+    }
+
+    /**
+     * {@link #canonicalNameOf} for many stored host ids at once (the apps of one list), read through
+     * {@link #hostsByStoredId}.
+     *
+     * @return each asked id (null included) to its server's name
+     * @throws IllegalArgumentException when an id names no server, as {@link #canonicalNameOf} does
+     */
+    public static @NonNull Map<@Nullable Integer, String> canonicalNamesOf(
+            @NonNull Collection<@Nullable Integer> ids) {
+        Map<Integer, String> names = new HashMap<>();
+        canonicalServers(ids).forEach((id, server) -> names.put(id, String.valueOf((Object) server.get(NAME))));
+        return names;
+    }
+
+    /** @throws IllegalArgumentException when an asked id names no server */
+    private static @NonNull Map<@Nullable Integer, Row> canonicalServers(@NonNull Collection<@Nullable Integer> ids) {
+        Map<Integer, Row> servers = hostsByStoredId(ids);
         for (Integer id : ids) {
-            Row server = servers.get(id);
-            if (server == null) {
+            if (!servers.containsKey(id)) {
                 throw new IllegalArgumentException("No server with id " + id);
             }
-            canonical.put(id, server.get(ID));
         }
-        return canonical;
+        return servers;
     }
 
     /**
@@ -1070,8 +1088,13 @@ public class HostModel extends Model {
     /** The name a message shows for a server id: its name, or {@code #<id>} for a row that is gone. */
     public static @NonNull String labelOf(int serverId) {
         Row row = Models.get(HostModel.class).findById(serverId);
-        Object name = row != null ? row.get(NAME) : null;
-        return name != null ? String.valueOf(name) : "#" + serverId;
+        return row != null ? labelOf(row) : "#" + serverId;
+    }
+
+    /** {@link #labelOf(int)} of a server row already read. */
+    public static @NonNull String labelOf(@NonNull Row server) {
+        Object name = server.get(NAME);
+        return name != null ? String.valueOf(name) : "#" + server.get(ID);
     }
 
     /** The name a message shows for a {@link #RUNTIME} token: its translated label, the token itself when unknown. */

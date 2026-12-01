@@ -1,7 +1,12 @@
 package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.protoblast.common.value.Percent;
+import java.io.IOException;
+import java.nio.file.FileStore;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * One filesystem's size and what is still free on it, in bytes.
@@ -32,5 +37,19 @@ public record DiskSpace(long totalBytes, long freeBytes) {
     /** @return the share in use, rounded to a whole percent */
     public @NonNull Percent percentUsed() {
         return DiskFill.percentUsed(usedBytes(), this.totalBytes);
+    }
+
+    /** @return the filesystem holding {@code path}, or its nearest existing parent; null when none answers */
+    public static @Nullable FileStore storeOf(@NonNull Path path) {
+        for (Path at = path.toAbsolutePath(); at != null; at = at.getParent()) {
+            if (Files.exists(at)) {
+                try {
+                    return Files.getFileStore(at);
+                } catch (IOException unreadable) {
+                    return null;
+                }
+            }
+        }
+        return null;
     }
 }

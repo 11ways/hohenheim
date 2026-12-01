@@ -40,6 +40,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -370,6 +371,9 @@ final class AppDirectory {
         Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(instances);
         // Where each workload no site serves is reached: every claim and its host read once for the page.
         Map<Integer, List<InstanceEndpointView>> endpoints = InstanceOverview.endpointsOfAll(instances, delegated);
+        Map<Integer, Row> servedBy = delegated ? Map.of() : servingInstancesOf(websites);
+        // Where each app runs, every host named in one read of the servers, never one read per app.
+        Map<Integer, String> hosts = delegated ? Map.of() : hostNames(instances, servedBy.values(), stacks);
         for (Row instance : instances) {
             int id = instance.get(InstanceModel.ID);
             List<Row> served = servingSites.getOrDefault(id, List.of());
@@ -384,20 +388,19 @@ final class AppDirectory {
                 : endpointAddress(endpoints.getOrDefault(id, List.of()), kind != null && kind.supportsSiteUpstream());
             apps.add(new Located(new AppFacts(Source.WORKLOAD, id,
                 String.valueOf((Object) instance.get(InstanceModel.NAME)), kindOf(instance), address,
-                delegated ? null : HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)),
+                delegated ? null : hosts.get(instance.get(InstanceModel.HOST_ID)),
                 mainHttps(names, served, working, certificates, access, panelSlug), workloadHealth.apply(instance),
                 started(runtimes.getOrDefault(id, instance))),
                 InstanceParts.recordRoute(panelSlug, instance, null)));
         }
 
         Function<Row, RecordHealth> websiteHealth = AppHealth.sites(delegated).read(websites, access);
-        Map<Integer, Row> servedBy = delegated ? Map.of() : servingInstancesOf(websites);
         for (Row site : websites) {
             int id = site.get(SiteModel.ID);
             List<Row> names = domains.getOrDefault(id, List.of());
             SiteHostnamesCell address = SiteParts.addressCellOf(site, names);
             apps.add(new Located(new AppFacts(Source.WEBSITE, id, String.valueOf((Object) site.get(SiteModel.NAME)),
-                SiteParts.upstreamLabel(site), address, websiteHost(site, servedBy),
+                SiteParts.upstreamLabel(site), address, websiteHost(site, servedBy, hosts),
                 mainHttps(names, List.of(site), working, certificates, access, panelSlug),
                 websiteHealth.apply(site), null), SiteParts.recordRoute(panelSlug, id)));
         }
@@ -409,7 +412,7 @@ final class AppDirectory {
             apps.add(new Located(new AppFacts(Source.STACK, id, String.valueOf((Object) stack.get(StackModel.NAME)),
                 HohenheimMicrocopy.APP_LIST.of("stack_kind").withArg("count", members.getOrDefault(id, 0L)),
                 new SiteHostnamesCell(null, 0),
-                delegated ? null : HostModel.canonicalNameOf(stack.get(StackModel.HOST_ID)), null,
+                delegated ? null : hosts.get(stack.get(StackModel.HOST_ID)), null,
                 stackHealth.apply(stack), null),
                 CmsRoutes.subpage(panelSlug, HohenheimSlugs.STACKS, id, HohenheimSlugs.Tab.SERVICES)));
         }
@@ -554,12 +557,34 @@ final class AppDirectory {
 
     /**
      * @param servedBy the instances websites serve, by id ({@link #servingInstancesOf}); empty on the delegated panel
+     * @param hosts    the names of the hosts they run on ({@link #hostNames})
      * @return the host of the instance serving this website, null for a website no instance serves
      */
-    private static @Nullable String websiteHost(@NonNull Row site, @NonNull Map<Integer, Row> servedBy) {
+    private static @Nullable String websiteHost(@NonNull Row site, @NonNull Map<Integer, Row> servedBy,
+                                                @NonNull Map<Integer, String> hosts) {
         Integer instanceId = site.get(SiteModel.INSTANCE_ID);
         Row instance = instanceId == null ? null : servedBy.get(instanceId);
-        return instance == null ? null : HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID));
+        return instance == null ? null : hosts.get(instance.get(InstanceModel.HOST_ID));
+    }
+
+    /**
+     * The name of every host these workloads, served instances and stacks run on, by stored host id (null is the local
+     * daemon), as {@link HostModel#canonicalNameOf} names one.
+     */
+    private static @NonNull Map<Integer, String> hostNames(@NonNull List<Row> workloads,
+                                                           @NonNull Collection<Row> served,
+                                                           @NonNull List<Row> stacks) {
+        Set<Integer> ids = new HashSet<>();
+        for (Row instance : workloads) {
+            ids.add(instance.get(InstanceModel.HOST_ID));
+        }
+        for (Row instance : served) {
+            ids.add(instance.get(InstanceModel.HOST_ID));
+        }
+        for (Row stack : stacks) {
+            ids.add(stack.get(StackModel.HOST_ID));
+        }
+        return ids.isEmpty() ? Map.of() : HostModel.canonicalNamesOf(ids);
     }
 
     /** The live (untrashed) sites serving each of these workloads, read once, in stored order. */

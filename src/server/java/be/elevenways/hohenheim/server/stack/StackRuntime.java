@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
@@ -30,6 +31,7 @@ import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -475,7 +477,7 @@ public class StackRuntime {
     // -- disk reclaim ---------------------------------------------------------
 
     /**
-     * Reclaim superseded and dangling images on every daemon that hosts a stack.
+     * Reclaim superseded and dangling images on every daemon that hosts a stack, and say for every host what was done.
      * {@link DockerReclaim} owns the rules; this owns the WIRING -- which image
      * references count as declared, which is every image any stack service names on
      * that server, enabled or not (a disabled stack's image must stay pinned so
@@ -487,33 +489,107 @@ public class StackRuntime {
      * skipped, and the sweep re-checks before every removal (a deploy claims its
      * status before it pulls, so a mid-pull image can never be swept).
      *
+     * AIDEV-NOTE: a host running no stack is left alone ({@link SweepSkip#NO_STACK}): the attribution set is what
+     * stacks declare, and an app's superseded images include the release images its rollback deploys again, which no
+     * sweep may remove. Sweeping app hosts is a decision of its own, not a widening of this set.
+     *
      * @param minimumAge images younger than this are kept
      * @param includeUnattributed also remove images carrying no reference at all
-     * @return per-server outcomes, keyed by server name; a server whose daemon
-     *         cannot be reached is logged and absent rather than failing the sweep
+     * @return one sweep per host, in host order: what it removed, or why it was left alone (a daemon that cannot be
+     *         reached is logged and said, never failing the sweep of the others)
      */
-    public @NonNull Map<String, DockerReclaim.Outcome> reclaimImages(@NonNull Duration minimumAge,
-                                                                    boolean includeUnattributed) {
+    public @NonNull List<Sweep> reclaimImages(@NonNull Duration minimumAge, boolean includeUnattributed) {
         Map<String, Set<String>> referencesByServer = scoped(this::declaredImagesByHost);
-        Map<String, DockerReclaim.Outcome> outcomes = new LinkedHashMap<>();
+        Set<String> servers = new LinkedHashSet<>(scoped(() -> {
+            List<String> names = new ArrayList<>();
+            for (Row server : Models.get(HostModel.class).find().orderBy(HostModel.ID, SortOrder.ASC).all()) {
+                names.add(String.valueOf((Object) server.get(HostModel.NAME)));
+            }
+            return names;
+        }));
+        servers.addAll(referencesByServer.keySet());
+        List<Sweep> sweeps = new ArrayList<>();
         Instant now = Now.instant();
 
-        for (Map.Entry<String, Set<String>> entry : referencesByServer.entrySet()) {
-            String serverName = entry.getKey();
+        for (String serverName : servers) {
+            Set<String> references = referencesByServer.get(serverName);
+            if (references == null) {
+                sweeps.add(new Sweep(serverName, null, SweepSkip.NO_STACK));
+                continue;
+            }
             if (deployInFlightOn(serverName)) {
                 Blast.log("STACK: image reclaim skipped on server", serverName, "- deploy in flight");
+                sweeps.add(new Sweep(serverName, null, SweepSkip.DEPLOYING));
                 continue;
             }
             try {
                 DockerReclaim reclaim = new DockerReclaim(
                     this.clientFor.apply(serverName), minimumAge, includeUnattributed,
                     () -> deployInFlightOn(serverName));
-                outcomes.put(serverName, reclaim.reclaimImages(entry.getValue(), now));
+                sweeps.add(new Sweep(serverName, reclaim.reclaimImages(references, now), null));
             } catch (IOException e) {
                 Blast.log("STACK: image reclaim failed on server", serverName, "-", e.getMessage());
+                sweeps.add(new Sweep(serverName, null, SweepSkip.UNREACHABLE));
             }
         }
-        return outcomes;
+        return sweeps;
+    }
+
+    /**
+     * What the image cleanup did on one host.
+     *
+     * @param outcome what it removed, null when the host was left alone
+     * @param skipped why it was left alone, null when it was swept
+     */
+    public record Sweep(@NonNull String server, DockerReclaim.@Nullable Outcome outcome, @Nullable SweepSkip skipped) {
+
+        /** @return the sweep in words: what it removed and reclaimed (none said as 0), or why the host was left */
+        public @NonNull Microcopy words() {
+            if (this.skipped != null) {
+                return this.skipped.words(this.server);
+            }
+            DockerReclaim.Outcome done = this.outcome == null ? DockerReclaim.Outcome.EMPTY : this.outcome;
+            return HohenheimMicrocopy.STACK.of("image_sweep_host").withArg("name", this.server)
+                .withArg("removed", done.removed()).withArg("bytes", done.bytes()).withArg("left", done.skipped());
+        }
+
+        /** @return every sweep in words: the totals, then each host's own clause */
+        public static @NonNull Microcopy said(@NonNull List<Sweep> sweeps) {
+            DockerReclaim.Outcome total = DockerReclaim.Outcome.EMPTY;
+            List<Microcopy> hosts = new ArrayList<>(sweeps.size());
+            for (Sweep sweep : sweeps) {
+                if (sweep.outcome() != null) {
+                    total = total.plus(sweep.outcome());
+                }
+                hosts.add(sweep.words());
+            }
+            return HohenheimMicrocopy.STACK.of("image_sweep_done").withArg("removed", total.removed())
+                .withArg("bytes", total.bytes()).withArg("hosts", List.copyOf(hosts));
+        }
+    }
+
+    /** Why the image cleanup left a host alone. */
+    public enum SweepSkip {
+
+        /** No stack runs there: only the images stacks declare are the sweep's to remove. */
+        NO_STACK("image_sweep_no_stack"),
+
+        /** A stack deploys there now, and the pull may be under way. */
+        DEPLOYING("image_sweep_deploying"),
+
+        /** Its Docker daemon did not answer. */
+        UNREACHABLE("image_sweep_unreachable");
+
+        private final String key;
+
+        SweepSkip(@NonNull String key) {
+            this.key = key;
+        }
+
+        /** @return why the host was left alone, naming it */
+        public @NonNull Microcopy words(@NonNull String server) {
+            return HohenheimMicrocopy.STACK.of(this.key).withArg("name", server);
+        }
     }
 
     /** Whether any stack on this server is currently deploying (or rolling back). */

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -19,6 +20,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -32,6 +34,7 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.text.InOrder;
 import be.elevenways.zenit.auth.model.GrantModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
@@ -55,6 +58,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.history.RecordHistories;
 import be.elevenways.zenit.server.operation.OperationPipeline;
@@ -83,6 +87,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+import static be.elevenways.hohenheim.test.MicrocopyText.say;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.fail;
@@ -280,7 +285,8 @@ class InstanceBackupsTest {
             Row app = Models.get(InstanceModel.class).findById(instanceId);
             Path staging = Path.of("/srv/staging");
             Throwable noRoom = catchThrowable(() -> InstanceBackups.captureCap(app, staging, GIB, null));
-            assertThat(violationKeys(noRoom)).as("step 4: refused by name").isEqualTo("instance_backup_no_room ");
+            assertThat(violationKeys(noRoom)).as("step 4: refused by name, what is kept on that disk said beside it")
+                .startsWith("instance_backup_no_room staging_kept");
             assertThat(((Violations) noRoom).all().getFirst().message().args().asMap())
                 .as("step 4: the folder, what is free and the reserve")
                 .containsEntry("folder", staging.toAbsolutePath().toString()).containsEntry("free", GIB)
@@ -292,7 +298,7 @@ class InstanceBackupsTest {
             //     and wrote up to 3.8 GB before refusing): twice the data and the reserve, the figures in the words.
             Throwable tooBig = catchThrowable(() -> InstanceBackups.captureCap(app, staging, 20 * GIB, 10 * GIB));
             assertThat(violationKeys(tooBig)).as("step 4b: refused by name")
-                .isEqualTo("instance_backup_no_room_for_data ");
+                .startsWith("instance_backup_no_room_for_data staging_kept");
             assertThat(((Violations) tooBig).all().getFirst().message().args().asMap())
                 .as("step 4b: what the data is, what the backup needs and what is free")
                 .containsEntry("data", 10 * GIB).containsEntry("needed", 22 * GIB).containsEntry("free", 20 * GIB)
@@ -307,6 +313,40 @@ class InstanceBackupsTest {
             long world = 4_630_000_000L;
             assertThat(InstanceBackups.restoreInPlaceRoom(archive, world, world)).as("step 4c: the whole sum")
                 .isEqualTo(2 * world + 2 * GIB);
+
+            // 4d. The refusal names what this server keeps on that staging disk (the backups and dumps its records
+            //     store in a folder there), largest first, each by its code and size, and how to delete them: the
+            //     lists on a screen, the delete tool and its code to a tool's caller (brief F27).
+            Row beside = Models.get(BackupTargetModel.class).createEmptyRow();
+            beside.set(BackupTargetModel.NAME, "backup-kept-beside");
+            beside.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+            beside.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(),
+                targetRoot.toAbsolutePath().toString()));
+            Models.get(BackupTargetModel.class).save(beside);
+            List<String> keptCodes = new ArrayList<>();
+            for (long size : List.of(GIB, 3 * GIB)) {
+                Row kept = Models.get(InstanceBackupModel.class).createEmptyRow();
+                kept.set(InstanceBackupModel.INSTANCE_ID, instanceId);
+                kept.set(InstanceBackupModel.TARGET_ID, beside.get(BackupTargetModel.ID));
+                kept.set(InstanceBackupModel.REMOTE_KEY, "kept-beside-" + size);
+                kept.set(InstanceBackupModel.SIZE_BYTES, size);
+                Models.get(InstanceBackupModel.class).save(kept);
+                keptCodes.addFirst(RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
+                    String.valueOf((Object) kept.get(InstanceBackupModel.ID))));
+            }
+            Violation keptSaid = ((Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot, GIB,
+                null))).all().get(1);
+            String onScreen = say(keptSaid.message());
+            InOrder.assertThat(onScreen).as("step 4d: THE ASSERTION, the largest first, by code and size, and where to"
+                    + " delete them on a screen")
+                .contains(keptCodes.get(0) + " (3 GB)", keptCodes.get(1) + " (1 GB)",
+                    "delete what is no longer needed on the Backups and Database backups lists");
+            assertThat(say(McpToolSurface.forTool(keptSaid.message()))).as("step 4d: THE ASSERTION, and to a tool's "
+                    + "caller the tool that deletes them")
+                .contains(keptCodes.get(0) + " (3 GB)").contains("with delete and its code");
+            Models.get(InstanceBackupModel.class).find()
+                .where(InstanceBackupModel.TARGET_ID.eq(beside.get(BackupTargetModel.ID))).delete();
+            Models.get(BackupTargetModel.class).delete(beside);
 
             service.destroy(instanceId);
         });
@@ -476,7 +516,7 @@ class InstanceBackupsTest {
                         .extracting(Microcopy::key).isEqualTo("backup_restore_in_place_no_room");
                     Throwable plain = catchThrowable(() -> backups.backupNow(instanceId, targetId, target));
                     assertThat(violationKeys(plain)).as("step 2b: a plain backup too")
-                        .isEqualTo("instance_backup_no_room_for_data ");
+                        .startsWith("instance_backup_no_room_for_data staging_kept");
                     assertThat(((Violations) plain).all().getFirst().message().args().asMap())
                         .as("step 2b: with what it needs").containsEntry("data", 1L << 50)
                         .containsEntry("needed", (1L << 51) + 2 * GIB);

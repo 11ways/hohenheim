@@ -5891,8 +5891,24 @@
     "text": "Remove dangling images and superseded versions of managed images? Images in use are kept, and anything removed is re-pulled on the next deploy that needs it.",
     "scope": "stack"
   },
-  "reclaim_images_started": {
-    "text": "Image reclaim started; the result lands in the server log",
+  "image_sweep_done": {
+    "text": ".match {$removed :integer}\none {{Image cleanup removed 1 image and reclaimed {$bytes :bytes}; on each host: {$hosts}. Only the images stacks use are swept.}}\n* {{Image cleanup removed {$removed :integer} images and reclaimed {$bytes :bytes}; on each host: {$hosts}. Only the images stacks use are swept.}}",
+    "scope": "stack"
+  },
+  "image_sweep_host": {
+    "text": "{$name} {$removed :integer} removed ({$bytes :bytes}) with {$left :integer} left for now",
+    "scope": "stack"
+  },
+  "image_sweep_no_stack": {
+    "text": "{$name} left alone as it runs no stack",
+    "scope": "stack"
+  },
+  "image_sweep_deploying": {
+    "text": "{$name} left alone while a stack deploys there",
+    "scope": "stack"
+  },
+  "image_sweep_unreachable": {
+    "text": "{$name} left alone as its Docker daemon did not answer",
     "scope": "stack"
   },
   "deploy_queued": [
@@ -21279,7 +21295,7 @@
   "mcp_client_key_kind": {"text": "ssh makes a new SSH client key; incus makes a new Incus client certificate. A kind the host lacks is refused.", "scope": "hohenheim"},
   "mcp_tool_host_leftover_cleanup": {"text": "Removes, from one Incus host, the shared objects (isolation ACL, extra-NIC bridge, presence marker) that OTHER Hohenheim controllers left behind, including those with no presence stamp, which the scheduled sweep never touches. Objects this Hohenheim owns are never removed, and the daemon refuses to remove one still in use. This cannot be undone; old images are image_cleanup. Answers how many objects were removed and how many were refused.", "scope": "hohenheim"},
   "mcp_code_incus_host": {"text": "The Incus host, by its code (SR1).", "scope": "hohenheim"},
-  "mcp_tool_image_cleanup": {"text": "Starts the image cleanup on every host that runs a stack, now instead of at its nightly run: dangling images and superseded versions of the images stacks use are removed. Images in use, and images newer than the minimum age the apps settings keep, stay; a removed image is pulled again by the next deploy that needs it. Administrators only. What other Hohenheims left on an Incus host is host_leftover_cleanup. Answers at once that it started; what it removed shows only in Hohenheim's own log.", "scope": "hohenheim"},
+  "mcp_tool_image_cleanup": {"text": "Starts the image cleanup on every host that runs a stack, now instead of at its nightly run: dangling images and superseded versions of the images stacks use are removed. Images in use, and images newer than the minimum age the apps settings keep, stay; a removed image is pulled again by the next deploy that needs it. Administrators only. What other Hohenheims left on an Incus host is host_leftover_cleanup. Answers what it removed and reclaimed on each host, and why a host was left alone.", "scope": "hohenheim"},
   "mcp_tool_host_media_set": {"text": "Puts an install medium (an ISO a new virtual machine boots from) on an Incus host by fetching it from a public URL, or removes one. It needs the right to manage install media. A fetch is checked at once, then downloads in the background; the host's Install media tab shows its progress, and a virtual machine can use the medium once it is there. An existing medium is never replaced: remove it first. One attached to an app cannot be removed; removing cannot be undone. Uploading an ISO is panel-only. Answers that the fetch started or the medium was removed.", "scope": "hohenheim"},
   "mcp_code_media_host": {"text": "The Incus host that holds the medium, by its code (SR1).", "scope": "hohenheim"},
   "mcp_remove_media": {"text": "True removes the medium named name from the host; it takes no url.", "scope": "hohenheim"},
@@ -22459,6 +22475,10 @@
   "instance_backup_past_room": {"text": "{$name}'s data is larger than its staging folder {$folder} can hold while a backup is built (twice the data: what is captured, and its encrypted archive beside it; {$free :bytes} free there now). Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it).", "scope": "violations"},
   "instance_backup_no_room_for_data": {"text": "{$name} is not backed up and keeps running: a backup of its {$data :bytes} needs {$needed :bytes} free in its staging folder {$folder} (what is captured, its encrypted archive beside it, and {$reserve :bytes} kept free), and {$free :bytes} is free there now. Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it).", "scope": "violations"},
   "backup_restore_in_place_no_room": {"text": "{$name} is not restored and keeps running: restoring {$backup} in place needs {$needed :bytes} free in the staging folder {$folder} at its fullest (a fresh backup of its {$data :bytes} first, then the {$archive :bytes} archive and the {$restored :bytes} it unpacks, each emptied before the next, and {$reserve :bytes} kept free), and {$free :bytes} is free there now. Free room there, ask the host's operator to point staging_path at a larger disk (only they can change it), or restore it to a new app.", "scope": "violations"},
+  "staging_kept": [{"text": "On that disk this server keeps {$kept}, largest first; delete what is no longer needed on the Backups and Database backups lists.", "scope": "violations"}, {"text": "On that disk this server keeps {$kept}, largest first; delete what is no longer needed with delete and its code.", "scope": "violations", "target": "tool"}],
+  "staging_kept_nothing": {"text": "Hohenheim keeps no backup or dump on that disk.", "scope": "violations"},
+  "staging_kept_item": {"text": "{$code} ({$size :bytes})", "scope": "violations"},
+  "staging_kept_others": {"text": ".match {$count :integer}\none {{1 more ({$size :bytes})}}\n* {{{$count :integer} more ({$size :bytes})}}", "scope": "violations"},
   "role_off": {"text": "This server does not serve that: its role is off here ({$settings}). An operator turns it on in the settings, under Roles; it takes effect after a restart.", "scope": "violations"},
   "app_files_way_sftp": {"text": ".match {$own :string}\ntrue {{Large files go in by SFTP: {$host}, port {$port}, user {$user}; the password is an API key with the scopes {$scopes}, and the key you are calling with now is one, or sign in with an SSH key of the account. One file moves up to {$max :bytes}; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.}}\n* {{Large files go in by SFTP: {$host}, port {$port}, user {$user}; the password is an API key with the scopes {$scopes}, or sign in with an SSH key of the account. One file moves up to {$max :bytes}; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.}}", "scope": "hohenheim"},
   "app_files_way_sftp_here": {"text": ".match {$own :string}\ntrue {{Large files go in by SFTP: this server's own address, port {$port}, user {$user}; the password is an API key with the scopes {$scopes}, and the key you are calling with now is one, or sign in with an SSH key of the account. One file moves up to {$max :bytes}; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.}}\n* {{Large files go in by SFTP: this server's own address, port {$port}, user {$user}; the password is an API key with the scopes {$scopes}, or sign in with an SSH key of the account. One file moves up to {$max :bytes}; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.}}", "scope": "hohenheim"},

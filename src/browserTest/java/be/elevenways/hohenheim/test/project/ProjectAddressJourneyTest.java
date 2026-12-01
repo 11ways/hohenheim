@@ -329,11 +329,18 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         String operatorSites = door(port, "/manage/sites", sessionToken);
         assertThat(operatorSites).as("step 6: the operator sees Feeny's things").startsWith("HTTP/1.1 200")
             .contains(PREFIX + "feeny-game-page").doesNotContain(PREFIX + "other-shop");
-        assertThat(door(port, "/admin", sessionToken)).as("step 6: and no operator page").startsWith("HTTP/1.1 404");
-        assertThat(door(port, "/admin", member)).as("step 6: THE ASSERTION -- a page the address has not is Feeny's"
-                + " not-found page in its own shell, one way home and never a bare Home beside it (S3.7, S4.3)")
-            .startsWith("HTTP/1.1 404").contains(PREFIX + "Feeny").contains("Servers and sites")
-            .doesNotContain("<title>404 Not Found").doesNotContain("<strong>Home</strong>");
+        // A page the address has not is Feeny's not-found page in its own shell, for its member and its operator
+        // alike: the operator panel's path names no panel there, so the operator is never handed that panel's shell.
+        for (String reader : List.of(member, sessionToken)) {
+            for (String guessed : List.of("/admin", "/admin/sites/" + otherSite)) {
+                assertThat(door(port, guessed, reader)).as("step 6: THE ASSERTION -- " + guessed + " for the "
+                        + (reader.equals(member) ? "member" : "operator") + " is Feeny's not-found page in its own"
+                        + " shell, one way home and never a bare Home beside it (S3.7, S4.3)")
+                    .startsWith("HTTP/1.1 404").contains(PREFIX + "Feeny").contains("Servers and sites")
+                    .doesNotContain("<title>404 Not Found").doesNotContain("<strong>Home</strong>")
+                    .doesNotContain("href=\"/admin/apps\"");
+            }
+        }
 
         // 7. Someone signed in who is not one of Feeny's people is told so, under Feeny's name, by the account's name
         //    and the address it signed in with, with only the way out.
