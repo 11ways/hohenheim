@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
+import be.elevenways.hohenheim.server.instance.GameReads;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.test.MicrocopyText;
@@ -66,6 +67,7 @@ import be.elevenways.zenit.common.edit.SummaryLine;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.http.ReturnTarget;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import com.microsoft.playwright.Page;
@@ -90,6 +92,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -720,6 +723,20 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThatThrownBy(() -> GameActions.line(app,
                     new InstanceOperations.GameActionInput("kick", "Woutie_ op skerit", null)))
                 .as("step 3: a player that is not one word is refused").isInstanceOf(Violations.class);
+            //    An action the package does not declare is refused naming the ones it does (R6: "has no action list.
+            //    Pick one of the actions it lists"); an app whose package declares none is told what a console command
+            //    is sent with.
+            Throwable notDeclared = catchThrowable(() -> GameActions.line(app,
+                new InstanceOperations.GameActionInput("list", null, null)));
+            assertThat(MicrocopyText.say(((Violations) notDeclared).all().getFirst().message()))
+                .as("step 3: THE ASSERTION, the actions it does declare")
+                .startsWith("list is not an action of this app's game package; its actions are").contains("kick");
+            Throwable noneDeclared = catchThrowable(() -> GameActions.line(
+                Models.get(InstanceModel.class).createEmptyRow(), new InstanceOperations.GameActionInput("list", null,
+                    null)));
+            assertThat(MicrocopyText.say(((Violations) noneDeclared).all().getFirst().message()))
+                .as("step 3: none declared, the console named").contains("declares no actions")
+                .contains("console");
 
             // 3b. A line sent to a server its package asks by RCON (a game action, a console command) goes by RCON, and
             //     the server's answer comes back as the call's answer (2026-11-30: game_command answered "sent", the
@@ -760,6 +777,27 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .isEqualTo(InstanceFigures.Why.DEPLOY_OWED);
                 assertThat(MicrocopyText.say(owed.words())).as("step 3c: in words naming the port and the deploy")
                     .contains("does not publish host port " + moved).contains("deploy it to put them in place");
+                //     The read's state follows those facts: an answering figure (another of its asks answered, as
+                //     RCON did on R6's moved status port) whose fact owes the deploy says the deploy is owed, never
+                //     "answering" beside "nothing answered".
+                InstanceFigures.Figure answering = new InstanceFigures.Figure(0L, appId, LiveFigureState.ANSWERING,
+                    0, 0, null, Map.of(), Map.of(), Set.of("banned"), null, Map.of("players", owed));
+                assertThat(stateLine(GameReads.linesOf(GamePackages.of(app), answering, TenantConduits.operator())))
+                    .as("step 3c: THE ASSERTION, the read's state says the owed deploy").doesNotContain("answering")
+                    .contains("deploy it to put them in place");
+                assertThat(stateLine(GameReads.linesOf(GamePackages.of(app), new InstanceFigures.Figure(0L, appId,
+                        LiveFigureState.ANSWERING, 0, 0, null, Map.of(), Map.of(), Set.of("banned"), null, Map.of()),
+                        TenantConduits.operator())))
+                    .as("step 3c: owing nothing, it answers").isEqualTo(LiveFigureState.ANSWERING.token());
+                //     A list cut at its bound says how many more there are, in a list of names' own words (R6: 500 of
+                //     990 whitelisted names read as the whole list); GameAsksTest step 7 cuts a real answer so.
+                List<String> shownNames = IntStream.range(0, 500).mapToObj(index -> "p" + index).toList();
+                List<RecordReadLines.Line> cutRead = GameReads.linesOf(GamePackages.of(app), new InstanceFigures.Figure(
+                    0L, appId, LiveFigureState.ANSWERING, 0, 0, null, Map.of("player_names", shownNames), Map.of(),
+                    Set.of("player_names"), null, Map.of(), Map.of("player_names", 990)), TenantConduits.operator());
+                assertThat(cutRead.stream().filter(line -> line.name().equals("player_names")).findFirst()
+                        .orElseThrow().value()).as("step 3c: THE ASSERTION, the cut list says the rest is there")
+                    .startsWith("p0, p1").contains("p499").endsWith("490 more");
                 daemon.seedRunning(appId, 25565, moved);
                 assertThat(InstanceFigures.read(movedTarget, null).untold().get("players").why())
                     .as("step 3c: published as asked, the server itself is looked at")
@@ -1942,5 +1980,10 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             }
         }
         return "";
+    }
+
+    /** @return the value of a game read's state line */
+    private static String stateLine(List<RecordReadLines.Line> lines) {
+        return lines.stream().filter(line -> line.name().equals("game_state")).findFirst().orElseThrow().value();
     }
 }

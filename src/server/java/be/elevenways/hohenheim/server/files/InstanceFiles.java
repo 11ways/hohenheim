@@ -281,8 +281,13 @@ public final class InstanceFiles {
 
     // -- write lane -----------------------------------------------------------
 
-    /** Create or replace one file. */
-    public void write(@NonNull FileRoot root, @NonNull String requestedPath, byte @NonNull [] content) {
+    /**
+     * Create or replace one file.
+     *
+     * @return false when the file is one Hohenheim owns a part of and already held exactly what was written, so
+     *         nothing was written ({@link OwnedFileParts#landing}); true when it was written
+     */
+    public boolean write(@NonNull FileRoot root, @NonNull String requestedPath, byte @NonNull [] content) {
         root.require(WRITE);
         long cap = maxFileBytes();
         if (content.length > cap) {
@@ -291,7 +296,10 @@ public final class InstanceFiles {
         FileTarget target = fileTarget(resolveOpened(root), root, requestedPath, true);
         Row owner = target.owner();
         byte[] written = owner == null ? content
-            : OwnedFileParts.ownersWrite(owner, target.path().absolute(), content);
+            : OwnedFileParts.landing(owner, target.path().absolute(), content, () -> presentOf(target));
+        if (written == null) {
+            return false;
+        }
         try {
             target.opened().admit(root, target.path(), written.length);
             target.opened().files().writeFile(target.opened().handle(), target.path().absolute(), written,
@@ -299,10 +307,25 @@ public final class InstanceFiles {
             if (owner != null) {
                 OwnedFileParts.ownersWritten(owner, target.path().absolute());
             }
+            return true;
         } catch (IOException e) {
             throw failure(e);
         } finally {
             changed(root);
+        }
+    }
+
+    /** @return the bytes of the file the target replaces, null when none is there or it is past the file bound */
+    private static byte @Nullable [] presentOf(@NonNull FileTarget target) {
+        InstanceFileSupport.Entry leaf = target.leaf();
+        long cap = maxFileBytes();
+        if (leaf == null || leaf.size() > cap) {
+            return null;
+        }
+        try {
+            return target.opened().files().readFile(target.opened().handle(), target.path().absolute(), cap);
+        } catch (IOException e) {
+            throw failure(e);
         }
     }
 
@@ -392,10 +415,13 @@ public final class InstanceFiles {
             Row owner = target.owner();
             if (owner != null) {
                 // A file Hohenheim owns a part of is the owner's text with Hohenheim's keys carried in: one file
-                // manager write of it, as small as a config file is.
+                // manager write of it, as small as a config file is, and none when the file already reads so.
                 requireWithin(source, maxFileBytes());
-                byte[] written = OwnedFileParts.ownersWrite(owner, target.path().absolute(),
-                    Files.readAllBytes(source));
+                byte[] written = OwnedFileParts.landing(owner, target.path().absolute(), Files.readAllBytes(source),
+                    () -> presentOf(target));
+                if (written == null) {
+                    return;
+                }
                 opened.admit(root, target.path(), written.length);
                 opened.files().writeFile(opened.handle(), target.path().absolute(), written, target.mode(),
                     opened.ownerLabels());
@@ -822,9 +848,10 @@ public final class InstanceFiles {
      *
      * @param owner the app whose file Hohenheim owns a part of at the path, null for any other file: the owner's write
      *              of it carries Hohenheim's keys ({@link OwnedFileParts#ownersWrite})
+     * @param leaf  the regular file already there, null for none
      */
     private record FileTarget(@NonNull Opened opened, @NonNull InstanceFilePath path, @NonNull String mode,
-                              @Nullable Row owner) {}
+                              @Nullable Row owner, InstanceFileSupport.@Nullable Entry leaf) {}
 
     /**
      * The shared preamble of both write lanes, the capability already asked: contained, not managed (a file
@@ -842,7 +869,7 @@ public final class InstanceFiles {
         }
         InstanceFileSupport.Entry leaf = opened.walk(target);
         if (leaf == null) {
-            return new FileTarget(opened, target, "0644", owner);
+            return new FileTarget(opened, target, "0644", owner, null);
         }
         if (leaf.kind() != FilesystemNodeKind.FILE) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_a_file"));
@@ -850,7 +877,7 @@ public final class InstanceFiles {
         if (!replace) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_exists"));
         }
-        return new FileTarget(opened, target, leaf.mode(), owner);
+        return new FileTarget(opened, target, leaf.mode(), owner, leaf);
     }
 
     /** @return the app whose file at the path Hohenheim owns a part of, null for any other path */

@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.zenit.common.operation.SubjectType;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * The parts an app is given beside its settings, as operations through their panel resources
@@ -51,7 +52,7 @@ public final class AppPartWrites {
         .settings(List.of(InstanceFileModel.CONTENT, InstanceFileModel.MODE))
         .removable(HohenheimMicrocopy.HELP.of("config_file_remove"))
         .changing((sent, write) -> OwnedFileParts.setting(sent.contains(InstanceFileModel.CONTENT.getInputName()),
-            write))
+            write) ? Set.of(InstanceFileModel.CONTENT.getInputName()) : Set.of())
         .build();
 
     /** A template's config file, by its path: apps made from the template after it get it. */

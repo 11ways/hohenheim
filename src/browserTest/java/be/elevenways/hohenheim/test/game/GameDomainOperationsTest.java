@@ -681,8 +681,11 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG))
                     .as("step 9b: THE ASSERTION, his edit is in his file in the container").isEqualTo(motd);
                 assertThat(set).as("step 9b: and the answer says so, the running proxy asked to read it again")
-                    .contains("Written into " + HIS_CONFIG)
+                    .contains("changed: content").contains("Written into " + HIS_CONFIG)
                     .contains("the running proxy was asked to read it again (velocity reload)");
+                assertThat(set.split("Written into", -1)).as("step 9b: written said once (R6: twice)").hasSize(2);
+                assertThat(set).as("step 9b: nothing carried in, no keys said kept (R6)").doesNotContain("keys kept")
+                    .doesNotContain("kept its keys");
                 String hohenheims = refusal(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
                     "content", motd.replace(line("heliodor", heliodor, 25570), line("heliodor", heliodor, 25599))));
                 assertThat(hohenheims).as("step 9b: a line of Hohenheim's is refused naming it and its tools")
@@ -713,7 +716,8 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                     "content", motd), "step 9b");
                 answers.add(setOnceMore);
                 assertThat(setOnceMore).as("step 9b: THE ASSERTION, the file already reads so, said")
-                    .contains("Already the same: " + HIS_CONFIG + ".").doesNotContain("Written into");
+                    .contains("Already the same: " + HIS_CONFIG + ".").doesNotContain("Written into")
+                    .doesNotContain("changed: content");
                 assertThat(Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites())
                     .as("step 9b: nothing written, no reload typed").hasSize(reloads);
 
@@ -759,6 +763,17 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 assertThat(keptBack).as("step 9b: the address's forced host is kept, said").contains("kept its keys");
                 assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: and written back")
                     .contains(survivalLine);
+                //     The same write once more comes out byte-identical to his file, Hohenheim's line put back: one
+                //     judgement for every lane, nothing written and no reload typed, said (R6: it rewrote the file and
+                //     reloaded the proxy).
+                int reloadsBefore = Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites().size();
+                String sameAgain = called(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
+                    "content", motd.replace(survivalLine, "")), "step 9b");
+                answers.add(sameAgain);
+                assertThat(sameAgain).as("step 9b: THE ASSERTION, an identical result is no write")
+                    .contains("Already the same: " + HIS_CONFIG + ".").doesNotContain("Written into");
+                assertThat(Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites())
+                    .as("step 9b: and no reload typed").hasSize(reloadsBefore);
                 answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
                     "remove", true), "step 9b"));
                 assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: creative left his file")

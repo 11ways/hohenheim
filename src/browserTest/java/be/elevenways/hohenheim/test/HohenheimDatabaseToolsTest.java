@@ -496,6 +496,8 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer targeted = admin.call("app_docker_container_set", Map.of("code", appCode,
                 "backup_target", targetCode));
             assertThat(targeted.error()).as("step 6b: " + targeted.text()).isFalse();
+            assertThat(targeted.text()).as("step 6b: where backups go is no workload setting: no deploy is owed")
+                .doesNotContain("next deploy");
             assertThat(admin.call("history", Map.of("code", appCode)).text())
                 .as("step 6b: the history names the storage by its code").contains(targetCode)
                 .doesNotContain("set to " + targetId);

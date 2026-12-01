@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations.SnapshotInput;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.instance.VariableKind;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
@@ -311,6 +312,8 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             memoryLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            backupLines(apps, access).forEach((key, line) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             return lines;
         });
         OperationHandlers.attach(InstanceVariableOperations.SET_VARIABLE).source(SUBJECTS)
@@ -365,6 +368,27 @@ public final class InstanceOperationHandlers {
                 access.text(HohenheimMicrocopy.INSTANCE_STARTUP.of("memory_booked_unreserved")
                     .withArg("booked", ByteUnit.MEGABYTE.bytes(booked)))));
         }
+        return lines;
+    }
+
+    /**
+     * Where each app that chose no storage of its own backs up to: the installation's default, which its own backup
+     * target field alone reads as "not set" (R6: a new app was refused while the default existed).
+     *
+     * @return per key of such an app, its line in the reader's words; none while no default storage exists
+     */
+    private static @NonNull Map<String, RecordReadLines.Line> backupLines(@NonNull List<Row> apps,
+                                                                         @NonNull AccessContext access) {
+        Map<String, RecordReadLines.Line> lines = new HashMap<>();
+        List<Row> following = apps.stream().filter(app -> app.get(InstanceModel.BACKUP_TARGET_ID) == null).toList();
+        // The default is one storage for them all: resolved once, whatever the number of apps.
+        InstanceBackups.Target fallback = following.isEmpty() ? null : InstanceBackups.targetOf(following.getFirst());
+        if (fallback == null) return lines;
+        String target = RecordCodes.codeUnjudged(BackupTargetModel.MODEL_ID, String.valueOf(fallback.id())) + " "
+            + fallback.name();
+        RecordReadLines.Line line = new RecordReadLines.Line("backups go to", access.text(
+            HohenheimMicrocopy.INSTANCE.of("backup_target_default").withArg("target", target)));
+        for (Row app : following) lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), line);
         return lines;
     }
 

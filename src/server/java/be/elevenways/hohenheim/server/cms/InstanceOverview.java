@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.quota.ChargedDimension.Charge;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
@@ -445,7 +446,7 @@ public final class InstanceOverview {
 
     /**
      * The Backups line ("last one 03:00, 212 MB"): its newest backup, failed or made, or that
-     * none is made because it has no backup target.
+     * none is made because it has no backup target, neither its own nor the installation's default.
      *
      * @param newestOf the record's newest backup, null for none; asked only for a record with a target
      */
@@ -453,7 +454,7 @@ public final class InstanceOverview {
                                                   @NonNull LocaleChain locales,
                                                   @Nullable MessageResolver resolver) {
         String label = HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups").resolve(locales, resolver);
-        if (instance.get(InstanceModel.BACKUP_TARGET_ID) == null) {
+        if (!InstanceBackups.hasTarget(instance)) {
             return WidgetFact.of(label, HohenheimMicrocopy.INSTANCE_OVERVIEW.of("backups_no_target")
                 .resolve(locales, resolver));
         }

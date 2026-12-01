@@ -787,7 +787,8 @@ public class HohenheimSettings {
             .build();
 
         /**
-         * The backup TARGET record (by name) every managed-database dump is encrypted to.
+         * The backup TARGET record (by name) every managed-database dump is encrypted to, and the storage every app that
+         * chose none of its own backs up to (InstanceBackups.targetOf, read at each backup).
          *
          * AIDEV-NOTE: required, with no default and no local fallback: a dump has exactly one path, the target, and a
          * filesystem target is how a dump stays on this machine. Unset means every dump FAILS loudly (the
@@ -800,8 +801,9 @@ public class HohenheimSettings {
          */
         public static final SettingDefinition<String> BACKUP_TARGET =
             GROUP.buildSetting("backup_target", String.class)
-                .description("Name of the backup target managed-database dumps are encrypted to. Required: pick a "
-                    + "filesystem target to keep them on this machine, or an ssh target to keep them elsewhere")
+                .description("Name of the backup target managed-database dumps are encrypted to, and the default storage"
+                    + " of every app's backups that names none of its own. Required for dumps: pick a filesystem target"
+                    + " to keep them on this machine, or an ssh target to keep them elsewhere")
                 .references(BackupTargetModel.MODEL_ID, BackupTargetModel.NAME)
                 .build();
 

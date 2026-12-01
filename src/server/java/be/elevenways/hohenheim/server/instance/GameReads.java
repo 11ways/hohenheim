@@ -1,16 +1,19 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.game.GameInputKind;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -57,26 +60,66 @@ public final class GameReads {
         Map<Integer, InstanceFigures.Figure> told = InstanceFigures.told(packaged);
         for (Row row : packaged) {
             int id = row.get(InstanceModel.ID);
-            GamePackage declared = packages.get(id);
-            List<RecordReadLines.Line> said = new ArrayList<>();
-            for (GamePackage.Action action : declared.actions().values()) said.add(actionLine(action));
-            InstanceFigures.Figure figure = told.get(id);
-            said.add(new RecordReadLines.Line(STATE_LINE, figure == null ? LiveFigureState.SILENT.token()
-                : figure.state().token()));
-            if (figure != null) {
-                for (GamePackage.Fact fact : declared.facts().values()) {
-                    Object value = figure.state() == LiveFigureState.ANSWERING ? figure.facts().get(fact.name()) : null;
-                    InstanceFigures.Untold untold = figure.untold().get(fact.name());
-                    if (value != null) {
-                        said.add(new RecordReadLines.Line(fact.name(), fact.type().said(value)));
-                    } else if (untold != null) {
-                        said.add(new RecordReadLines.Line(fact.name(), access.text(untold.words())));
-                    }
-                }
-            }
-            lines.put(String.valueOf(id), said);
+            lines.put(String.valueOf(id), linesOf(packages.get(id), told.get(id), access));
         }
         return lines;
+    }
+
+    /**
+     * One app's read lines: each action its package declares, the state its server last told and each fact's value
+     * or why it is untold.
+     *
+     * @param figure what its server last told, null while nothing was asked
+     */
+    public static @NonNull List<RecordReadLines.Line> linesOf(@NonNull GamePackage declared,
+                                                              InstanceFigures.@Nullable Figure figure,
+                                                              @NonNull AccessContext access) {
+        List<RecordReadLines.Line> said = new ArrayList<>();
+        for (GamePackage.Action action : declared.actions().values()) said.add(actionLine(action));
+        said.add(new RecordReadLines.Line(STATE_LINE, stateSaid(figure, access)));
+        if (figure != null) {
+            for (GamePackage.Fact fact : declared.facts().values()) {
+                Object value = figure.state() == LiveFigureState.ANSWERING ? figure.facts().get(fact.name()) : null;
+                InstanceFigures.Untold untold = figure.untold().get(fact.name());
+                if (value != null) {
+                    said.add(new RecordReadLines.Line(fact.name(), saidValue(fact, value, figure, access)));
+                } else if (untold != null) {
+                    said.add(new RecordReadLines.Line(fact.name(), access.text(untold.words())));
+                }
+            }
+        }
+        return said;
+    }
+
+    /**
+     * A fact's value as a read says it: a list cut at its bound names its first ones and how many more there are, in
+     * the words a list of names says that with (R6: 500 of 990 whitelisted names read as the whole list).
+     */
+    private static @NonNull String saidValue(GamePackage.@NonNull Fact fact, @NonNull Object value,
+                                             InstanceFigures.@NonNull Figure figure, @NonNull AccessContext access) {
+        Integer total = figure.cut().get(fact.name());
+        if (total == null || !(value instanceof List<?> names) || total <= names.size()) {
+            return fact.type().said(value);
+        }
+        List<Microcopy> items = new ArrayList<>();
+        for (Object name : names) items.add(Microcopy.literal(String.valueOf(name)));
+        items.add(HohenheimMicrocopy.BAN.of("missed_more").withArg("more", total - names.size()));
+        return access.text(Microcopy.list(items));
+    }
+
+    /**
+     * The state line: the figure's state, unless an ask went unanswered because the app owes a deploy, which the
+     * state then says in that reason's words, so it never reads "answering" beside facts saying nothing answered (R6:
+     * a moved status port, its other ask still answering).
+     *
+     * @return the state's token, or the owed deploy's reason in the reader's words
+     */
+    private static @NonNull String stateSaid(InstanceFigures.@Nullable Figure figure, @NonNull AccessContext access) {
+        if (figure == null) return LiveFigureState.SILENT.token();
+        for (InstanceFigures.Untold untold : figure.untold().values()) {
+            if (untold.why() == InstanceFigures.Why.DEPLOY_OWED) return access.text(untold.words());
+        }
+        return figure.state().token();
     }
 
     /** @return {@code key (player, text optional; destroys): label} */

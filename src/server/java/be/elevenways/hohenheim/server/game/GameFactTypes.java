@@ -34,8 +34,11 @@ public final class GameFactTypes {
     /** The names of the players online. */
     public static final GameFactType PLAYERS = register(new Players());
 
-    /** The most players a list is read with, whatever the server says. */
-    static final int MAX_PLAYERS = 500;
+    /**
+     * The most names a list fact keeps, whatever the server says: a round cuts a longer list to its first ones and
+     * keeps how many there were (InstanceFigures.Figure#cut), so a read says the rest is there.
+     */
+    public static final int MAX_PLAYERS = 500;
 
     private GameFactTypes() {
     }
@@ -178,7 +181,7 @@ public final class GameFactTypes {
         }
 
         private static void add(@NonNull List<String> names, @Nullable String name) {
-            if (name != null && !name.isBlank() && names.size() < MAX_PLAYERS) {
+            if (name != null && !name.isBlank()) {
                 names.add(name.strip());
             }
         }

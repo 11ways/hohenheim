@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.game.GameAsk;
+import be.elevenways.hohenheim.server.game.GameFactTypes;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GamePatterns;
@@ -168,11 +169,14 @@ public final class InstanceFigures {
      *                 none (an empty list) is an answer, kept until the fact is due again
      * @param status   the instance's own state a NOT_RUNNING figure says, null otherwise or when unknown
      * @param untold   per fact the round asked and could not tell, why not; never on the wire, a read says it
+     * @param cut      per list fact longer than {@link GameFactTypes#MAX_PLAYERS}, how many names the server answered;
+     *                 its value holds only the first ones, and a read says how many more there are
      */
     public record Figure(long at, int instanceId, @NonNull LiveFigureState state, int online, int capacity,
                          @Nullable String label, @NonNull Map<String, Object> facts,
                          @NonNull Map<String, Long> askedAt, @NonNull Set<String> told,
-                         @Nullable InstanceStatus status, @NonNull Map<String, Untold> untold) {
+                         @Nullable InstanceStatus status, @NonNull Map<String, Untold> untold,
+                         @NonNull Map<String, Integer> cut) {
 
         public Figure {
             online = Math.max(0, online);
@@ -181,7 +185,16 @@ public final class InstanceFigures {
             askedAt = Map.copyOf(askedAt);
             told = Set.copyOf(told);
             untold = Map.copyOf(untold);
+            cut = Map.copyOf(cut);
         }
+
+        /** A figure no list of which was cut. */
+        public Figure(long at, int instanceId, @NonNull LiveFigureState state, int online, int capacity,
+                      @Nullable String label, @NonNull Map<String, Object> facts, @NonNull Map<String, Long> askedAt,
+                      @NonNull Set<String> told, @Nullable InstanceStatus status, @NonNull Map<String, Untold> untold) {
+            this(at, instanceId, state, online, capacity, label, facts, askedAt, told, status, untold, Map.of());
+        }
+
         /** The wire shape the channel and the page's seed both carry. */
         public @NonNull Map<String, Object> toMap() {
             Map<String, Object> map = HohenheimChannels.INSTANCE_FIGURE_KEYS.frame(this.instanceId);
@@ -580,6 +593,7 @@ public final class InstanceFigures {
         Map<String, Long> askedAt = new HashMap<>();
         Set<String> told = new HashSet<>();
         Map<String, Untold> untold = new HashMap<>();
+        Map<String, Integer> cut = new HashMap<>();
         for (GamePackage.Ask ask : declared.asks().values()) {
             List<GamePackage.Fact> asked = declared.factsOf(ask.name()).stream()
                 .filter(fact -> lists || !declared.listOnly(fact.name())).toList();
@@ -594,6 +608,10 @@ public final class InstanceFigures {
                         Object held = previous.facts().get(fact.name());
                         if (held != null) {
                             facts.put(fact.name(), held);
+                        }
+                        Integer heldCut = previous.cut().get(fact.name());
+                        if (heldCut != null) {
+                            cut.put(fact.name(), heldCut);
                         }
                     } else if (previous.untold().get(fact.name()) instanceof Untold why) {
                         untold.put(fact.name(), why);
@@ -642,6 +660,12 @@ public final class InstanceFigures {
                 } else {
                     told.add(fact.name());
                     Object value = valueOf(fact, answer, lines);
+                    // A list past the bound keeps its first names, and how many there were, so it is said cut.
+                    if (fact.type().listsPlayers() && value instanceof List<?> names
+                            && names.size() > GameFactTypes.MAX_PLAYERS) {
+                        cut.put(fact.name(), names.size());
+                        value = List.copyOf(names.subList(0, GameFactTypes.MAX_PLAYERS));
+                    }
                     if (value != null) {
                         facts.put(fact.name(), value);
                     }
@@ -657,10 +681,10 @@ public final class InstanceFigures {
                 && count.get(HohenheimFigureFunctions.COUNT_KEY) instanceof Integer online) {
             int capacity = count.get(HohenheimFigureFunctions.MAXIMUM_KEY) instanceof Integer most ? most : 0;
             return new Figure(now, target.instanceId(), LiveFigureState.ANSWERING, online, capacity,
-                declared.facts().get(headline).label(), facts, askedAt, told, null, untold);
+                declared.facts().get(headline).label(), facts, askedAt, told, null, untold, cut);
         }
         return new Figure(now, target.instanceId(), LiveFigureState.ANSWERING, 0, 0, null, facts, askedAt, told,
-            null, untold);
+            null, untold, cut);
     }
 
     /**

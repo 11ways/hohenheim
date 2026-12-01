@@ -296,7 +296,8 @@ class PlacedConsoleCommandTest {
             McpHttpSession.Answer unknown = tools.call("game_command", Map.of("code", code, "action", "kick",
                 "player", "Woutie_", "request", UUID.randomUUID().toString()));
             assertThat(unknown.error()).as("step 9: an action the package lacks is refused").isTrue();
-            assertThat(unknown.text()).as("step 9: in its own words").contains("has no action kick");
+            assertThat(unknown.text()).as("step 9: in its own words, naming the actions it does declare")
+                .contains("kick is not an action of this app's game package; its actions are").contains("change_map");
             assertThat(stream.stdinWrites()).as("step 9: and nothing more reached stdin").hasSize(beforeTool + 1);
 
             // 10. A read of the app lists the package's actions with what each asks, and the figures the console

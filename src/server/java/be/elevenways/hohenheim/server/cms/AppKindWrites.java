@@ -202,7 +202,12 @@ public final class AppKindWrites {
      * the whole form, anyone else's only the name and crash policy. An app turned into this kind keeps the settings
      * this kind declares, the panel's kind change judging whether its host and state allow it.
      *
-     * @return the names of the settings written
+     * AIDEV-NOTE: a kind setting reaches the workload only at its next deploy (a running container keeps the ports,
+     * image and limits it was started with), so its answer says so in the words a variable write answers with
+     * (R6: "changed: published_ports" read as done while the server still published the old port).
+     *
+     * @return the names of the settings written, and that the app gets them at its next deploy when a kind setting is
+     *         among them
      * @throws Violations for a setting only an administrator changes
      */
     private static @NonNull String changed(@NonNull Kind kind, @NonNull Row app, OperationInput.@NonNull Values input,
@@ -241,7 +246,9 @@ public final class AppKindWrites {
         Panel panel = admin ? ApiConduits.adminPanel() : ApiConduits.managePanel();
         KindSettingsWrites.speaking(LINKS.columns(), () -> ResourceWrites.update(panel, instances(panel),
             Objects.requireNonNull(app.get(InstanceModel.ID)), app, raw, caller));
-        return String.join(", ", written);
+        String names = String.join(", ", written);
+        return settingsSent ? names + "\n" + caller.text(HohenheimMicrocopy.INSTANCE_VARIABLE.of("reaches_at_deploy"))
+            : names;
     }
 
     /** @return the panel's instance resource, the one whose form the panel posts */

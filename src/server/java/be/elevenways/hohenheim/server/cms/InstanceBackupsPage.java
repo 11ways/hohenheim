@@ -6,7 +6,6 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.instance.AttachedDatabaseBackup;
-import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
@@ -14,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -123,7 +123,7 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
             HohenheimSlugs.INSTANCE_BACKUPS, lead(conduit, "backups_lead"),
             HohenheimSlugs.INSTANCE_SNAPSHOTS, lead(conduit, "snapshots_lead"),
             HohenheimSlugs.INSTANCE_SCHEDULES, lead(conduit, "schedules_lead")));
-        vars.put("noTarget", instance.get(InstanceModel.BACKUP_TARGET_ID) == null);
+        vars.put("noTarget", !InstanceBackups.hasTarget(instance));
         vars.put("head", recordHead(conduit));
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_BACKUPS, vars);
     }
@@ -174,11 +174,14 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
         return PanelAction.<Row>link(HohenheimIds.id("instance_backup_target"), ActionPlacement.HEADER)
             .label(HohenheimMicrocopy.INSTANCE.of("backup_target_choose"))
             .dynamicLabel(instance -> {
-                Integer targetId = instance.get(InstanceModel.BACKUP_TARGET_ID);
-                Row target = targetId == null ? null : Models.get(BackupTargetModel.class).findById(targetId);
-                return target == null ? HohenheimMicrocopy.INSTANCE.of("backup_target_choose")
-                    : HohenheimMicrocopy.INSTANCE.of("backups_go_to")
-                        .withArg("target", String.valueOf((Object) target.get(BackupTargetModel.NAME)));
+                // Its own storage, else the installation's default, said as such: both are where backups go now.
+                InstanceBackups.Target target = InstanceBackups.targetOf(instance);
+                if (target == null) {
+                    return HohenheimMicrocopy.INSTANCE.of("backup_target_choose");
+                }
+                Microcopy goTo = HohenheimMicrocopy.INSTANCE.of("backups_go_to");
+                return target.byDefault() ? goTo.withArg("target", HohenheimMicrocopy.INSTANCE
+                    .of("backup_target_default").withArg("target", target.name())) : goTo.withArg("target", target.name());
             })
             .icon(Icon.of("box-archive"))
             .route((instance, request) -> CmsRoutes.detail(request.panelSlug(), HohenheimSlugs.INSTANCES,

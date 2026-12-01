@@ -32,6 +32,7 @@ import be.elevenways.zenit.server.operation.TreeOrderOperations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * A proxy app's backends: the Backends tab of a proxy, its list in the proxy's order with Move up and Move down, the
@@ -74,8 +75,10 @@ public final class GameProxyBackendParts {
         .link("backend_app", HohenheimMicrocopy.HELP.of("proxy_backend_app"),
             GameProxyBackendModel.BACKEND_INSTANCE_ID, InstanceModel.MODEL_ID, true)
         .settings(List.of(GameProxyBackendModel.PORT, GameProxyBackendModel.TRIED, GameProxyBackendModel.POSITION))
-        .changing((sent, write) -> GameProxyBackends.changing(
-            sent.contains(GameProxyBackendModel.POSITION.getInputName()), write))
+        .changing((sent, write) -> {
+            GameProxyBackends.changing(sent.contains(GameProxyBackendModel.POSITION.getInputName()), write);
+            return Set.of();
+        })
         .removable(HohenheimMicrocopy.HELP.of("proxy_backend_remove"), List.of(WITH_FORCED_HOSTS),
             (input, delete) -> GameProxyBackends.removing(Boolean.TRUE.equals(input.get(WITH_FORCED_HOSTS.getName())),
                 delete))

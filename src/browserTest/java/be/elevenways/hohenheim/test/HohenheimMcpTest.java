@@ -1071,7 +1071,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer changed = admin.call("app_docker_container_set", Map.of("code", code,
                 "command", "worker --queue jobs", "console_mode", "plain", "protocol", "tcp"));
             assertThat(changed.error()).as("step 5: " + changed.text()).isFalse();
-            assertThat(changed.text()).as("step 5: what changed").contains("command");
+            assertThat(changed.text()).as("step 5: what changed, and that the app gets it at its next deploy (R6)")
+                .contains("command").contains("The app gets the change at its next deploy.");
             assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 5: the new command")
                 .contains("command (Container command): worker --queue jobs")
                 .contains("image (Container image): fake/app");

@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -216,6 +217,21 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(followedRun).as("step 5e: and the run names that dump by its code")
                 .contains(" as " + HohenheimMcpTest.code(DatabaseDumpModel.MODEL_ID,
                     madeDumps.getFirst().get(DatabaseDumpModel.ID), operator));
+
+            // 5f. That storage is now this installation's default (settings_backups_set backup_target): the app of
+            //     step 5d, which still chose none, follows it, read at backup time, and its read says so (R6: a new
+            //     app was refused while the default existed).
+            Row followingApp = Models.get(InstanceModel.class).findById(appId);
+            assertThat((Object) followingApp.get(InstanceModel.BACKUP_TARGET_ID)).as("step 5f: nothing copied onto it")
+                .isNull();
+            assertThat(InstanceBackups.backupRefusal(followingApp)).as("step 5f: THE ASSERTION, no longer refused")
+                .isNull();
+            assertThat(InstanceBackups.targetOf(followingApp)).as("step 5f: its backups go to the default")
+                .isEqualTo(new InstanceBackups.Target(dumps.targetId(), dumps.name(), true));
+            String storageCode = HohenheimMcpTest.code(BackupTargetModel.MODEL_ID, dumps.targetId(), operator);
+            assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
+                .as("step 5f: the read names that storage as the installation's default")
+                .contains("backups go to: " + storageCode + " " + dumps.name() + ", this installation's default");
 
             // 6. A backup target on a folder of this machine is tested by its code.
             Path folder = Files.createTempDirectory("hh-data-tools");

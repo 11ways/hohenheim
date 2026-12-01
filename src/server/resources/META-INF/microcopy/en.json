@@ -7019,8 +7019,8 @@
     "scope": "violations"
   },
   "instance_backup_target_none": [
-    {"text": "{$name} has no backup target yet. Choose where its backups go in its Configuration, under Backups.", "scope": "violations"},
-    {"text": "{$name} has no backup target yet. Set one with app_docker_container_set backup_target (a storage's code); when no storage exists yet, backup_target_set makes one.", "scope": "violations", "target": "tool"}
+    {"text": "{$name} has no backup target yet, and this installation has no default one. Choose where its backups go in its Configuration, under Backups, or set the default for every app in Settings, under Backups.", "scope": "violations"},
+    {"text": "{$name} has no backup target yet, and this installation has no default one. Set its own with app_docker_container_set backup_target (a storage's code), or the default for every app with settings_backups_set backup_target (a storage's name); when no storage exists yet, backup_target_set makes one.", "scope": "violations", "target": "tool"}
   ],
   "instance_backup_source_unreproducible": {
     "text": "{$name} is built from its git repository or a build context, which a backup cannot restore. Back up its data where it lives, or deploy it from an uploaded artifact.",
@@ -7032,6 +7032,10 @@
   },
   "backups_go_to": {
     "text": "Backups go to {$target}",
+    "scope": "instance"
+  },
+  "backup_target_default": {
+    "text": "{$target}, this installation's default",
     "scope": "instance"
   },
   "backup_target_missing": {
@@ -20410,7 +20414,11 @@
   "game_package_too_many": {"scope": "violations", "text": "Line {$line :integer} of the game package: {$section} holds {$count :integer} entries; a package holds at most {$limit :integer} there."},
   "game_package_children": {"scope": "violations", "text": "This change would leave the packages building on this one unreadable: {$children}. Change those first, or keep what they use."},
   "game_package_parent_removed": {"scope": "violations", "text": "Other packages build on this template's package: {$children}. Change those first."},
-  "game_action_unknown": {"scope": "violations", "text": "This app's game package has no action {$action}. Pick one of the actions it lists."},
+  "game_action_unknown": {"scope": "violations", "text": "{$action} is not an action of this app's game package; its actions are {$actions}."},
+  "game_action_none": [
+    {"scope": "violations", "text": "This app's game package declares no actions, so {$action} is not one. Type it into the app's console instead."},
+    {"scope": "violations", "target": "tool", "text": "This app's game package declares no actions, so {$action} is not one. Send it as a console command with app_exec console=true instead."}
+  ],
   "game_action_input": {"scope": "violations", "text": "{$input} cannot be sent like this: one line, without control characters (a player's name is one word)."},
   "game_action_instance_description": {"text": "Sends one of the app's game package actions, its line filled in from what is asked, through the app's console.", "scope": "hohenheim"},
   "game_action": [
@@ -20503,7 +20511,7 @@
     {"text": "No backup target is set for database dumps; choose one in Settings, under Database.", "scope": "database"},
     {"text": "No storage is set for database dumps. Set the default for every database with settings_backups_set backup_target (a storage's name), or one database's own with database_set backup_target; when no storage exists yet, backup_target_set makes one.", "scope": "database", "target": "tool"}
   ],
-  "back_up_target_missing": {"text": "The backup target {$target} that database dumps go to does not exist.", "scope": "database"},
+  "back_up_target_missing": {"text": "The backup target {$target}, this installation's default for database dumps and app backups, does not exist.", "scope": "database"},
   "backup_target_database_dumps": [
     {"text": "Backup target {$name} receives the managed-database dumps; pick another target for them in Settings, under Database, first", "scope": "violations"},
     {"text": "Backup target {$name} receives the managed-database dumps; point them at another storage with settings_backups_set backup_target first", "scope": "violations", "target": "tool"}
@@ -20785,7 +20793,7 @@
   "app_create_host": {"text": "The host's code (SR1); left out, any host that runs this kind and has room is picked.", "scope": "help"},
   "app_create_project": {"text": "The project (PR3) whose members manage the new app; left out, the app is yours. It counts against the limits of the project's membership role.", "scope": "help"},
   "template_variables_answers": {"text": "Answers to the template's questions (template_variable_set), by key, each checked against its type. A required question is answered even when it has a default; a generated secret left out gets a random value.", "scope": "help"},
-  "app_backup_target": {"text": "The backup target (BT1) the app's backups go to; an app without one cannot be backed up.", "scope": "help"},
+  "app_backup_target": {"text": "The backup target (BT1) the app's backups go to; without one they go to this installation's default (settings_backups_set backup_target), and with neither the app cannot be backed up.", "scope": "help"},
   "app_image_app": {"text": "The Application (AP12), on the same host and of the same owner, whose serving image this container runs instead of image and tag; null clears it. A running container restarts on each new release of that app (deploy or roll_back); a stopped one takes it at its next start.", "scope": "help"},
   "app_change_kind": {"text": "Set true to turn the app of another kind named by code into this kind; without it such a code is refused. The new kind must be one the app's host runs, and a deployed app never switches between a virtual machine and another kind. Settings the new kind lacks are deleted for good.", "scope": "help"},
   "create_application_app": {"text": "Create an Application", "scope": "hohenheim"},
@@ -22184,7 +22192,7 @@
   "used_by_database_dumps": {"text": "Database dumps", "scope": "backup_target"},
   "used_by_joined": {"text": "{$first}, {$next}", "scope": "backup_target"},
   "keeps_recovery_archive": {"text": "This server's own database and keys", "scope": "backup_target"},
-  "keeps_database_dumps": {"text": "The dumps of every database", "scope": "backup_target"},
+  "keeps_database_dumps": {"text": "The dumps of every database, and the backups of every app that chose no storage of its own", "scope": "backup_target"},
   "keeps_site": {"text": "Its files", "scope": "backup_target"},
   "keeps_site_unmoved": {"text": "Files not moved yet: the site still reads them here", "scope": "backup_target"},
   "keeps_dumps": {"text": "{$dumps}, {$bytes :bytes}", "scope": "backup_target"},
@@ -22284,7 +22292,7 @@
   "archive_unpacked": {"text": "Unpacked {$files :integer} files, {$folders :integer} new folders and {$links :integer} links ({$bytes :bytes}) into {$folder}; {$left :integer} entries left out (device nodes, or links these files cannot hold).", "scope": "hohenheim"},
   "archive_packed": {"text": "Packed {$files :integer} files, {$folders :integer} folders and {$links :integer} links into {$archive} ({$bytes :bytes}); {$left :integer} entries left out (device nodes and hard links, or links a zip cannot hold).", "scope": "hohenheim"},
   "archive_unpacked_managed": {"text": "Unpacked {$files :integer} files, {$folders :integer} new folders and {$links :integer} links ({$bytes :bytes}) into {$folder}; {$left :integer} entries left out (device nodes, or links these files cannot hold). Left out too: {$managed}, which Hohenheim manages; the file in place stays.", "scope": "hohenheim"},
-  "told_config_file_written": {"text": "Written into {$path} of {$name} now, Hohenheim's keys kept in it.", "scope": "hohenheim"},
+  "told_config_file_written": {"text": "Written into {$path} of {$name} now.", "scope": "hohenheim"},
   "told_config_file_at_start": {"text": "{$name} has no container now: {$path} is written whole at its next start, unless its volume holds that file already, which then keeps its own content beside Hohenheim's keys; write that file with file_write to change it.", "scope": "hohenheim"},
   "told_owned_keys_carried": {"text": "Hohenheim kept its keys ({$keys}) in {$path} of {$name}: the file you wrote lacked some of them.", "scope": "hohenheim"},
   "told_starter_secret_removed": {"text": "{$path} of {$name} is no longer written: the proxy's own config names another secret file. Hohenheim removed the copy it had written there; its record is gone too.", "scope": "hohenheim"},

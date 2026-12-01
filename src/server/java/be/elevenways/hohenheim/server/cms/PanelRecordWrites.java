@@ -154,8 +154,10 @@ public final class PanelRecordWrites {
         /**
          * @param sent  the arguments the call gave
          * @param write the change's write, run once
+         * @return the arguments among {@code sent} whose write found everything as it was, so the answer does not
+         *         call them changed
          */
-        void around(@NonNull Set<String> sent, @NonNull Runnable write);
+        @NonNull Set<String> around(@NonNull Set<String> sent, @NonNull Runnable write);
     }
 
     /** When a call takes an entry: on every write, only when it creates the record, or only when it changes one. */
@@ -866,6 +868,7 @@ public final class PanelRecordWrites {
         }
         @Nullable Runnable after = handled.isEmpty() || this.also == null ? null
             : this.also.judge(record, input, handled, caller);
+        Set<String> held = Set.of();
         if (!raw.isEmpty()) {
             offering(resource, ResourceVerb.UPDATE);
             Map<String, Object> posted = edited(resource, record, this.posted(resource, raw));
@@ -875,13 +878,15 @@ public final class PanelRecordWrites {
                 return null;
             }, this.named(sent));
             if (this.changing != null) {
-                this.changing.around(sent, write);
+                held = this.changing.around(sent, write);
             } else {
                 write.run();
             }
         }
         if (after != null) after.run();
-        return KindSettingsWrites.changedLine(code, String.join(", ", sent));
+        Set<String> unchanged = held;
+        List<String> changedNames = sent.stream().filter(name -> !unchanged.contains(name)).toList();
+        return KindSettingsWrites.changedLine(code, String.join(", ", changedNames));
     }
 
     /**

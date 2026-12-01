@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Arrays;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * THE staging of an app's config files whose part Hohenheim owns: such a file is the owner's, and each staging writes
@@ -85,6 +86,12 @@ public final class OwnedFileParts {
     /** Context key a row the owner set hands to the write of the file in the app's volume. */
     private static final String OWNERS_SET = "hohenheim.owned-file-parts.owners-set";
 
+    /** Context key saying whether the owner's set changed Hohenheim's copy, its keys carried in. */
+    private static final String COPY_CHANGED = "hohenheim.owned-file-parts.copy-changed";
+
+    /** Set when a set of a config-file row ({@link #setting}) changed neither the row nor the file in the volume. */
+    private static final ThreadLocal<Boolean> HELD = ThreadLocal.withInitial(() -> false);
+
     private static volatile boolean installed;
 
     private OwnedFileParts() {
@@ -114,6 +121,7 @@ public final class OwnedFileParts {
                 if (stored != null) {
                     judgeOwnersSet(row, stored);
                 }
+                context.setAttribute(COPY_CHANGED, stored == null || row.changes(InstanceFileModel.CONTENT, stored));
             }
         });
         InstanceFileModel.SCHEMA.addAfterSaveHook(OwnedFileParts::writeOwnersSet);
@@ -135,21 +143,26 @@ public final class OwnedFileParts {
      * the app's volume even when it equals the stored copy, which the set's form re-sends with every change.
      *
      * @param given whether the call gave the content
+     * @return whether the set left the row and the file in the app's volume as they were, so its answer says no change
      */
-    public static void setting(boolean given, @NonNull Runnable write) {
+    public static boolean setting(boolean given, @NonNull Runnable write) {
         boolean before = CONTENT_RESENT.get();
+        boolean heldBefore = HELD.get();
         CONTENT_RESENT.set(!given);
+        HELD.set(false);
         try {
             write.run();
+            return HELD.get();
         } finally {
             CONTENT_RESENT.set(before);
+            HELD.set(heldBefore);
         }
     }
 
     /**
-     * The file in the app's volume written from a row its owner set, unless it already reads so; see
-     * {@link #install}. The row's content already carries Hohenheim's keys ({@link #judgeOwnersSet}, a proxy's
-     * splice), so it is what {@link #ownersWrite} lands.
+     * The file in the app's volume written from a row its owner set, through the file manager's write, which lands it
+     * as every lane does ({@link #landing}); see {@link #install}. The row's content already carries Hohenheim's keys
+     * ({@link #judgeOwnersSet}, a proxy's splice), so it is what {@link #ownersWrite} lands.
      */
     private static void writeOwnersSet(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
@@ -182,33 +195,43 @@ public final class OwnedFileParts {
         String content = row.get(InstanceFileModel.CONTENT);
         byte[] given = InstanceVariables.substitute(content == null ? "" : content,
             new InstanceVariables().valuesFor(appId)).getBytes(StandardCharsets.UTF_8);
-        InstanceFiles files = new InstanceFiles();
-        if (readsSo(files, FileRoot.app(appId), path, given)) {
-            OperationTold.tell(SettingsForms.COPY.of("written_held").withArg("names", path));
-            return;
+        boolean wrote = new InstanceFiles().write(FileRoot.app(appId), path, given);
+        if (!wrote && !Boolean.TRUE.equals(context.getAttribute(COPY_CHANGED))) {
+            HELD.set(true);
         }
-        files.write(FileRoot.app(appId), path, given);
-        OperationTold.tell(HohenheimMicrocopy.HOHENHEIM.of("told_config_file_written").withArg("name", name)
-            .withArg("path", path));
     }
 
-    /** @return whether the volume's file at the path holds exactly these bytes */
-    private static boolean readsSo(@NonNull InstanceFiles files, @NonNull FileRoot root, @NonNull String path,
-                                   byte @NonNull [] content) {
-        InstanceFiles.Entry present = files.stat(root, path);
-        return present != null && FilesystemNodeKind.FILE.name().equals(present.kind())
-            && present.size() == content.length && Arrays.equals(files.read(root, path), content);
+    /**
+     * THE landing of an owner's write of a file whose part Hohenheim owns, on every lane that writes it (the file
+     * manager, SFTP, a set of its config-file row, which writes through the file manager): Hohenheim's keys carried in
+     * ({@link #ownersWrite}), and a result equal to the file the volume holds is no write at all: nothing is written,
+     * the running proxy is not asked to read it again, and the caller is told it was already the same (R6: an owner's
+     * file_write that came out byte-identical rewrote the file and reloaded the proxy).
+     *
+     * @param present the volume's file now, null when it holds none; asked only once the content is judged
+     * @return the bytes to write, null when the volume's file already holds exactly them
+     */
+    public static byte @Nullable [] landing(@NonNull Row app, @NonNull String path, byte @NonNull [] content,
+                                            @NonNull Supplier<byte @Nullable []> present) {
+        byte[] written = ownersWrite(app, path, content);
+        byte[] now = present.get();
+        if (now != null && Arrays.equals(now, written)) {
+            OperationTold.tell(SettingsForms.COPY.of("written_held").withArg("names", path));
+            return null;
+        }
+        return written;
     }
 
     /**
      * What follows an owner's write of a file whose part Hohenheim owns once it landed in the app's volume, on every
      * lane that writes it (the file manager, SFTP, a set of its config-file row, which writes through the file
      * manager): a proxy's file is read again by the running proxy, or the caller is told when it is read
-     * ({@link GameDomains#ownersFileWritten}).
+     * ({@link GameDomains#ownersFileWritten}); any other file's write is told once, in its own words.
      */
     public static void ownersWritten(@NonNull Row app, @NonNull String path) {
-        if (app.get(InstanceModel.ID) instanceof Integer appId) {
-            GameDomains.ownersFileWritten(appId, path);
+        if (app.get(InstanceModel.ID) instanceof Integer appId && !GameDomains.ownersFileWritten(appId, path)) {
+            OperationTold.tell(HohenheimMicrocopy.HOHENHEIM.of("told_config_file_written")
+                .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))).withArg("path", path));
         }
     }
 

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.game;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -23,16 +24,21 @@ public final class GameActions {
 
     /**
      * @return the line to send
-     * @throws Violations {@code game_action_unknown} for an action the app's package does not declare (or an app with
-     *                    no package), {@code game_action_input} for a value its kind refuses or a required one missing
+     * @throws Violations {@code game_action_unknown} naming the actions the app's package declares for one it does not
+     *                    declare, {@code game_action_none} for an app whose package declares none (or that has none),
+     *                    {@code game_action_input} for a value its kind refuses or a required one missing
      */
     public static @NonNull String line(@NonNull Row instance, InstanceOperations.@NonNull GameActionInput input) {
         GamePackage declared = GamePackages.of(instance);
         String name = input.action() == null ? "" : input.action().strip();
         GamePackage.Action action = declared == null ? null : declared.actions().get(name);
         if (action == null) {
-            throw Violations.ofField(InstanceOperations.GAME_ACTION_NAME.getName(), name,
-                HohenheimMicrocopy.VIOLATIONS.of("game_action_unknown").withArg("action", name));
+            // R6: "has no action list. Pick one of the actions it lists" read as a package listing none.
+            Microcopy why = declared == null || declared.actions().isEmpty()
+                ? HohenheimMicrocopy.VIOLATIONS.of("game_action_none").withArg("action", name)
+                : HohenheimMicrocopy.VIOLATIONS.of("game_action_unknown").withArg("action", name)
+                    .withArg("actions", declared.actions().keySet().stream().map(Microcopy::literal).toList());
+            throw Violations.ofField(InstanceOperations.GAME_ACTION_NAME.getName(), name, why);
         }
         String line = action.send();
         for (Map.Entry<GameInputKind, GamePackage.Input> asked : action.inputs().entrySet()) {

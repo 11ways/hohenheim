@@ -116,7 +116,7 @@ public final class DatabaseBackups {
     private DatabaseBackups() {
     }
 
-    /** @return the backup target name the setting holds, null when none is set: every database's default */
+    /** @return the backup target name the setting holds, null when none is set: every database's and app's default */
     public static @Nullable String configuredTargetName() {
         String name = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_TARGET);
         return name == null || name.isBlank() ? null : name.trim();
@@ -155,7 +155,7 @@ public final class DatabaseBackups {
     }
 
     /** @return the backup target under the name, read past any query cache: a delete may just have removed it */
-    static @Nullable Row targetRow(@NonNull String name) {
+    public static @Nullable Row targetRow(@NonNull String name) {
         return Models.get(BackupTargetModel.class).find().noCache().where(BackupTargetModel.NAME.eq(name)).first();
     }
 

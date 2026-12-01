@@ -145,8 +145,57 @@ public final class InstanceBackups {
         if (noTarget != null) {
             throw Violations.ofForm(noTarget);
         }
-        Integer targetId = row.get(InstanceModel.BACKUP_TARGET_ID);
-        return backupNow(instanceId, targetId, BackupStorages.forTarget(targetId));
+        Target target = targetOf(row);
+        if (target == null) {
+            // Its default named a storage that is gone since the offer was judged: said by that name.
+            String named = DatabaseBackups.configuredTargetName();
+            throw Violations.ofForm(named == null ? noTarget(row)
+                : HohenheimMicrocopy.DATABASE.of("back_up_target_missing").withArg("target", named));
+        }
+        return backupNow(instanceId, target.id(), BackupStorages.forTarget(target.id()));
+    }
+
+    /**
+     * Where an instance's backups go: the storage it chose, else the installation's default storage
+     * ({@link HohenheimSettings.Database#BACKUP_TARGET}, which database dumps follow too).
+     *
+     * @param id        the storage's record id
+     * @param name      its name
+     * @param byDefault whether it is the installation's default rather than the instance's own choice
+     */
+    public record Target(int id, @NonNull String name, boolean byDefault) {}
+
+    /**
+     * AIDEV-NOTE: the default is read at each backup, never copied onto the record: an app made before the default
+     * was set follows it, and a changed default moves every app that chose none (R6: a new app was refused while the
+     * installation had a default).
+     *
+     * @return where the instance's backups go now, null when it chose none and no default storage exists
+     */
+    public static @Nullable Target targetOf(@NonNull Row row) {
+        Integer own = row.get(InstanceModel.BACKUP_TARGET_ID);
+        if (own != null) {
+            Row chosen = Models.get(BackupTargetModel.class).findById(own);
+            return chosen == null ? null
+                : new Target(own, String.valueOf((Object) chosen.get(BackupTargetModel.NAME)), false);
+        }
+        String name = DatabaseBackups.configuredTargetName();
+        Row fallback = name == null ? null : DatabaseBackups.targetRow(name);
+        return fallback == null ? null : new Target(fallback.get(BackupTargetModel.ID), name, true);
+    }
+
+    /**
+     * Whether the instance has a storage to back up to, its own or the installation's default, judged without a read
+     * so a list's offers stay one query; the default's existence is asked when a backup resolves it.
+     */
+    public static boolean hasTarget(@NonNull Row row) {
+        return row.get(InstanceModel.BACKUP_TARGET_ID) != null || DatabaseBackups.configuredTargetName() != null;
+    }
+
+    /** @return the refusal of an instance with no storage of its own and no installation default */
+    private static @NonNull Microcopy noTarget(@NonNull Row row) {
+        return HohenheimMicrocopy.VIOLATIONS.of("instance_backup_target_none")
+            .withArg("name", String.valueOf((Object) row.get(InstanceModel.NAME)));
     }
 
     /**
@@ -162,12 +211,7 @@ public final class InstanceBackups {
         if (source != null) {
             return source;
         }
-        String name = String.valueOf((Object) row.get(InstanceModel.NAME));
-        if (row.get(InstanceModel.BACKUP_TARGET_ID) != null) {
-            return null;
-        }
-        // The target is the instance's own choice (no installation default), so the refusal says where it is made.
-        return HohenheimMicrocopy.VIOLATIONS.of("instance_backup_target_none").withArg("name", name);
+        return hasTarget(row) ? null : noTarget(row);
     }
 
     /**

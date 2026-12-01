@@ -1252,24 +1252,28 @@ public final class GameDomains {
      * An owner's own write of a proxy's file landed in its volume (file_write, the Files tab, SFTP, config_file_set):
      * the running proxy is asked to read it again by its package's reload, as a write of its backends asks it, or the
      * caller is told in words when it reads the file only when it starts (rehearsal R5's P5: the owner's motd showed
-     * only after a restart, and no answer said so). Any other file is left alone; a proxy whose daemon cannot be asked
-     * now is told nothing it is not known to do, and the write that landed is never failed by this.
+     * only after a restart, and no answer said so). Any other file is left alone; for a proxy whose daemon cannot be
+     * asked now nothing is said here (its caller says the plain write), and the write that landed is never failed.
+     *
+     * @return whether the caller was told of the write here: false for any other file, or a proxy not asked now
      */
-    public static void ownersFileWritten(int appId, @NonNull String path) {
+    public static boolean ownersFileWritten(int appId, @NonNull String path) {
         try {
             ProxyPlace place = placeOf(appId, false);
             if (place == null || !place.path().equals(path.replaceAll("/+", "/"))) {
-                return;
+                return false;
             }
             ContainerState state = new InstanceService().resolve(appId).liveStatus().state();
             if (state == ContainerState.UNREACHABLE) {
                 Blast.log("GAME: the daemon of proxy", appId, "did not answer after its owner's write of", path);
-                return;
+                return false;
             }
             readAgain(appId, place, state);
+            return true;
         } catch (RuntimeException unasked) {
             Blast.log("GAME: after its owner's write of", path, "proxy", appId, "could not be asked:",
                 unasked.getMessage());
+            return false;
         }
     }
 

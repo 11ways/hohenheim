@@ -155,6 +155,8 @@ class GameAsksTest {
             assertThat(List.<Object>copyOf((List<?>) whole.facts().get("whitelist")))
                 .as("step 7: read from every packet, up to the most a list holds")
                 .hasSize(GameFactTypes.MAX_PLAYERS).contains("member_0", "member_499");
+            assertThat(whole.cut()).as("step 7: THE ASSERTION, and how many there were, so a read says it was cut")
+                .containsEntry("whitelist", 990);
             assertThat(whole.facts()).as("step 7: the other facts still answer").containsEntry("tps", "19.9");
             assertThat(whole.untold().get("world")).as("step 7: the unanswered line is said, not hidden")
                 .extracting(InstanceFigures.Untold::why).isEqualTo(InstanceFigures.Why.LINE_UNANSWERED);

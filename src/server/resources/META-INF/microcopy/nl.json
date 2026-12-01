@@ -7019,8 +7019,8 @@
     "scope": "violations"
   },
   "instance_backup_target_none": [
-    {"text": "{$name} heeft nog geen back-updoel. Kies waar de back-ups heen gaan in de Configuratie, onder Back-ups.", "scope": "violations"},
-    {"text": "{$name} heeft nog geen back-updoel. Stel er een in met app_docker_container_set backup_target (de code van een opslag); bestaat er nog geen opslag, dan maakt backup_target_set er een.", "scope": "violations", "target": "tool"}
+    {"text": "{$name} heeft nog geen back-updoel, en deze installatie heeft geen standaarddoel. Kies waar de back-ups heen gaan in de Configuratie, onder Back-ups, of stel de standaard voor elke app in bij Instellingen, onder Back-ups.", "scope": "violations"},
+    {"text": "{$name} heeft nog geen back-updoel, en deze installatie heeft geen standaarddoel. Stel er een in met app_docker_container_set backup_target (de code van een opslag), of de standaard voor elke app met settings_backups_set backup_target (de naam van een opslag); bestaat er nog geen opslag, dan maakt backup_target_set er een.", "scope": "violations", "target": "tool"}
   ],
   "instance_backup_source_unreproducible": {
     "text": "{$name} wordt gebouwd uit zijn git-repository of een build-context, die een back-up niet kan herstellen. Maak een back-up van de data waar die staat, of deploy het vanuit een geuploade artifact.",
@@ -7032,6 +7032,10 @@
   },
   "backups_go_to": {
     "text": "Back-ups gaan naar {$target}",
+    "scope": "instance"
+  },
+  "backup_target_default": {
+    "text": "{$target}, de standaard van deze installatie",
     "scope": "instance"
   },
   "backup_target_missing": {
@@ -20410,7 +20414,11 @@
   "game_package_too_many": {"scope": "violations", "text": "Regel {$line :integer} van het spelpakket: {$section} bevat {$count :integer} items; een pakket bevat er daar hoogstens {$limit :integer}."},
   "game_package_children": {"scope": "violations", "text": "Deze wijziging maakt de pakketten die hierop voortbouwen onleesbaar: {$children}. Pas die eerst aan, of behoud wat ze gebruiken."},
   "game_package_parent_removed": {"scope": "violations", "text": "Andere pakketten bouwen voort op het pakket van dit sjabloon: {$children}. Pas die eerst aan."},
-  "game_action_unknown": {"scope": "violations", "text": "Het spelpakket van deze app heeft geen actie {$action}. Kies een van de acties die het opsomt."},
+  "game_action_unknown": {"scope": "violations", "text": "{$action} is geen actie van het spelpakket van deze app; de acties zijn {$actions}."},
+  "game_action_none": [
+    {"scope": "violations", "text": "Het spelpakket van deze app declareert geen acties, dus {$action} is er geen. Typ het in de console van de app."},
+    {"scope": "violations", "target": "tool", "text": "Het spelpakket van deze app declareert geen acties, dus {$action} is er geen. Stuur het als consolecommando met app_exec console=true."}
+  ],
   "game_action_input": {"scope": "violations", "text": "{$input} kan zo niet verstuurd worden: een regel, zonder stuurtekens (de naam van een speler is een woord)."},
   "game_action_instance_description": {"text": "Stuurt een van de acties uit het spelpakket van de app, de regel ingevuld met wat gevraagd is, via de console van de app.", "scope": "hohenheim"},
   "game_action": [
@@ -20503,7 +20511,7 @@
     {"text": "Er is geen back-updoel ingesteld voor databasedumps; kies er een in Instellingen, onder Database.", "scope": "database"},
     {"text": "Er is geen opslag ingesteld voor databasedumps. Stel de standaard voor elke database in met settings_backups_set backup_target (de naam van een opslag), of die van een database zelf met database_set backup_target; bestaat er nog geen opslag, dan maakt backup_target_set er een.", "scope": "database", "target": "tool"}
   ],
-  "back_up_target_missing": {"text": "Het back-updoel {$target} waar databasedumps naartoe gaan, bestaat niet.", "scope": "database"},
+  "back_up_target_missing": {"text": "Het back-updoel {$target}, de standaard van deze installatie voor databasedumps en app-back-ups, bestaat niet.", "scope": "database"},
   "backup_target_database_dumps": [
     {"text": "Back-updoel {$name} ontvangt de dumps van de beheerde databases; kies er eerst een ander doel voor in Instellingen, onder Database", "scope": "violations"},
     {"text": "Back-updoel {$name} ontvangt de dumps van de beheerde databases; wijs ze eerst naar een andere opslag met settings_backups_set backup_target", "scope": "violations", "target": "tool"}
@@ -20785,7 +20793,7 @@
   "app_create_host": {"text": "De code van de host (SR1); weggelaten wordt een host gekozen die deze soort draait en plaats heeft.", "scope": "help"},
   "app_create_project": {"text": "Het project (PR3) waarvan de leden de nieuwe app beheren; weggelaten is de app van u. Ze telt mee voor de limieten van de lidmaatschapsrol van het project.", "scope": "help"},
   "template_variables_answers": {"text": "Antwoorden op de vragen van het sjabloon (template_variable_set), per sleutel, elk gecontroleerd op zijn type. Een verplichte vraag wordt beantwoord, ook als ze een standaardwaarde heeft; een gegenereerd geheim dat weggelaten wordt, krijgt een willekeurige waarde.", "scope": "help"},
-  "app_backup_target": {"text": "Het back-updoel (BT1) waar de back-ups van de app naartoe gaan; van een app zonder kan geen back-up gemaakt worden.", "scope": "help"},
+  "app_backup_target": {"text": "Het back-updoel (BT1) waar de back-ups van de app naartoe gaan; zonder gaan ze naar de standaard van deze installatie (settings_backups_set backup_target), en zonder beide kan van de app geen back-up gemaakt worden.", "scope": "help"},
   "app_image_app": {"text": "De Application (AP12), op dezelfde host en van dezelfde eigenaar, waarvan deze container het image draait dat ze nu serveert, in plaats van image en tag; null wist dit. Een draaiende container herstart bij elke nieuwe release van die app (deploy of roll_back); een gestopte neemt ze bij haar volgende start.", "scope": "help"},
   "app_change_kind": {"text": "Zet op true om de app van een andere soort met deze code naar deze soort om te zetten; zonder wordt zo'n code geweigerd. De nieuwe soort moet er een zijn die de host van de app draait, en een gedeployde app wisselt nooit tussen een virtuele machine en een andere soort. Instellingen die de nieuwe soort niet kent, worden voorgoed verwijderd.", "scope": "help"},
   "create_application_app": {"text": "Een Application aanmaken", "scope": "hohenheim"},
@@ -22184,7 +22192,7 @@
   "used_by_database_dumps": {"text": "Databasedumps", "scope": "backup_target"},
   "used_by_joined": {"text": "{$first}, {$next}", "scope": "backup_target"},
   "keeps_recovery_archive": {"text": "De eigen database en sleutels van deze server", "scope": "backup_target"},
-  "keeps_database_dumps": {"text": "De dumps van elke database", "scope": "backup_target"},
+  "keeps_database_dumps": {"text": "De dumps van elke database, en de back-ups van elke app die zelf geen opslag koos", "scope": "backup_target"},
   "keeps_site": {"text": "Zijn bestanden", "scope": "backup_target"},
   "keeps_site_unmoved": {"text": "Bestanden nog niet verplaatst: de site leest ze nog hier", "scope": "backup_target"},
   "keeps_dumps": {"text": "{$dumps}, {$bytes :bytes}", "scope": "backup_target"},
@@ -22284,7 +22292,7 @@
   "archive_unpacked": {"text": "{$files :integer} bestanden, {$folders :integer} nieuwe mappen en {$links :integer} koppelingen ({$bytes :bytes}) uitgepakt in {$folder}; {$left :integer} items weggelaten (apparaatbestanden, of koppelingen die deze bestanden niet kunnen bevatten).", "scope": "hohenheim"},
   "archive_packed": {"text": "{$files :integer} bestanden, {$folders :integer} mappen en {$links :integer} koppelingen ingepakt in {$archive} ({$bytes :bytes}); {$left :integer} items weggelaten (apparaatbestanden en harde koppelingen, of koppelingen die een zip niet kan bevatten).", "scope": "hohenheim"},
   "archive_unpacked_managed": {"text": "{$files :integer} bestanden, {$folders :integer} nieuwe mappen en {$links :integer} koppelingen ({$bytes :bytes}) uitgepakt in {$folder}; {$left :integer} items weggelaten (apparaatbestanden, of koppelingen die deze bestanden niet kunnen bevatten). Ook weggelaten: {$managed}, dat Hohenheim beheert; het bestand dat er staat blijft.", "scope": "hohenheim"},
-  "told_config_file_written": {"text": "Nu geschreven in {$path} van {$name}, met de sleutels van Hohenheim erin.", "scope": "hohenheim"},
+  "told_config_file_written": {"text": "Nu geschreven in {$path} van {$name}.", "scope": "hohenheim"},
   "told_config_file_at_start": {"text": "{$name} heeft nu geen container: {$path} wordt bij de volgende start in zijn geheel geschreven, tenzij het volume dat bestand al heeft, dat dan zijn eigen inhoud houdt naast de sleutels van Hohenheim; schrijf dat bestand met file_write om het te wijzigen.", "scope": "hohenheim"},
   "told_owned_keys_carried": {"text": "Hohenheim hield zijn sleutels ({$keys}) in {$path} van {$name}: het bestand dat u schreef miste er enkele.", "scope": "hohenheim"},
   "told_starter_secret_removed": {"text": "{$path} van {$name} wordt niet meer geschreven: de eigen configuratie van de proxy noemt een ander geheim bestand. Hohenheim verwijderde de kopie die het daar had geschreven; ook het record is weg.", "scope": "hohenheim"},
