@@ -105,28 +105,38 @@ public final class InstancePlacement {
      *        route by runtime
      * @param arrivesWhole true when the whole instance is imported (a restore, a migration), so the host is never
      *        asked for the image a new workload is built from ({@link InstanceKindHandler#requireImageOn})
+     * @param declaresVolumes whether it, or the template it is made from, declares a host volume, which a kind whose
+     *        records mount volumes only when they declare one asks ({@link InstanceKindHandler#requirePlaceableOn})
      */
     public record Workload(@Nullable InstanceKindHandler handler,
                            @NonNull Map<String, Object> settings,
                            @NonNull Set<String> supportedRuntimes,
-                           boolean arrivesWhole) {
+                           boolean arrivesWhole,
+                           boolean declaresVolumes) {
 
-        /** The workload a create is about: the kind decides the runtime and the price. */
+        /** The workload a create is about: the kind decides the runtime and the price; it declares no volume yet. */
         public static @NonNull Workload of(@Nullable InstanceKindHandler handler,
                                            @NonNull Map<String, Object> settings) {
-            return new Workload(handler, settings, runtimesOf(handler), false);
+            return new Workload(handler, settings, runtimesOf(handler), false, false);
         }
 
-        /** The workload an EXISTING record describes (the migration/drain lane): it moves whole. */
+        /** The workload an EXISTING record describes (the migration/drain lane): it moves whole, with its volumes. */
         public static @NonNull Workload of(@Nullable InstanceKindHandler handler,
                                            @NonNull Row instance) {
-            return imported(handler, InstanceModel.settingsOf(instance));
+            Integer id = instance.get(InstanceModel.ID);
+            return imported(handler, InstanceModel.settingsOf(instance))
+                .declaring(id != null && InstanceVolumes.declaresAny(id));
         }
 
         /** A workload imported whole from an export (a restore): placed like a create, minus the image question. */
         public static @NonNull Workload imported(@Nullable InstanceKindHandler handler,
                                                  @NonNull Map<String, Object> settings) {
-            return new Workload(handler, settings, runtimesOf(handler), true);
+            return new Workload(handler, settings, runtimesOf(handler), true, false);
+        }
+
+        /** @return this workload, declaring host volumes or not */
+        public @NonNull Workload declaring(boolean volumes) {
+            return new Workload(this.handler, this.settings, this.supportedRuntimes, this.arrivesWhole, volumes);
         }
 
         /**
@@ -137,7 +147,7 @@ public final class InstancePlacement {
          * left -- never reach for it on a create path, where the kind is always known.
          */
         public static @NonNull Workload forRuntime(@NonNull String runtime) {
-            return new Workload(null, Map.of(), Set.of(runtime), false);
+            return new Workload(null, Map.of(), Set.of(runtime), false, false);
         }
 
         private static @NonNull Set<String> runtimesOf(@Nullable InstanceKindHandler handler) {
@@ -457,10 +467,12 @@ public final class InstancePlacement {
      * default placeability reads none.
      *
      * @param bucket the quota bucket the workload is, or will be, charged to
+     * @param declaresVolumes whether the workload, or the template it is made from, declares a host volume
      * @return the first refusal in the gate's own words
      */
     public static @Nullable Microcopy kindRefusalOn(int serverId, @NonNull InstanceKindHandler kind,
-                                                    @Nullable String bucket, @NonNull Map<String, Object> settings) {
+                                                    @Nullable String bucket, @NonNull Map<String, Object> settings,
+                                                    boolean declaresVolumes) {
         Row server = Models.get(HostModel.class).findById(serverId);
         if (server != null) {
             Microcopy runtime = InstanceKinds.runtimeMismatch(String.valueOf((Object) server.get(HostModel.NAME)),
@@ -474,7 +486,7 @@ public final class InstancePlacement {
             return admission;
         }
         try {
-            kind.requirePlaceableOn(String.valueOf((Object) server.get(HostModel.NAME)), settings);
+            kind.requirePlaceableOn(String.valueOf((Object) server.get(HostModel.NAME)), settings, declaresVolumes);
             return null;
         } catch (Violations refused) {
             List<Violation> all = refused.all();
@@ -495,12 +507,25 @@ public final class InstancePlacement {
      * ({@link InstanceCapacity#roomRefusal}); never a second capacity check. A form that does not know the requested
      * memory yet passes the settings it has (none: the kind's default footprint; a template's: its own), and the run
      * judges the final number again when it books.
+     *
+     * @param declaresVolumes whether the workload, or the template it is made from, declares a host volume
      */
     public static @Nullable Microcopy createRefusalOn(int serverId, @NonNull InstanceKindHandler kind,
-                                                      @Nullable String bucket, @NonNull Map<String, Object> settings) {
-        Microcopy refusal = kindRefusalOn(serverId, kind, bucket, settings);
+                                                      @Nullable String bucket, @NonNull Map<String, Object> settings,
+                                                      boolean declaresVolumes) {
+        Microcopy refusal = kindRefusalOn(serverId, kind, bucket, settings, declaresVolumes);
         return refusal != null ? refusal
             : InstanceCapacity.roomRefusal(serverId, Workload.of(kind, settings).footprintMb());
+    }
+
+    /** {@link #createRefusalOn} for a kind named by its identifier; one no handler answers is refused by name. */
+    public static @Nullable Microcopy createRefusalOn(int serverId, @Nullable String kind, @Nullable String bucket,
+                                                      @NonNull Map<String, Object> settings, boolean declaresVolumes) {
+        InstanceKindHandler handler = InstanceKinds.getHandler(kind);
+        if (handler == null) {
+            return HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", String.valueOf(kind));
+        }
+        return createRefusalOn(serverId, handler, bucket, settings, declaresVolumes);
     }
 
     /**
@@ -532,7 +557,7 @@ public final class InstancePlacement {
         }
         try {
             String serverName = HostModel.nameOf(serverId);
-            workload.handler().requirePlaceableOn(serverName, workload.settings());
+            workload.handler().requirePlaceableOn(serverName, workload.settings(), workload.declaresVolumes());
             if (!workload.arrivesWhole()) {
                 workload.handler().requireImageOn(serverName, workload.settings());
             }

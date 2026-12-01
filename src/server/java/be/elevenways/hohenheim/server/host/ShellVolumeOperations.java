@@ -102,11 +102,28 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         return this.shell.elevated() ? legacy : PrivilegedHelper.snippet(verb, legacy, args);
     }
 
-    protected final void run(@NonNull String script, @NonNull String violation, @NonNull String hostPath) {
+    /** @return the shell's answer to a script that succeeded */
+    protected final HostShell.@NonNull Result run(@NonNull String script, @NonNull String violation,
+                                                  @NonNull String hostPath) {
         HostShell.Result result = this.shell.run(script);
         if (!result.ok()) {
             throw failure(violation, hostPath, result.text());
         }
+        return result;
+    }
+
+    /** What the probe before a create prints when the volume is already there. */
+    private static final String KEPT = "hohenheim-volume-kept";
+
+    /**
+     * Runs a member's idempotent create after asking, in the same shell call, whether the volume is there.
+     *
+     * @param exists a shell condition true when the volume exists, in the member's own terms (a dataset, a subvolume)
+     * @return whether it was absent, so this call made it
+     */
+    protected final boolean runCreate(@NonNull String exists, @NonNull String script, @NonNull String hostPath) {
+        return !run("if " + exists + "; then echo " + KEPT + "; fi; " + script, "volume_create_failed", hostPath)
+            .text().contains(KEPT);
     }
 
     protected final @NonNull Violations failure(@NonNull String violation, @NonNull String hostPath,

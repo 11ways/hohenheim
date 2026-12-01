@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.orm.seed.SeedContext;
@@ -102,7 +103,6 @@ public final class WordPressTemplateSeeder implements Seeder {
         settings.put("tag", php.tag());
         settings.put("container_port", 80);
         settings.put(InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("WORDPRESS_CONFIG_EXTRA", CONFIG_EXTRA));
-        settings.put("volumes", Map.of(DOCROOT_VOLUME, DOCROOT));
         settings.put(InstanceKindFields.MEMORY_LIMIT_MB, 512);
         return settings;
     }
@@ -153,5 +153,8 @@ public final class WordPressTemplateSeeder implements Seeder {
         database.set(InstanceTemplateDatabaseModel.ENGINE, DatabaseModel.ENGINE_MYSQL);
         database.set(InstanceTemplateDatabaseModel.ENV_PREFIX, DB_PREFIX);
         databases.save(database);
+
+        // Its docroot is a Hohenheim folder each app mounts, with no size limit of its own.
+        InstanceTemplates.declareVolume(templateId, DOCROOT_VOLUME, DOCROOT, null, false);
     }
 }

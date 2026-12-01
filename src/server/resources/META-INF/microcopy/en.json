@@ -6433,10 +6433,6 @@
     "text": "Container port the app listens on; protocol and exposure below decide how it is published",
     "scope": "help"
   },
-  "instance_volumes": {
-    "text": "Persistent named volumes: logical name to container path; data survives redeploys",
-    "scope": "help"
-  },
   "app_name": { "text": "The app's name as people see it in the panel and in lists.", "scope": "help" },
   "app_description": { "text": "A line under the app's name saying what it is. Left empty, the template's description stands there.", "scope": "help" },
   "app_workdir": { "text": "The working directory of the app's process inside its container.", "scope": "help" },
@@ -6448,8 +6444,6 @@
   "port_entry_protocol": { "text": "tcp or udp; tcp when left out.", "scope": "help" },
   "port_entry_host": { "text": "A fixed port on the host; left out, a free one is picked when the port is claimed.", "scope": "help" },
   "port_entry_loopback": { "text": "Set true to publish on 127.0.0.1 of the host only, instead of every address.", "scope": "help" },
-  "volume_entry_name": { "text": "The volume's name; its data survives every redeploy under it.", "scope": "help" },
-  "volume_entry_path": { "text": "Where the volume is mounted inside the container, such as /data.", "scope": "help" },
   "docker_container": [
     {
       "text": "Docker container",
@@ -12611,9 +12605,17 @@
     "scope": "violations"
   },
   "host_no_volume_quota": {
-    "text": "Host '{$name}' cannot enforce a volume quota (backend: {$backend}), so {$kind} cannot run on it. Mount a btrfs filesystem or a ZFS dataset at the volume root, or pick another host.",
+    "text": "Host '{$name}' cannot enforce a volume quota (backend: {$backend}), so {$kind} cannot keep volumes on it. Install the host again with install-host.sh --volume-root-size followed by a size in GB to create a btrfs loop-file volume root, or with --volume-root followed by a folder that is a btrfs or ZFS mount, or pick another host.",
     "scope": "violations"
   },
+  "container_volumes_move_unfinished": {
+    "text": "The volumes of {$name} are on its Hohenheim folders, checked, but a Docker named volume could not be removed afterwards: {$reason}. It holds an old copy only; remove it on the host by hand.",
+    "scope": "violations"
+  },
+  "container_volumes_not_moved": {"text": "App {$name} still keeps its volumes ({$volumes}) as Docker named volumes, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move).", "scope": "violations"},
+  "container_volumes_nothing_to_move": {"text": "App {$name} keeps no Docker named volumes; its volumes are Hohenheim folders already", "scope": "violations"},
+  "container_volumes_name_taken": {"text": "App {$name} already has a Hohenheim folder named {$volume} (at {$path}); remove it in the Volumes tab before moving its named volume of that name", "scope": "violations"},
+  "container_volumes_move_failed": {"text": "Moving the volumes of {$name} failed, its Docker named volumes kept: {$reason}", "scope": "violations"},
   "volume_backend_unimplemented": {
     "text": "Hohenheim cannot manage volumes on the {$backend} backend; only btrfs and ZFS can create, quota and snapshot a volume today.",
     "scope": "violations"
@@ -21435,6 +21437,8 @@
   "set_app_config_file_description": {"text": "Creates, changes or removes the config file at a path of an app, as its Provisioning tab does.", "scope": "hohenheim"},
   "set_template_config_file": [{"text": "Set a template's config file", "scope": "hohenheim"}, {"text": "{$actor} set a config file of template {$subject}", "scope": "hohenheim", "target": "happened"}],
   "set_template_config_file_description": {"text": "Creates, changes or removes the config file at a path of a template, as its Contents tab does.", "scope": "hohenheim"},
+  "set_template_volume": [{"text": "Set a template's volume", "scope": "hohenheim"}, {"text": "{$actor} set a volume of template {$subject}", "scope": "hohenheim", "target": "happened"}],
+  "set_template_volume_description": {"text": "Creates, changes or removes the volume of a name of a template, as its Contents tab does.", "scope": "hohenheim"},
   "set_stack_config_file": [{"text": "Set a stack service's config file", "scope": "hohenheim"}, {"text": "{$actor} set a config file of stack service {$subject}", "scope": "hohenheim", "target": "happened"}],
   "set_stack_config_file_description": {"text": "Creates, changes or removes the config file at a path of a stack service, as its Files tab does.", "scope": "hohenheim"},
   "create_schedule": {"text": "Create a schedule", "scope": "hohenheim"},
@@ -21455,6 +21459,8 @@
   "mcp_code_schedule_run": {"text": "The schedule to run now (SC4).", "scope": "hohenheim"},
   "volume_owner": {"text": "The app (AP12) the volume belongs to; it cannot change later.", "scope": "help"},
   "config_file_remove": {"text": "Removes the file and its stored content; it is no longer written at the next start.", "scope": "help"},
+  "template_volume_remove": {"text": "Removes the volume from the template; apps made from it before keep theirs.", "scope": "help"},
+  "mcp_tool_template_volume_set": {"text": "Sets a volume of a template (TP3): each app made from it afterwards gets a Hohenheim folder of its own mounted at the container path, with the template's size limit (none when not given) and exclusivity. A volume is named by its template and name: the same name again changes it, remove takes it away. Apps made before keep theirs. Administrators only.", "scope": "hohenheim"},
   "schedule_app": {"text": "The app (AP12) the schedule acts on; it cannot change later.", "scope": "help"},
   "schedule_steps": {"text": "The whole chain in run order. Each step: action, delay_seconds after the previous step, on_failure (abort stops the chain, continue goes on, retry tries retries more times), and command for a console_command step or note for a snapshot step.", "scope": "help"},
   "schedule_step_input": {"text": "{$entry} does not apply to a {$action} step.", "scope": "violations"},
@@ -22551,5 +22557,12 @@
   "settings.hohenheim.dev.base_domain.help": "The fixed tail of every person's dev namespace: his projects are served one label under <handle>.<this hostname>; unset turns personal dev namespaces off.",
   "settings.hohenheim.dev.names_per_account.label": "Live dev names per person",
   "settings.hohenheim.dev.names_per_account.help": "How many names one person's dev namespace may serve at once; values below 1 use the default.",
-  "read_dev_names": {"text": "{$actor} read their dev names", "scope": "hohenheim", "target": "happened"}
+  "read_dev_names": {"text": "{$actor} read their dev names", "scope": "hohenheim", "target": "happened"},
+  "move_volumes": {"text": "Move volumes to Hohenheim folders", "scope": "instance"},
+  "move_volumes_confirm": {"text": "Move the Docker named volumes of this app onto Hohenheim folders? A running app stops for the copy and starts again; every file keeps its owner and mode, and each named volume goes once its folder holds the same files.", "scope": "instance"},
+  "volumes_moved_toast": {"text": "{$name}: {$volumes} on Hohenheim folders, {$entries :number} entries checked", "scope": "instance"},
+  "move_instance_volumes": {"text": "{$actor} moved the volumes of {$subject} to Hohenheim folders", "scope": "hohenheim", "target": "happened"},
+  "move_instance_volumes_description": {"text": "Moves a container app's Docker named volumes onto Hohenheim folders (quota, snapshots, live backups): the app stops for the copy, every file keeps its owner and mode, the folders are checked against the named volumes, which then go.", "scope": "hohenheim"},
+  "mcp_tool_volume_move": {"text": "Moves the Docker named volumes of a container app (AP12) onto Hohenheim folders, once: the app stops for the copy and starts again if it ran, every file keeps its owner and mode, each folder is checked against its named volume, which then goes. Until it ran, the app's deploy, backup and snapshot are refused naming this. Refused on a host without a quota-capable volume root. Administrators only. Answers the volumes moved and what was checked.", "scope": "hohenheim"},
+  "mcp_code_volume_move": {"text": "The app's code.", "scope": "hohenheim"}
 }

@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.instance.TestWorkloads;
 import be.elevenways.zenit.auth.cms.SubjectTag;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
@@ -96,8 +97,9 @@ class GameDomainAuthorityTest extends HohenheimHttpTestBase {
         secondBackendId = instance("game-backend-2");
         // A proxy made from the Velocity starter: its package, its data volume, the velocity.toml and the
         // forwarding.secret the template ships, the secret rendered from its own variable.
-        proxyId = instance("game-proxy", Map.of("image", "alpine", "tag", "latest", "volumes", Map.of("data", "/data"),
+        proxyId = instance("game-proxy", Map.of("image", "alpine", "tag", "latest",
             "game_package", GameTemplateSeeder.VELOCITY_PACKAGE));
+        TestWorkloads.declareVolumes(proxyId, Map.of("data", "/data"));
         for (Map.Entry<String, String> shipped : Map.of(CONFIG_PATH, GameTemplateSeeder.VELOCITY_CONFIG,
                 "/data/forwarding.secret", "{{FORWARDING_SECRET}}").entrySet()) {
             Row file = Models.get(InstanceFileModel.class).createEmptyRow();

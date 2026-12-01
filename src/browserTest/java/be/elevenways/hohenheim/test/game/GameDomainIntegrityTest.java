@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.instance.TestWorkloads;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
@@ -288,10 +289,11 @@ class GameDomainIntegrityTest extends HohenheimHttpTestBase {
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
-        row.set(InstanceModel.SETTINGS, Map.of("image", "alpine", "tag", "latest", "volumes", Map.of("data", "/data"),
+        row.set(InstanceModel.SETTINGS, Map.of("image", "alpine", "tag", "latest",
             "game_package", GameTemplateSeeder.VELOCITY_PACKAGE));
         model.save(row);
         int id = row.get(InstanceModel.ID);
+        TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
         if (withFile) {
             Row file = Models.get(InstanceFileModel.class).createEmptyRow();
             file.set(InstanceFileModel.INSTANCE_ID, id);

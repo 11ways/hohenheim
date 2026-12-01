@@ -74,7 +74,6 @@ class InstanceSpecDeclarationTest {
             "image", "redis", "tag", "7",
             "command", "redis-server --appendonly yes",
             "environment_variables", Map.of("TZ", "UTC"),
-            "volumes", Map.of("data", "/data"),
             "container_port", 6379));
         assertThat(declared.image()).as("step 2: the tag is folded into the reference")
             .isEqualTo("redis:7");
@@ -82,11 +81,10 @@ class InstanceSpecDeclarationTest {
             .as("step 2: the command override is split into argv")
             .containsExactly("redis-server", "--appendonly", "yes");
         assertThat(declared.env()).as("step 2: the declared environment").containsEntry("TZ", "UTC");
-        assertThat(declared.volumes()).as("step 2: the volume is handle-scoped")
-            .containsValue("/data");
-        assertThat(declared.binds())
-            .as("step 2: a named volume is not a bind mount -- the two components are"
-                + " declared separately and neither leaks into the other").isEmpty();
+        assertThat(declared.volumes())
+            .as("step 2: the plain container kind mounts no named volume: its volumes are its declared folders")
+            .isEmpty();
+        assertThat(declared.binds()).as("step 2: and this record declares none").isEmpty();
         assertThat(declared.publication()).as("step 2: the declared port").isNotNull();
         assertThat(declared.publication().containerPort()).as("step 2: on its number")
             .isEqualTo(6379);

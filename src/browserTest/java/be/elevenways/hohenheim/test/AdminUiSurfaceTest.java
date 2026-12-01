@@ -164,8 +164,8 @@ class AdminUiSurfaceTest extends HohenheimTestBase {
         assertThat(application).as("an application mounts volumes").contains("/page/volumes");
 
         String docker = adminGet("/admin/instances/" + dockerId + "/page/overview").body();
-        assertThat(docker).as("a raw container declares no instance volumes")
-            .doesNotContain("/page/volumes");
+        assertThat(docker).as("a raw container keeps its volumes as Hohenheim folders of its own")
+            .contains("/page/volumes");
         assertThat(docker).as("a raw container has no release history")
             .doesNotContain("/page/deployments");
         assertThat(docker).as("docker attaches no devices").doesNotContain("/page/devices");
@@ -326,14 +326,14 @@ class AdminUiSurfaceTest extends HohenheimTestBase {
             .findById(home.get(InstanceVolumeModel.ID)))
             .as("the home volume survives the refusal").isNotNull();
 
-        // FALSIFICATION 2: a kind that mounts no volumes cannot be declared onto, and its record draws no Volumes tab.
-        HttpResponse<String> wrongKind = httpPostForm("/admin/instance-volumes/new?parent=" + dockerId,
-            "instance_id=" + dockerId + "&name=data&container_path=%2Fdata&"
+        // FALSIFICATION 2: a kind that mounts no volumes (a database engine's container) cannot be declared onto.
+        HttpResponse<String> wrongKind = httpPostForm("/admin/instance-volumes/new?parent=" + generatedDbInstanceId,
+            "instance_id=" + generatedDbInstanceId + "&name=data&container_path=%2Fdata&"
                 + PanelResourceCalls.createEnvelope(),
             sessionToken, csrfToken);
         assertThat(wrongKind.statusCode()).isNotIn(302, 303);
         assertThat(Models.get(InstanceVolumeModel.class).find()
-            .where(InstanceVolumeModel.INSTANCE_ID.eq(dockerId)).count()).isZero();
+            .where(InstanceVolumeModel.INSTANCE_ID.eq(generatedDbInstanceId)).count()).isZero();
 
         // There is deliberately NO plain delete route for a volume declaration.
         assertThat(httpPostForm("/admin/instance-volumes/" + declared.get(InstanceVolumeModel.ID)

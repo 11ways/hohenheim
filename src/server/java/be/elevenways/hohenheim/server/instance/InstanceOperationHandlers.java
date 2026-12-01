@@ -239,6 +239,9 @@ public final class InstanceOperationHandlers {
                 new InstanceInstalls().reinstall(instanceId(call));
                 return null;
             });
+        OperationHandlers.attach(InstanceOperations.MOVE_VOLUMES).source(SUBJECTS)
+            .applies(instance -> authored(instance) && ContainerVolumeMoves.unmoved(instance))
+            .handle(call -> new ContainerVolumeMoves().move(instanceId(call)));
         OperationHandlers.attach(InstanceOperations.CAPTURE_TEMPLATE).source(SUBJECTS)
             .applies(instance -> authored(instance)
                 && InstanceModel.STATUS_STOPPED.equals(instance.get(InstanceModel.STATUS))

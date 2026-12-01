@@ -38,8 +38,12 @@ import java.nio.file.Path;
  */
 public interface VolumeOperations {
 
-    /** Create the volume directory, idempotently. */
-    void create(@NonNull String hostPath);
+    /**
+     * Create the volume directory, idempotently.
+     *
+     * @return whether this call made it: false when it was there already
+     */
+    boolean create(@NonNull String hostPath);
 
     /**
      * Enforce a size cap on a volume.
@@ -190,7 +194,7 @@ public interface VolumeOperations {
                 .withArg("backend", this.backend.label()));
         }
 
-        @Override public void create(@NonNull String hostPath) { throw refuse(); }
+        @Override public boolean create(@NonNull String hostPath) { throw refuse(); }
 
         @Override public void setQuota(@NonNull String hostPath, @Nullable Long bytes) {
             throw refuse();

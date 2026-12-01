@@ -21,6 +21,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -177,6 +178,12 @@ public final class InstanceVolumes {
         return Models.get(InstanceVolumeModel.class).findByInstanceId(instanceId);
     }
 
+    /** @return whether the instance declares any volume */
+    public static boolean declaresAny(int instanceId) {
+        return Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(instanceId))
+            .count() > 0;
+    }
+
     /** @return whether any declared volume forbids two workloads holding it at once */
     public static boolean hasExclusive(int instanceId) {
         for (Row volume : declaredFor(instanceId)) {
@@ -318,9 +325,29 @@ public final class InstanceVolumes {
     public static @NonNull Map<String, String> mountsFor(int ownerInstanceId,
                                                          @NonNull String serverName,
                                                          @Nullable Integer ownerUid) {
+        return materializeAll(ownerInstanceId, serverName, ownerUid).mounts();
+    }
+
+    /**
+     * The bind mounts of an owner's declared volumes, and the folders of them this materialise step made.
+     *
+     * @param mounts host path to container path, in declaration order
+     * @param made   volume name to container path of each folder that was absent until now: its first use
+     */
+    public record Materialized(@NonNull Map<String, String> mounts, @NonNull Map<String, String> made) {
+    }
+
+    /**
+     * {@link #mountsFor(int, String, Integer)}, telling which folders were made just now.
+     *
+     * @throws Violations naming the backend when the host cannot deliver a volume
+     */
+    public static @NonNull Materialized materializeAll(int ownerInstanceId, @NonNull String serverName,
+                                                       @Nullable Integer ownerUid) {
 
         Map<String, String> mounts = new LinkedHashMap<>();
         Map<String, Row> rows = new LinkedHashMap<>();
+        Map<String, String> made = new LinkedHashMap<>();
 
         // The SET is derived FIRST, and refuses as a whole: a conflicting declaration must
         // not be discovered halfway through creating directories on the host.
@@ -332,25 +359,40 @@ public final class InstanceVolumes {
         }
 
         if (mounts.isEmpty()) {
-            return mounts;
+            return new Materialized(mounts, made);
         }
 
         Row server = requireHost(serverName);
         VolumeOperations operations = operationsFor(server);
 
-        for (Map.Entry<String, Row> mounted : rows.entrySet()) {
-            String hostPath = mounted.getKey();
-            Row volume = mounted.getValue();
-            materialize(operations, hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES), ownerUid);
-            // The stored host path is EVIDENCE (see InstanceVolumeModel): re-stamp it so a
-            // changed data_path shows up as a rewritten row rather than as a mount nobody
-            // can find the directory of.
-            if (volume.setIfChanged(InstanceVolumeModel.HOST_PATH, hostPath)) {
-                Models.get(InstanceVolumeModel.class).save(volume);
+        try {
+            for (Map.Entry<String, Row> mounted : rows.entrySet()) {
+                String hostPath = mounted.getKey();
+                Row volume = mounted.getValue();
+                if (materialize(operations, hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES), ownerUid)) {
+                    made.put(volume.get(InstanceVolumeModel.NAME), mounts.get(hostPath));
+                }
+                // The stored host path is EVIDENCE (see InstanceVolumeModel): re-stamp it so a
+                // changed data_path shows up as a rewritten row rather than as a mount nobody
+                // can find the directory of.
+                if (volume.setIfChanged(InstanceVolumeModel.HOST_PATH, hostPath)) {
+                    Models.get(InstanceVolumeModel.class).save(volume);
+                }
             }
+        } catch (RuntimeException failed) {
+            // A folder this step made holds nothing yet: it goes again, so the next deploy makes it anew and gives it
+            // its first use then, instead of finding it there and never filling it.
+            for (String name : made.keySet()) {
+                try {
+                    operations.destroy(hostPathFor(ownerInstanceId, name));
+                } catch (RuntimeException kept) {
+                    failed.addSuppressed(kept);
+                }
+            }
+            throw failed;
         }
 
-        return mounts;
+        return new Materialized(mounts, made);
     }
 
     /**
@@ -543,16 +585,29 @@ public final class InstanceVolumes {
      * @throws Violations naming the backend when the host cannot remove one
      */
     public static void removeFrom(int ownerInstanceId, @NonNull String serverName) {
-        List<Row> declared = declaredFor(ownerInstanceId);
-        if (declared.isEmpty()) {
+        List<String> names = new ArrayList<>();
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            String name = volume.get(InstanceVolumeModel.NAME);
+            if (name != null) {
+                names.add(name);
+            }
+        }
+        removeFrom(ownerInstanceId, serverName, names);
+    }
+
+    /**
+     * {@link #removeFrom(int, String)} for the named volumes only, their declarations kept.
+     *
+     * @throws Violations naming the backend when the host cannot remove one
+     */
+    public static void removeFrom(int ownerInstanceId, @NonNull String serverName,
+                                  @NonNull Collection<String> names) {
+        if (names.isEmpty()) {
             return;
         }
         VolumeOperations operations = operationsFor(requireHost(serverName));
-        for (Row volume : declared) {
-            String name = volume.get(InstanceVolumeModel.NAME);
-            if (name != null) {
-                operations.destroy(hostPathFor(ownerInstanceId, name));
-            }
+        for (String name : names) {
+            operations.destroy(hostPathFor(ownerInstanceId, name));
         }
         pruneOwner(operations, ownerInstanceId);
     }
@@ -667,11 +722,16 @@ public final class InstanceVolumes {
         VolumeOperations operations = operationsFor(server);
         operations.destroy(hostPath);
         pruneOwner(operations, ownerInstanceId);
-        model.find()
+        forget(ownerInstanceId, name);
+        return hostPath;
+    }
+
+    /** Forgets one declaration of an owner, its folder left as it is. */
+    public static void forget(int ownerInstanceId, @NonNull String name) {
+        Models.get(InstanceVolumeModel.class).find()
             .where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId))
             .where(InstanceVolumeModel.NAME.eq(name))
             .delete();
-        return hostPath;
     }
 
     // -- internals -------------------------------------------------------------
@@ -710,16 +770,21 @@ public final class InstanceVolumes {
     }
 
 
-    /** Create one volume's host directory, apply its quota and hand it to the workload's uid when one is named. */
-    private static void materialize(@NonNull VolumeOperations operations, @NonNull String hostPath,
-                                    @Nullable Long quotaBytes, @Nullable Integer ownerUid) {
-        operations.create(hostPath);
+    /**
+     * Create one volume's host directory, apply its quota and hand it to the workload's uid when one is named.
+     *
+     * @return whether the directory was made just now
+     */
+    private static boolean materialize(@NonNull VolumeOperations operations, @NonNull String hostPath,
+                                       @Nullable Long quotaBytes, @Nullable Integer ownerUid) {
+        boolean made = operations.create(hostPath);
         if (quotaBytes != null && quotaBytes > 0) {
             operations.setQuota(hostPath, quotaBytes);
         }
         if (ownerUid != null) {
             operations.own(hostPath, ownerUid);
         }
+        return made;
     }
 
     private static @NonNull VolumeOperations operationsFor(@NonNull Row server) {

@@ -117,8 +117,8 @@ class WordPressTemplateSeedTest extends HohenheimHttpTestBase {
             assertThat(settings.get("tag")).as("step 2: tag of %s", php).isEqualTo(php.tag());
             assertThat(((Number) settings.get("container_port")).intValue())
                 .as("step 2: Apache's port").isEqualTo(80);
-            assertThat(((Map<?, ?>) settings.get("volumes")).get(WordPressTemplateSeeder.DOCROOT_VOLUME))
-                .as("step 2: the docroot rides a managed volume")
+            assertThat(InstanceTemplates.declaredPaths(templateId).get(WordPressTemplateSeeder.DOCROOT_VOLUME))
+                .as("step 2: the docroot rides a volume row of the template")
                 .isEqualTo(WordPressTemplateSeeder.DOCROOT);
             assertThat(String.valueOf(((Map<?, ?>) settings.get("environment_variables"))
                     .get("WORDPRESS_CONFIG_EXTRA")))
@@ -312,6 +312,8 @@ class WordPressTemplateSeedTest extends HohenheimHttpTestBase {
             List.of(new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true, "ok")),
             Map.of(HostPreflight.MEM_TOTAL_FACT, 16L * 1024 * 1024 * 1024), true,
             Now.instant(), null));
+        // Its apps declare the docroot volume: the host's volumes can quota.
+        HostFixtures.giveVolumeQuota(row.get(HostModel.ID));
         return row.get(HostModel.ID);
     }
 

@@ -497,6 +497,43 @@ public final class InstanceOperations {
             .register();
 
     /**
+     * Moves a container app's Docker named volumes onto Hohenheim folders: the app stops, each volume's files land in
+     * its folder with their owners and modes, are checked, and the named volume goes; OPERATOR-ONLY, applicable while
+     * the app still keeps named volumes (until then its deploy is refused naming this).
+     */
+    public static final Operation<Row, Void, VolumesMoved> MOVE_VOLUMES =
+        Operation.declare(HohenheimIds.id("move_instance_volumes"))
+            .happened(OperationSentences.of("move_instance_volumes"))
+            .label(HohenheimMicrocopy.INSTANCE.of("move_volumes").withFallback("Move volumes to Hohenheim folders"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("move_instance_volumes_description"))
+            .icon(Icon.of("folder-tree"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.MOVE_VOLUMES)
+            .gate(HohenheimSources.OPERATOR)
+            .result(VolumesMoved.class)
+            .command(COMMAND_FACET)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
+    /**
+     * What a volume move carried.
+     *
+     * @param volumes the volumes now on Hohenheim folders, by name
+     * @param entries the files, folders and links checked in them
+     * @param bytes   the bytes their files hold
+     */
+    @HawkeyeClass
+    public record VolumesMoved(@NonNull List<String> volumes, long entries, long bytes) {
+
+        /** @return the schedule step's recorded outcome: what moved */
+        @Override
+        public @NonNull String toString() {
+            return String.join(", ", this.volumes) + " moved (" + this.entries + " entries, " + this.bytes
+                + " bytes)";
+        }
+    }
+
+    /**
      * The verified destroy, the instance entry's delete: container removed (or observed absent) and port claims
      * released before the record is soft-deleted; volumes survive by design, the reconciler surfaces them as orphans.
      *

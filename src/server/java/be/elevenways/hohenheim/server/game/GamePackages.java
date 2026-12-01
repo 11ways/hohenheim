@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.instance.EnvironmentWhen;
 import be.elevenways.hohenheim.server.instance.FileFormat;
 import be.elevenways.hohenheim.server.instance.FileFormats;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.OwnedFilePart;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.protoblast.common.Blast;
@@ -236,7 +237,7 @@ public final class GamePackages {
             Object path = file.afterWrite(InstanceTemplateFileModel.CONTAINER_PATH, stored);
             Object content = file.afterWrite(InstanceTemplateFileModel.CONTENT, stored);
             if (template != null && declared != null && path instanceof String at) {
-                requirePlaced(declared, RawValues.map(template.get(InstanceTemplateModel.SETTINGS)),
+                requirePlaced(declared, InstanceTemplates.declaredPaths(template.get(InstanceTemplateModel.ID)),
                     Map.of(at, content == null ? "" : String.valueOf(content)), "content");
             }
         });
@@ -325,7 +326,7 @@ public final class GamePackages {
                     files.put(file.get(InstanceTemplateFileModel.CONTAINER_PATH),
                         content == null ? "" : String.valueOf(content));
                 }
-                requirePlaced(parsed, RawValues.map(row.get(settings)), files, entry);
+                requirePlaced(parsed, InstanceTemplates.declaredPaths(id), files, entry);
             }
         }
         if (id != null) {
@@ -341,14 +342,14 @@ public final class GamePackages {
      * Refuses a part whose owned keys the owner's own copy of its file gives no place to: a carry would skip them
      * without a word. A file the owner has no copy of, or one that does not read, is judged at staging.
      *
-     * @param settings the owner's settings, which mount its volumes
-     * @param files    per container path, the content of the owner's own copy of that file
+     * @param mounts the owner's volumes, each name to its container path
+     * @param files  per container path, the content of the owner's own copy of that file
      * @throws Violations {@code game_package_part_placeless} on {@code field}, naming the file and the keys
      */
-    private static void requirePlaced(@NonNull GamePackage declared, @NonNull Map<String, ?> settings,
+    private static void requirePlaced(@NonNull GamePackage declared, @NonNull Map<String, String> mounts,
                                       @NonNull Map<String, String> files, @NonNull String field) {
         for (OwnedFilePart part : declared.ownedParts()) {
-            String root = OwnedFileParts.volumeRoot(settings, part.volume());
+            String root = OwnedFileParts.volumeRoot(mounts, part.volume());
             String path = root == null ? null : part.pathUnder(root);
             String content = path == null ? null : files.get(path);
             if (content == null) {

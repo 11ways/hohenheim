@@ -8,11 +8,14 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeDeviceDaemon;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -66,8 +69,11 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource())) {
             HostFixtures.makeLocalPlaceable(16L * 1024);
-            // A workspace mounts its home volume: the local host's data root holds a quota for it.
+            // A workspace mounts its home volume, and the game template's app its data: the local host's data root
+            // holds a quota for them, on a hermetic storage.
             HostFixtures.giveLocalVolumeQuota();
+            FakeHostVolumes.install();
+            cleanUp.push(FakeHostVolumes::uninstall);
             String localHost = HohenheimMcpTest.code(HostModel.MODEL_ID, HostModel.localHostId(), operator);
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
@@ -242,9 +248,10 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                 .contains("template_set code=" + template).contains("template_export code=" + template);
 
             // 6b. A game server's template is made by tools alone: its recipe by template_set, its kind's settings by
-            //     the kind's own tool with template=, baseline variables by variable_set, questions by
-            //     template_variable_set; a read lists the questions, the export says everything but the secret, and
-            //     an app made from it carries the image, volumes, ports, memory and variables.
+            //     the kind's own tool with template=, its volume by template_volume_set, baseline variables by
+            //     variable_set, questions by template_variable_set; a read lists the questions, the export says
+            //     everything but the secret, and an app made from it carries the image, volumes, ports, memory and
+            //     variables.
             String game = made(admin, "template_set", Map.of("name", PREFIX + "fabric-" + tag,
                 "kind", "docker_container", "readiness_kind", "console_line", "readiness_line", ")! For help, type",
                 "stop_command", "stop"), "TP", "step 6b");
@@ -252,20 +259,22 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceTemplateModel.class), gameId));
             McpHttpSession.Answer recipe = admin.call("app_docker_container_set", Map.of("template", game,
                 "image", "ghcr.io/example/graalvm", "tag", "22-JDK", "command", "java -jar server.jar",
-                "volumes", List.of(Map.of("name", "data", "container_path", "/home/container")),
                 "published_ports", List.of(Map.of("name", "game", "container_port", 25565, "protocol", "tcp")),
                 "memory_limit_mb", 2048, "request", UUID.randomUUID().toString()));
             assertThat(recipe.error()).as("step 6b: " + recipe.text()).isFalse();
             assertThat(recipe.text()).as("step 6b: what changed").contains(game + " changed:").contains("image")
-                .contains("volumes").contains("published_ports");
+                .contains("published_ports");
+            McpHttpSession.Answer volume = admin.call("template_volume_set", Map.of("template", game,
+                "name", "data", "container_path", "/home/container"));
+            assertThat(volume.error()).as("step 6b: " + volume.text()).isFalse();
             Map<String, Object> held = RawValues.map(Models.get(InstanceTemplateModel.class).findById(gameId)
                 .get(InstanceTemplateModel.SETTINGS));
             assertThat(held).as("step 6b: the template holds its kind's settings")
                 .containsEntry("image", "ghcr.io/example/graalvm").containsEntry("tag", "22-JDK")
                 .containsEntry("command", "java -jar server.jar");
             assertThat(String.valueOf(held.get("memory_limit_mb"))).as("step 6b: its memory").isEqualTo("2048");
-            assertThat(RawValues.map(held.get("volumes"))).as("step 6b: its volume")
-                .containsEntry("data", "/home/container");
+            assertThat(InstanceTemplates.declaredPaths(gameId)).as("step 6b: its volume, a row of its own")
+                .containsExactly(Map.entry("data", "/home/container"));
             assertThat(RawValues.map(held.get("published_ports"))).as("step 6b: its game port")
                 .containsEntry("game", "25565/tcp");
             assertThat(admin.call("app_vm_set", Map.of("template", game, "image", "images:debian/12")).text())
@@ -352,8 +361,8 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             Map<String, Object> carried = RawValues.map(fromTemplate.get(InstanceModel.SETTINGS));
             assertThat(carried).as("step 6b: the app runs the template's image")
                 .containsEntry("image", "ghcr.io/example/graalvm").containsEntry("tag", "22-JDK");
-            assertThat(RawValues.map(carried.get("volumes"))).as("step 6b: with its volume")
-                .containsEntry("data", "/home/container");
+            assertThat(InstanceVolumes.declaredPaths(madeId)).as("step 6b: with its volume")
+                .containsExactly(Map.entry("data", "/home/container"));
             assertThat(RawValues.map(carried.get("published_ports"))).as("step 6b: and its game port")
                 .containsKey("game");
             assertThat(RawValues.map(carried.get("environment_variables"))).as("step 6b: and its variables")

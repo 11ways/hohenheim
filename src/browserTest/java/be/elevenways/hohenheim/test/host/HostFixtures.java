@@ -57,7 +57,12 @@ public final class HostFixtures {
 
     /** Give the implicit local host a quota-capable volume root, which a workspace and an application need. */
     public static void giveLocalVolumeQuota() {
-        VolumeBackends.store(Models.get(HostModel.class).findById(HostModel.localHostId()),
+        giveVolumeQuota(HostModel.localHostId());
+    }
+
+    /** Give a host a quota-capable volume root, which an app that declares volumes needs. */
+    public static void giveVolumeQuota(int serverId) {
+        VolumeBackends.store(Models.get(HostModel.class).findById(serverId),
             new VolumeBackends.Detection(VolumeBackend.BTRFS, "/fixture/volumes", "fixture: btrfs"));
     }
 

@@ -746,7 +746,9 @@ public final class InstanceBackups {
             }
             destinations.add(new Destination(serverId, String.valueOf((Object) server.get(HostModel.NAME)),
                 kind == null ? HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", kindId)
-                    : destinationRefusal(serverId, kind, Map.of(), installMedia)));
+                    : destinationRefusal(serverId, kind, Map.of(), installMedia,
+                        !InstanceBackupModel.hostVolumesOf(backup).isEmpty()
+                            || summary.get("volume_count") instanceof Number count && count.intValue() > 0)));
         }
         return destinations;
     }
@@ -760,14 +762,16 @@ public final class InstanceBackups {
      * operator's way out is to detach the media and back up again, or to pick the host that holds them.
      *
      * @param settings the restored settings, empty where the archive is not opened (the pick)
+     * @param declaresVolumes whether the backup carries host volumes, which the restored record will declare
      * @return the first refusal, null when the host takes it
      */
     private static @Nullable Microcopy destinationRefusal(int serverId, @NonNull InstanceKindHandler kind,
                                                           @NonNull Map<String, Object> settings,
-                                                          @NonNull List<String> installMedia) {
+                                                          @NonNull List<String> installMedia, boolean declaresVolumes) {
         // The record does not exist yet, so the owner it will be CHARGED to is asked for through the create hook's
         // own derivation -- never a second spelling.
-        Microcopy placement = InstancePlacement.kindRefusalOn(serverId, kind, InstanceQuota.creationBucket(), settings);
+        Microcopy placement = InstancePlacement.kindRefusalOn(serverId, kind, InstanceQuota.creationBucket(), settings,
+            declaresVolumes);
         if (placement != null || installMedia.isEmpty()) {
             return placement;
         }
@@ -874,10 +878,12 @@ public final class InstanceBackups {
             int serverId = serverSpelling != null
                 ? HostModel.canonicalHostId(serverSpelling)
                 : InstancePlacement.chooseForBucket(InstanceQuota.creationBucket(),
-                    InstancePlacement.Workload.imported(restoredKind, settings), null);
+                    InstancePlacement.Workload.imported(restoredKind, settings)
+                        .declaring(!manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty()), null);
             // A fixed host port the target host already holds (the original beside it) becomes one it picks.
             PortsOnCopy ports = PortsOnCopy.of(restoredKind, settings, serverId);
-            Microcopy refused = destinationRefusal(serverId, restoredKind, ports.settings(), manifest.installMedia());
+            Microcopy refused = destinationRefusal(serverId, restoredKind, ports.settings(), manifest.installMedia(),
+                !manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty());
             if (refused != null && tenant != null) {
                 throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_HOST_REFUSED,
                     "the source's host " + serverId + " cannot take the restore", refused);
@@ -971,6 +977,9 @@ public final class InstanceBackups {
             InstanceVolumes.declare(newId, declared.name(), declared.containerPath(), declared.quotaBytes(),
                 declared.exclusive());
         }
+        // A container backed up while its volumes were named volumes lands on host folders: its daemon tars are
+        // unpacked into them through the container (restorePayload), as the named volumes once were.
+        ContainerVolumeMoves.declareRestored(record);
         if (application) {
             try {
                 requireRematerialized(profile, newId);
@@ -1048,7 +1057,7 @@ public final class InstanceBackups {
             this.instances.destroy(newId);
             // An ordinary destroy keeps host volumes (a soft-deleted record's data survives it); these were made by
             // this restore alone, so they go with it.
-            if (record != null && !InstanceVolumes.declaredFor(newId).isEmpty()) {
+            if (record != null && InstanceVolumes.declaresAny(newId)) {
                 InstanceVolumes.destroyAll(newId, HostModel.nameOf(record.get(InstanceModel.HOST_ID)));
             }
             // After the destroy, never before: the destroy asks for a capability the creator's manage implies. When
@@ -1325,7 +1334,7 @@ public final class InstanceBackups {
                 nativeSupport.importBackup(spec, export, disks, manifest.mayCarryExtraNics()));
         } else {
             VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
-            Map<String, String> volumes = InstanceSnapshots.logicalVolumes(resolved);
+            Map<String, String> volumes = InstanceSnapshots.daemonRestoreTargets(resolved);
             resolved.runtime().create(resolved.spec());
             InstanceDatabaseLinks.stampDeployed(credentials);
             Map<String, Path> tars = BackupArchive.extractVolumes(opened,

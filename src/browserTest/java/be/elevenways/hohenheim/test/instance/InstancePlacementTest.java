@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.instance;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -680,7 +681,7 @@ class InstancePlacementTest {
             // 2. Both new kinds refuse it BY NAME when asked directly.
             for (InstanceKindHandler kind : List.of(workspace, application)) {
                 assertThat(keyOf(catchThrowable(() ->
-                        kind.requirePlaceableOn(HostModel.nameOf(plain), Map.of()))))
+                        kind.requirePlaceableOn(HostModel.nameOf(plain), Map.of(), false))))
                     .as("step 2: %s names the missing quota", kind.typeId())
                     .isEqualTo("host_no_volume_quota");
             }
@@ -699,6 +700,20 @@ class InstancePlacementTest {
                 .as("step 3: nor the application")
                 .isEqualTo("host_no_volume_quota");
 
+            // 3b. A container app places there while it declares no volume (step 1); one that declares a volume, or
+            //     whose template does, is refused by name, and the refusal says how the host gets a volume root in
+            //     the installer's own words (fork B, 2026-12-01).
+            assertThat(keyOf(catchThrowable(() -> InstancePlacement.chooseForBucket(BUCKET,
+                    workload(256).declaring(true), null))))
+                .as("step 3b: a container app with a volume is not placed on it")
+                .isEqualTo("host_no_volume_quota");
+            Throwable volumed = catchThrowable(() -> InstanceKinds.getHandler(DOCKER_KIND)
+                .requirePlaceableOn(HostModel.nameOf(plain), Map.of(), true));
+            assertThat(ApiSupport.shippedText(((Violations) volumed).all().getFirst().message()))
+                .as("step 3b: naming the installer's two ways to a volume root")
+                .contains("vol-none").contains("--volume-root-size followed by a size in GB")
+                .contains("--volume-root followed by a folder");
+
             // 4. POSITIVE ANCHOR: give the SAME host a quota-capable backend and both land
             //    there. The refusal is about the filesystem, not about the kinds.
             setVolumeBackend(plain, VolumeBackend.BTRFS);
@@ -707,6 +722,9 @@ class InstancePlacementTest {
                 .isEqualTo(plain);
             assertThat(InstancePlacement.chooseForBucket(BUCKET, applicationLoad, null))
                 .as("step 4: and an application")
+                .isEqualTo(plain);
+            assertThat(InstancePlacement.chooseForBucket(BUCKET, workload(256).declaring(true), null))
+                .as("step 4: and a container app with a volume")
                 .isEqualTo(plain);
 
             // 5. XFS with project quota is a mount that CAN cap a volume and that this
@@ -745,12 +763,12 @@ class InstancePlacementTest {
             String name = HostModel.nameOf(incus);
 
             // 1. POSITIVE ANCHOR: a hidden machine is placeable there.
-            assertThat(catchThrowable(() -> vm.requirePlaceableOn(name, Map.of("network_mode", "hidden"))))
+            assertThat(catchThrowable(() -> vm.requirePlaceableOn(name, Map.of("network_mode", "hidden"), false)))
                 .as("step 1: a hidden machine places on any Incus host").isNull();
 
             // 2. One on the local network is refused by name: the host declares no LAN parent.
             assertThat(keyOf(catchThrowable(() ->
-                    vm.requirePlaceableOn(name, Map.of("network_mode", "local_network")))))
+                    vm.requirePlaceableOn(name, Map.of("network_mode", "local_network"), false))))
                 .as("step 2: no lan_parent, no machine on the local network")
                 .isEqualTo("vm_lan_no_parent");
         });

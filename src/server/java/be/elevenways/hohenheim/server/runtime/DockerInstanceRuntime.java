@@ -75,7 +75,7 @@ public final class DockerInstanceRuntime
         implements InstanceRuntime, VolumeSnapshotSupport, WorkloadAttribution,
                    FileStagingSupport, InstallSupport, PreDeploySupport,
                    ConsoleStreamSupport, LinkNetworkSupport, InstanceFileSupport,
-                   StatsStreamSupport, ExecSupport, PtySupport {
+                   StatsStreamSupport, ExecSupport, PtySupport, FolderFirstUseSupport {
 
     private final @NonNull DockerClient docker;
     private final @NonNull WorkloadNetworkPolicy policy;
@@ -1251,7 +1251,9 @@ public final class DockerInstanceRuntime
         INSTALL("install"),
         PRE_DEPLOY("predeploy"),
         /** The sibling the file verbs reach a stopped or never-created workload's volumes through. */
-        FILES("files");
+        FILES("files"),
+        /** The never-started container of the workload's image an empty folder's first files are read from. */
+        SEED("seed");
 
         private final String suffix;
 
@@ -1350,6 +1352,18 @@ public final class DockerInstanceRuntime
     /** Asks the workload's identity of the sibling: "uid gid" as {@code id} reads them there. */
     private static final String IDENTITY_SCRIPT = "echo \"$(id -u) $(id -g)\"";
 
+    /** Exits 0 when the folder at {@code $HH_FM_PATH} holds nothing. */
+    private static final String EMPTY_SCRIPT = "[ -z \"$(ls -A \"$HH_FM_PATH\")\" ]";
+
+    /** @return whether the folder at {@code root} holds nothing, asked as the container's root */
+    private boolean isEmptyIn(@NonNull String sibling, @NonNull String root) throws IOException {
+        return this.docker.exec(sibling, List.of("/bin/sh", "-c", EMPTY_SCRIPT), List.of("HH_FM_PATH=" + root), "0",
+            null, FILE_SCRIPT_TIMEOUT_MS).exitCode() == 0;
+    }
+
+    /** The most an image may ship at one volume path to be copied into a folder on its first use. */
+    static final long SEED_MAX_BYTES = 4L * 1024 * 1024 * 1024;
+
     /**
      * Gives the root of every EMPTY named volume to the user the workload runs as, the only change this lane makes
      * as the container's root.
@@ -1358,10 +1372,17 @@ public final class DockerInstanceRuntime
      * path (seen in SftpJourneyTest on the test daemon, 2026-11-28: a new volume over an EMPTY image directory owned
      * by uid 1001 came out root-owned), so a non-root game image could neither start on nor be filled
      * through a fresh volume. Only an empty root is given: a volume holding files keeps every owner it has, and
-     * this never runs on the host (the sibling's root is the container's, bounded by its hardening).
+     * this never runs on the host (the sibling's root is the container's, bounded by its hardening). A Hohenheim
+     * folder is never looked at here: its first use is {@link #fillFirstUse}'s, once.
      */
     private void adoptEmptyVolumeRoots(@NonNull String sibling, @NonNull InstanceSpec spec) throws IOException {
-        if (spec.volumes().isEmpty()) {
+        this.giveEmptyRoots(sibling, spec, spec.volumes().values());
+    }
+
+    /** Gives each of {@code roots} that holds nothing to the user the sibling runs as, unless that is root. */
+    private void giveEmptyRoots(@NonNull String sibling, @NonNull InstanceSpec spec,
+                                @NonNull Collection<String> roots) throws IOException {
+        if (roots.isEmpty()) {
             return;
         }
         String[] identity = runFileScript(sibling, IDENTITY_SCRIPT, Map.of()).trim().split(" ");
@@ -1371,7 +1392,7 @@ public final class DockerInstanceRuntime
         if ("0".equals(identity[0])) {
             return;
         }
-        for (String root : spec.volumes().values()) {
+        for (String root : roots) {
             if (root == null || root.isBlank()) {
                 continue;
             }
@@ -1383,6 +1404,85 @@ public final class DockerInstanceRuntime
                 throw new IOException("Could not give the empty volume at '" + root + "' of '" + spec.handle()
                     + "' to its user: " + given.stderr().trim());
             }
+        }
+    }
+
+    /**
+     * The first use of folders made just now: each gets what the workload's image ships at its path, the directory's
+     * own owner and mode included, as Docker fills a new named volume; one the image ships nothing at goes to the user
+     * the workload runs as.
+     *
+     * AIDEV-NOTE: run once per folder, when the deploy funnel's materialise step made it (coordinator's rulings of
+     * 2026-12-01): a folder its owner emptied later stays empty, and a moved or restored folder never gets the image's
+     * files under its carried ones. The image's files are read from a never-started container of the image
+     * ({@link OneShot#SEED}), whose path no folder hides, and written by the daemon through a files sibling started
+     * for it, which binds the new folders (one started before they existed would not), then goes.
+     */
+    @Override
+    public void fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths)
+            throws IOException {
+        if (containerPaths.isEmpty()) {
+            return;
+        }
+        OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
+        if (owner == null) {
+            throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid owner labels; an"
+                + " unattributable seed container is forbidden by design");
+        }
+        String sibling = OneShot.FILES.beside(spec.handle());
+        String seed = OneShot.SEED.beside(spec.handle());
+        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(sibling, name -> new Object())) {
+            try {
+                OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
+                String started = this.filesSibling(spec, owner, sibling);
+                this.createSeed(spec, owner, seed);
+                for (String root : containerPaths) {
+                    // A folder reported made that holds anything already is never written over.
+                    if (this.isEmptyIn(started, root)) {
+                        this.copyImageFiles(seed, started, root);
+                    }
+                }
+                this.giveEmptyRoots(started, spec, containerPaths);
+            } finally {
+                OwnerLabels.removeIfOwnedBy(this.docker, seed, owner.model(), owner.id());
+                OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
+            }
+        }
+    }
+
+    /** Creates a never-started container of the workload's image: owner-labelled, no network, no mount. */
+    private void createSeed(@NonNull InstanceSpec spec, OwnerLabels.@NonNull Owner owner, @NonNull String seed)
+            throws IOException {
+        OwnerLabels.removeIfOwnedBy(this.docker, seed, owner.model(), owner.id());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("Image", spec.image());
+        body.put("Labels", spec.ownerLabels());
+        body.put("Entrypoint", List.of("sleep"));
+        body.put("Cmd", List.of("0"));
+        body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "none")));
+        this.docker.createContainer(seed, body, spec.hardening());
+    }
+
+    /**
+     * Copies what the image ships at {@code root} (the directory itself, its owner and mode included) into the
+     * sibling's folder there; nothing when the image holds no such path.
+     */
+    private void copyImageFiles(@NonNull String seed, @NonNull String sibling, @NonNull String root)
+            throws IOException {
+        Path tar = Files.createTempFile("hohenheim-seed-", ".tar");
+        try {
+            try {
+                this.docker.getArchiveTar(seed, root, tar, SEED_MAX_BYTES);
+            } catch (DockerClient.ApiException absent) {
+                if (absent.isNotFound()) {
+                    return;
+                }
+                throw absent;
+            }
+            // Rooted at the path's basename (the daemon's envelope), so it lands at the parent, as a restore does.
+            this.docker.putArchiveTar(sibling, PosixPaths.parentOf(root), tar);
+        } finally {
+            Files.deleteIfExists(tar);
         }
     }
 

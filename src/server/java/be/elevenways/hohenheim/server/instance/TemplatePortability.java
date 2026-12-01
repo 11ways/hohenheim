@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
+import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceTemplateDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
@@ -475,8 +476,23 @@ public final class TemplatePortability {
         // asks, so an unhonourable declaration is refused HERE rather than becoming a
         // template whose every create refuses -- or worse, one whose instances come up
         // with the volumes silently missing.
-        List<VolumeDeclaration> volumes = volumeDeclarations(entryList(body.get("volumes")));
-        InstanceTemplates.requireVolumesDeclarable(InstanceKinds.getHandler(kind), volumes);
+        List<VolumeDeclaration> volumes = new ArrayList<>(volumeDeclarations(entryList(body.get("volumes"))));
+        // A container template exported while it declared named volumes in its settings imports them as volume rows,
+        // as M014 converted the stored ones (NamedVolumeSettings), and its settings then carry none.
+        Map<String, Object> importedSettings = RawValues.map(body.get("settings"));
+        InstanceKindHandler importedKind = InstanceKinds.getHandler(kind);
+        if (importedKind != null && importedKind.supportsVolumes()
+                && !NamedVolumeSettings.of(importedSettings).isEmpty()) {
+            Set<String> named = new HashSet<>();
+            volumes.forEach(volume -> named.add(volume.name()));
+            NamedVolumeSettings.of(importedSettings).forEach((volumeName, path) -> {
+                if (named.add(volumeName)) {
+                    volumes.add(new VolumeDeclaration(volumeName, path, null, false));
+                }
+            });
+            importedSettings = NamedVolumeSettings.without(importedSettings);
+        }
+        InstanceTemplates.requireVolumesDeclarable(importedKind, volumes);
         // A game package is read here, before anything is written: one building on a package this server does not
         // hold is refused in its own words, never imported as a template whose apps draw nothing.
         if (RawValues.map(body.get("settings")).get(GamePackages.SETTING) instanceof String text && !text.isBlank()) {
@@ -491,7 +507,7 @@ public final class TemplatePortability {
         template.set(InstanceTemplateModel.KIND, kind);
         template.set(InstanceTemplateModel.SETTINGS, InstanceKindFields.typedNumbers(
             InstanceTemplateModel.SETTINGS, kind,
-            RawValues.map(body.get("settings"))));
+            importedSettings));
         template.set(InstanceTemplateModel.VERSION,
             body.get("version") instanceof Number v && v.intValue() > 0 ? v.intValue() : 1);
         template.set(InstanceTemplateModel.RUNTIME_IMAGE_ID, runtimeImageId);
@@ -568,15 +584,9 @@ public final class TemplatePortability {
             databaseModel.save(row);
         }
 
-        InstanceTemplateVolumeModel volumeModel = Models.get(InstanceTemplateVolumeModel.class);
         for (VolumeDeclaration volume : volumes) {
-            Row row = volumeModel.createEmptyRow();
-            row.set(InstanceTemplateVolumeModel.TEMPLATE_ID, templateId);
-            row.set(InstanceTemplateVolumeModel.NAME, volume.name());
-            row.set(InstanceTemplateVolumeModel.CONTAINER_PATH, volume.containerPath());
-            row.set(InstanceTemplateVolumeModel.QUOTA_BYTES, volume.quotaBytes());
-            row.set(InstanceTemplateVolumeModel.EXCLUSIVE, volume.exclusive());
-            volumeModel.save(row);
+            InstanceTemplates.declareVolume(templateId, volume.name(), volume.containerPath(), volume.quotaBytes(),
+                volume.exclusive());
         }
         return new Imported(templateId, leftOut);
     }

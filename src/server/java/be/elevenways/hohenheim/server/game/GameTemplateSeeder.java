@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.ports.PortPurpose;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.variable.BooleanVariableType;
 import be.elevenways.hohenheim.server.instance.variable.IntegerVariableType;
@@ -72,6 +73,11 @@ public final class GameTemplateSeeder implements Seeder {
 
     /** The backend's variable Paper takes the proxy's secret in, rendered into its paper-global.yml. */
     private static final String KEY_BACKEND_SECRET = "VELOCITY_FORWARDING_SECRET";
+
+    /** The starters' one volume: the server's data, mounted where the images keep it. */
+    private static final String DATA_VOLUME = "data";
+
+    private static final String DATA_PATH = "/data";
 
     /** The Velocity starter's config file, in its data volume. */
     private static final String VELOCITY_CONFIG_PATH = "/data/velocity.toml";
@@ -890,12 +896,13 @@ public final class GameTemplateSeeder implements Seeder {
      * chooser's card opened the behind-Velocity backend instead of this one.
      */
     private static void seedMinecraftStandalone() {
-        template(
+        int templateId = template(
             MINECRAFT_SERVER,
             "A Paper server with a world volume and a console, reached on its own game port.",
             standaloneSettings(),
             ")! For help, type",
             "stop");
+        volume(templateId, DATA_VOLUME, DATA_PATH);
     }
 
     /** @return the settings the standalone server was seeded with, before its status probe */
@@ -907,7 +914,6 @@ public final class GameTemplateSeeder implements Seeder {
                 KEY_EULA, "TRUE",
                 KEY_TYPE, "PAPER",
                 KEY_MEMORY, "1G"),
-            "volumes", Map.of("data", "/data"),
             PublishedPort.FIELD, Map.of(PortPurpose.GAME.token(), "25565/" + PublishedPort.TCP),
             PublishedPort.SRV_SERVICE, "minecraft",
             InstanceKindFields.MEMORY_LIMIT_MB, 1536);
@@ -922,7 +928,6 @@ public final class GameTemplateSeeder implements Seeder {
             InstanceKindFields.IMAGE, "dockcenter/velocity",
             "tag", "latest",
             InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("JAVA_MEMORY", "512M"),
-            "volumes", Map.of("data", "/data"),
             InstanceKindFields.MEMORY_LIMIT_MB, 768));
         // The proxy IS the public entry: players connect to its published game port (the SRV rides it). The backend
         // template stays unpublished.
@@ -940,7 +945,6 @@ public final class GameTemplateSeeder implements Seeder {
                 KEY_TYPE, "PAPER",
                 KEY_MEMORY, "1G",
                 "ONLINE_MODE", "FALSE"),
-            "volumes", Map.of("data", "/data"),
             InstanceKindFields.MEMORY_LIMIT_MB, 1536);
     }
 
@@ -952,6 +956,7 @@ public final class GameTemplateSeeder implements Seeder {
             velocitySettings(),
             "Done (",
             "shutdown");
+        volume(templateId, DATA_VOLUME, DATA_PATH);
         variable(templateId, KEY_FORWARDING_SECRET, "Forwarding secret",
             "Velocity's player-info forwarding secret; minted automatically and handed"
                 + " to every mapped backend.",
@@ -968,6 +973,7 @@ public final class GameTemplateSeeder implements Seeder {
             backendSettings(),
             ")! For help, type",
             "stop");
+        volume(templateId, DATA_VOLUME, DATA_PATH);
         variable(templateId, KEY_BACKEND_SECRET, "Velocity forwarding secret",
             "Filled from the proxy's forwarding secret by the game-domain mapping;"
                 + " leave blank.",
@@ -1031,5 +1037,10 @@ public final class GameTemplateSeeder implements Seeder {
         row.set(InstanceTemplateFileModel.CONTENT, content);
         row.set(InstanceTemplateFileModel.MODE, mode);
         model.save(row);
+    }
+
+    /** Declares the starter's volume: what its apps mount, a Hohenheim folder each, with no size limit of its own. */
+    private static void volume(int templateId, String name, String containerPath) {
+        InstanceTemplates.declareVolume(templateId, name, containerPath, null, false);
     }
 }

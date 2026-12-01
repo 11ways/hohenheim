@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
@@ -357,9 +356,7 @@ public final class OwnedFileParts {
 
     /** @return the app's config-file row at the path, null for none */
     private static @Nullable Row fileAt(@NonNull Row app, @NonNull String path) {
-        return Models.get(InstanceFileModel.class).find()
-            .where(InstanceFileModel.INSTANCE_ID.eq(app.get(InstanceModel.ID)))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(path)).first();
+        return Models.get(InstanceFileModel.class).findAt(app.get(InstanceModel.ID), path);
     }
 
     /** @throws Violations {@code config_file_part_not_text} for bytes that are no UTF-8 text */
@@ -391,14 +388,22 @@ public final class OwnedFileParts {
 
     /** @return where the app mounts the named volume in its container, null when it declares no such volume */
     public static @Nullable String volumeRoot(@NonNull Row instance, @NonNull String volume) {
-        return volumeRoot(InstanceModel.settingsOf(instance), volume);
+        return volumeRoot(mountsOf(instance), volume);
     }
 
-    /** @return where an app or template's settings mount the named volume, null when they declare no such volume */
-    public static @Nullable String volumeRoot(@Nullable Map<String, ?> settings, @NonNull String volume) {
-        Object mounted = settings == null ? null
-            : RawValues.map(settings.get(DockerContainerKind.VOLUMES.getName())).get(volume);
-        return mounted instanceof String root && !root.isBlank() ? root.strip() : null;
+    /** @return the volumes the app declares, each name to the container path it mounts at; none for an unsaved app */
+    public static @NonNull Map<String, String> mountsOf(@NonNull Row instance) {
+        return instance.get(InstanceModel.ID) instanceof Integer id ? InstanceVolumes.declaredPaths(id) : Map.of();
+    }
+
+    /**
+     * @param mounts an app's or a template's volumes, each name to its container path ({@link #mountsOf},
+     *               {@link InstanceTemplates#declaredPaths})
+     * @return where those mounts put the named volume, null when they declare no such volume
+     */
+    public static @Nullable String volumeRoot(@NonNull Map<String, String> mounts, @NonNull String volume) {
+        String mounted = mounts.get(volume);
+        return mounted != null && !mounted.isBlank() ? mounted.strip() : null;
     }
 
     /**
@@ -457,8 +462,9 @@ public final class OwnedFileParts {
             return parts;
         }
         Integer appId = instance.get(InstanceModel.ID);
+        Map<String, String> mounts = mountsOf(instance);
         for (OwnedFilePart part : declared.ownedParts()) {
-            String root = volumeRoot(instance, part.volume());
+            String root = volumeRoot(mounts, part.volume());
             if (root != null) {
                 parts.put(part.pathUnder(root), appId == null ? part : part.forApp(appId));
             }
@@ -531,7 +537,7 @@ public final class OwnedFileParts {
         Row template = instance.get(InstanceModel.TEMPLATE_ID) instanceof Integer templateId
             ? Models.get(InstanceTemplateModel.class).findById(templateId) : null;
         if (template != null) {
-            Map<String, ?> mounts = RawValues.map(template.get(InstanceTemplateModel.SETTINGS));
+            Map<String, String> mounts = InstanceTemplates.declaredPaths(template.get(InstanceTemplateModel.ID));
             Map<String, Row> shipped = templateFiles(template);
             parts.forEach((path, part) -> {
                 // Only a part whose rule can fail is ever removed by it; one that always holds stays as its owner has

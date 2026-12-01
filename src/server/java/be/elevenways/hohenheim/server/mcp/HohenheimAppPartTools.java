@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceScheduleOperations;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.cms.AppPartWrites;
@@ -42,6 +43,13 @@ final class HohenheimAppPartTools {
                 HohenheimTools.words("volume_thing"))
             .route(AppPartWrites.VOLUMES.change(), HohenheimMcpAnswers::changed)
             .build();
+        // A container app's named volumes move onto Hohenheim folders once; until then its deploy is refused, naming
+        // this.
+        McpHostTool volumeMove = McpCodeTool.builder("volume_move", HohenheimTools.words("mcp_tool_volume_move"),
+                HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_volume_move"))
+            .route(InstanceOperations.MOVE_VOLUMES, HohenheimAppPartTools::moved)
+            .build();
         // A config file has no code: its owner's code (an app, a template or a stack service) and its path name it.
         McpHostTool configFileSet = McpCodeTool.builder("config_file_set",
                 HohenheimTools.words("mcp_tool_config_file_set"), HohenheimTools.writes())
@@ -62,7 +70,15 @@ final class HohenheimAppPartTools {
             .code(HohenheimTools.words("mcp_code_schedule_run"))
             .route(InstanceScheduleOperations.RUN_SCHEDULE, HohenheimAppPartTools::ran)
             .build();
-        return List.of(volumeSet, configFileSet, scheduleSet, scheduleRun);
+        return List.of(volumeSet, volumeMove, configFileSet, scheduleSet, scheduleRun);
+    }
+
+    /** What a volume move carried: the volumes, then the entries and bytes it checked in their folders. */
+    private static @NonNull McpResponse moved(@NonNull McpToolContext context,
+                                              InstanceOperations.@Nullable VolumesMoved moved) {
+        return moved == null ? McpResponse.create().line("nothing moved")
+            : McpResponse.create().line("moved to Hohenheim folders: " + String.join(", ", moved.volumes())
+                + "; checked " + moved.entries() + " entries, " + moved.bytes() + " bytes");
     }
 
     /** The run a schedule_run made, by its code and how it ended, or that the chain already runs. */

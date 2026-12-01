@@ -6433,10 +6433,6 @@
     "text": "Containerpoort waarop de app luistert; protocol en blootstelling hieronder bepalen hoe hij gepubliceerd wordt",
     "scope": "help"
   },
-  "instance_volumes": {
-    "text": "Persistente benoemde volumes: logische naam naar containerpad; data overleeft herdeployments",
-    "scope": "help"
-  },
   "app_name": { "text": "De naam van de app zoals mensen ze in het paneel en in lijsten zien.", "scope": "help" },
   "app_description": { "text": "Een regel onder de naam van de app die zegt wat ze is. Leeg staat daar de beschrijving van het sjabloon.", "scope": "help" },
   "app_workdir": { "text": "De werkmap van het proces van de app in haar container.", "scope": "help" },
@@ -6448,8 +6444,6 @@
   "port_entry_protocol": { "text": "tcp of udp; tcp als u het weglaat.", "scope": "help" },
   "port_entry_host": { "text": "Een vaste poort op de host; weggelaten wordt een vrije gekozen wanneer de poort geclaimd wordt.", "scope": "help" },
   "port_entry_loopback": { "text": "Zet op true om alleen op 127.0.0.1 van de host te publiceren, in plaats van op elk adres.", "scope": "help" },
-  "volume_entry_name": { "text": "De naam van het volume; de data eronder overleeft elke herdeploy.", "scope": "help" },
-  "volume_entry_path": { "text": "Waar het volume in de container gekoppeld wordt, zoals /data.", "scope": "help" },
   "docker_container": [
     {
       "text": "Docker-container",
@@ -12611,9 +12605,17 @@
     "scope": "violations"
   },
   "host_no_volume_quota": {
-    "text": "Host '{$name}' kan geen volumequota afdwingen (backend: {$backend}), dus {$kind} kan er niet op draaien. Koppel een btrfs-bestandssysteem of een ZFS-dataset aan de volumemap of kies een andere host.",
+    "text": "Host '{$name}' kan geen volumequota afdwingen (backend: {$backend}), dus {$kind} kan er geen volumes houden. Installeer de host opnieuw met install-host.sh --volume-root-size gevolgd door een grootte in GB om een btrfs-volumemap in een lusbestand te maken, of met --volume-root gevolgd door een map die een btrfs- of ZFS-koppeling is, of kies een andere host.",
     "scope": "violations"
   },
+  "container_volumes_move_unfinished": {
+    "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar een Docker named volume kon daarna niet verwijderd worden: {$reason}. Het bevat alleen een oude kopie; verwijder het met de hand op de host.",
+    "scope": "violations"
+  },
+  "container_volumes_not_moved": {"text": "App {$name} houdt zijn volumes ({$volumes}) nog als benoemde Docker-volumes, die Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move).", "scope": "violations"},
+  "container_volumes_nothing_to_move": {"text": "App {$name} houdt geen benoemde Docker-volumes; zijn volumes zijn al Hohenheim-mappen", "scope": "violations"},
+  "container_volumes_name_taken": {"text": "App {$name} heeft al een Hohenheim-map met de naam {$volume} (op {$path}); verwijder die in het tabblad Volumes voor u zijn benoemde volume met die naam verplaatst", "scope": "violations"},
+  "container_volumes_move_failed": {"text": "Het verplaatsen van de volumes van {$name} is mislukt, de benoemde Docker-volumes blijven: {$reason}", "scope": "violations"},
   "volume_backend_unimplemented": {
     "text": "Hohenheim kan geen volumes beheren op de {$backend}-backend; alleen btrfs en ZFS kunnen vandaag een volume aanmaken, begrenzen en snapshotten.",
     "scope": "violations"
@@ -21435,6 +21437,8 @@
   "set_app_config_file_description": {"text": "Maakt, wijzigt of verwijdert het configuratiebestand op een pad van een app, zoals het tabblad Provisioning dat doet.", "scope": "hohenheim"},
   "set_template_config_file": [{"text": "Het configuratiebestand van een sjabloon instellen", "scope": "hohenheim"}, {"text": "{$actor} stelde een configuratiebestand van sjabloon {$subject} in", "scope": "hohenheim", "target": "happened"}],
   "set_template_config_file_description": {"text": "Maakt, wijzigt of verwijdert het configuratiebestand op een pad van een sjabloon, zoals het tabblad Inhoud dat doet.", "scope": "hohenheim"},
+  "set_template_volume": [{"text": "Het volume van een sjabloon instellen", "scope": "hohenheim"}, {"text": "{$actor} stelde een volume van sjabloon {$subject} in", "scope": "hohenheim", "target": "happened"}],
+  "set_template_volume_description": {"text": "Maakt, wijzigt of verwijdert het volume met een naam van een sjabloon, zoals het tabblad Inhoud dat doet.", "scope": "hohenheim"},
   "set_stack_config_file": [{"text": "Het configuratiebestand van een stackdienst instellen", "scope": "hohenheim"}, {"text": "{$actor} stelde een configuratiebestand van stackdienst {$subject} in", "scope": "hohenheim", "target": "happened"}],
   "set_stack_config_file_description": {"text": "Maakt, wijzigt of verwijdert het configuratiebestand op een pad van een stackdienst, zoals het tabblad Bestanden dat doet.", "scope": "hohenheim"},
   "create_schedule": {"text": "Een planning aanmaken", "scope": "hohenheim"},
@@ -21455,6 +21459,8 @@
   "mcp_code_schedule_run": {"text": "De planning die nu moet lopen (SC4).", "scope": "hohenheim"},
   "volume_owner": {"text": "De app (AP12) waarvan het volume is; die kan later niet veranderen.", "scope": "help"},
   "config_file_remove": {"text": "Verwijdert het bestand en zijn bewaarde inhoud; het wordt bij de volgende start niet meer geschreven.", "scope": "help"},
+  "template_volume_remove": {"text": "Verwijdert het volume uit het sjabloon; apps die eerder eruit gemaakt zijn houden het hunne.", "scope": "help"},
+  "mcp_tool_template_volume_set": {"text": "Stelt een volume van een sjabloon (TP3) in: elke app die daarna eruit gemaakt wordt krijgt een eigen Hohenheim-map, gekoppeld op het containerpad, met de groottegrens van het sjabloon (geen als die niet gegeven is) en zijn exclusiviteit. Een volume heet naar zijn sjabloon en naam: dezelfde naam opnieuw wijzigt het, remove neemt het weg. Apps die eerder gemaakt zijn houden het hunne. Alleen voor beheerders.", "scope": "hohenheim"},
   "schedule_app": {"text": "De app (AP12) waarop de planning werkt; die kan later niet veranderen.", "scope": "help"},
   "schedule_steps": {"text": "De hele keten in volgorde. Elke stap: action, delay_seconds na de vorige stap, on_failure (abort stopt de keten, continue gaat verder, retry probeert retries keer opnieuw), en command voor een console_command-stap of note voor een snapshot-stap.", "scope": "help"},
   "schedule_step_input": {"text": "{$entry} hoort niet bij een {$action}-stap.", "scope": "violations"},
@@ -22551,5 +22557,12 @@
   "settings.hohenheim.dev.base_domain.help": "Het vaste einde van de dev-namespace van elke persoon (*.<handle>.<dit domein>); leeg zet persoonlijke dev-namespaces uit.",
   "settings.hohenheim.dev.names_per_account.label": "Actieve dev-namen per persoon",
   "settings.hohenheim.dev.names_per_account.help": "Hoeveel namen de dev-namespace van een persoon tegelijk mag bedienen; waarden onder 1 gebruiken de standaard.",
-  "read_dev_names": {"text": "{$actor} las zijn dev-namen", "scope": "hohenheim", "target": "happened"}
+  "read_dev_names": {"text": "{$actor} las zijn dev-namen", "scope": "hohenheim", "target": "happened"},
+  "move_volumes": {"text": "Volumes naar Hohenheim-mappen verplaatsen", "scope": "instance"},
+  "move_volumes_confirm": {"text": "De benoemde Docker-volumes van deze app naar Hohenheim-mappen verplaatsen? Een draaiende app stopt voor de kopie en start daarna opnieuw; elk bestand houdt zijn eigenaar en modus, en elk benoemd volume verdwijnt zodra zijn map dezelfde bestanden bevat.", "scope": "instance"},
+  "volumes_moved_toast": {"text": "{$name}: {$volumes} op Hohenheim-mappen, {$entries :number} items gecontroleerd", "scope": "instance"},
+  "move_instance_volumes": {"text": "{$actor} verplaatste de volumes van {$subject} naar Hohenheim-mappen", "scope": "hohenheim", "target": "happened"},
+  "move_instance_volumes_description": {"text": "Verplaatst de benoemde Docker-volumes van een container-app naar Hohenheim-mappen (quota, snapshots, live back-ups): de app stopt voor de kopie, elk bestand houdt zijn eigenaar en modus, de mappen worden vergeleken met de benoemde volumes, die daarna verdwijnen.", "scope": "hohenheim"},
+  "mcp_tool_volume_move": {"text": "Verplaatst de benoemde Docker-volumes van een container-app (AP12) eenmalig naar Hohenheim-mappen: de app stopt voor de kopie en start opnieuw als hij draaide, elk bestand houdt zijn eigenaar en modus, elke map wordt vergeleken met zijn benoemde volume, dat daarna verdwijnt. Tot dan worden de deploy, back-up en snapshot van de app geweigerd met een verwijzing hiernaar. Geweigerd op een host zonder volumemap die quota kan afdwingen. Alleen voor beheerders. Antwoordt de verplaatste volumes en wat gecontroleerd werd.", "scope": "hohenheim"},
+  "mcp_code_volume_move": {"text": "De code van de app.", "scope": "hohenheim"}
 }

@@ -38,6 +38,7 @@ import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -643,15 +644,14 @@ public final class InstanceParts {
                 && subject.kind().equals(stored.get(InstanceModel.KIND))) {
             return null;
         }
-        InstanceKindHandler handler = InstanceKinds.getHandler(subject.kind());
-        if (handler == null) {
-            return HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", subject.kind());
-        }
         // Priced at what the submit asks (InstancePlacement.createRefusalOn); without it, a create at its kind's
         // default memory and a stored record at its own.
         Map<String, Object> settings = subject.settings() != null ? subject.settings()
             : stored == null ? Map.of() : InstanceModel.settingsOf(stored);
-        return InstancePlacement.createRefusalOn(serverId, handler, subject.bucket(), settings);
+        boolean declaresVolumes = stored != null
+            && InstanceVolumes.declaresAny(stored.get(InstanceModel.ID));
+        return InstancePlacement.createRefusalOn(serverId, subject.kind(), subject.bucket(), settings,
+            declaresVolumes);
     }
 
     /** @return the stored record the form edits, null on a create */

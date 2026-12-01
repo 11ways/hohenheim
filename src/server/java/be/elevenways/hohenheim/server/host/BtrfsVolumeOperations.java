@@ -41,16 +41,15 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
     }
 
     @Override
-    public void create(@NonNull String hostPath) {
+    public boolean create(@NonNull String hostPath) {
         String quoted = HostShell.quote(hostPath);
         // A plain directory left by an earlier backend is NOT silently adopted: it would
         // take no quota and no snapshot, which is the failure this whole tier exists to
         // make impossible. Only an absent path or an existing subvolume is acceptable.
-        run(privileged(PrivilegedHelper.Verb.VOLUME_CREATE,
+        return runCreate("[ -e " + quoted + " ]", privileged(PrivilegedHelper.Verb.VOLUME_CREATE,
             this.sudo + "mkdir -p " + HostShell.quote(PosixPaths.parentOf(hostPath))
                 + " && { " + this.sudo + "btrfs subvolume show " + quoted + " >/dev/null 2>&1"
-                + " || " + this.sudo + "btrfs subvolume create " + quoted + "; }", hostPath),
-            "volume_create_failed", hostPath);
+                + " || " + this.sudo + "btrfs subvolume create " + quoted + "; }", hostPath), hostPath);
     }
 
     @Override

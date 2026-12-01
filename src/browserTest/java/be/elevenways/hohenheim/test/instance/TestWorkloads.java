@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -15,8 +16,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Docker container app rows for the suites that judge stored memory amounts, built and never deployed; and an app
- * made from an approved template of a real image with one volume, for the live journeys that put files into it.
+ * Docker container app rows for the suites that judge stored memory amounts, built and never deployed; an app made
+ * from an approved template of a real image with one volume, for the live journeys that put files into it; and the
+ * volumes such an app or template declares, as the container kind keeps them.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -72,10 +74,20 @@ public final class TestWorkloads {
         Row template = Models.get(InstanceTemplateModel.class).createEmptyRow();
         template.set(InstanceTemplateModel.NAME, name + "-" + image);
         template.set(InstanceTemplateModel.KIND, DOCKER_KIND);
-        template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", image, "tag", "latest",
-            "volumes", Map.of("data", "/data"))));
+        template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", image, "tag", "latest")));
         template.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
         Models.get(InstanceTemplateModel.class).save(template);
+        declareTemplateVolumes(template.get(InstanceTemplateModel.ID), Map.of("data", "/data"));
         return new InstanceTemplates().createFromTemplate(template, name, null, Map.of(), null);
+    }
+
+    /** Declares an app's volumes, name to container path: a Hohenheim folder each, with no size limit. */
+    public static void declareVolumes(int appId, @NonNull Map<String, String> volumes) {
+        volumes.forEach((volume, path) -> InstanceVolumes.declare(appId, volume, path, null, false));
+    }
+
+    /** Declares a template's volumes, name to container path: each app made from it gets a folder of each. */
+    public static void declareTemplateVolumes(int templateId, @NonNull Map<String, String> volumes) {
+        volumes.forEach((volume, path) -> InstanceTemplates.declareVolume(templateId, volume, path, null, false));
     }
 }

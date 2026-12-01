@@ -235,6 +235,38 @@ public final class InstanceTemplates {
         return Models.get(InstanceTemplateVolumeModel.class).findByTemplateId(templateId);
     }
 
+    /** @return each volume the template declares, its name to the container path its apps mount it at */
+    public static @NonNull Map<String, String> declaredPaths(int templateId) {
+        Map<String, String> paths = new LinkedHashMap<>();
+        for (Row volume : Models.get(InstanceTemplateVolumeModel.class).findByTemplateId(templateId)) {
+            String name = volume.get(InstanceTemplateVolumeModel.NAME);
+            String path = volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH);
+            if (name != null && path != null && !path.isBlank()) {
+                paths.put(name, path.strip());
+            }
+        }
+        return paths;
+    }
+
+    /**
+     * Declares one volume on a template: a folder of its own in each app made from it.
+     *
+     * @param quotaBytes the size limit each app's folder gets, null for none
+     * @return the saved row
+     */
+    public static @NonNull Row declareVolume(int templateId, @NonNull String name, @NonNull String containerPath,
+                                             @Nullable Long quotaBytes, boolean exclusive) {
+        InstanceTemplateVolumeModel model = Models.get(InstanceTemplateVolumeModel.class);
+        Row row = model.createEmptyRow();
+        row.set(InstanceTemplateVolumeModel.TEMPLATE_ID, templateId);
+        row.set(InstanceTemplateVolumeModel.NAME, name);
+        row.set(InstanceTemplateVolumeModel.CONTAINER_PATH, containerPath);
+        row.set(InstanceTemplateVolumeModel.QUOTA_BYTES, quotaBytes);
+        row.set(InstanceTemplateVolumeModel.EXCLUSIVE, exclusive);
+        model.save(row);
+        return row;
+    }
+
     /**
      * THE instance-creation funnel, for every surface: the admin page, the /manage page
      * and the automation API all land here, so "what the UI refuses" and "what the API
@@ -346,17 +378,20 @@ public final class InstanceTemplates {
         placeMemory(placedSettings, memoryOf(memoryKey(templateId), coerced), memory);
         // The settings travel WITH the runtime: they price the workload against each
         // host's memory budget and answer the kind's own host requirements (a prepared
-        // image must already be published on the host that gets chosen).
+        // image must already be published on the host that gets chosen); its declared volumes ask for a host that can
+        // keep them.
+        // The template's own volume declarations are judged before any host is: one this kind could never mount is the
+        // template's defect, refused by name wherever the app would go.
+        List<Row> templateVolumes = declaredVolumes(templateId);
+        requireVolumesCopyable(kindHandler, templateVolumes);
         int placement = InstancePlacement.forActor(ctx, serverId,
-            InstancePlacement.Workload.of(kindHandler, placedSettings));
+            InstancePlacement.Workload.of(kindHandler, placedSettings).declaring(!templateVolumes.isEmpty()));
 
         // The declared databases' cheap refusals (engine, injectability, label taken)
         // come BEFORE the instance row exists, so the common failures never need the
-        // compensation below. The declared VOLUMES answer the same way, for the same
+        // compensation below. The declared VOLUMES answer the same way (above), for the same
         // reason -- and because a volume declaration that cannot be honoured must never
         // become an instance whose Volumes tab is empty.
-        List<Row> templateVolumes = declaredVolumes(templateId);
-        requireVolumesCopyable(kindHandler, templateVolumes);
         TemplateDatabases.precheck(template, name.trim(), ctx);
 
         InstanceModel instances = Models.get(InstanceModel.class);
@@ -391,9 +426,10 @@ public final class InstanceTemplates {
         // funnel reads that one derivation; operator creates plant nothing.
         HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, instanceId, ctx);
         this.variables.writeForInstance(instanceId, declaredVariables(templateId), coerced);
-        copyFiles(templateId, instance);
         completeOrDestroy(instanceId, () -> {
+            // Its volumes first: which of the template's files a game package keeps reads where they are mounted.
             copyVolumes(instanceId, templateVolumes);
+            copyFiles(templateId, instance);
             attachDeclaredDatabases(template, instance, placement, ctx);
             // Its published ports get their host ports now, as a put online's do: what its asks and address read.
             Row placed = Objects.requireNonNull(instances.findById(instanceId), "the new app");
@@ -672,14 +708,10 @@ public final class InstanceTemplates {
     public static @Nullable Microcopy hostRefusal(@NonNull Row template, int serverId, @NonNull String bucket,
                                                   @Nullable Integer answeredMb, @Nullable Integer reservedMb,
                                                   @Nullable Integer limitMb) {
-        String kind = template.get(InstanceTemplateModel.KIND);
-        InstanceKindHandler handler = InstanceKinds.getHandler(kind);
-        if (handler == null) {
-            return HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", String.valueOf(kind));
-        }
         Map<String, Object> settings = copiedSettings(template);
         placeMemory(settings, answeredMb, new Memory(reservedMb, limitMb));
-        return InstancePlacement.createRefusalOn(serverId, handler, bucket, settings);
+        return InstancePlacement.createRefusalOn(serverId, template.get(InstanceTemplateModel.KIND), bucket, settings,
+            !declaredPaths(template.get(InstanceTemplateModel.ID)).isEmpty());
     }
 
     /**

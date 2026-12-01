@@ -183,10 +183,10 @@ class InstanceSettingsSectionTest {
     void everyOtherSettingsFormKeepsItsDecisionsVisible() {
 
         // 1. A raw container: the image, the command and what it carries stay; HOW the
-        //    port is published and what it may consume fold.
+        //    port is published and what it may consume fold. Its volumes are rows of its own (the Volumes tab).
         assertThat(visibleRun(DockerContainerKind.SETTINGS_SCHEMA))
             .containsExactly("image", "tag", "command", "container_port",
-                "environment_variables", "volumes");
+                "environment_variables");
         assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.PORTS))
             .containsExactly("port_protocol", "port_exposure", "host_port", "published_ports", "srv_service");
         assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.RUNTIME))

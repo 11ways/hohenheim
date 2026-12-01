@@ -271,8 +271,9 @@ public final class VmKind implements InstanceKindHandler {
      * {@code lan_parent}, or one whose daemon does not admit it (IncusLanParent.admit, the rule the driver applies).
      */
     @Override
-    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings) {
-        InstanceKindHandler.super.requirePlaceableOn(serverName, settings);
+    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                   boolean declaresVolumes) {
+        InstanceKindHandler.super.requirePlaceableOn(serverName, settings, declaresVolumes);
         if (GuestNetworkMode.of(settings).carriesIsolationAcl()) {
             return;
         }

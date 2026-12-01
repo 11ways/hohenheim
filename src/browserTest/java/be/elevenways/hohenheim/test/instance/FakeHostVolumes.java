@@ -87,9 +87,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         }
 
         @Override
-        public void create(@NonNull String hostPath) {
+        public boolean create(@NonNull String hostPath) {
             try {
+                boolean made = !Files.exists(dir(hostPath));
                 Files.createDirectories(dir(hostPath));
+                return made;
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

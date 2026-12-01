@@ -47,8 +47,7 @@ class InstanceCreateFlowTest extends HohenheimTestBase {
         // Both admitted and measured, so what the pick says about them is the KIND's verdict: the docker host's data
         // root enforces quotas, the incus host's does not.
         dockerHostId = seeded("cf-docker-host", () -> HostFixtures.admittedDockerHost("cf-docker-host", 16384));
-        VolumeBackends.store(Models.get(HostModel.class).findById(dockerHostId),
-            new VolumeBackends.Detection(VolumeBackend.BTRFS, "/fixture/volumes", "fixture: btrfs"));
+        HostFixtures.giveVolumeQuota(dockerHostId);
         incusHostId = seeded("cf-incus-host", () -> HostFixtures.admittedIncusHost("cf-incus-host"));
         VolumeBackends.store(Models.get(HostModel.class).findById(incusHostId),
             new VolumeBackends.Detection(VolumeBackend.NONE, "/fixture/volumes", "fixture: ext4"));
@@ -309,8 +308,7 @@ class InstanceCreateFlowTest extends HohenheimTestBase {
             row.set(HostModel.POSTURE, posture);
             servers.save(row);
         }
-        VolumeBackends.store(servers.findById(id),
-            new VolumeBackends.Detection(VolumeBackend.BTRFS, "/fixture/volumes", "fixture: btrfs"));
+        HostFixtures.giveVolumeQuota(id);
         return id;
     }
 

@@ -181,7 +181,8 @@ public final class InstanceMigrations {
         // The kind-on-host verdict FIRST of the host's own, as migrateTo asks it: a host of the wrong runtime is
         // never asked for a client below.
         Microcopy placement = InstancePlacement.kindRefusalOn(serverId, resolved.handler(),
-            resolved.row().get(InstanceModel.QUOTA_BUCKET), InstanceModel.settingsOf(resolved.row()));
+            resolved.row().get(InstanceModel.QUOTA_BUCKET), InstanceModel.settingsOf(resolved.row()),
+            InstanceVolumes.declaresAny(resolved.row().get(InstanceModel.ID)));
         if (placement != null) {
             return placement;
         }
@@ -312,7 +313,8 @@ public final class InstanceMigrations {
         }
         // THE kind-on-host verdict the survey shows beside this host (destinationsFor), so the two cannot disagree.
         Microcopy placement = InstancePlacement.kindRefusalOn(targetServerId, resolved.handler(),
-            resolved.row().get(InstanceModel.QUOTA_BUCKET), InstanceModel.settingsOf(resolved.row()));
+            resolved.row().get(InstanceModel.QUOTA_BUCKET), InstanceModel.settingsOf(resolved.row()),
+            InstanceVolumes.declaresAny(resolved.row().get(InstanceModel.ID)));
         if (placement != null) {
             throw Violations.ofForm(placement);
         }

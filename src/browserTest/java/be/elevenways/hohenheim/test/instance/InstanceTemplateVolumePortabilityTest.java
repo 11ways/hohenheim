@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.hohenheim.server.instance.variable.IntegerVariableType;
@@ -126,7 +128,7 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
         //    honoured by any instance, so importing it would be importing dead data.
         assertThat(violationKeys(refusedImport(document, body -> {
                 body.put("name", PREFIX + "wrong-kind");
-                body.put("kind", "hohenheim:docker_container");
+                body.put("kind", "hohenheim:system_container");
             })))
             .as("step 6: a volume beside a kind that mounts none is refused, named")
             .contains("template_volume_kind_unsupported");
@@ -138,6 +140,23 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
                 portability.importDocument(
                     resigned(document, body -> body.put("name", PREFIX + "again")), "test")))
             .as("step 7: the unedited document imports its volumes again").hasSize(2);
+
+        // 8. A container template exported while it kept its volumes as named volumes in its settings imports them
+        //    as volume rows beside the ones its document lists, a name already listed keeping its row, and its
+        //    settings then carry none: its apps get a Hohenheim folder of each.
+        int legacyId = portability.importDocument(resigned(document, body -> {
+            body.put("name", PREFIX + "legacy-container");
+            body.put("kind", "hohenheim:docker_container");
+            body.put("settings", new LinkedHashMap<>(Map.of("image", "alpine", "volumes",
+                Map.of("world", "/srv/world", "data", "/elsewhere"))));
+        }), "test");
+        assertThat(InstanceTemplates.declaredPaths(legacyId)).as("step 8: the named volumes are rows")
+            .containsOnly(Map.entry("cache", "/var/cache/app"), Map.entry("data", "/var/lib/app"),
+                Map.entry("world", "/srv/world"));
+        assertThat(RawValues.map(Models.get(InstanceTemplateModel.class).findById(legacyId)
+                .get(InstanceTemplateModel.SETTINGS)))
+            .as("step 8: its settings keep no named volume").doesNotContainKey("volumes").containsEntry("image",
+                "alpine");
     }
 
     @Test
@@ -229,14 +248,7 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
 
     private static void volume(int templateId, String name, String containerPath,
                                Long quotaBytes, boolean exclusive) {
-        Model volumes = Models.get(InstanceTemplateVolumeModel.class);
-        Row row = volumes.createEmptyRow();
-        row.set(InstanceTemplateVolumeModel.TEMPLATE_ID, templateId);
-        row.set(InstanceTemplateVolumeModel.NAME, name);
-        row.set(InstanceTemplateVolumeModel.CONTAINER_PATH, containerPath);
-        row.set(InstanceTemplateVolumeModel.QUOTA_BYTES, quotaBytes);
-        row.set(InstanceTemplateVolumeModel.EXCLUSIVE, exclusive);
-        volumes.save(row);
+        InstanceTemplates.declareVolume(templateId, name, containerPath, quotaBytes, exclusive);
     }
 
     private static Throwable refusedImport(String document, Consumer<Map<String, Object>> edit) {

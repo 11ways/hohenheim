@@ -262,10 +262,13 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      * and rejected: specFor runs on every status read, so a subvolume create and a quota
      * call would ride every page render.
      *
+     * @return volume name to container path of each folder this call made just now, which the deploy funnel gives its
+     *     first use ({@code InstanceService.prepareHost}); empty for a kind whose folders take no image files
      * @throws Violations naming what the host could not deliver
      */
-    default void prepareForDeploy(int instanceId, @NonNull String serverName,
-                                  @NonNull Map<String, Object> settings) {
+    default @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                          @NonNull Map<String, Object> settings) {
+        return Map.of();
     }
 
     /**
@@ -360,12 +363,14 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      *
      * The DEFAULT enforces the volume-backend consequence of {@link #supportsVolumes()}:
      * a volume-mounting kind only places on a host whose data root can quota, so the
-     * declaration and its placement refusal cannot drift apart.
+     * declaration and its placement refusal cannot drift apart. A kind whose records mount
+     * volumes only when they declare one (the plain container) asks {@code declaresVolumes}.
      *
+     * @param declaresVolumes whether the workload, or the template it is made from, declares a host volume
      * @throws Violations naming the reason this host cannot run these settings
      */
     default void requirePlaceableOn(@NonNull String serverName,
-                                    @NonNull Map<String, Object> settings) {
+                                    @NonNull Map<String, Object> settings, boolean declaresVolumes) {
         if (this.supportsVolumes()) {
             VolumeBackends.requireQuotaCapableHost(serverName, this.getLabel());
         }

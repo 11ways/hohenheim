@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -152,6 +153,9 @@ public final class InstanceInstalls {
                         && resolved.runtime() instanceof VolumeSnapshotSupport volumes) {
                     volumes.removeVolumesForRestore(resolved.spec(), logical, logical.keySet());
                 }
+                // The declared host folders are the app's data as much as named volumes are: emptied too, kept
+                // declared; the install step's own preparation makes them again, empty, with their size limits.
+                InstanceVolumes.removeFrom(instanceId, HostModel.nameOf(resolved.serverId()));
             } catch (IOException error) {
                 InstanceOperationGuard.stampInstall(this.instances.leases(), instanceId,
                     resolved.serverId(), InstanceModel.INSTALL_FAILED, describe(error),
@@ -188,6 +192,15 @@ public final class InstanceInstalls {
         }
         String script = template.get(InstanceTemplateModel.INSTALL_SCRIPT);
 
+        // The folders the install container binds exist, with their size limits and owner, before its create: a bind
+        // whose source is missing is made root-owned by the daemon (found 2026-12-01, workspaces too). A folder made
+        // here has its first use here, so the install script finds what the image ships. A host that cannot make
+        // them refuses here, before the in-flight mark.
+        try {
+            InstanceService.prepareHost(resolved, instanceId, true);
+        } catch (IOException failed) {
+            throw DeployFailure.refusal(resolved.row(), failed);
+        }
         // The durable "in flight" mark lands BEFORE any daemon work (fenced): a crash
         // anywhere after leaves visible evidence, never a clean-looking record.
         InstanceOperationGuard.stampInstall(this.instances.leases(), instanceId,

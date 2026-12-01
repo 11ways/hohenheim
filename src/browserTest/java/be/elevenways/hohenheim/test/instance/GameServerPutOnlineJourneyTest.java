@@ -7,28 +7,36 @@ import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.instance.LiveFigureState;
+import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
+import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.GameReads;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.PublishedPortNumbers;
 import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.game.GameActions;
 import be.elevenways.hohenheim.server.game.GameAsks;
 import be.elevenways.hohenheim.server.game.GameAddresses;
@@ -42,6 +50,8 @@ import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.zenit.test.support.TestAccessContexts;
+import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
@@ -80,6 +90,7 @@ import org.junit.jupiter.api.TestReporter;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
@@ -123,13 +134,17 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
     private static final String HOST_IPV4 = "203.0.113.25";
 
     private static FakeDockerDaemon daemon;
+    private static FakeHostVolumes storage;
     private static int hostId;
     private static int zoneId;
     private static Row minecraft;
     private static int holderId;
 
+    /** The standalone starter's image reference, as its spec names it. */
+    private static final String MINECRAFT_IMAGE = "itzg/minecraft-server:latest";
+
     @BeforeAll
-    static void seed() {
+    static void seed() throws Exception {
         Seeds.run(Datasources.getDefault(), new GameTemplateSeeder());
         minecraft = Models.get(InstanceTemplateModel.class).find()
             .where(InstanceTemplateModel.NAME.eq(GameTemplateSeeder.MINECRAFT_SERVER)).first();
@@ -141,6 +156,11 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         Row host = Models.get(HostModel.class).findById(hostId);
         host.set(HostModel.PUBLIC_IPV4, HOST_IPV4);
         Models.get(HostModel.class).save(host);
+        // A game server's data volume is a Hohenheim folder: the host's volumes can quota, on a hermetic storage, and
+        // the starter's image ships its EULA at its data path, which a new folder's first use lays in.
+        storage = FakeHostVolumes.install();
+        HostFixtures.giveVolumeQuota(hostId);
+        daemon.ships(MINECRAFT_IMAGE, "/data/eula.txt", "eula=false\n", "1000:1000", 0644);
 
         zoneId = DnsFixtures.createZone(ORIGIN, DnsZoneModel.ROLE_PRIMARY, null);
         DnsZoneStore.INSTANCE.reload();
@@ -169,6 +189,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             HardDeletes.byId(Models.get(HostModel.class), hostId);
         } finally {
             FakeDockerDaemon.restore();
+            FakeHostVolumes.uninstall();
             daemon.close();
         }
     }
@@ -282,6 +303,20 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 assertThat(PortLedger.isReleasing(claim)).isFalse();
             });
 
+        // 4b. Its data volume is its template's, a Hohenheim folder its put online made on its host; that first use
+        //     laid in what the image ships at /data, owner and mode kept, as Docker filled a new named volume.
+        String handle = FakeDockerDaemon.handleOf(appId);
+        assertThat(InstanceVolumes.declaredPaths(appId)).as("step 4b: the template's volume is a row of its own")
+            .containsExactly(Map.entry("data", "/data"));
+        assertThat(Files.isDirectory(storage.directoryOf(PREFIX + "host", InstanceVolumes.hostPathFor(appId, "data"))))
+            .as("step 4b: its folder was made on its host").isTrue();
+        assertThat(List.of(String.valueOf(daemon.filesOf(handle).text("/data/eula.txt")),
+                String.valueOf(daemon.filesOf(handle).ownerOf("/data/eula.txt")),
+                Integer.toOctalString(daemon.filesOf(handle).modeOf("/data/eula.txt"))))
+            .as("step 4b: the image's file, its owner and its mode")
+            .containsExactly("eula=false\n", "1000:1000", "644");
+        assertThat(daemon.callCount("first-use:/data:" + handle)).as("step 4b: one first use").isEqualTo(1);
+
         // 5. The game address is stored and generated an SRV record on the game port and an A record at the host's
         //    declared address, both in the managed zone.
         assertThat((String) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.GAME_ADDRESS))
@@ -355,6 +390,124 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(List.of(String.valueOf(zoneRecord("_minecraft._tcp.play", DnsRecordModel.TYPE_SRV)),
                 String.valueOf(zoneRecord("play", DnsRecordModel.TYPE_A))))
             .as("step 10: its records are gone").containsOnly("null");
+
+        // 11. A folder its owner emptied stays empty at its next deploy: a folder's first use is spent once.
+        daemon.filesOf(handle).emptied("/data");
+        catchThrowable(() -> new InstanceService().deploy(appId));
+        assertThat(daemon.filesOf(handle).exists("/data/eula.txt")).as("step 11: nothing laid in again").isFalse();
+        assertThat(daemon.callCount("first-use:/data:" + handle)).as("step 11: no second first use").isEqualTo(1);
+    }
+
+    /**
+     * A container app an earlier Hohenheim made keeps its volumes as Docker named volumes: its deploy, backup,
+     * snapshot and move to another host are refused naming the move (volume_move), which carries every file with its
+     * owner and mode onto its Hohenheim folders once, lays nothing of its image under them, and leaves no named
+     * volume. Another such app deleted with its data takes its named volume along.
+     */
+    @Test
+    void anAppOnNamedVolumesMovesOntoItsFoldersOnce() throws Exception {
+        // 1. An app as an earlier Hohenheim made it: its volume in its settings, its named volume on the daemon holding
+        //    a world, the EULA its image ships deleted by its owner.
+        int appId = namedVolumeApp(PREFIX + "kept-world");
+        String handle = FakeDockerDaemon.handleOf(appId);
+        String named = handle + "-vol-data";
+        daemon.filesOf(handle).directory("/data", "1000:1000").directory("/data/world", "1000:1000")
+            .file("/data/world/level.dat", "seed=42").owned("/data/world/level.dat", "1000:1000", 0600)
+            .file("/data/server.properties", "motd=Kept\n").owned("/data/server.properties", "1001:1000", 0640);
+        int otherHost = HostFixtures.admittedDockerHost(PREFIX + "other-host", 8192);
+        HostFixtures.giveVolumeQuota(otherHost);
+        Row target = Models.get(BackupTargetModel.class).createEmptyRow();
+        target.set(BackupTargetModel.NAME, PREFIX + "backups");
+        target.set(BackupTargetModel.KIND, "hohenheim:filesystem");
+        target.set(BackupTargetModel.SETTINGS, Map.of("path",
+            Files.createTempDirectory("game-put-online-backups").toString()));
+        Models.get(BackupTargetModel.class).save(target);
+        int targetId = target.get(BackupTargetModel.ID);
+        try {
+            // 2. Until it moved, each lane that would recreate or read its volumes is refused, naming the move.
+            Map<String, Throwable> refused = new LinkedHashMap<>();
+            refused.put("deploy", catchThrowable(() -> new InstanceService().deploy(appId)));
+            refused.put("backup", catchThrowable(() -> new InstanceBackups().backupNow(appId, targetId,
+                BackupStorages.forTarget(targetId))));
+            refused.put("snapshot", catchThrowable(() -> new InstanceSnapshots().create(appId, null)));
+            refused.put("host move", catchThrowable(() -> new InstanceMigrations(new InstanceService(), step -> { },
+                (server, bytes) -> { }).migrateTo(appId, otherHost)));
+            refused.forEach((lane, thrown) -> {
+                assertThat(thrown).as("step 2: its %s is refused", lane).isInstanceOf(Violations.class);
+                assertThat(MicrocopyText.say(((Violations) thrown).all().getFirst().message()))
+                    .as("step 2: its %s names the app and the move", lane)
+                    .contains(PREFIX + "kept-world").contains("volume_move");
+            });
+            assertThat(daemon.hasVolume(named)).as("step 2: its named volume stays").isTrue();
+
+            // 3. The move, as its row action and volume_move run it: its one volume carried, every entry checked.
+            Object result = OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_VOLUMES,
+                    CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TestAccessContexts.allAllowed())
+                .subjects(List.of(Models.get(InstanceModel.class).findById(appId)))).value();
+            InstanceOperations.VolumesMoved moved = (InstanceOperations.VolumesMoved) result;
+            assertThat(List.of(String.valueOf(moved.volumes()), moved.entries(), moved.bytes()))
+                .as("step 3: the volume, its four entries and the bytes its two files hold")
+                .containsExactly("[data]", 4L, 17L);
+
+            // 4. THE ASSERTION: the same files, owners and modes in its folder; nothing of the image laid under them;
+            //    no named volume; its volume a row of its own and its settings without the key.
+            FakeContainerFiles files = daemon.filesOf(handle);
+            assertThat(List.of(String.valueOf(files.text("/data/world/level.dat")),
+                    String.valueOf(files.ownerOf("/data/world/level.dat")),
+                    Integer.toOctalString(files.modeOf("/data/world/level.dat")),
+                    String.valueOf(files.ownerOf("/data/server.properties")),
+                    Integer.toOctalString(files.modeOf("/data/server.properties")),
+                    String.valueOf(files.ownerOf("/data"))))
+                .as("step 4: every file as it was, the folder's own owner too")
+                .containsExactly("seed=42", "1000:1000", "600", "1001:1000", "640", "1000:1000");
+            assertThat(files.exists("/data/eula.txt")).as("step 4: the file its owner deleted does not come back")
+                .isFalse();
+            assertThat(daemon.callCount("first-use:/data:" + handle)).as("step 4: a move is no first use")
+                .isZero();
+            assertThat(daemon.hasVolume(named)).as("step 4: no named volume is left").isFalse();
+            assertThat(InstanceVolumes.declaredPaths(appId)).as("step 4: its volume is a row of its own")
+                .containsExactly(Map.entry("data", "/data"));
+            assertThat(Files.isDirectory(storage.directoryOf(PREFIX + "host",
+                    InstanceVolumes.hostPathFor(appId, "data"))))
+                .as("step 4: its folder is on its host").isTrue();
+            assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(appId)))
+                .as("step 4: its settings keep no named volume").doesNotContainKey(NamedVolumeSettings.KEY);
+
+            // 5. Moved once: a second move is refused in words, and its deploy is no longer refused for its volumes,
+            //    its folder kept as the move left it.
+            Throwable again = catchThrowable(() -> new ContainerVolumeMoves().move(appId));
+            assertThat(((Violations) again).all().getFirst().message().key())
+                .as("step 5: nothing left to move").isEqualTo("container_volumes_nothing_to_move");
+            Throwable deployed = catchThrowable(() -> new InstanceService().deploy(appId));
+            assertThat(deployed == null ? "deployed" : String.valueOf(deployed.getMessage()))
+                .as("step 5: its deploy is not refused for its volumes").doesNotContain("volume_move");
+            assertThat(files.exists("/data/eula.txt")).as("step 5: and lays nothing in").isFalse();
+
+            // 6. Another app on named volumes deleted with its data: its named volume goes with it.
+            int other = namedVolumeApp(PREFIX + "kept-other");
+            String otherNamed = FakeDockerDaemon.handleOf(other) + "-vol-data";
+            new InstanceService().destroyWithData(other);
+            assertThat(daemon.hasVolume(otherNamed)).as("step 6: THE ASSERTION, its named volume is gone").isFalse();
+        } finally {
+            HardDeletes.byId(Models.get(BackupTargetModel.class), targetId);
+            HardDeletes.byId(Models.get(HostModel.class), otherHost);
+        }
+    }
+
+    /** @return a stopped container app on the host as an earlier Hohenheim made it: data at /data, a named volume */
+    private static int namedVolumeApp(String name) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, name);
+        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+        row.set(InstanceModel.HOST_ID, hostId);
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "itzg/minecraft-server", "tag", "latest",
+            NamedVolumeSettings.KEY, Map.of("data", "/data"))));
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        daemon.seedVolume(FakeDockerDaemon.handleOf(id) + "-vol-data", OwnerLabels.of(InstanceModel.MODEL_ID, id));
+        return id;
     }
 
     /**

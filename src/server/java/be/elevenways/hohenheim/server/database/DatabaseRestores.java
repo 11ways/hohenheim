@@ -178,7 +178,7 @@ public final class DatabaseRestores {
             NewEngine wanted = new NewEngine(hosts.get(landings.get(at)), engine, dump.get(DatabaseDumpModel.IMAGE));
             refusals.add(verdicts.computeIfAbsent(wanted, each -> Optional.ofNullable(
                 InstancePlacement.createRefusalOn(each.serverId(), kind, bucket,
-                    DatabaseInstances.desiredSettings(each.host())))).orElse(null));
+                    DatabaseInstances.desiredSettings(each.host()), false))).orElse(null));
         }
         return refusals;
     }

@@ -12,7 +12,9 @@ import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.StoredRows;
@@ -21,17 +23,16 @@ import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
-import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.FileFormat;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
@@ -222,32 +223,34 @@ public final class GameDomains {
         });
         // An app's config files follow the volume they are in when its mount moves; the proxy's own file is adopted
         // from the volume instead (OwnedFileParts.followVolumes).
-        InstanceModel.SCHEMA.addBeforeWriteHook(context -> {
+        InstanceVolumeModel.SCHEMA.addBeforeWriteHook(context -> {
             Row row = context.getRow();
-            if (row == null || !row.isWritten(InstanceModel.SETTINGS)) {
+            if (row == null || !row.isWritten(InstanceVolumeModel.CONTAINER_PATH)) {
                 return;
             }
-            Row stored = StoredRows.of(Models.get(InstanceModel.class), row);
-            if (stored == null || !(stored.get(InstanceModel.ID) instanceof Integer appId)) {
+            Row stored = StoredRows.of(Models.get(InstanceVolumeModel.class), row);
+            if (stored == null || !(stored.get(InstanceVolumeModel.INSTANCE_ID) instanceof Integer appId)
+                    || !(stored.get(InstanceVolumeModel.NAME) instanceof String name)) {
                 return;
             }
-            Map<?, ?> before = RawValues.map(InstanceModel.settingsOf(stored)
-                .get(DockerContainerKind.VOLUMES.getName()));
-            Map<?, ?> after = RawValues.map(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))
-                .get(DockerContainerKind.VOLUMES.getName()));
-            if (before.isEmpty() || before.equals(after)) {
+            Object before = stored.get(InstanceVolumeModel.CONTAINER_PATH);
+            Object after = row.afterWrite(InstanceVolumeModel.CONTAINER_PATH, stored);
+            Row app = Models.get(InstanceModel.class).findById(appId);
+            if (app == null || before == null || Objects.equals(before, after)) {
                 return;
             }
-            OwnedFileParts.followVolumes(appId, before, after, adoptedUnder(stored, after));
+            Map<String, String> mounts = new LinkedHashMap<>(OwnedFileParts.mountsOf(app));
+            mounts.put(name, after == null ? "" : String.valueOf(after));
+            OwnedFileParts.followVolumes(appId, Map.of(name, before), mounts, adoptedUnder(app, mounts));
         });
     }
 
     /** @return the container paths, under the given mounts, of the files Hohenheim adopts from the app's volume */
-    private static @NonNull Set<String> adoptedUnder(@NonNull Row app, @NonNull Map<?, ?> mounts) {
+    private static @NonNull Set<String> adoptedUnder(@NonNull Row app, @NonNull Map<String, String> mounts) {
         GamePackage declared = GamePackages.of(app);
         ProxyConfigFile config = declared == null ? null : declared.proxy();
-        return config != null && mounts.get(config.volume()) instanceof String mounted
-            ? Set.of(config.pathUnder(mounted.strip())) : Set.of();
+        String mounted = config == null ? null : OwnedFileParts.volumeRoot(mounts, config.volume());
+        return mounted != null ? Set.of(config.pathUnder(mounted)) : Set.of();
     }
 
     /**
@@ -270,16 +273,24 @@ public final class GameDomains {
         if (templateIds.isEmpty()) {
             return;
         }
-        Map<Integer, Map<?, ?>> mountsOf = new HashMap<>();
-        for (Row template : Models.get(InstanceTemplateModel.class).find()
-                .where(InstanceTemplateModel.ID.in(templateIds)).all()) {
-            mountsOf.put(template.get(InstanceTemplateModel.ID), RawValues.map(RawValues.map(
-                template.get(InstanceTemplateModel.SETTINGS)).get(DockerContainerKind.VOLUMES.getName())));
+        // One read per table, whatever the number of apps: their template's volumes, then their own.
+        Map<Integer, Map<String, String>> templateMounts = new HashMap<>();
+        for (Row volume : Models.get(InstanceTemplateVolumeModel.class).find()
+                .where(InstanceTemplateVolumeModel.TEMPLATE_ID.in(templateIds)).all()) {
+            templateMounts.computeIfAbsent(volume.get(InstanceTemplateVolumeModel.TEMPLATE_ID),
+                    id -> new LinkedHashMap<>())
+                .put(volume.get(InstanceTemplateVolumeModel.NAME),
+                    volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH));
+        }
+        Map<Integer, Map<String, String>> appMounts = new HashMap<>();
+        for (Row volume : Models.get(InstanceVolumeModel.class).find().all()) {
+            appMounts.computeIfAbsent(volume.get(InstanceVolumeModel.INSTANCE_ID), id -> new LinkedHashMap<>())
+                .put(volume.get(InstanceVolumeModel.NAME), volume.get(InstanceVolumeModel.CONTAINER_PATH));
         }
         for (Row app : apps) {
-            Map<?, ?> before = mountsOf.get(app.get(InstanceModel.TEMPLATE_ID));
-            Map<?, ?> after = RawValues.map(InstanceModel.settingsOf(app).get(DockerContainerKind.VOLUMES.getName()));
-            if (before != null && !before.isEmpty() && !before.equals(after)) {
+            Map<String, String> before = templateMounts.get(app.get(InstanceModel.TEMPLATE_ID));
+            Map<String, String> after = appMounts.getOrDefault(app.get(InstanceModel.ID), Map.of());
+            if (before != null && !before.isEmpty() && !after.isEmpty() && !before.equals(after)) {
                 OwnedFileParts.followVolumes(app.get(InstanceModel.ID), before, after, adoptedUnder(app, after));
             }
         }
@@ -318,8 +329,8 @@ public final class GameDomains {
         if (place == null || template == null || place.config().secretKey() == null) {
             return null;
         }
-        String templateRoot = OwnedFileParts.volumeRoot(RawValues.map(template.get(InstanceTemplateModel.SETTINGS)),
-            place.config().volume());
+        String templateRoot = OwnedFileParts.volumeRoot(InstanceTemplates.declaredPaths(
+            template.get(InstanceTemplateModel.ID)), place.config().volume());
         String appRoot = OwnedFileParts.volumeRoot(app, place.config().volume());
         if (templateRoot == null || appRoot == null) {
             return null;
@@ -1145,10 +1156,7 @@ public final class GameDomains {
     }
 
     private static @Nullable Row fileAt(int instanceId, @NonNull String path) {
-        return Models.get(InstanceFileModel.class).find()
-            .where(InstanceFileModel.INSTANCE_ID.eq(instanceId))
-            .and(InstanceFileModel.CONTAINER_PATH.eq(path))
-            .first();
+        return Models.get(InstanceFileModel.class).findAt(instanceId, path);
     }
 
     private static @NonNull String contentOf(@NonNull Row file) {

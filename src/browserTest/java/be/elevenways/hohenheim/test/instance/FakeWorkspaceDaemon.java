@@ -294,9 +294,10 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
          * It records that it RAN, because when it ran relative to create is the whole
          * ordering contract the mounts depend on.
          */
-        @Override public void prepareForDeploy(int instanceId, @NonNull String serverName,
-                                               @NonNull Map<String, Object> settings) {
+        @Override public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                                       @NonNull Map<String, Object> settings) {
             this.daemon.events.add("prepare:" + instanceId);
+            return Map.of();
         }
     }
 }

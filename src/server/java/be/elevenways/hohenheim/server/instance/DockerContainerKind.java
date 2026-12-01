@@ -8,7 +8,6 @@ import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.ports.PublishedPort;
-import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -17,13 +16,12 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
-import be.elevenways.hohenheim.server.util.EnvVars;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
-import be.elevenways.zenit.common.orm.field.MapEntries;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.StringMapField;
 import be.elevenways.zenit.common.orm.field.TextField;
@@ -36,7 +34,6 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -146,14 +143,6 @@ public final class DockerContainerKind implements InstanceKindHandler {
     public static final StringMapField ENVIRONMENT_VARIABLES = SETTINGS_SCHEMA.addField(
         InstanceKindFields.environmentVariables());
 
-    // Persistent named volumes: logical name -> container path, materialized as
-    // hohenheim-instance-{id}-vol-{name}, owner-labelled at birth.
-    public static final StringMapField VOLUMES = SETTINGS_SCHEMA.addField(
-        StringMapField.builder("volumes").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volumes"))
-            .help(HohenheimMicrocopy.HELP.of("instance_volumes"))
-            .entries(MapEntries.keyedBy("name", HohenheimMicrocopy.HELP.of("volume_entry_name"))
-                .value("container_path", HohenheimMicrocopy.HELP.of("volume_entry_path"))).build());
-
     public static final IntegerField MEMORY_LIMIT_MB = SETTINGS_SCHEMA.addField(InstanceKindFields.memoryLimit());
 
     public static final IntegerField MEMORY_RESERVED_MB = SETTINGS_SCHEMA.addField(InstanceKindFields.memoryReserved());
@@ -230,21 +219,44 @@ public final class DockerContainerKind implements InstanceKindHandler {
     public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) {
         return DockerInstanceRuntime.onHost(serverName, Egress.OPEN);
     }
-
+    /**
+     * Its volumes are its declared host folders ({@link InstanceVolumes}), bound into the container; it keeps the
+     * owners its files carry, so the folders are never given to one uid.
+     */
     @Override
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
-        String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);
-        Map<String, String> volumes = new LinkedHashMap<>();
-        EnvVars.toMap(settings.get("volumes")).forEach((name, path) -> {
-            if (path != null && !path.isBlank()) {
-                volumes.put(handle + "-vol-" + name, path);
-            }
-        });
-
         return ContainerSettings.spec(instanceId, settings, defaultFootprintMb(settings), HARDENING)
-            .volumes(volumes)
+            .binds(InstanceVolumes.declaredMounts(instanceId))
             .publications(publicationsOf(settings))
             .build();
+    }
+
+    /** Its volumes mount into its container; placement demands quota only for an app that declares one. */
+    @Override public boolean supportsVolumes() { return true; }
+
+    /**
+     * A container app that declares no volume places on any host; one that declares a volume needs a host whose volume
+     * root can quota and snapshot (coordinator's ruling 2026-12-01).
+     */
+    @Override
+    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                   boolean declaresVolumes) {
+        if (declaresVolumes) {
+            VolumeBackends.requireQuotaCapableHost(serverName, this.getLabel());
+        }
+    }
+
+    /**
+     * Materialize every declared volume on the host before the container binds it, after refusing an app whose named
+     * volumes are not moved yet ({@link ContainerVolumeMoves}).
+     *
+     * @return the folders made just now: they take what the image ships at their paths, once
+     */
+    @Override
+    public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                         @NonNull Map<String, Object> settings) {
+        ContainerVolumeMoves.requireMoved(instanceId, settings);
+        return InstanceVolumes.materializeAll(instanceId, serverName, null).made();
     }
 
     /**

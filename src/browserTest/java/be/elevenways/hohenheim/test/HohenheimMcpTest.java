@@ -11,7 +11,6 @@ import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
-import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -21,7 +20,6 @@ import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
-import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
@@ -994,8 +992,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             // 2. A Docker container app from an image, with a command and no port; nothing is deployed.
             String name = PREFIX + "worker-" + letters();
             Map<String, Object> create = Map.of("name", name, "image", "fake/app", "tag", "v1", "command",
-                "worker --queue mail", "volumes", List.of(Map.of("name", "data", "container_path", "/data")),
-                "request", UUID.randomUUID().toString());
+                "worker --queue mail", "request", UUID.randomUUID().toString());
             McpHttpSession.Answer created = admin.call("app_docker_container_set", create);
             assertThat(created.error()).as("step 2: " + created.text()).isFalse();
             Matcher made = appCodes.matcher(created.text());
@@ -1079,13 +1076,17 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(admin.call("app_docker_container_set", Map.of("code", code, "host", "SR1")).text())
                 .as("step 5: a create-only argument is refused on a change").contains("host")
                 .contains("creating");
-            // A map setting merges by its entries: one volume added by name, another removed.
-            assertThat(admin.call("app_docker_container_set", Map.of("code", code, "volumes", List.of(
-                    Map.of("name", "cache", "container_path", "/cache"), Map.of("name", "data", "remove", true))))
-                .error()).as("step 5: the volumes changed").isFalse();
+            // A map setting merges by its entries: one port added by name, another removed.
+            assertThat(admin.call("app_docker_container_set", Map.of("code", code, "published_ports", List.of(
+                    Map.of("name", "web", "container_port", 8080, "protocol", "tcp")))).error())
+                .as("step 5: a port published").isFalse();
+            assertThat(admin.call("app_docker_container_set", Map.of("code", code, "published_ports", List.of(
+                    Map.of("name", "admin", "container_port", 9090, "protocol", "tcp"),
+                    Map.of("name", "web", "remove", true))))
+                .error()).as("step 5: the ports changed").isFalse();
             assertThat(RawValues.map(RawValues.map(Models.get(InstanceModel.class).findById(appId)
-                    .get(InstanceModel.SETTINGS)).get("volumes")))
-                .as("step 5: merged by name").containsExactly(Map.entry("cache", "/cache"));
+                    .get(InstanceModel.SETTINGS)).get("published_ports")))
+                .as("step 5: merged by name").containsExactly(Map.entry("admin", "9090/tcp"));
             assertThat(admin.call("app_static_site_set", Map.of("code", code, "name", name)).text())
                 .as("step 5: a code of another kind names its own tool").contains("app_docker_container_set")
                 .contains("change_kind");
@@ -1188,8 +1189,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         Pattern appCodes = Pattern.compile("AP\\d+");
         int hostId = HostFixtures.admittedDockerHost(PREFIX + "room-" + letters(), 4096);
         // An application mounts volumes: its host needs a data root that can hold a quota.
-        VolumeBackends.store(Models.get(HostModel.class).findById(hostId),
-            new VolumeBackends.Detection(VolumeBackend.BTRFS, "/fixture/volumes", "fixture: btrfs"));
+        HostFixtures.giveVolumeQuota(hostId);
         long filled = Objects.requireNonNull(InstanceCapacity.budgetMbOf(Models.get(HostModel.class)
             .findById(hostId))) - 200;
         InstanceCapacity.reserve(hostId, filled);

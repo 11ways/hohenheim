@@ -269,13 +269,14 @@ class InstanceFilesContainmentTest {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", "alpine");
         settings.put("tag", "latest");
-        settings.put("volumes", Map.of("data", "/data"));
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, "files-containment");
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.SETTINGS, settings);
         Models.get(InstanceModel.class).save(row);
-        return row.get(InstanceModel.ID);
+        int id = row.get(InstanceModel.ID);
+        TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
+        return id;
     }
 
     /** The largest archive spool in the controller's temporary folder at any progress report of an unpack. */

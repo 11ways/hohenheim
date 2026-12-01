@@ -80,8 +80,8 @@ final class InstanceActions {
             appUpdateAction(false), connectWebhookAction(), consoleCommandAction(), gameAction(), arrangeCardsAction(),
             exposeAction(),
             rollbackAction(),
-            dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), migrateAction(),
-            heldMigrateAction(), destroyWithDataAction(), checkHostAction());
+            dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), moveVolumesAction(),
+            migrateAction(), heldMigrateAction(), destroyWithDataAction(), checkHostAction());
     }
 
     /**
@@ -341,6 +341,24 @@ final class InstanceActions {
                         .withArg("name", request.subject().get(InstanceModel.NAME))))
             .inlineInRow(false)
             .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, false, access))
+            .build();
+    }
+
+    /**
+     * Move a container app's named volumes onto Hohenheim folders: offered on its page while it keeps any, with a
+     * confirmation that says it stops for the copy.
+     */
+    private static @NonNull PanelAction<Row> moveVolumesAction() {
+        return PanelAction.<Row, InstanceOperations.VolumesMoved>places(InstanceOperations.MOVE_VOLUMES,
+                ActionPlacement.ROW, (request, moved) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.INSTANCE.of("volumes_moved_toast")
+                        .withArg("name", request.subject().get(InstanceModel.NAME))
+                        .withArg("volumes", String.join(", ", moved.volumes()))
+                        .withArg("entries", moved.entries())))
+            .inlineInRow(false)
+            .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, false, access))
+            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("move_volumes"),
+                HohenheimMicrocopy.INSTANCE.of("move_volumes_confirm"), ActionStyle.DEFAULT))
             .build();
     }
 

@@ -6,11 +6,11 @@ import be.elevenways.zenit.common.orm.migration.PeerRecordSchema;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
- * The schema and data changes of the round after M012, which is published, so every later need of the round goes into
- * this one file.
+ * The schema and data changes of the round after M012.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane of the round adds its own block to up() and down(), kept
- * separable. Named list bases (the join of 2026-11-30): a shared row now tells the named bases it is in (zenit:bases,
+ * AIDEV-NOTE: PUBLISHED: Starfleet and Daystrom applied it on 2026-11-30 (pinned in migration-pins.txt), so it is
+ * frozen; never edit this one again: a schema change goes into the open M014. Named list bases (the join of
+ * 2026-11-30): a shared row now tells the named bases it is in (zenit:bases,
  * SharedRows.BASES), and a master lists a held row under a named base only when told; the rows a master kept before
  * carry no told bases and would list nothing there, so every kept model in step is taken again at the next sync
  * (PeerRecordSchema.retakeStep), whose digest compare rewrites each row with its bases. Down has every model taken

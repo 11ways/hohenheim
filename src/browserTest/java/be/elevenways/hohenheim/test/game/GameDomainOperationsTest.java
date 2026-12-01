@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.TestWorkloads;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -242,6 +243,8 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try {
             HostFixtures.makeLocalPlaceable(16L * 1024);
+            // The Fabric template declares a volume: an app made from it needs a host whose volumes can quota.
+            HostFixtures.giveLocalVolumeQuota();
             // 1. Refused in words, nothing written: an app whose package declares no proxy file takes no backends,
             //    and a proxy lacking the volume its package keeps velocity.toml in has no file to write.
             assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", strayCode, "name", "lobby",
@@ -270,8 +273,9 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 "readiness_line", ")! For help, type", "stop_command", "stop"), "step 2"), "TP");
             answers.add(called(admin, "app_docker_container_set", Map.of("template", template,
                 "image", "ghcr.io/rikodev/pterodactyl-graalvm", "tag", "22-JDK",
-                "volumes", List.of(Map.of("name", "data", "container_path", "/home/container")),
                 "game_package", FABRIC_PACKAGE, "request", UUID.randomUUID().toString()), "step 2"));
+            answers.add(called(admin, "template_volume_set", Map.of("template", template, "name", "data",
+                "container_path", "/home/container"), "step 2"));
             answers.add(called(admin, "config_file_set", Map.of("owner", template, "path", FABRIC_FILE,
                 "content", "hackOnlineMode = true\nsecret = \"{{VELOCITY_FORWARDING_SECRET}}\"\n"),
                 "step 2"));
@@ -969,14 +973,14 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
-        Map<String, Object> settings = new java.util.LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
-            "game_package", GameTemplateSeeder.VELOCITY_PACKAGE));
-        if (root != null) {
-            settings.put("volumes", Map.of("data", root));
-        }
-        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.SETTINGS, new java.util.LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
+            "game_package", GameTemplateSeeder.VELOCITY_PACKAGE)));
         model.save(row);
-        return row.get(InstanceModel.ID);
+        int id = row.get(InstanceModel.ID);
+        if (root != null) {
+            TestWorkloads.declareVolumes(id, Map.of("data", root));
+        }
+        return id;
     }
 
     /** Gives the app a config file, as config_file_set stores one. */

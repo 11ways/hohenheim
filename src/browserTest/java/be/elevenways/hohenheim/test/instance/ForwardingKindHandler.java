@@ -89,8 +89,9 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     }
 
     @Override
-    public void prepareForDeploy(int instanceId, @NonNull String serverName, @NonNull Map<String, Object> settings) {
-        this.real.prepareForDeploy(instanceId, serverName, settings);
+    public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                         @NonNull Map<String, Object> settings) {
+        return this.real.prepareForDeploy(instanceId, serverName, settings);
     }
 
     @Override
@@ -112,8 +113,9 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     @Override public @NonNull List<String> portSettings() { return this.real.portSettings(); }
 
     @Override
-    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings) {
-        this.real.requirePlaceableOn(serverName, settings);
+    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                   boolean declaresVolumes) {
+        this.real.requirePlaceableOn(serverName, settings, declaresVolumes);
     }
 
     @Override

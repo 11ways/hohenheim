@@ -65,6 +65,10 @@ public final class HohenheimVerbs {
     public static final OperationVerb DELETE_WITH_DATA = OperationVerb.declare(HohenheimVerbs.class,
         "delete_with_data", Effect.DESTROYS);
 
+    /** Moves the subject's named volumes onto its host folders, keeping every file, owner and mode. */
+    public static final OperationVerb MOVE_VOLUMES = OperationVerb.declare(HohenheimVerbs.class, "move_volumes",
+        Effect.WRITES);
+
     /** Puts install media in the subject's drive. */
     public static final OperationVerb ATTACH_MEDIA = OperationVerb.declare(HohenheimVerbs.class, "attach_media",
         Effect.WRITES);

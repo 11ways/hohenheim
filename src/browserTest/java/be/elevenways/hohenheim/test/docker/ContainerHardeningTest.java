@@ -343,11 +343,12 @@ class ContainerHardeningTest {
             + " deploy where its network policy cannot be enforced");
 
         int instanceId = 999_104;
+        // A named volume, as a database container's spec mounts one; the plain container kind binds folders instead.
+        String volume = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId) + "-vol-data";
         InstanceSpec spec = new DockerContainerKind().specFor(instanceId, Map.of(
             "image", "postgres", "tag", "17-alpine",
-            "environment_variables", Map.of("POSTGRES_PASSWORD", "hardening-probe"),
-            "volumes", Map.of("data", "/var/lib/postgresql/data")));
-        String volume = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId) + "-vol-data";
+            "environment_variables", Map.of("POSTGRES_PASSWORD", "hardening-probe")))
+            .withVolumes(Map.of(volume, "/var/lib/postgresql/data"));
         PrivateNetns netns = new PrivateNetns();
         DockerInstanceRuntime runtime = new DockerInstanceRuntime(docker, netns.enforcingPolicy());
         String handle = runtime.create(spec);

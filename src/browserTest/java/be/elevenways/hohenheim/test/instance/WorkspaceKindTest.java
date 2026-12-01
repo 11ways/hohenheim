@@ -278,7 +278,8 @@ class WorkspaceKindTest {
         Db.run(datasource, () -> {
             String local = HostModel.nameOf(HostModel.localHostId());
             setBackend(VolumeBackend.NONE);
-            Throwable noQuota = catchThrowable(() -> InstanceKinds.getHandler(KIND).requirePlaceableOn(local, Map.of()));
+            Throwable noQuota = catchThrowable(() -> InstanceKinds.getHandler(KIND).requirePlaceableOn(local, Map.of(),
+                false));
             assertThat(noQuota)
                 .as("step 1: a backend with no quota refuses placement by name")
                 .isInstanceOf(Violations.class)
@@ -289,7 +290,7 @@ class WorkspaceKindTest {
             // 2. FALSIFIED: the same call passes the moment the host CAN enforce one, so
             //    the refusal is the backend's doing and not a blanket "no workspaces".
             setBackend(VolumeBackend.BTRFS);
-            InstanceKinds.getHandler(KIND).requirePlaceableOn(local, Map.of());
+            InstanceKinds.getHandler(KIND).requirePlaceableOn(local, Map.of(), false);
             setBackend(VolumeBackend.NONE);
         });
     }

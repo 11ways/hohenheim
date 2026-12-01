@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.cms.RuntimeImageParts;
 import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -721,12 +722,8 @@ class RuntimeCascadeTest {
     }
 
     private static int templateVolume(int templateId, String name) {
-        Row row = Models.get(InstanceTemplateVolumeModel.class).createEmptyRow();
-        row.set(InstanceTemplateVolumeModel.TEMPLATE_ID, templateId);
-        row.set(InstanceTemplateVolumeModel.NAME, name);
-        row.set(InstanceTemplateVolumeModel.CONTAINER_PATH, "/data");
-        Models.get(InstanceTemplateVolumeModel.class).save(row);
-        return row.get(InstanceTemplateVolumeModel.ID);
+        return InstanceTemplates.declareVolume(templateId, name, "/data", null, false)
+            .get(InstanceTemplateVolumeModel.ID);
     }
 
     private static int runtimeImage(String name) {

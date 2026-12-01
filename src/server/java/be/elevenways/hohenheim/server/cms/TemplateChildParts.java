@@ -103,6 +103,20 @@ public final class TemplateChildParts {
         .removable(HohenheimMicrocopy.HELP.of("template_database_remove"))
         .build();
 
+    /**
+     * A template's volume, named by its template and name: apps made from the template after it get a folder of it;
+     * its mount, size limit (in megabytes, the Contents tab's own field) and exclusivity change on the same name.
+     */
+    public static final PanelRecordWrites VOLUME_WRITES = PanelRecordWrites.of("template_volume",
+            InstanceTemplateVolumeModel.MODEL_ID, SubjectType.record(InstanceTemplateVolumeModel.REF),
+            InstanceTemplateVolumeModel.ID, HohenheimSlugs.INSTANCE_TEMPLATE_VOLUMES)
+        .keyedUnder(InstanceTemplateOperations.TEMPLATE, InstanceTemplateVolumeModel.TEMPLATE_ID,
+            List.of(InstanceTemplateVolumeModel.NAME))
+        .settings(List.of(InstanceTemplateVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
+            InstanceTemplateVolumeModel.EXCLUSIVE))
+        .removable(HohenheimMicrocopy.HELP.of("template_volume_remove"))
+        .build();
+
     private TemplateChildParts() {}
 
     /**

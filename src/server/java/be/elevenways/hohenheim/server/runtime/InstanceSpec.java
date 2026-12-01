@@ -387,6 +387,18 @@ public record InstanceSpec(@NonNull String handle,
     }
 
     /**
+     * A copy mounting these named volumes instead of its own: the spec under which an app that kept its volumes as
+     * named volumes before its kind mounted host folders reaches them, to move or remove them.
+     */
+    public @NonNull InstanceSpec withVolumes(@NonNull Map<String, String> named) {
+        return new InstanceSpec(this.handle, this.image, this.command, this.env, named,
+            this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
+            this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
+            this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode);
+    }
+
+    /**
      * This workload's spec for a one-shot run beside it: the same image, user, workdir, storage, limits, hardening
      * and owner labels, running {@code command} with {@code env}, publishing no port, with no health check and no
      * pseudo-terminal (nobody attaches to it).

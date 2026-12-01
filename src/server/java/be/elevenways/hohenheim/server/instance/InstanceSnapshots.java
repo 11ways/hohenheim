@@ -18,7 +18,7 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
-import be.elevenways.hohenheim.server.util.EnvVars;
+import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
@@ -421,31 +421,6 @@ public final class InstanceSnapshots {
     }
 
     /**
-     * Replace the instance's volumes named in {@code tars} with their contents, the workload recreated around them: the
-     * in-place restore of a snapshot and of a backup. Everything is verified by then; this is the point of no return.
-     *
-     * @param credentials the attachments' credential generations, read before {@code resolved} derived its environment
-     * @throws Violations {@code instance_restore_failed}, the record held in error
-     */
-    static void replaceVolumes(@NonNull InstanceService instances, @NonNull Resolved resolved,
-                               @NonNull VolumeSnapshotSupport support, @NonNull Map<String, String> volumes,
-                               @NonNull Map<String, Path> tars, @NonNull Map<Integer, Integer> credentials,
-                               boolean wasRunning) {
-        try {
-            InstanceMaintenanceWindow.run(instances, resolved, restoreWindow(wasRunning),
-                () -> {
-                    resolved.runtime().destroy(resolved.spec().handle());
-                    support.removeVolumesForRestore(resolved.spec(), volumes, tars.keySet());
-                    resolved.runtime().create(resolved.spec());
-                    InstanceDatabaseLinks.stampDeployed(credentials);
-                    support.restoreVolumes(resolved.spec(), volumes, tars);
-                });
-        } catch (IOException error) {
-            throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), error);
-        }
-    }
-
-    /**
      * An in-place restore's window: past the point of no return the payload may be
      * half-written, so a failure holds the record in {@code error} and starts nothing.
      */
@@ -707,22 +682,34 @@ public final class InstanceSnapshots {
             .withArg("kind", String.valueOf((Object) resolved.row().get(InstanceModel.KIND))));
     }
 
-    /** Logical volume name to container path, from the instance settings. */
+    /**
+     * Logical volume name to container path of the daemon's named volumes, from the instance settings: none for a kind
+     * that mounts declared host volumes, whose named volumes left over from before must be moved first.
+     *
+     * @throws Violations {@code container_volumes_not_moved} naming the move, for such a kind's app that still has them
+     */
     static @NonNull Map<String, String> logicalVolumes(@NonNull Resolved resolved) {
+        if (resolved.handler().supportsVolumes()) {
+            ContainerVolumeMoves.requireMoved(resolved.row().get(InstanceModel.ID),
+                InstanceModel.settingsOf(resolved.row()));
+            return Map.of();
+        }
         return logicalVolumes(resolved.row());
     }
 
     /** The declared named volumes of a record that may already be soft-deleted. */
     static @NonNull Map<String, String> logicalVolumes(@NonNull Row row) {
-        Object settings = row.get(InstanceModel.SETTINGS);
-        Object declared = settings instanceof Map<?, ?> map ? map.get("volumes") : null;
-        Map<String, String> volumes = new LinkedHashMap<>();
-        EnvVars.toMap(declared).forEach((name, path) -> {
-            if (path != null && !path.isBlank()) {
-                volumes.put(name, path);
-            }
-        });
-        return volumes;
+        return NamedVolumeSettings.of(InstanceModel.settingsOf(row));
+    }
+
+    /**
+     * Where the daemon tars of a backup land in a new record: its named volumes, or for a kind that mounts declared
+     * host volumes those, which a backup made while they were named volumes carries as daemon tars
+     * ({@link ContainerVolumeMoves#declareRestored}).
+     */
+    static @NonNull Map<String, String> daemonRestoreTargets(@NonNull Resolved resolved) {
+        return resolved.handler().supportsVolumes()
+            ? InstanceVolumes.declaredPaths(resolved.row().get(InstanceModel.ID)) : logicalVolumes(resolved.row());
     }
 
     /** Refuse an ABSENT or UNREACHABLE workload with a named violation. */

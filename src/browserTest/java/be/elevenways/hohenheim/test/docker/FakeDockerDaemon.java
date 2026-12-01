@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.FolderFirstUseSupport;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.ImageIdentitySupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -30,6 +31,8 @@ import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
+import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
+import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.Json;
@@ -51,6 +54,7 @@ import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -480,6 +484,22 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return this.volumes.containsKey(name);
     }
 
+    /** One file an image ships, by its path in the image. */
+    private record Shipped(@NonNull String path, @NonNull String text, @NonNull String owner, int mode) {
+    }
+
+    /** image reference -> the files it ships; see {@link #ships}. */
+    private final Map<String, List<Shipped>> shipped = new ConcurrentHashMap<>();
+
+    /** handle -> the container paths its last create mounted named volumes at. */
+    private final Map<String, Set<String>> namedMounts = new ConcurrentHashMap<>();
+
+    /** The image ships this file ({@code owner} "uid:gid"): what a folder's first use lays in at its path. */
+    public void ships(@NonNull String image, @NonNull String path, @NonNull String text, @NonNull String owner,
+                      int mode) {
+        this.shipped.computeIfAbsent(image, key -> new ArrayList<>()).add(new Shipped(path, text, owner, mode));
+    }
+
     /**
      * The daemon's default address pools hand out {@code count} more networks: a create past that which names no
      * subnet is refused as Docker refuses it, with HTTP 400 "all predefined address pools have been fully subnetted".
@@ -643,7 +663,18 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     }
 
     private class FakeReleaseRuntime implements InstanceRuntime, LinkNetworkSupport, PreDeploySupport,
-            ImageIdentitySupport, FileStagingSupport, InstanceFileSupport {
+            ImageIdentitySupport, FileStagingSupport, InstanceFileSupport, VolumeSnapshotSupport,
+            FolderFirstUseSupport, WorkloadAttribution {
+
+        /** Who the daemon says holds the spec's handle: nobody, the spec's owner, or another record. */
+        @Override
+        public @NonNull WorkloadClaim claimOf(@NonNull InstanceSpec spec) {
+            Workload held = FakeDockerDaemon.this.workloads.get(spec.handle());
+            if (held == null) {
+                return WorkloadClaim.ABSENT;
+            }
+            return held.labels.equals(spec.ownerLabels()) ? WorkloadClaim.OURS : WorkloadClaim.FOREIGN;
+        }
 
         /** The image a created workload runs, as the daemon identifies it (its local id). */
         @Override
@@ -735,8 +766,17 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.requestedPort = requested == null ? 0 : requested;
             created.env = Map.copyOf(spec.env());
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);
-            // The container's files outlive a recreate under the handle (its volumes'), now labelled as it is.
-            FakeDockerDaemon.this.filesOf(spec.handle()).relabel(created.labels);
+            // The container's files outlive a recreate under the handle (its volumes'), now labelled as it is; a
+            // Hohenheim folder bound where the last container mounted a named volume hides that volume's files.
+            FakeContainerFiles held = FakeDockerDaemon.this.filesOf(spec.handle());
+            held.relabel(created.labels);
+            Set<String> named = FakeDockerDaemon.this.namedMounts.getOrDefault(spec.handle(), Set.of());
+            for (String bound : spec.binds().values()) {
+                if (named.contains(bound)) {
+                    held.emptied(bound);
+                }
+            }
+            FakeDockerDaemon.this.namedMounts.put(spec.handle(), Set.copyOf(spec.volumes().values()));
             // A recreate is what CLEARS the daemon's OOMKilled flag, so a fake that kept
             // it would make the redeploy of a dead workload look like it changed nothing.
             FakeDockerDaemon.this.workloadDead.remove(spec.handle());
@@ -916,6 +956,61 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         public <T> T readTree(@NonNull String handle, @NonNull String directory, long maxBytes,
                               @NonNull TreeRead<T> reading) throws IOException {
             return this.filesDriver(handle).readTree(handle, directory, maxBytes, reading);
+        }
+
+        // -- volumes: the REAL driver's archive lane over the container's files ------------------------------------
+
+        @Override
+        public @NonNull List<CapturedVolume> captureVolumes(@NonNull InstanceSpec spec,
+                                                            @NonNull Map<String, String> logicalVolumes,
+                                                            @NonNull Path directory, long maxBytesPerVolume)
+                throws IOException {
+            return this.filesDriver(spec.handle()).captureVolumes(spec, logicalVolumes, directory,
+                maxBytesPerVolume);
+        }
+
+        /** The daemon counts no size here: an unknown size, as a bind's is. */
+        @Override
+        public @Nullable Long volumeBytes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes) {
+            return null;
+        }
+
+        @Override
+        public void restoreVolumes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes,
+                                   @NonNull Map<String, Path> tars) throws IOException {
+            this.filesDriver(spec.handle()).restoreVolumes(spec, logicalVolumes, tars);
+        }
+
+        /** Removes the named volumes mounted at the volumes' paths; a bind is refused as the driver refuses it. */
+        @Override
+        public void removeVolumesForRestore(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes,
+                                            @NonNull Collection<String> names) throws IOException {
+            for (String name : names) {
+                String path = logicalVolumes.get(name);
+                if (spec.binds().containsValue(path)) {
+                    throw new IOException("Owner-managed bind volumes must be restored through their owner");
+                }
+                spec.volumes().forEach((volume, mounted) -> {
+                    if (mounted.equals(path) && FakeDockerDaemon.this.volumes.remove(volume) != null) {
+                        FakeDockerDaemon.this.calls.add("volume-remove:" + volume);
+                    }
+                });
+            }
+        }
+
+        /** Lays what the image ships at each path into the container's files, owners and modes kept. */
+        @Override
+        public void fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths) {
+            FakeContainerFiles held = FakeDockerDaemon.this.filesOf(spec.handle());
+            for (String root : containerPaths) {
+                FakeDockerDaemon.this.calls.add("first-use:" + root + ":" + spec.handle());
+                for (Shipped shipped : FakeDockerDaemon.this.shipped.getOrDefault(spec.image(), List.of())) {
+                    if (shipped.path().startsWith(root + "/")) {
+                        held.file(shipped.path(), shipped.text()).owned(shipped.path(), shipped.owner(),
+                            shipped.mode());
+                    }
+                }
+            }
         }
     }
 

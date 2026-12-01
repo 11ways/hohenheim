@@ -239,22 +239,19 @@ class InstanceApiTest extends HohenheimHttpTestBase {
             "name", PREFIX + "mapped", "kind", "hohenheim:docker_container",
             "server_id", String.valueOf(hostId),
             "settings.image", "alpine", "settings.tag", "latest",
-            "settings.volumes.0.key", "app",
-            "settings.volumes.0.value", "/home/site",
             "settings.environment_variables.0.key", "ALCHEMY_ENV",
-            "settings.environment_variables.0.value", "live"));
-        assertThat(mapped.statusCode()).as("step 5: the maps are stored: " + mapped.body())
+            "settings.environment_variables.0.value", "live",
+            "settings.environment_variables.2.key", "ALCHEMY_TIER",
+            "settings.environment_variables.2.value", "gold"));
+        assertThat(mapped.statusCode()).as("step 5: the map is stored: " + mapped.body())
             .isEqualTo(200);
         Row mappedRow = Models.get(InstanceModel.class).findById(idOf(mapped.body()));
         Object stored = mappedRow.get(InstanceModel.SETTINGS);
         assertThat(stored).as("step 5: the settings survive as a map").isInstanceOf(Map.class);
         Map<?, ?> settings = (Map<?, ?>) stored;
-        assertThat(settings.get("volumes"))
-            .as("step 5: the volume row landed under its own key")
-            .isEqualTo(Map.of("app", "/home/site"));
         assertThat(settings.get("environment_variables"))
-            .as("step 5: and so did the (secret) environment row")
-            .isEqualTo(Map.of("ALCHEMY_ENV", "live"));
+            .as("step 5: each (secret) environment row landed under its own key, the gap skipped")
+            .isEqualTo(Map.of("ALCHEMY_ENV", "live", "ALCHEMY_TIER", "gold"));
 
         // 6. The hand-written spelling of the same intent -- `settings.volumes.app=...`,
         //    what a caller reaches for when nothing documents the row transport -- is
@@ -265,7 +262,7 @@ class InstanceApiTest extends HohenheimHttpTestBase {
             "name", PREFIX + "flat", "kind", "hohenheim:docker_container",
             "server_id", String.valueOf(hostId),
             "settings.image", "alpine",
-            "settings.volumes.app", "/home/site"));
+            "settings.environment_variables.app", "/home/site"));
         assertThat(flat.statusCode()).as("step 6: a shape the map cannot store is refused")
             .isEqualTo(422);
         assertThat(codeOf(flat.body())).isEqualTo("unknown_field");

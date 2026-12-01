@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerScope;
@@ -220,8 +221,9 @@ class OwnedFilePartsJourneyTest {
             paperTemplate.set(InstanceTemplateModel.NAME, "owned-parts-backend-template");
             paperTemplate.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
             paperTemplate.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag",
-                "latest", "volumes", Map.of("data", "/data"), GamePackages.SETTING, BACKEND)));
+                "latest", GamePackages.SETTING, BACKEND)));
             Models.get(InstanceTemplateModel.class).save(paperTemplate);
+            TestWorkloads.declareTemplateVolumes(paperTemplate.get(InstanceTemplateModel.ID), Map.of("data", "/data"));
             Row shipped = Models.get(InstanceTemplateFileModel.class).createEmptyRow();
             shipped.set(InstanceTemplateFileModel.TEMPLATE_ID, paperTemplate.get(InstanceTemplateModel.ID));
             shipped.set(InstanceTemplateFileModel.CONTAINER_PATH, paper.containerPath());
@@ -249,8 +251,9 @@ class OwnedFilePartsJourneyTest {
             template.set(InstanceTemplateModel.NAME, "owned-parts-toml");
             template.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
             template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
-                "volumes", Map.of("data", "/data"), GamePackages.SETTING, TOML_OWNER)));
+                GamePackages.SETTING, TOML_OWNER)));
             Models.get(InstanceTemplateModel.class).save(template);
+            TestWorkloads.declareTemplateVolumes(template.get(InstanceTemplateModel.ID), Map.of("data", "/data"));
             Row file = Models.get(InstanceTemplateFileModel.class).createEmptyRow();
             file.set(InstanceTemplateFileModel.TEMPLATE_ID, template.get(InstanceTemplateModel.ID));
             file.set(InstanceTemplateFileModel.CONTAINER_PATH, "/data/server.toml");
@@ -391,10 +394,7 @@ class OwnedFilePartsJourneyTest {
             for (String path : List.of("/data/velocity.toml", "/data/forwarding.secret")) {
                 templateCopy(id, path);
             }
-            Map<String, Object> moved = new LinkedHashMap<>(InstanceModel.settingsOf(proxy));
-            moved.put("volumes", Map.of("data", "/home/container"));
-            proxy.set(InstanceModel.SETTINGS, moved);
-            Models.get(InstanceModel.class).save(proxy);
+            remount(id, "data", "/home/container");
             assertThat(Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(id)).all())
                 .as("step 9: THE ASSERTION, the secret under the new mount, no proxy file row left")
                 .extracting(row -> (String) row.get(InstanceFileModel.CONTAINER_PATH))
@@ -407,13 +407,12 @@ class OwnedFilePartsJourneyTest {
             template.set(InstanceTemplateModel.NAME, "owned-parts-velocity-template");
             template.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
             template.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag",
-                "latest", "volumes", Map.of("data", "/data"))));
+                "latest")));
             Models.get(InstanceTemplateModel.class).save(template);
+            TestWorkloads.declareTemplateVolumes(template.get(InstanceTemplateModel.ID), Map.of("data", "/data"));
             int imported = app("owned-parts-imported-proxy", GameTemplateSeeder.VELOCITY_PACKAGE, null);
+            remount(imported, "data", "/home/container");
             Row importedRow = Models.get(InstanceModel.class).findById(imported);
-            Map<String, Object> mounted = new LinkedHashMap<>(InstanceModel.settingsOf(importedRow));
-            mounted.put("volumes", Map.of("data", "/home/container"));
-            importedRow.set(InstanceModel.SETTINGS, mounted);
             importedRow.set(InstanceModel.TEMPLATE_ID, template.get(InstanceTemplateModel.ID));
             Models.get(InstanceModel.class).save(importedRow);
             for (String path : List.of("/data/velocity.toml", "/data/forwarding.secret")) {
@@ -787,7 +786,6 @@ class OwnedFilePartsJourneyTest {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", "alpine");
         settings.put("tag", "latest");
-        settings.put("volumes", Map.of("data", "/data"));
         settings.put(GamePackages.SETTING, gamePackage);
         if (type != null) {
             settings.put(InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("TYPE", type));
@@ -797,6 +795,16 @@ class OwnedFilePartsJourneyTest {
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.SETTINGS, settings);
         Models.get(InstanceModel.class).save(row);
-        return row.get(InstanceModel.ID);
+        int id = row.get(InstanceModel.ID);
+        TestWorkloads.declareVolumes(id, Map.of("data", "/data"));
+        return id;
+    }
+
+    /** Moves the mount of one of the app's volumes, as its Volumes tab saves it. */
+    private static void remount(int appId, String volume, String containerPath) {
+        Row row = Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(appId))
+            .and(InstanceVolumeModel.NAME.eq(volume)).first();
+        row.set(InstanceVolumeModel.CONTAINER_PATH, containerPath);
+        Models.get(InstanceVolumeModel.class).save(row);
     }
 }

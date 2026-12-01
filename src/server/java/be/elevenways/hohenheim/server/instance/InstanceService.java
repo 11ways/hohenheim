@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.quota.ChargedModel;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
+import be.elevenways.hohenheim.server.runtime.FolderFirstUseSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -394,14 +395,47 @@ public final class InstanceService {
             env.putAll(resolved.variables());
             try {
                 // The volume directories the one-shot binds must exist before its create, as for the workload's own.
-                resolved.handler().prepareForDeploy(instanceId, HostModel.nameOf(resolved.serverId()),
-                    resolved.settings());
+                prepareHost(resolved, instanceId, true);
                 return support.runPreDeploy(resolved.spec(), argv, env, timeoutMs, tailLines,
                     oneShot -> InstanceDatabaseNetworks.attachLinks(resolved, instanceId, oneShot));
             } catch (IOException failed) {
                 throw DeployFailure.refusal(resolved.row(), failed);
             }
         });
+    }
+
+    /**
+     * The kind's host preparation ({@link InstanceKindHandler#prepareForDeploy}), then the first use of each folder it
+     * made just now: the files the workload's image ships at its path, as Docker fills a new named volume.
+     *
+     * AIDEV-NOTE: the first use is tied to the materialise step that MADE the folder, never to a folder that reads
+     * empty (coordinator's rulings of 2026-12-01): a folder its owner emptied stays empty, and a move or a restore
+     * ({@code firstUse} false) lays nothing under the files it carries. A first use that fails takes the folders it
+     * was given away again, so the next deploy makes them anew and gives them their first use then.
+     *
+     * @throws IOException when the driver could not lay the image's files in
+     */
+    static void prepareHost(@NonNull Resolved resolved, int instanceId, boolean firstUse) throws IOException {
+        String serverName = HostModel.nameOf(resolved.serverId());
+        Map<String, String> made = resolved.handler().prepareForDeploy(instanceId, serverName, resolved.settings());
+        if (!firstUse || made.isEmpty()) {
+            return;
+        }
+        try {
+            if (!(resolved.runtime() instanceof FolderFirstUseSupport support)) {
+                throw new IOException("The runtime of '" + resolved.spec().handle()
+                    + "' cannot give a new folder the files its image ships");
+            }
+            support.fillFirstUse(resolved.spec(), made.values());
+        } catch (IOException | RuntimeException failed) {
+            try {
+                InstanceVolumes.removeFrom(instanceId, serverName, made.keySet());
+            } catch (RuntimeException kept) {
+                Blast.log("VOLUMES: a failed first use could not remove the new folders", made.keySet(),
+                    "of instance", instanceId, "-", kept.getMessage());
+            }
+            throw failed;
+        }
     }
 
     /**
@@ -485,9 +519,8 @@ public final class InstanceService {
             // The kind's own host preparation: volume directories materialized with their
             // quota and ownership, the runtime image built if the host does not have it.
             // Before create, because a bind whose source does not exist is silently
-            // created root-owned by the daemon.
-            resolved.handler().prepareForDeploy(instanceId,
-                HostModel.nameOf(resolved.serverId()), resolved.settings());
+            // created root-owned by the daemon. A restore's folders take its files only.
+            prepareHost(resolved, instanceId, restoreVolumes == null);
             String handle = resolved.runtime().create(spec);
             // Pin honesty, recorded from DAEMON truth right after create: the resolved
             // image identity behind the mutable alias is what the record answers with,
@@ -1348,7 +1381,9 @@ public final class InstanceService {
         // 2026-11-30: a delete with data answered an unanswered-port error after the app was gone).
         Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
         settings.remove(PublishedPort.FIELD);
-        InstanceSpec spec = handler.specFor(instanceId, settings);
+        // A container app whose named volumes were never moved onto folders: its spec mounts them again, by the one
+        // derivation of their names (ContainerVolumeMoves), so the daemon removes them owner-verified.
+        InstanceSpec spec = ContainerVolumeMoves.namedVolumeSpec(row, handler.specFor(instanceId, settings));
         try {
             volumes.removeVolumesForRestore(spec, logical, logical.keySet());
         } catch (IOException e) {

@@ -59,6 +59,11 @@ final class HohenheimSetupTools {
             .subject(TEMPLATE, HohenheimTools.words("mcp_code_template_part"))
             .route(TemplateChildParts.DATABASE_WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
+        McpHostTool templateVolumeSet = McpCodeTool.builder("template_volume_set",
+                HohenheimTools.words("mcp_tool_template_volume_set"), HohenheimTools.writes())
+            .subject(TEMPLATE, HohenheimTools.words("mcp_code_template_part"))
+            .route(TemplateChildParts.VOLUME_WRITES.set(), HohenheimMcpAnswers::changed)
+            .build();
         McpHostTool gameAddressSet = McpCodeTool.builder("game_address_set",
                 HohenheimTools.words("mcp_tool_game_address_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_game_address_set"))
@@ -113,8 +118,8 @@ final class HohenheimSetupTools {
             .route(DnsPeerParts.WRITES.change(), HohenheimMcpAnswers::changed, NEGOTIATE_KEY, "false")
             .route(DnsOperations.NEGOTIATE_KEY, HohenheimMcpAnswers::told, NEGOTIATE_KEY, "true")
             .build();
-        return List.of(templateVariableSet, templateDatabaseSet, gameAddressSet, proxyBackendSet, buildHookSet,
-            quotaSet, certificateSet, certificateSign, zoneImport, peerSet);
+        return List.of(templateVariableSet, templateDatabaseSet, templateVolumeSet, gameAddressSet, proxyBackendSet,
+            buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet);
     }
 
     /** A hook made or given a new URL, by its code: the URL waits for the caller's account on its app's tab. */

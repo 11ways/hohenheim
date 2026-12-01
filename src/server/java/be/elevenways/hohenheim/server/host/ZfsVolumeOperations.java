@@ -50,11 +50,14 @@ public final class ZfsVolumeOperations extends ShellVolumeOperations {
     }
 
     @Override
-    public void create(@NonNull String hostPath) {
-        run(privileged(PrivilegedHelper.Verb.VOLUME_CREATE, dataset(hostPath)
+    public boolean create(@NonNull String hostPath) {
+        // AIDEV-NOTE: "made" is the path's absence before the call, as for btrfs: a dataset created below the volume
+        // root's dataset inherits its mountpoint, so one that exists is mounted at its path. The probe runs without
+        // sudo, which a narrowed sudoers line would refuse.
+        return runCreate("[ -e " + HostShell.quote(hostPath) + " ]", privileged(PrivilegedHelper.Verb.VOLUME_CREATE,
+            dataset(hostPath)
                 + " && { " + this.sudo + "zfs list -H -o name \"$ds\" >/dev/null 2>&1"
-                + " || " + this.sudo + "zfs create -p \"$ds\"; }", hostPath),
-            "volume_create_failed", hostPath);
+                + " || " + this.sudo + "zfs create -p \"$ds\"; }", hostPath), hostPath);
     }
 
     @Override

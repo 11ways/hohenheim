@@ -297,11 +297,12 @@ public final class WorkspaceKind implements InstanceKindHandler {
      * mounts depend on: a bind whose source does not exist yet is created root-owned by the
      * daemon, so every directory the spec names must exist, be quota'd and be chowned
      * before the create. The returned map is deliberately not re-read here -- specFor
-     * derives the identical set from the same declarations.
+     * derives the identical set from the same declarations. A workspace's home is its own uid's and takes no image
+     * files, so no folder is reported made.
      */
     @Override
-    public void prepareForDeploy(int instanceId, @NonNull String serverName,
-                                 @NonNull Map<String, Object> settings) {
+    public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                         @NonNull Map<String, Object> settings) {
 
         Row instance = requireInstance(instanceId);
         Row image = RuntimeImages.requireFor(instance);
@@ -309,6 +310,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
         ensureHomeDeclared(instanceId, settings);
         InstanceVolumes.mountsFor(instanceId, serverName, volumeOwnerUid(instanceId, serverName));
         RuntimeImages.ensurePresent(image, serverName, runtimeOf(serverName));
+        return Map.of();
     }
 
     @Override

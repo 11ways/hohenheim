@@ -245,10 +245,12 @@ class VolumeOperationsTest {
             .startsWith(probe.apply("volume-own") + "volume-own '" + volume + "' '100042'; else ")
             .contains("sudo -n chown 100042:100042 '" + volume + "'");
 
-        // 2. Every other operation names its own verb the same way.
-        btrfs.create(volume);
+        // 2. Every other operation names its own verb the same way; a create first asks whether the folder is there,
+        //    in the same shell call, and a folder that was not reads as made by it.
+        assertThat(btrfs.create(volume)).as("step 2: a silent probe means the create made the folder").isTrue();
         assertThat(shell.last()).as("step 2: create")
-            .startsWith(probe.apply("volume-create") + "volume-create '" + volume + "'; else ");
+            .startsWith("if [ -e '" + volume + "' ]; then echo hohenheim-volume-kept; fi; "
+                + probe.apply("volume-create") + "volume-create '" + volume + "'; else ");
         btrfs.setQuota(volume, 1024L);
         assertThat(shell.last()).as("step 2: quota carries the limit")
             .startsWith(probe.apply("volume-quota") + "volume-quota '" + volume + "' '1024'; else ");

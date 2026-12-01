@@ -355,14 +355,47 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         String[] owner = node.owner.split(":");
         long uid = Long.parseLong(owner[0]);
         long gid = Long.parseLong(owner[1]);
-        // A folder's archive opens with the folder's own header; the tree under it is not modelled.
+        // A folder's archive is the daemon's: the folder's own header, then every entry under it, owners and modes
+        // kept, named from the folder's own name down.
         byte[] tar = switch (node.kind) {
             case FILE -> new TestTars().file(baseName(path), node.content, node.mode, uid, gid).build();
-            case DIRECTORY -> new TestTars().directory(baseName(path), node.mode, uid, gid).build();
+            case DIRECTORY -> this.treeOf(path, node, uid, gid).build();
             case SYMLINK -> throw new IOException("FakeContainerFiles: a link read is not modelled");
         };
         return raw(200, Map.of("Content-Type", "application/x-tar",
             "Content-Length", String.valueOf(tar.length)), tar);
+    }
+
+    /** The tar of a folder and everything under it, entries in path order. */
+    private @NonNull TestTars treeOf(@NonNull String path, @NonNull Node folder, long uid, long gid) {
+        String name = baseName(path);
+        TestTars tar = new TestTars().directory(name, folder.mode, uid, gid);
+        String prefix = "/".equals(path) ? "/" : path + "/";
+        for (Map.Entry<String, Node> entry : this.nodes.tailMap(prefix, false).entrySet()) {
+            if (!entry.getKey().startsWith(prefix)) {
+                break;
+            }
+            String entryName = name + "/" + entry.getKey().substring(prefix.length());
+            Node node = entry.getValue();
+            String[] owner = node.owner.split(":");
+            long entryUid = Long.parseLong(owner[0]);
+            long entryGid = Long.parseLong(owner[1]);
+            switch (node.kind) {
+                case FILE -> tar.file(entryName, node.content, node.mode, entryUid, entryGid);
+                case DIRECTORY -> tar.directory(entryName, node.mode, entryUid, entryGid);
+                case SYMLINK -> tar.symlink(entryName, node.target);
+            }
+        }
+        return tar;
+    }
+
+    /**
+     * The folder at the path holds nothing any more and is a fresh folder's root ({@code 0:0}, {@code 0755}): what a
+     * new Hohenheim folder bound over the path shows, or what its owner left after emptying it.
+     */
+    public synchronized @NonNull FakeContainerFiles emptied(@NonNull String path) {
+        this.nodes.keySet().removeIf(held -> held.startsWith(path + "/"));
+        return this.directory(path);
     }
 
     /** Apply a complete chunked tar upload at {@code directory}; the daemon's answer. */
@@ -386,9 +419,14 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             }
             String full = base + "/" + name;
             if (entry.kind() == Tar.Kind.DIRECTORY) {
-                Node folder = new Node(Kind.DIRECTORY, new byte[0], "", entry.mode());
+                // The daemon gives an existing folder the header's owner and mode, as it does a new one.
+                Node folder = this.nodes.get(full);
+                if (folder == null || folder.kind != Kind.DIRECTORY) {
+                    folder = new Node(Kind.DIRECTORY, new byte[0], "", entry.mode());
+                    this.nodes.put(full, folder);
+                }
+                folder.mode = entry.mode();
                 folder.owner = entry.owner().uid() + ":" + entry.owner().gid();
-                this.nodes.putIfAbsent(full, folder);
             } else if (entry.kind() == Tar.Kind.FILE) {
                 byte[] content = reader.body().readAllBytes();
                 ensureParents(full);

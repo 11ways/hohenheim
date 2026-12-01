@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -22,6 +23,7 @@ import be.elevenways.hohenheim.server.cms.BuildHookParts;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.test.instance.TestWorkloads;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -201,9 +203,12 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
                 row.set(InstanceModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
-                    "volumes", Map.of("data", "/data"), "game_package", GameTemplateSeeder.VELOCITY_PACKAGE)));
+                    "game_package", GameTemplateSeeder.VELOCITY_PACKAGE)));
                 row.set(InstanceModel.HOST_ID, HostModel.localHostId());
             });
+            TestWorkloads.declareVolumes(proxyId, Map.of("data", "/data"));
+            cleanUp.push(() -> HardDeletes.where(Models.get(InstanceVolumeModel.class),
+                InstanceVolumeModel.INSTANCE_ID.eq(proxyId)));
             Row shipped = Models.get(InstanceFileModel.class).createEmptyRow();
             shipped.set(InstanceFileModel.INSTANCE_ID, proxyId);
             shipped.set(InstanceFileModel.CONTAINER_PATH, "/data/velocity.toml");

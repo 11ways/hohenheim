@@ -17,6 +17,7 @@ import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 import java.util.Map;
@@ -105,6 +106,11 @@ public class InstanceFileModel extends Model {
     /** All files of one instance, stable path order. */
     public List<Row> findByInstanceId(int instanceId) {
         return find().where(INSTANCE_ID.eq(instanceId)).orderBy(CONTAINER_PATH, SortOrder.ASC).all();
+    }
+
+    /** @return the instance's file at the container path, null for none */
+    public @Nullable Row findAt(int instanceId, @NonNull String containerPath) {
+        return find().where(INSTANCE_ID.eq(instanceId)).and(CONTAINER_PATH.eq(containerPath)).first();
     }
 
     private static final Noun NOUN = new Noun(Map.of(
