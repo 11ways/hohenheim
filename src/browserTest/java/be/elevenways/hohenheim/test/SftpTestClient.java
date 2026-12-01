@@ -6,6 +6,7 @@ import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.keyprovider.KeyIdentityProvider;
 import org.apache.sshd.sftp.client.SftpClient;
 import org.apache.sshd.sftp.client.SftpClientFactory;
+import org.apache.sshd.sftp.client.SftpVersionSelector;
 import org.apache.sshd.sftp.common.SftpException;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -26,6 +27,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -100,7 +102,11 @@ public final class SftpTestClient implements AutoCloseable {
         try {
             identity.accept(session);
             session.auth().verify(WAIT);
-            return new Connection(session, SftpClientFactory.instance().createSftpClient(session));
+            List<String> said = new CopyOnWriteArrayList<>();
+            SftpClient sftp = SftpClientFactory.instance().createSftpClient(session, SftpVersionSelector.CURRENT,
+                (bytes, offset, length) -> new String(bytes, offset, length, StandardCharsets.UTF_8).lines()
+                    .forEach(said::add));
+            return new Connection(session, sftp, said);
         } catch (IOException | RuntimeException failure) {
             session.close(true);
             throw failure;
@@ -147,8 +153,9 @@ public final class SftpTestClient implements AutoCloseable {
         }
     }
 
-    /** One signed-in client connection with its SFTP channel. */
-    public record Connection(@NonNull ClientSession session, @NonNull SftpClient sftp) implements AutoCloseable {
+    /** One signed-in client connection with its SFTP channel, and the lines the server said on its stderr. */
+    public record Connection(@NonNull ClientSession session, @NonNull SftpClient sftp, @NonNull List<String> said)
+        implements AutoCloseable {
         @Override
         public void close() throws IOException {
             try {

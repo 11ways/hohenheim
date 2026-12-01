@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -8,10 +9,13 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
@@ -22,27 +26,46 @@ import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport.StagedFile;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.SftpTestClient;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.auth.server.SshKeys;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.CallerChannel;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.apache.sshd.common.config.keys.KeyUtils;
+import org.apache.sshd.common.config.keys.PublicKeyEntry;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static be.elevenways.hohenheim.test.TestAccessContexts.contextFor;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.groups.Tuple.tuple;
 
@@ -529,6 +552,48 @@ class OwnedFilePartsJourneyTest {
                 assertThat(daemon.text(path)).as("step 4: over SFTP, Hohenheim's lines carried in")
                     .isEqualTo(unrouted);
 
+                // 4b. Over Hohenheim's own SFTP server, signed in with his key, as his client sees it (brief F26): his
+                //     file put back as it is writes nothing and his client's stderr says it was already the same; a
+                //     changed line of his is written; a changed line of Hohenheim's is refused in words on his
+                //     stderr, nothing written.
+                String email = "owned-parts-sftp@hohenheim.local";
+                UUID owner = ApiSupport.user(email, "Proxy owner");
+                for (String right : List.of(HohenheimCapabilities.FILES_READ, HohenheimCapabilities.FILES_WRITE)) {
+                    RecordGrants.grant(GrantSubjectType.USER, owner, InstanceModel.MODEL_ID, id, right, true);
+                }
+                KeyPair laptop = KeyUtils.generateKeyPair("ssh-ed25519", 256);
+                SshKeys.add(owner, "laptop", PublicKeyEntry.toString(laptop.getPublic()));
+                String code = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                    String.valueOf(id)));
+                List<Runnable> restore = new ArrayList<>();
+                try (SftpTestClient client = SftpTestClient.start()) {
+                    int port = SftpTestClient.startServer(restore);
+                    try (SftpTestClient.Connection his = client.signIn(port, InstanceSftpRealm.username(email, code),
+                            laptop)) {
+                        int writes = daemon.calls().size();
+                        SftpTestClient.writeBytes(his.sftp(), path, unrouted.getBytes(StandardCharsets.UTF_8));
+                        assertThat(daemon.calls()).as("step 4b: THE ASSERTION, the same file is no write")
+                            .hasSize(writes);
+                        assertThat(his.said()).as("step 4b: and his client is told so")
+                            .contains("Already the same: " + path + ".");
+                        String motd = unrouted.replace("bind = \"0.0.0.0:25577\"\n",
+                            "bind = \"0.0.0.0:25577\"\nmotd = \"Over SFTP\"\n");
+                        SftpTestClient.writeBytes(his.sftp(), path, motd.getBytes(StandardCharsets.UTF_8));
+                        assertThat(daemon.text(path)).as("step 4b: THE ASSERTION, his own line written")
+                            .isEqualTo(motd);
+                        SftpTestClient.refusal(catchThrowable(() -> SftpTestClient.writeBytes(his.sftp(), path,
+                            motd.replace("\"craftmine\", \"beta\"", "\"beta\", \"craftmine\"")
+                                .getBytes(StandardCharsets.UTF_8))));
+                        assertThat(his.said()).as("step 4b: THE ASSERTION, Hohenheim's line refused in words")
+                            .anySatisfy(line -> assertThat(line).contains("is Hohenheim's")
+                                .contains("Nothing was written"));
+                        assertThat(daemon.text(path)).as("step 4b: nothing written").isEqualTo(motd);
+                    }
+                } finally {
+                    HohenheimSftp.stop();
+                    restore.forEach(Runnable::run);
+                }
+
                 // 5. His set of the config-file row (config_file_set, the Provisioning tab) writes the file in the
                 //    volume at once: the call does what it says (found on the fresh-install rehearsal: it answered
                 //    "changed: content" while the file stayed as it was).
@@ -580,8 +645,44 @@ class OwnedFilePartsJourneyTest {
                 Models.get(InstanceFileModel.class).save(setting);
                 assertThat(daemon.text(path)).as("step 5c: a set of the row removes it from his file")
                     .isEqualTo(without);
-            } catch (IOException failed) {
-                throw new UncheckedIOException(failed);
+
+                // 5d. A set of the row, as config_file_set makes it (OwnedFileParts.setting), by someone holding the
+                //     app's config right and not its file write right (brief F26: the set's write of the file asked
+                //     its caller's file write right and refused him): judged by its own right and written; the same
+                //     content again writes nothing, and is said to be already the same.
+                UUID configurer = ApiSupport.user("owned-parts-config@hohenheim.local", "Config only");
+                RecordGrants.grant(GrantSubjectType.USER, configurer, InstanceModel.MODEL_ID, id,
+                    HohenheimCapabilities.CONFIG, true);
+                AccessContext configOnly = contextFor(new UserPrincipal(configurer, "Config only"));
+                assertThat(HohenheimAccess.hasInstanceCapability(configOnly, id, HohenheimCapabilities.FILES_WRITE))
+                    .as("step 5d: he may not write files").isFalse();
+                String configured = without.replace("motd = \"Set\"", "motd = \"Configured\"");
+                assertThat(configured).as("step 5d: a line of his changed").isNotEqualTo(without);
+                List<String> heard = new ArrayList<>();
+                List<Boolean> unchanged = new ArrayList<>();
+                for (int round = 0; round < 2; round++) {
+                    int writes = daemon.calls().size();
+                    OperationTold.Told<Boolean> configSet = ExecutionIdentity.supply(
+                        ExecutionIdentity.caller(configOnly, CallerChannel.of(configOnly)),
+                        () -> OperationTold.around(() -> OwnedFileParts.setting(true, () -> {
+                            Row configuring = Models.get(InstanceFileModel.class)
+                                .findById(row.get(InstanceFileModel.ID));
+                            configuring.set(InstanceFileModel.CONTENT, configured);
+                            Models.get(InstanceFileModel.class).save(configuring);
+                        })));
+                    unchanged.add(configSet.value());
+                    heard.add(configSet.told().stream().map(Microcopy::key).toList().toString());
+                    assertThat(daemon.calls().size() > writes).as("step 5d: written in round %s", round)
+                        .isEqualTo(round == 0);
+                }
+                assertThat(daemon.text(path)).as("step 5d: THE ASSERTION, his config set is written by its own right")
+                    .isEqualTo(configured);
+                assertThat(unchanged).as("step 5d: the second set left everything as it was")
+                    .containsExactly(false, true);
+                assertThat(heard.get(1)).as("step 5d: THE ASSERTION, and says it is already the same")
+                    .contains("written_held");
+            } catch (IOException | GeneralSecurityException failed) {
+                throw new IllegalStateException(failed);
             } finally {
                 DockerClient.overrideLocalTransportForTest(null);
             }

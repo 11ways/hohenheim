@@ -19,6 +19,8 @@ import java.util.Map;
  * @param state        whether it says how many are online, or why nobody can be listed (the main card's)
  * @param count        the package's headline count fact, null for none
  * @param adds         the card's lists' own fields, in the package's order; empty where the viewer may send none
+ * @param more         per list of the card its server answered past the bound, how many more names it had than the
+ *                     card lists, in the words a read of it ends with; empty when no list was cut
  * @param target       the placed game action's invoke a field posts to
  * @param confirmParam the confirmation proof's field name
  * @param confirmProof the proof a field posts, its action asking no confirmation
@@ -34,6 +36,7 @@ public record GameListsView(
     boolean state,
     @Nullable String count,
     @NonNull List<Add> adds,
+    @NonNull List<String> more,
     @NonNull RouteTarget target,
     @NonNull String confirmParam,
     @NonNull String confirmProof,

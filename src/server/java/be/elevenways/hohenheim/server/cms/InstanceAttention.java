@@ -28,7 +28,6 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.orm.query.SortOrder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -273,14 +272,10 @@ public final class InstanceAttention {
      * an alarm and a currently-failing schedule is.
      */
     public static void failedInstanceBackups(List<AttentionItem> items) {
-        var backups = Models.get(InstanceBackupModel.class);
-        for (Row instance : Models.get(InstanceModel.class).find()
-                .all()) {
-            Integer id = instance.get(InstanceModel.ID);
-            if (id == null) {
-                continue;
-            }
-            Row latest = backups.newestOf(id);
+        List<Row> instances = Models.get(InstanceModel.class).find().all();
+        Map<Integer, Row> newest = Models.get(InstanceBackupModel.class).newestOfEach(idsOf(instances));
+        for (Row instance : instances) {
+            Row latest = newest.get(instance.get(InstanceModel.ID));
             if (latest == null || !InstanceBackupModel.STATUS_FAILED
                     .equals(latest.get(InstanceBackupModel.STATUS))) {
                 continue;
@@ -295,14 +290,16 @@ public final class InstanceAttention {
     }
 
     /**
-     * Instances whose backup signal has degraded to SILENCE: a backup target is declared
-     * on the record (the operator's statement that this instance is supposed to be backed
-     * up) but no COMPLETE backup exists, or the newest one is older than
+     * Instances whose backup signal has degraded to SILENCE: a backup target covers the
+     * instance (its own, or the installation's default an instance without one follows:
+     * {@link InstanceParts#expectsBackups}, the operator's statement that it is supposed to be
+     * backed up) but no COMPLETE backup exists, or the newest one is older than
      * {@code backup.stale_after_days}. The latest-FAILED collector above answers "is it
      * failing right now"; this one answers the question that collector structurally
      * cannot -- "when did it last SUCCEED" -- so an instance never backed up, or failing
      * so long its failures predate its rows, stops reading as green. Both may fire for
-     * one instance (failing nightly AND stale); that is escalation, not duplication.
+     * one instance (failing nightly AND stale); that is escalation, not duplication. Each
+     * instance's newest completed backup is read in one grouped read, flat as apps grow.
      */
     public static void staleInstanceBackups(List<AttentionItem> items) {
         Integer days = Zenit.SETTINGS_VALUES.getValue(
@@ -311,19 +308,11 @@ public final class InstanceAttention {
             return;
         }
         Instant threshold = Now.instant().minus(Duration.ofDays(days));
-        var backups = Models.get(InstanceBackupModel.class);
-        for (Row instance : Models.get(InstanceModel.class).find()
-                .where(InstanceModel.BACKUP_TARGET_ID.isNotNull())
-                .all()) {
-            Integer id = instance.get(InstanceModel.ID);
-            if (id == null) {
-                continue;
-            }
-            Row newestComplete = backups.find()
-                .where(InstanceBackupModel.INSTANCE_ID.eq(id))
-                .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE))
-                .orderBy(InstanceBackupModel.ID, SortOrder.DESC)
-                .first();
+        List<Row> covered = Models.get(InstanceModel.class).find().all().stream()
+            .filter(InstanceParts::expectsBackups).toList();
+        Map<Integer, Row> newest = Models.get(InstanceBackupModel.class).newestCompleteOfEach(idsOf(covered));
+        for (Row instance : covered) {
+            Row newestComplete = newest.get(instance.get(InstanceModel.ID));
             if (newestComplete == null) {
                 items.add(item(AttentionSeverity.WARNING, "box-archive",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("instance_backup_never")
@@ -345,6 +334,11 @@ public final class InstanceAttention {
                     HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_backups")));
             }
         }
+    }
+
+    /** @return the rows' ids, in their order */
+    private static @NonNull List<Integer> idsOf(@NonNull List<Row> instances) {
+        return instances.stream().map(instance -> (Integer) instance.get(InstanceModel.ID)).toList();
     }
 
     /**

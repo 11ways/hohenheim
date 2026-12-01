@@ -244,6 +244,41 @@ class InstanceAttentionTest {
                 .as("step 5: stale_after_days 0 disables the freshness check").isEmpty();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STALE_AFTER_DAYS, 7);
 
+            // 6. An app with no storage of its own follows the installation's default (brief F26): with the default
+            //    named, the uncovered app is judged like the covered one, a generated row of the product's is not;
+            //    and the collector reads as many statements with three more apps.
+            String defaultBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_TARGET);
+            int generated = instance("attn-fresh-generated", InstanceModel.STATUS_RUNNING);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(generated))
+                .assign(InstanceModel.GENERATED_BY, "attention-test").updateAll();
+            DatasourceProbe probe = DatasourceProbe.on(datasource);
+            try {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET, "attn-fresh-target");
+                List<Integer> mine = List.of(covered, uncovered, generated);
+                assertThat(raisedKeys(InstanceAttention::staleInstanceBackups).stream()
+                        .filter(item -> mine.stream().anyMatch(id -> item.contains("/instances/" + id + "/")))
+                        .toList())
+                    .as("step 6: THE ASSERTION, the app following the default is judged too, the generated row not")
+                    .containsExactlyInAnyOrder(
+                        "instance_backup_stale warning /admin/instances/" + covered + "/page/backups",
+                        "instance_backup_never warning /admin/instances/" + uncovered + "/page/backups");
+                List<DatasourceProbe.Statements> reads = new ArrayList<>();
+                List<Integer> more = new ArrayList<>();
+                for (int round = 0; round < 2; round++) {
+                    while (round == 1 && more.size() < 3) {
+                        more.add(instance("attn-fresh-more-" + more.size(), InstanceModel.STATUS_RUNNING));
+                    }
+                    // Counted warm, the nudges the writes asked for settled first (see the destroys' measure below).
+                    assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("step 6: nudges settled").isTrue();
+                    InstanceAttention.staleInstanceBackups(new ArrayList<>());
+                    reads.add(probe.statementsOf(() -> InstanceAttention.staleInstanceBackups(new ArrayList<>())));
+                }
+                reads.get(0).requireFlat(reads.get(1), "step 6: flat as apps grow");
+                more.forEach(InstanceAttentionTest::trash);
+            } finally {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_TARGET,
+                    defaultBefore == null ? "" : defaultBefore);
+            }
             trash(covered);
             trash(uncovered);
         });

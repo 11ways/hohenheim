@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
+import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -33,10 +34,13 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.EndpointConduit;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -291,6 +295,46 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             database(cleanup, "scratch", true);
             assertThat(backupsTile()).as("step 4: a temporary database leaves the count alone")
                 .containsExactly(before[0], before[1] + 1);
+
+            // 5. An app with no storage of its own follows the installation's default (brief F26: the tile counted
+            //    only apps with a storage of their own): it counts, and its completed backup counts it backed up; the
+            //    tile reads as many statements with three more such apps.
+            int[] apps = backupsTile();
+            Row follows = app(cleanup, "follows-default");
+            assertThat(backupsTile()).as("step 5: THE ASSERTION, the app the default covers counts")
+                .containsExactly(apps[0], apps[1] + 1);
+            row(cleanup, Models.get(InstanceBackupModel.class), Map.of(
+                InstanceBackupModel.INSTANCE_ID.getName(), follows.get(InstanceModel.ID),
+                InstanceBackupModel.STATUS.getName(), InstanceBackupModel.STATUS_COMPLETE,
+                InstanceBackupModel.SIZE_BYTES.getName(), 4L * 1024 * 1024));
+            assertThat(backupsTile()).as("step 5: and its completed backup counts it backed up")
+                .containsExactly(apps[0] + 1, apps[1] + 1);
+            // The tile alone, beside the list of apps it reads (AppDirectory.listed, the Apps list's own source): it
+            // adds no statement per app to what that list costs.
+            Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
+            AccessContext operator = TenantConduits.operator();
+            AppDirectory.Wording words = AppDirectory.Wording.of(operator);
+            Runnable backupsTileAlone = () -> DashboardStats.backups(admin, operator, words);
+            Runnable listing = () -> AppDirectory.listed(admin, HohenheimSlugs.INSTANCES, operator);
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(InstanceModel.class)
+                .getResolvedDatasource());
+            List<Integer> tileReads = new ArrayList<>();
+            List<Integer> listingReads = new ArrayList<>();
+            for (int round = 0; round < 2; round++) {
+                for (int more = 0; round == 1 && more < 3; more++) {
+                    app(cleanup, "follows-default-" + more);
+                }
+                // Counted warm, the master nudge the writes asked for settled first (InstanceAttentionTest's measure).
+                assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("step 5: nudges settled").isTrue();
+                backupsTileAlone.run();
+                tileReads.add(probe.statementsOf(backupsTileAlone).prepared().size());
+                listingReads.add(probe.statementsOf(listing).prepared().size());
+            }
+            assertThat(tileReads.get(1) - tileReads.get(0)).as("step 5: THE ASSERTION, the tile adds no read per app "
+                + "to the listing it reads (tile %s, listing %s)", tileReads, listingReads)
+                .isEqualTo(listingReads.get(1) - listingReads.get(0));
+            assertThat(backupsTile()).as("step 5: the three counted, none backed up")
+                .containsExactly(apps[0] + 1, apps[1] + 4);
         } finally {
             Models.get(DatabaseDumpModel.class).find().delete();
             for (int i = cleanup.size() - 1; i >= 0; i--) {
@@ -528,6 +572,14 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             DatabaseModel.DB_NAME.getName(), name + "db", DatabaseModel.DB_USER.getName(), name + "user",
             DatabaseModel.DB_PASSWORD.getName(), name + "-secret-password",
             DatabaseModel.EPHEMERAL.getName(), ephemeral, DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
+    }
+
+    /** An app of the operator's with no backup storage of its own. */
+    private static Row app(List<Runnable> cleanup, String name) {
+        return row(cleanup, Models.get(InstanceModel.class), Map.of(InstanceModel.NAME.getName(), PREFIX + name,
+            InstanceModel.KIND.getName(), "hohenheim:docker_container",
+            InstanceModel.SETTINGS.getName(), Map.of("image", "alpine", "tag", "latest"),
+            InstanceModel.STATUS.getName(), InstanceModel.STATUS_CREATED));
     }
 
     private static Row row(List<Runnable> cleanup, Model model, Map<String, Object> values) {

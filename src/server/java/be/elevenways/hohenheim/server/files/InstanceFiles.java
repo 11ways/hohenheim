@@ -289,6 +289,24 @@ public final class InstanceFiles {
      */
     public boolean write(@NonNull FileRoot root, @NonNull String requestedPath, byte @NonNull [] content) {
         root.require(WRITE);
+        return landed(root, requestedPath, content);
+    }
+
+    /**
+     * {@link #write} of an app's config file as Hohenheim's own write of a set of its config-file row
+     * ({@link OwnedFileParts}): the set was judged by its own right, so the caller's file write right is not asked.
+     *
+     * AIDEV-NOTE: a caller who may set configuration but not write files was refused his config_file_set once the
+     * set compared with the file on disk through {@link #write} (brief F26); the one landing judgement stays shared.
+     *
+     * @return as {@link #write}
+     */
+    public boolean writeConfigSet(int appId, @NonNull String path, byte @NonNull [] content) {
+        return landed(FileRoot.app(appId), path, content);
+    }
+
+    /** The write lane after its gate: bounded, contained, an owned file's part judged, then written. */
+    private boolean landed(@NonNull FileRoot root, @NonNull String requestedPath, byte @NonNull [] content) {
         long cap = maxFileBytes();
         if (content.length > cap) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_too_large").withArg("bytes", cap));

@@ -1,6 +1,5 @@
 package be.elevenways.hohenheim.server.instance;
 
-import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -92,18 +91,19 @@ public final class GameReads {
     }
 
     /**
-     * A fact's value as a read says it: a list cut at its bound names its first ones and how many more there are, in
-     * the words a list of names says that with (R6: 500 of 990 whitelisted names read as the whole list).
+     * A fact's value as a read says it: a list cut at its bound names its first ones and how many more there are
+     * ({@link InstanceFigures.Figure#more}), in the words a list of names says that with (R6: 500 of 990 whitelisted
+     * names read as the whole list).
      */
     private static @NonNull String saidValue(GamePackage.@NonNull Fact fact, @NonNull Object value,
                                              InstanceFigures.@NonNull Figure figure, @NonNull AccessContext access) {
-        Integer total = figure.cut().get(fact.name());
-        if (total == null || !(value instanceof List<?> names) || total <= names.size()) {
+        Microcopy more = figure.more(fact.name());
+        if (more == null || !(value instanceof List<?> names)) {
             return fact.type().said(value);
         }
         List<Microcopy> items = new ArrayList<>();
         for (Object name : names) items.add(Microcopy.literal(String.valueOf(name)));
-        items.add(HohenheimMicrocopy.BAN.of("missed_more").withArg("more", total - names.size()));
+        items.add(more);
         return access.text(Microcopy.list(items));
     }
 

@@ -195,6 +195,19 @@ public final class InstanceFigures {
             this(at, instanceId, state, online, capacity, label, facts, askedAt, told, status, untold, Map.of());
         }
 
+        /**
+         * @return how many more names a list fact cut at its bound had than it holds, in the words a list of names
+         *         ends with ("490 more"), null for a fact that was not cut or a figure not answering
+         */
+        public @Nullable Microcopy more(@NonNull String fact) {
+            Integer total = this.cut.get(fact);
+            if (this.state != LiveFigureState.ANSWERING || total == null
+                    || !(this.facts.get(fact) instanceof List<?> names) || total <= names.size()) {
+                return null;
+            }
+            return HohenheimMicrocopy.BAN.of("missed_more").withArg("more", total - names.size());
+        }
+
         /** The wire shape the channel and the page's seed both carry. */
         public @NonNull Map<String, Object> toMap() {
             Map<String, Object> map = HohenheimChannels.INSTANCE_FIGURE_KEYS.frame(this.instanceId);
@@ -344,17 +357,25 @@ public final class InstanceFigures {
     }
 
     /**
+     * @return the figure a page draws an app from before its link delivers one, in its wire shape ({@link #shownOf})
+     */
+    public static @Nullable Map<String, Object> seedOf(@NonNull Row instance) {
+        Figure shown = shownOf(instance);
+        return shown == null ? null : shown.toMap();
+    }
+
+    /**
      * @return the figure a page draws an app from before its link delivers one: its own state while it is not meant to
      *         run, else the hub's held figure, null when nobody watched it yet
      */
-    public static @Nullable Map<String, Object> seedOf(@NonNull Row instance) {
+    public static @Nullable Figure shownOf(@NonNull Row instance) {
         int instanceId = instance.get(InstanceModel.ID);
         InstanceStatus status = InstanceStatus.forToken(instance.get(InstanceModel.STATUS));
         if (status == null || !status.servable()) {
-            return notRunning(instanceId, status).toMap();
+            return notRunning(instanceId, status);
         }
         Figure held = last(instanceId);
-        return held == null || held.state() == LiveFigureState.NOT_RUNNING ? null : held.toMap();
+        return held == null || held.state() == LiveFigureState.NOT_RUNNING ? null : held;
     }
 
     /** @return {@link #viewOf(Row, GamePackage)} with the app's package read (one query for a template's) */

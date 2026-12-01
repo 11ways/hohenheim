@@ -187,8 +187,9 @@ public final class GameListParts {
     }
 
     /**
-     * What one card draws under its title: in the main card the count or the quiet state, in each card its lists'
-     * fields; either holds the tab's figure link.
+     * What one card draws under its title: in the main card the count or the quiet state, in each card how many more
+     * names a list cut at its bound had ({@link InstanceFigures.Figure#more}, the words a read of it ends with) and its
+     * lists' fields; either holds the tab's figure link.
      *
      * @param side whether it is the card beside the main one
      */
@@ -199,19 +200,24 @@ public final class GameListParts {
         }
         int instanceId = instance.get(InstanceModel.ID);
         boolean acts = InstanceOperationHandlers.offered(InstanceOperations.GAME_ACTION, access, instance);
+        InstanceFigures.Figure shown = InstanceFigures.shownOf(instance);
         List<GameListsView.Add> adds = new ArrayList<>();
-        if (acts) {
-            for (GamePackage.PlayerList list : listsOf(declared, side)) {
-                GamePackage.Action add = list.add() == null ? null : declared.actions().get(list.add());
-                if (add != null) {
-                    adds.add(new GameListsView.Add(list.name(), list.label(), add.name(), add.label(), add.confirm()));
-                }
+        List<String> more = new ArrayList<>();
+        for (GamePackage.PlayerList list : listsOf(declared, side)) {
+            Microcopy cut = shown == null ? null : shown.more(list.fact());
+            if (cut != null) {
+                more.add(access.text(cut));
+            }
+            GamePackage.Action add = !acts || list.add() == null ? null : declared.actions().get(list.add());
+            if (add != null) {
+                adds.add(new GameListsView.Add(list.name(), list.label(), add.name(), add.label(), add.confirm()));
             }
         }
         String panelSlug = CmsSupport.panelSlug(access.conduit());
-        GameListsView view = new GameListsView(instanceId, InstanceFigures.seedOf(instance), !side,
-            declared.headline(), adds, InstancePlayPage.gameActionTarget(panelSlug, instanceId), CmsConfirmation.FIELD,
-            CmsConfirmation.PLAIN_PROOF, ReturnTarget.PARAM, ReturnTarget.capture(access.conduit()));
+        GameListsView view = new GameListsView(instanceId, shown == null ? null : shown.toMap(), !side,
+            declared.headline(), adds, more, InstancePlayPage.gameActionTarget(panelSlug, instanceId),
+            CmsConfirmation.FIELD, CmsConfirmation.PLAIN_PROOF, ReturnTarget.PARAM,
+            ReturnTarget.capture(access.conduit()));
         return new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.GAME_LISTS.id(), Map.of()).withData(view)));
     }
 

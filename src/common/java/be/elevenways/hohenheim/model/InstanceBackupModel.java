@@ -28,6 +28,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -197,7 +198,18 @@ public class InstanceBackupModel extends Model {
      * @return the row, null when the instance has no backup
      */
     public @Nullable Row newestOf(int instanceId) {
-        return this.find().where(INSTANCE_ID.eq(instanceId)).orderBy(ID, SortOrder.DESC).first();
+        return this.newestOfEach(List.of(instanceId)).get(instanceId);
+    }
+
+    /** @return each listed instance's newest backup whatever its status, in one read; one without any is absent */
+    public @NonNull Map<Integer, Row> newestOfEach(@NonNull Collection<Integer> instanceIds) {
+        return this.find().orderBy(ID, SortOrder.DESC).firstOfEach(INSTANCE_ID, instanceIds);
+    }
+
+    /** @return each listed instance's newest completed backup, in one read; one without any is absent */
+    public @NonNull Map<Integer, Row> newestCompleteOfEach(@NonNull Collection<Integer> instanceIds) {
+        return this.find().where(STATUS.eq(STATUS_COMPLETE)).orderBy(ID, SortOrder.DESC)
+            .firstOfEach(INSTANCE_ID, instanceIds);
     }
 
     /** A backup's change is filed on its instance. */

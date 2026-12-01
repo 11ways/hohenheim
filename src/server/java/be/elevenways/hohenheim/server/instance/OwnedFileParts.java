@@ -160,9 +160,11 @@ public final class OwnedFileParts {
     }
 
     /**
-     * The file in the app's volume written from a row its owner set, through the file manager's write, which lands it
-     * as every lane does ({@link #landing}); see {@link #install}. The row's content already carries Hohenheim's keys
-     * ({@link #judgeOwnersSet}, a proxy's splice), so it is what {@link #ownersWrite} lands.
+     * The file in the app's volume written from a row its owner set, through the file manager's write as Hohenheim's
+     * own write of that authorised set ({@link InstanceFiles#writeConfigSet}: the set asks the config right, never the
+     * file write right), which lands it as every lane does ({@link #landing}); see {@link #install}. The row's content
+     * already carries Hohenheim's keys ({@link #judgeOwnersSet}, a proxy's splice), so it is what
+     * {@link #ownersWrite} lands.
      */
     private static void writeOwnersSet(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
@@ -195,7 +197,7 @@ public final class OwnedFileParts {
         String content = row.get(InstanceFileModel.CONTENT);
         byte[] given = InstanceVariables.substitute(content == null ? "" : content,
             new InstanceVariables().valuesFor(appId)).getBytes(StandardCharsets.UTF_8);
-        boolean wrote = new InstanceFiles().write(FileRoot.app(appId), path, given);
+        boolean wrote = new InstanceFiles().writeConfigSet(appId, path, given);
         if (!wrote && !Boolean.TRUE.equals(context.getAttribute(COPY_CHANGED))) {
             HELD.set(true);
         }

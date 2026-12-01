@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.game.GameActions;
 import be.elevenways.hohenheim.server.game.GameAsks;
 import be.elevenways.hohenheim.server.game.GameAddresses;
+import be.elevenways.hohenheim.server.game.GameFactTypes;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
@@ -651,10 +652,15 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
 
                 // 2b. Nobody had the Players tab open, so its lists were never asked. A Players tab's viewer joins
                 //     the same ONE asking: the next RCON exchange carries the lists' lines with the players line,
-                //     and the tab draws each list's rows with their menus and the whitelist's own field.
+                //     and the tab draws each list's rows with their menus and the whitelist's own field. The whitelist
+                //     is past the most a list holds (R6: 990 names), so its card says how many more there are.
                 server.answer("banlist players",
                     "There are 1 ban(s):Griefer_X was banned by Server: Banned by an operator.");
-                server.answer("whitelist list", "There are 2 whitelisted player(s): skerit, LotteBuilds");
+                StringBuilder whitelisted = new StringBuilder("There are 990 whitelisted player(s): skerit, LotteBuilds");
+                for (int member = 0; member < 988; member++) {
+                    whitelisted.append(", member_").append(member);
+                }
+                server.answer("whitelist list", whitelisted.toString());
                 int signInsBefore = server.signIns();
                 // The two viewers above and the Play page the browser still shows.
                 int viewersBefore = InstanceFigures.viewers(appId);
@@ -676,8 +682,10 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         .as("step 2b: carrying the players line and the two lists' lines")
                         .containsExactly("list", "banlist players", "whitelist list");
                     assertThat(lists.facts()).as("step 2b: each list read from its answer")
-                        .containsEntry("banned", List.of("Griefer_X"))
-                        .containsEntry("whitelisted", List.of("skerit", "LotteBuilds"));
+                        .containsEntry("banned", List.of("Griefer_X"));
+                    assertThat(List.<Object>copyOf((List<?>) lists.facts().get("whitelisted")))
+                        .as("step 2b: the whitelist's first names")
+                        .hasSize(GameFactTypes.MAX_PLAYERS).startsWith("skerit", "LotteBuilds");
                     String tab = adminGet("/admin/instances/" + appId + "/page/players").body();
                     assertThat(tab).as("step 2b: the main card shows who is online, its first view")
                         .contains("data-game-row=\"skerit\"").contains("data-game-row=\"Woutie_\"")
@@ -690,7 +698,9 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         .contains("data-game-row=\"LotteBuilds\"");
                     assertThat(tab).as("step 2b: the whitelist beside it, by its own words, counted under its title")
                         .contains("Whitelist").contains("data-game-row=\"LotteBuilds\"")
-                        .contains("data-cms-child-list-beside").contains("2 players");
+                        .contains("data-cms-child-list-beside").contains(GameFactTypes.MAX_PLAYERS + " players");
+                    assertThat(tab).as("step 2b: THE ASSERTION, and how many more it has, in the words a read ends with")
+                        .contains("data-game-lists-more").contains("490 more");
                     assertThat(tab).as("step 2b: each row with its list's actions, the whitelist with its field")
                         .contains("data-game-action=\"kick\"").contains("data-game-action=\"whitelist_remove\"")
                         .contains("data-game-list-add=\"whitelist\"");

@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceDeclarations;
 import be.elevenways.hohenheim.server.instance.InstanceExposure;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
@@ -1040,6 +1041,15 @@ public final class InstanceParts {
     /** Whether this row's lifecycle belongs to a product tier rather than an operator. */
     static boolean isGenerated(@NonNull Row row) {
         return row.get(InstanceModel.GENERATED_BY) != null;
+    }
+
+    /**
+     * Whether an operator expects backups of this row: one of his own (no generated row) with a storage to back up to,
+     * its own or the installation's default ({@link InstanceBackups#hasTarget}), judged without a read; what the
+     * dashboard's Backups tile counts and the stale-backup attention judges.
+     */
+    static boolean expectsBackups(@NonNull Row row) {
+        return !isGenerated(row) && InstanceBackups.hasTarget(row);
     }
 
     /**

@@ -1,9 +1,10 @@
 {% tag HhGameLists {
     /* The head of an app's Players tab: how many are online while the server answers, else quietly why nobody can be
-       listed (its own state, or that it does not answer: never an error look), and each list's own field. Showing it
-       joins the Players tab's figure link (InstanceFigure.connectLists), so the hub asks the facts the lists show while
-       this tab is open, in the same one round per app as every other viewer. The lists below re-read when a round's
-       lists change (InstanceFigures.LISTS_TOPIC). */
+       listed (its own state, or that it does not answer: never an error look), how many more names a list its server
+       answered past the bound had, and each list's own field. Showing it joins the Players tab's figure link
+       (InstanceFigure.connectLists), so the hub asks the facts the lists show while this tab is open, in the same one
+       round per app as every other viewer. The lists below re-read when a round's lists change
+       (InstanceFigures.LISTS_TOPIC). */
     public required view: GameListsView
 
     private transient latest: Map = null
@@ -32,6 +33,9 @@
             <p class="hh-game-lists-state hh-game-lists-quiet" data-game-lists-quiet>{{ InstanceFigure.words(now{:}) }}</p>
             {% /if %}
             {% /if %}
+            {% each view{:}.more as cut %}
+            <p class="hh-game-lists-state hh-game-lists-quiet" data-game-lists-more>{{ cut }}</p>
+            {% /each %}
             {% each view{:}.adds as add %}
             <form use:Zenit.form={% view{:}.target %} class="hh-game-list-add" data-game-list-add={% add.list %}>
                 <input type="hidden" name={% view{:}.returnParam %} value={% view{:}.returnUrl %}>

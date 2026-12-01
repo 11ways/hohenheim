@@ -144,27 +144,31 @@ final class DashboardStats {
     }
 
     /**
-     * What is backed up: of the workloads with a backup target and the persistent managed databases, how many have a
+     * What is backed up: of the workloads an operator expects backups of (a storage of their own, or the installation's
+     * default they follow: {@link InstanceParts#expectsBackups}) and the persistent managed databases, how many have a
      * good newest copy, and when the newest copy of either was made and how big it is.
      *
      * AIDEV-NOTE: a database counts by the Databases list's own Last backup verdict ({@link DatabaseParts#backupOf}:
-     * a dump newer than the nightly allows), a workload by its newest instance backup having completed.
-     * Starfleet read "0, No app has a backup target" while skeleton-mongo's nightly dump was 16 hours old: the tile
-     * counted instance backups only.
+     * a dump newer than the nightly allows), a workload by its newest instance backup having completed, read for every
+     * workload in one grouped read. Starfleet read "0, No app has a backup target" while skeleton-mongo's nightly dump
+     * was 16 hours old: the tile counted instance backups only.
      */
-    private static @NonNull DashboardStat backups(@NonNull Panel panel, @NonNull AccessContext access,
-                                                  AppDirectory.@NonNull Wording words) {
-        InstanceBackupModel backups = Models.get(InstanceBackupModel.class);
+    static @NonNull DashboardStat backups(@NonNull Panel panel, @NonNull AccessContext access,
+                                          AppDirectory.@NonNull Wording words) {
         int total = 0;
         int complete = 0;
         Instant newestAt = null;
         Long newestSize = null;
+        List<Integer> backedUp = new ArrayList<>();
         for (Row instance : AppDirectory.listed(panel, HohenheimSlugs.INSTANCES, access)) {
-            if (InstanceParts.isGenerated(instance) || instance.get(InstanceModel.BACKUP_TARGET_ID) == null) {
-                continue;
+            if (InstanceParts.expectsBackups(instance)) {
+                backedUp.add(instance.get(InstanceModel.ID));
             }
+        }
+        Map<Integer, Row> newestBackups = Models.get(InstanceBackupModel.class).newestOfEach(backedUp);
+        for (Integer instanceId : backedUp) {
             total++;
-            Row latest = backups.newestOf(instance.get(InstanceModel.ID));
+            Row latest = newestBackups.get(instanceId);
             if (latest == null || !InstanceBackupModel.STATUS_COMPLETE.equals(latest.get(InstanceBackupModel.STATUS))) {
                 continue;
             }
