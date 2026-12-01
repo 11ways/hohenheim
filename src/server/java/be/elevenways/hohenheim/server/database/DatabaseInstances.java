@@ -514,6 +514,17 @@ public final class DatabaseInstances {
                 }
             }
         }
+        if (removeData && instance == null && !host.ephemeral()) {
+            // A pre-lowering database no adoption ever gave an engine instance keeps the named volume an older
+            // Hohenheim made (dataVolume): it goes too, or a delete with data would leave the data behind unsaid.
+            try {
+                new HostService().clientFor(serverName).removeVolume(host.dataVolume(), true);
+            } catch (DockerClient.ApiException e) {
+                if (!e.isNotFound()) {
+                    throw e;   // refused: the data is NOT gone, so neither is the record
+                }
+            }
+        }
     }
 
     /** {@link #destroyFor(EngineHost, boolean)} for a DEDICATED database record. */
@@ -639,8 +650,8 @@ public final class DatabaseInstances {
 
     /**
      * The Docker named volume a DEDICATED managed database's engine kept its data in before engines kept it in a
-     * Hohenheim folder: keyed to the record's NAME. Only a pre-lowering database adopted onto a new engine instance
-     * names it now, so its move carries it.
+     * Hohenheim folder: keyed to the record's NAME. Only a pre-lowering database names it now: adopted onto a new
+     * engine instance, so its move carries it, or deleted with its data before any adoption.
      */
     public static @NonNull String dataVolumeOf(@NonNull String databaseName) {
         return ControllerScope.handle(ControllerScope.KIND_DB, databaseName) + "-data";
