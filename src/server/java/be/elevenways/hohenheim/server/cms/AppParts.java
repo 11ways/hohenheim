@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.cms.AppDirectory.Listed;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Source;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Wording;
 import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -111,6 +112,8 @@ public final class AppParts {
     private static final String ONLINE_COLUMN = "online";
     private static final String MEMORY_COLUMN = "memory";
     private static final String CPU_COLUMN = "cpu";
+    /** The app's line under its name: "Used by this Hohenheim for abuse protection" (board FO138 frame 3). */
+    private static final String USED_FOR_COLUMN = "used_for";
 
     /**
      * The groups a project's address draws its apps in (board FO135 Home): what runs, with who is on and its load, then
@@ -331,7 +334,9 @@ public final class AppParts {
     private static @NonNull TableSpec<Listed> table(@Nullable HeldRecords<Listed> held) {
         TableSpec.Builder<Listed> table = TableSpec.<Listed>builder()
             .column(ResourceHealth.column())
-            .column(ColumnSpec.fromField(NAME).sortable().build())
+            .column(ColumnSpec.fromField(NAME).sortable().subtext(USED_FOR_COLUMN).build())
+            .column(ColumnSpec.virtual(USED_FOR_COLUMN, HohenheimMicrocopy.SPAMSERVICE.of("app_used_for")).hidden()
+                .build())
             .column(ColumnSpec.virtual(ADDRESS_COLUMN, HohenheimMicrocopy.APP_LIST.of("address"))
                 .renderer(HohenheimTemplateIds.CELL_SITE_HOSTNAMES).build())
             .column(ColumnSpec.fromField(ADDRESS_TEXT).hidden().build())
@@ -386,6 +391,9 @@ public final class AppParts {
         values.put(HTTPS_COLUMN, cells.https());
         values.put(STATE.getName(), cells.health().tone().token());
         values.put(BAND_COLUMN, Band.of(cells).words());
+        Integer spamApp = SpamserviceConnection.get().ownAppInUse();
+        values.put(USED_FOR_COLUMN, cells.source() == Source.WORKLOAD && spamApp != null && spamApp == cells.id()
+            ? HohenheimMicrocopy.SPAMSERVICE.of("app_used_for") : null);
         if (cells.source() == Source.WORKLOAD && cells.started() != null) {
             figuresInto(values, cells.id());
         }

@@ -104,8 +104,9 @@ public final class SystemUsers {
             // The environment is already reduced to the explicit map below (withEnvironment).
             // Preserving it carries secrets in envp, never in the inspectable argument vector.
             // AIDEV-NOTE: --preserve-env needs a SETENV run-as grant for this uid and
-            // /usr/bin/prlimit; tools/install-host.sh writes it for the spamservice account
-            // (hohenheim-spamservice), and a missing one fails with sudo's own text.
+            // /usr/bin/prlimit; the installer wrote one (hohenheim-spamservice) on the hosts that ran the spam
+            // service as a child, where only its takeover still reads as that account; a missing grant fails with
+            // sudo's own text.
             result.add("--preserve-env");
             result.add("-u");
             result.add("#" + runAs.uid());

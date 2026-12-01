@@ -215,6 +215,7 @@ public final class SpamserviceClientsResource {
             .navOrder(30)
             .showInNav(false)
             .standsUnder(HohenheimSlugs.SPAMSERVICE)
+            .opensInstead(SpamserviceRemoteStore::opensInstead)
             .icon(Icon.of("users"))
             .reads(ResourceReads.<ManagedClient>typed(ManagedClient::id)
                 .load((key, access) -> {
@@ -230,7 +231,7 @@ public final class SpamserviceClientsResource {
                     HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .search("name")
                 .chrome(ListChrome.MINIMAL)
-                .notice(SpamserviceRemoteStore.notice(ID, clients))
+                .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))
                 .build())
             .form(ResourceForm.<ManagedClient>of(form)
                 .bindings(List.of(

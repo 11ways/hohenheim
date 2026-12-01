@@ -60,8 +60,10 @@ public enum HohenheimSettingsSections {
     // How people sign in: the protected paths' sessions and the Proteus SSO login.
     SIGNIN("signin", HohenheimMicrocopy.SETTINGS_SECTION.of("section_signin"),
         HohenheimSettings.ProxyAuth.GROUP, HohenheimSettings.AuthProteus.GROUP),
-    ABUSE(label -> new SettingsPage.Mount("spamservice", label, new SpamserviceSettingsBackend()), "spam",
-        HohenheimMicrocopy.SETTINGS_SECTION.of("section_abuse")),
+    // The spam service it uses (board FO138): the one choice, Hohenheim's own part, above the spam service's own
+    // settings under their own heading, which its backend reads from the service; a read of the section opens with the
+    // part's state.
+    ABUSE(HohenheimSettingsSections::abuse, "spam", HohenheimMicrocopy.SETTINGS_SECTION.of("section_abuse")),
     // The installation's name and look, and who runs it: zenit's brand group, offered here rather than behind
     // "Framework (advanced)" because the people an installation serves read it.
     BRAND(label -> SettingsPage.frameworkGroup("brand", label, Brands.BRAND), "brand",
@@ -183,6 +185,15 @@ public enum HohenheimSettingsSections {
                 : SettingsPage.frameworkSection(key, label(), own);
         }
         return mount == null ? null : mount.withIcon(icon());
+    }
+
+    /** @return the Abuse protection mount: the one choice as its part, the spam service's own settings under theirs */
+    private static SettingsPage.@NonNull Mount abuse(@NonNull Microcopy label) {
+        SpamserviceSettingsBackend backend = new SpamserviceSettingsBackend();
+        return new SettingsPage.Mount(SpamserviceChoicePage.SETTINGS_MOUNT, label, backend)
+            .withPart(HohenheimMicrocopy.SPAMSERVICE.of("choice_heading"), null, SpamserviceChoicePage.sectionPart(),
+                SpamservicePartWords::reading)
+            .withSettingsHeading(HohenheimMicrocopy.SPAMSERVICE.of("own_settings_heading"), backend::readFrom);
     }
 
     /** @return the anchor of one of this section's groups on the settings page, for a deep link */

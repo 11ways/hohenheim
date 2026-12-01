@@ -3145,16 +3145,7 @@
     "text": "Networking",
     "scope": "hohenheim_nav"
   },
-  "test": [
-    {
-      "text": "Send test",
-      "scope": "notification_channel"
-    },
-    {
-      "text": "Test connection",
-      "scope": "spamservice"
-    }
-  ],
+  "test": [{"text": "Send test", "scope": "notification_channel"}, {"text": "Test", "scope": "spamservice"}],
   "test_failed_unknown": {
     "text": "the transport gave no reason",
     "scope": "notification_channel"
@@ -5204,10 +5195,6 @@
     "text": "Base URL",
     "scope": "spamservice"
   },
-  "crashes": {
-    "text": "Consecutive crashes",
-    "scope": "spamservice"
-  },
   "readiness": {
     "text": "Readiness",
     "scope": "spamservice"
@@ -5218,30 +5205,6 @@
   },
   "not_configured": {
     "text": "The Spamservice installation is not configured yet.",
-    "scope": "spamservice"
-  },
-  "not_enabled": {
-    "text": "Spamservice is disabled. Enable it and save first.",
-    "scope": "spamservice"
-  },
-  "not_connected": {
-    "text": "Spamservice is running but its management API is not connected yet.",
-    "scope": "spamservice"
-  },
-  "settings_not_configured": {
-    "text": "Abuse protection is not set up yet, so it has no settings to show. Set up its installation under Access, Abuse protection, Installation first.",
-    "scope": "spamservice"
-  },
-  "settings_not_enabled": {
-    "text": "Abuse protection is switched off, so its settings cannot be read. Enable it under Access, Abuse protection, Installation to change them.",
-    "scope": "spamservice"
-  },
-  "settings_not_running": {
-    "text": "Abuse protection is enabled but not running, so its settings cannot be read. Start it under Access, Abuse protection.",
-    "scope": "spamservice"
-  },
-  "settings_not_connected": {
-    "text": "Abuse protection is running, but Hohenheim cannot reach its management API yet. Access, Abuse protection says why.",
     "scope": "spamservice"
   },
   "settings_unreachable": {
@@ -5274,10 +5237,6 @@
   },
   "confirmed_counts": {
     "text": "Confirmed: {$spam :integer} spam, {$ham :integer} ham",
-    "scope": "spamservice"
-  },
-  "start_hint": {
-    "text": "Start the configured local Spamservice process.",
     "scope": "spamservice"
   },
   "stop": [
@@ -5340,10 +5299,6 @@
       "scope": "power_operation"
     }
   ],
-  "restart_hint": {
-    "text": "Restart Spamservice and reload its runtime configuration.",
-    "scope": "spamservice"
-  },
   "restart_confirm": [
     {
       "text": "Restart Spamservice now? Requests are briefly unavailable.",
@@ -5354,22 +5309,6 @@
       "scope": "instance"
     }
   ],
-  "test_hint": {
-    "text": "Call the strict management status endpoint.",
-    "scope": "spamservice"
-  },
-  "start_ok": {
-    "text": "Spamservice start requested",
-    "scope": "spamservice"
-  },
-  "stop_ok": {
-    "text": "Spamservice stopped",
-    "scope": "spamservice"
-  },
-  "restart_ok": {
-    "text": "Spamservice restart requested",
-    "scope": "spamservice"
-  },
   "trusted": {
     "text": "Trusted reporter",
     "scope": "spamservice_client"
@@ -8642,16 +8581,7 @@
       "scope": "game_domain"
     }
   ],
-  "save": [
-    {
-      "text": "Save",
-      "scope": "instance_files"
-    },
-    {
-      "text": "Save",
-      "scope": "game_domain"
-    }
-  ],
+  "save": [{"text": "Save", "scope": "instance_files"}, {"text": "Save", "scope": "game_domain"}, {"text": "Save", "scope": "spamservice"}],
   "upload": [
     {
       "text": "Upload",
@@ -9211,10 +9141,6 @@
   },
   "auth_provider_in_use": {
     "text": "Auth provider {$name} still gates {$sites} and is named by {$rules}; assign them another provider first",
-    "scope": "violations"
-  },
-  "system_user_in_use": {
-    "text": "System user {$name} is the user the Spamservice installation runs as; assign it another user first",
     "scope": "violations"
   },
   "server_migration_target": {
@@ -11772,28 +11698,7 @@
     "text": "Ports it answers on directly, besides its addresses.",
     "scope": "instance_overview"
   },
-  "address": [
-    {
-      "text": "Address",
-      "scope": "instance_overview"
-    },
-    {
-      "text": "Proxy to an address",
-      "scope": "upstream_kind"
-    },
-    {
-      "text": "Forward requests to an address you name (host, port or unix socket)",
-      "scope": "upstream_kind_description"
-    },
-    {
-      "text": "Address",
-      "scope": "app_list"
-    },
-    {
-      "text": "Address",
-      "scope": "put_online"
-    }
-  ],
+  "address": [{"text": "Address", "scope": "instance_overview"}, {"text": "Proxy to an address", "scope": "upstream_kind"}, {"text": "Forward requests to an address you name (host, port or unix socket)", "scope": "upstream_kind_description"}, {"text": "Address", "scope": "app_list"}, {"text": "Address", "scope": "put_online"}, {"text": "Address", "scope": "spamservice"}],
   "protocol": [
     {
       "text": "Protocol",
@@ -11972,10 +11877,6 @@
   },
   "sections": {
     "text": "Sections",
-    "scope": "spamservice"
-  },
-  "installation_hint": {
-    "text": "Install, update or remove the abuse-protection service itself.",
     "scope": "spamservice"
   },
   "reputation_hint": {
@@ -16830,10 +16731,7 @@
     "text": "The hostname visitors type. You can add more addresses later.",
     "scope": "put_online"
   },
-  "address_help": {
-    "text": "The hostname visitors type. Leave it empty to give it an address later. You can add more addresses then too.",
-    "scope": "put_online"
-  },
+  "address_help": [{"text": "The hostname visitors type. Leave it empty to give it an address later. You can add more addresses then too.", "scope": "put_online"}, {"text": "The address of the spam service, like https://spamservice.example.com.", "scope": "spamservice"}],
   "https_automatic": {
     "text": "Automatic (Let's Encrypt)",
     "scope": "put_online"
@@ -20678,7 +20576,7 @@
   ],
   "list_deploys": {"text": "List deploys", "scope": "instance"},
   "list": {"text": "List variables", "scope": "instance_variable"},
-  "set": {"text": "Set a variable", "scope": "instance_variable"},
+  "set": [{"text": "Set a variable", "scope": "instance_variable"}, {"text": "Choose the spam service", "scope": "spamservice"}],
   "unset": {"text": "Remove a variable", "scope": "instance_variable"},
   "generate_secret": {"text": "Generate a secret", "scope": "instance_variable"},
   "reaches_at_deploy": {"text": "The app gets the change at its next deploy.", "scope": "instance_variable"},
@@ -21710,10 +21608,8 @@
   "keyed_change_only": {"text": "{$name} renames one that exists; none is named by these keys yet.", "scope": "violations"},
   "build_hook_no_account": {"text": "A build hook's URL is shown only to the account that made it, and no account stands behind this call.", "scope": "violations"},
   "build_hook_urls_waiting": {"text": "Build hook URLs an assistant made for you, shown only now: {$urls}", "scope": "build_hook"},
-  "mcp_tool_spam_service_set": {"text": "Configures the spam service this Hohenheim runs itself: whether it runs, its port, the server account it runs as and its heap size. Only what you send changes. Saving brings the running service in line in the background: spam_service_test shows whether it answers, spam_service_power starts, stops or restarts it by hand. An enabled service does not start without a server account. Its scoring settings are read with settings_read section=spam. Administrators only. Answers the settings written.", "scope": "hohenheim"},
-  "mcp_tool_spam_service_power": {"text": "Starts, stops or restarts the spam service this Hohenheim runs itself; it has no code. Start and restart need it enabled (spam_service_set enabled); stop needs it running and leaves enabled as it is. Stop and restart make the service unavailable meanwhile, and every spam tool is refused until it answers again. The work goes on in the background: spam_service_test shows when it answers. Administrators only. Answers that it was requested.", "scope": "hohenheim"},
-  "mcp_spam_service_action": {"text": "Whether to start, stop or restart the service; restart also reloads its configuration.", "scope": "hohenheim"},
-  "mcp_tool_spam_service_test": {"text": "Asks the spam service this Hohenheim runs itself for its status now; it has no code. It changes nothing in the service, but writes one activity line per check. Refused while the service is not configured, disabled, not running or not yet connected, each in its own sentence. Administrators only. Answers the status the service reports, or why it did not answer.", "scope": "hohenheim"},
+  "mcp_tool_spam_service_set": {"text": "The one way to choose the spam service this Hohenheim uses. use=own: Hohenheim runs one as an app on this server and connects itself to it. use=address with address and key: it asks that spam service first and is refused, storing nothing, unless it answers and accepts the key. use=none stops using one. Nothing is deleted or stopped: the answer says what happens to the other one. The key goes in as a secret and is never answered. Administrators only.", "scope": "hohenheim"},
+  "mcp_tool_spam_service_test": {"text": "Asks the spam service in use now: it answers and accepts the key, refuses the key, does not answer, or is too old. It changes nothing. Refused while none is set. Administrators only.", "scope": "hohenheim"},
   "mcp_tool_spam_word_set": {"text": "Adds, changes or removes a scored word or phrase of the spam service's dictionary: a submission containing it weighs that many points towards spam. A word is named by itself and its word_language: the same pair again changes it, remove takes it away. Only what you send changes. The spam service must be running. A changed score or a removed word is not kept anywhere. Administrators only. Answers whether the word was added, changed or removed.", "scope": "hohenheim"},
   "mcp_tool_spam_reputation_read": {"text": "Explains an IP address's reputation as this Hohenheim weighs it for automatic bans: the IP intelligence datasets that know it (hosting, VPN, Tor and the like, which never count towards a ban), its negative and positive security-event counts per category, the weighted score per category and the net score against the ban threshold. The spam service must be running. It changes nothing; banning is ban_set. Administrators only.", "scope": "hohenheim"},
   "mcp_tool_notification_channel_set": {"text": "Creates or changes a notification channel (NC2): a webhook (Slack, Discord or generic JSON) this Hohenheim posts its alerts to, and which alerts it gets. A channel with no events gets every event, including ones a later version adds. Every alert also reaches every administrator's inbox. The URL goes in once and is never shown again. Send a test alert with test code=NC2; after delete its alerts silently stop. Administrators only. Answers the code.", "scope": "hohenheim"},
@@ -21734,7 +21630,6 @@
   "mcp_code_app_webhook_set": {"text": "The app whose push webhook to register (AP12).", "scope": "hohenheim"},
   "mcp_tool_app_deploy_list": {"text": "Lists an app's deploys and the builds that never became one, newest first, one page at a time, each by its code (RL4, BU7) with its status, commit, trigger, start and length; logs reads a code's log. Answers one page; with more than one, which of how many.", "scope": "hohenheim"},
   "mcp_code_app_deploy_list": {"text": "The app whose deploys to list (AP12).", "scope": "hohenheim"},
-  "set_spamservice_installation_description": {"text": "Saves the spam service's installation as its form does: whether it runs, its port, its host account and its heap size; a setting left out stays as it is.", "scope": "hohenheim"},
   "set_spamservice_word_description": {"text": "Adds, changes or removes the spam word its text and language name, as the dictionary page writes it; a setting left out stays as it is.", "scope": "hohenheim"},
   "read_spamservice_reputation_description": {"text": "Explains one IP address's reputation as the reputation page does: its datasets, its event counts and its weighted score.", "scope": "hohenheim"},
   "create_notification_channel": {"text": "Add a notification channel", "scope": "hohenheim"},
@@ -21743,10 +21638,6 @@
   "change_notification_channel_description": {"text": "Changes what the call sends of a notification channel through its own form; every other setting stays as it is.", "scope": "hohenheim"},
   "delete_notification_channel": {"text": "Delete a notification channel", "scope": "hohenheim"},
   "delete_notification_channel_description": {"text": "Deletes a notification channel through the channels list's own delete; its alerts stop silently.", "scope": "hohenheim"},
-  "spam_service_host_account": {"text": "The account on Hohenheim's own server the service runs as, by its code (SU12); list kind=server_account lists them.", "scope": "help"},
-  "spam_service_enabled": {"text": "Whether Hohenheim runs the spam service on its own machine; off stops it.", "scope": "help"},
-  "spam_service_port": {"text": "The local port the spam service listens on.", "scope": "help"},
-  "spam_service_max_heap": {"text": "The most heap memory the spam service's Java process may use.", "scope": "help"},
   "spam_word_word": {"text": "The word or phrase to score, as found in submitted text.", "scope": "help"},
   "spam_word_language": {"text": "The language the word counts in, an ISO 639-3 code such as nld; left out, every language. Part of the word's key.", "scope": "help"},
   "spam_word_score": {"text": "Points the word adds towards spam; negative points pull towards wanted mail. Needed to add a word.", "scope": "help"},
@@ -21758,7 +21649,6 @@
   "notification_channel_url": {"text": "The webhook URL alerts are posted to; Slack and Discord carry their token in it, so it is never shown again.", "scope": "help"},
   "spam_word_duplicates": {"text": "{$word} is in the dictionary {$count} times for this language; remove the duplicates in the panel first.", "scope": "violations"},
   "spam_word_score_needed": {"text": "To add a spam word, give its score.", "scope": "violations"},
-  "set_spamservice_installation": [{"text": "Set up the spam service", "scope": "hohenheim"}, {"text": "{$actor} changed the spam service's installation", "scope": "hohenheim", "target": "happened"}],
   "set_spamservice_word": [{"text": "Set a spam word", "scope": "hohenheim"}, {"text": "{$actor} set a spam word", "scope": "hohenheim", "target": "happened"}],
   "read_spamservice_reputation": [{"text": "Explain an IP address's reputation", "scope": "hohenheim"}, {"text": "{$actor} read the reputation of an IP address", "scope": "hohenheim", "target": "happened"}],
   "service_refused": {"text": "The spam service refused it: {$reason}", "scope": "spamservice"},
@@ -22284,7 +22174,7 @@
   "follows_host_notice": {"text": "This storage follows the server {$host}: its address, login, sign-in key and pinned server key come from that server's record at every use. Change them there; to send backups elsewhere, add a new storage.", "scope": "backup_target"},
   "room_read_lead": {"text": "Read at {$at :datetime}.", "scope": "backup_target"},
   "manage_storage_description": {"text": "Edit, test and delete this storage.", "scope": "capability"},
-  "use": {"text": "Use", "scope": "capability"},
+  "use": [{"text": "Use", "scope": "capability"}, {"text": "The spam service it uses", "scope": "spamservice"}],
   "use_description": {"text": "A project's people may make a new server from this template, or have one placed on this host.", "scope": "capability"},
   "site_storage_not_usable": {"text": "Storage '{$storage}' is not one you may keep this site's files in", "scope": "violations"},
   "backup_target_database_own": {"text": "Storage {$name} keeps the dumps of {$databases}; choose another storage for them first", "scope": "violations"},
@@ -22667,5 +22557,97 @@
   "capture_stop_first": {"text": "{$app} is not stopped: stop it first, then capture it as a template.", "scope": "instance"},
   "capture_kind_unsupported": {"text": "{$app} cannot become a template this way: only a stopped system container or virtual machine is captured as one. A container app's template is made with template_set from its image.", "scope": "instance"},
   "backups_kept": {"text": ".match {$count :number}\none {{Its backup {$backups} is kept: deleting an app removes none of its backups; delete it by its code when it is no longer wanted.}}\n* {{Its {$count :number} backups are kept ({$backups}): deleting an app removes none of its backups; delete each by its code when it is no longer wanted.}}", "scope": "instance"},
-  "move_volumes_first": {"text": "Move its volumes first", "scope": "instance_overview"}
+  "move_volumes_first": {"text": "Move its volumes first", "scope": "instance_overview"},
+  "choice_heading": {"text": "The spam service this Hohenheim uses", "scope": "spamservice"},
+  "use_own": {"text": "Run one on this Hohenheim", "scope": "spamservice"},
+  "use_own_hint": {"text": "Hohenheim puts it online as an app and connects itself to it. You give no address and no key.", "scope": "spamservice"},
+  "use_address": {"text": "Use one at an address", "scope": "spamservice"},
+  "use_address_hint": {"text": "One that runs somewhere else. You give its address and a key.", "scope": "spamservice"},
+  "use_none": {"text": "None", "scope": "spamservice"},
+  "use_required": {"text": "Choose which spam service this Hohenheim uses: own, address or none.", "scope": "spamservice"},
+  "address_required": {"text": "Give the address of the spam service.", "scope": "spamservice"},
+  "address_invalid": {"text": "This is not an address: give one that starts with https:// or http://.", "scope": "spamservice"},
+  "key": {"text": "Key", "scope": "spamservice"},
+  "key_help": {"text": "The key the spam service gave. It is written once and never shown again.", "scope": "spamservice"},
+  "key_required": {"text": "Give the key the spam service gave.", "scope": "spamservice"},
+  "key_placeholder": {"text": "Paste the key the spam service gave", "scope": "spamservice"},
+  "key_new_placeholder": {"text": "Paste the new key", "scope": "spamservice"},
+  "key_replacing": {"text": "The old key stays in use until Save accepts the new one.", "scope": "spamservice"},
+  "key_set": {"text": "Set on {$at :datetime}. It is not shown again.", "scope": "spamservice"},
+  "replace_key": {"text": "Replace the key", "scope": "spamservice"},
+  "app": {"text": "App", "scope": "spamservice"},
+  "app_hint": {"text": "Start and stop, logs, backups, memory and port are on the app's page.", "scope": "spamservice"},
+  "app_line_running": {"text": "{$code}, running", "scope": "spamservice"},
+  "app_line_stopped": {"text": "{$code}, stopped", "scope": "spamservice"},
+  "stop_using": {"text": "Stop using it", "scope": "spamservice"},
+  "stop_using_confirm_own": {"text": "Hohenheim stops using a spam service. The app {$app} keeps running, with its data, until you stop it on its page.", "scope": "spamservice"},
+  "stop_using_confirm_address": {"text": "Hohenheim stops using a spam service and forgets its address and key. Until one is set again nobody is blocked for reputation and no events are reported.", "scope": "spamservice"},
+  "used_for": {"text": "Hohenheim uses it for", "scope": "spamservice"},
+  "last_time": {"text": "Last time", "scope": "spamservice"},
+  "use_never": {"text": "not yet", "scope": "spamservice"},
+  "use_last": {"text": "{$at :datetime}", "scope": "spamservice"},
+  "last_answered": {"text": "Last answered {$at :datetime}.", "scope": "spamservice"},
+  "never_answered": {"text": "It has not answered yet.", "scope": "spamservice"},
+  "switch_to_own": {"text": "Hohenheim will use the app {$app} again, with the data it has, and starts it if it is stopped. The address and key of {$host} are forgotten.", "scope": "spamservice"},
+  "switch_to_own_again": {"text": "Hohenheim will use the app {$app} again, with the data it has, and starts it if it is stopped.", "scope": "spamservice"},
+  "switch_to_own_first": {"text": "Hohenheim will put a spam service online as the app spam-service, on this server, and use it.", "scope": "spamservice"},
+  "switch_to_address": {"text": "Hohenheim will use the spam service at this address. The app {$app} keeps running, with its data, until you stop it on its page.", "scope": "spamservice"},
+  "set_description": {"text": "Chooses the spam service this Hohenheim uses: its own app, one at an address, or none.", "scope": "spamservice"},
+  "set_none": {"text": "Set: this Hohenheim uses no spam service. Nobody is blocked for reputation and no events are reported.", "scope": "spamservice"},
+  "set_own": {"text": "Set: this Hohenheim runs its own spam service, the app {$app}, and uses it.", "scope": "spamservice"},
+  "set_answers": {"text": "It answers.", "scope": "spamservice"},
+  "set_starting": {"text": "It is starting: it answers once its app has started.", "scope": "spamservice"},
+  "set_address": {"text": "Set: this Hohenheim uses the spam service at {$host}. It answers and accepts the key. The key is stored and is never shown again.", "scope": "spamservice"},
+  "other_app_keeps_running": {"text": "The app {$app} keeps running until you stop it.", "scope": "spamservice"},
+  "other_address_forgotten": {"text": "The address and key of {$host} are forgotten.", "scope": "spamservice"},
+  "test_description": {"text": "Asks the spam service in use now whether it answers and accepts the key; it changes nothing.", "scope": "spamservice"},
+  "not_set": {"text": "No spam service is set. Set one in Settings, Abuse protection.", "scope": "spamservice"},
+  "answer_accepts": {"text": "{$who} answers and accepts the key.", "scope": "spamservice"},
+  "answer_refuses_key": {"text": "{$who} answers but refuses this key. Make a new key in the spam service and replace it here.", "scope": "spamservice"},
+  "answer_no_answer": {"text": "{$who} did not answer: {$reason}. Check that the app is running and that the address leads to it.", "scope": "spamservice"},
+  "answer_too_old": {"text": "{$who} answers, but is too old to speak with: it speaks version {$speaks :integer}, this Hohenheim needs version {$needs :integer}. Update the spam service.", "scope": "spamservice"},
+  "not_answering_title": {"text": "The spam service does not answer", "scope": "spamservice"},
+  "who_app": {"text": "The app {$app}", "scope": "spamservice"},
+  "who_app_inline": {"text": "the app {$app}", "scope": "spamservice"},
+  "who_own": {"text": "Its own spam service", "scope": "spamservice"},
+  "who_own_inline": {"text": "its own spam service", "scope": "spamservice"},
+  "answered_never": {"text": "has not answered yet", "scope": "spamservice"},
+  "answered_last": {"text": "last answered {$last :datetime}", "scope": "spamservice"},
+  "answered_last_ago": {"text": "last answered {$last :datetime}, {$ago :duration style=hours} ago", "scope": "spamservice"},
+  "not_answering_statement": {"text": "{$who} {$answered}. The last try, at {$tried :datetime}: {$reason}. Until it answers nobody is blocked for reputation and no events are reported to it.", "scope": "spamservice"},
+  "reason_connection_refused": {"text": "connection refused", "scope": "spamservice"},
+  "reason_no_answer_in_time": {"text": "no answer within {$seconds :integer} seconds", "scope": "spamservice"},
+  "reason_not_reached": {"text": "the address cannot be reached from this Hohenheim", "scope": "spamservice"},
+  "reason_answered_with_error": {"text": "it answered with an error", "scope": "spamservice"},
+  "reason_refused_key": {"text": "it refused the key", "scope": "spamservice"},
+  "reason_too_old": {"text": "it is too old to speak with", "scope": "spamservice"},
+  "last_accepted": {"text": "It last accepted it on {$at :datetime}.", "scope": "spamservice"},
+  "own_settings_heading": {"text": "The spam service's own settings", "scope": "spamservice"},
+  "own_settings_read": {"text": "Read from {$who} on {$at :datetime}.", "scope": "spamservice"},
+  "read_failed": {"text": "The spam service did not answer this page: {$reason}.", "scope": "spamservice"},
+  "not_answering_waiting": {"text": "Hohenheim has not reached {$who} yet. Until it answers nobody is blocked for reputation and no events are reported to it.", "scope": "spamservice"},
+  "not_answering_lead": {"text": "Clients, samples, security events, spam words and reputation are read from the spam service. They show again when it answers.", "scope": "spamservice"},
+  "open_app": {"text": "Open the app {$app}", "scope": "spamservice"},
+  "open_settings": {"text": "Open its settings", "scope": "spamservice"},
+  "no_reputation_lead": {"text": "No spam service is set, so nobody is blocked for reputation.", "scope": "spamservice"},
+  "no_reputation_link": {"text": "Set one in Settings, Abuse protection.", "scope": "spamservice"},
+  "reading_own_running": {"text": "Spam service: its own, the app {$app}, running", "scope": "spamservice"},
+  "reading_own_stopped": {"text": "Spam service: its own, the app {$app}, stopped", "scope": "spamservice"},
+  "reading_own_waiting": {"text": "Spam service: its own, not online yet", "scope": "spamservice"},
+  "reading_address": {"text": "Spam service: the one at {$host}", "scope": "spamservice"},
+  "reading_last_answered": {"text": "last answered: {$at :datetime}", "scope": "spamservice"},
+  "reading_never_answered": {"text": "last answered: never", "scope": "spamservice"},
+  "reading_use": {"text": "used for: {$use}", "scope": "spamservice"},
+  "reading_use_last": {"text": "used for: {$use}, last {$at :datetime}", "scope": "spamservice"},
+  "app_used_for": {"text": "Used by this Hohenheim for abuse protection", "scope": "spamservice"},
+  "use_reputation_lookups": {"text": "Reputation lookups", "scope": "spamservice"},
+  "use_reputation_lookups_hint": {"text": "Whether a visitor's IP address gets blocked.", "scope": "spamservice"},
+  "use_reporting_events": {"text": "Reporting events", "scope": "spamservice"},
+  "use_reporting_events_hint": {"text": "Failed sign-ins and blocked requests are told to it.", "scope": "spamservice"},
+  "use_admin_pages": {"text": "The admin pages", "scope": "spamservice"},
+  "use_admin_pages_hint": {"text": "Clients, samples, security events, spam words and reputation, under Access.", "scope": "spamservice"},
+  "spam_service_set": {"text": "{$actor} chose the spam service this Hohenheim uses", "scope": "hohenheim", "target": "happened"},
+  "spam_service_test": {"text": "{$actor} tested the spam service", "scope": "hohenheim", "target": "happened"},
+  "spam_service_address": {"text": "Address", "scope": "hohenheim_field"},
+  "spam_service_use": {"text": "Spam service", "scope": "hohenheim_field"}
 }

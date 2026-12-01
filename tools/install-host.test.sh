@@ -36,8 +36,8 @@ expect "a sudoers grant is validated before it is installed" "$PLAN" "validate w
 expect "the firewall role gets the helper grant" "$PLAN" "/etc/sudoers.d/hohenheim-helper"
 expect "the helper grant names the helper only" "$PLAN" "hohenheim ALL=(root) NOPASSWD: /usr/local/libexec/hohenheim/hohenheim-helper"
 expect "the helper is installed root-owned 0755" "$PLAN" "write /usr/local/libexec/hohenheim/hohenheim-helper (mode 0755, owner root:root"
-expect "the firewall role creates the spamservice account" "$PLAN" "--shell /usr/sbin/nologin spamservice"
-expect "the spamservice launch grant carries SETENV for prlimit only" "$PLAN" "hohenheim ALL=(spamservice : spamservice) NOPASSWD:SETENV: /usr/bin/prlimit"
+expect "no role creates a spamservice account" "$PLAN" "useradd --system --user-group --no-create-home --home-dir /opt/hohenheim/data/managed-services" no
+expect "no spamservice launch grant is written" "$PLAN" "hohenheim-spamservice" no
 expect "no unrestricted root binaries are granted" "$PLAN" "/usr/bin/chown" no
 expect "the health probe follows the loopback bind" "$PLAN" "poll http://127.0.0.1:3000/api/health"
 expect "writes the systemd unit" "$PLAN" "write /etc/systemd/system/hohenheim.service"
@@ -60,7 +60,6 @@ expect "--panel-bind moves the listener" "$PLAN" "panel listener: 0.0.0.0:3000"
 expect "a public bind is warned about" "$PLAN" "answer on a public port"
 expect "a wildcard bind is probed over loopback" "$PLAN" "poll http://127.0.0.1:3000/api/health"
 expect "a proxy-only node gets the helper for nft" "$PLAN" "/etc/sudoers.d/hohenheim-helper"
-expect "a proxy-only node needs no spamservice account" "$PLAN" "no spamservice account needed for these roles"
 PLAN="$(plan_of --roles proxy --panel-bind 10.0.0.5)"
 expect "a specific bind is probed on that address" "$PLAN" "poll http://10.0.0.5:3000/api/health"
 PLAN="$(plan_of --roles proxy --panel-bind 2001:db8::5)"
@@ -81,7 +80,6 @@ expect "instances pull in docker" "$PLAN" "not requested by any role" no
 expect "installs the helper sudoers grant" "$PLAN" "/etc/sudoers.d/hohenheim-helper"
 expect "the old unrestricted volume grant is never written" "$PLAN" "NOPASSWD: /usr/bin/btrfs" no
 expect "the volume root is root-owned" "$PLAN" "chown root:root /opt/hohenheim/data/volumes"
-expect "no spamservice account without the firewall role" "$PLAN" "no spamservice account needed for these roles"
 expect "creates the btrfs loop file" "$PLAN" "truncate -s 8G"
 expect "makes the btrfs filesystem" "$PLAN" "mkfs.btrfs"
 expect "adds the nofail fstab entry" "$PLAN" "loop,defaults,nofail"

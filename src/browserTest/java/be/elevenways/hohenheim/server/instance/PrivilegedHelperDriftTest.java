@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -67,11 +67,11 @@ class PrivilegedHelperDriftTest {
             .as("step 3: and the script spells the same number")
             .contains("MIN_OWNER_UID=" + PrivilegedHelper.MIN_OWNER_UID + "\n");
 
-        // 4. The Spamservice account the helper hands directories to is the one the
-        //    manager insists on running as.
+        // 4. The installer makes no spamservice account and no grant to launch one: Hohenheim's own spam service is
+        //    an app like any other.
         assertThat(script)
-            .as("step 4: the installer's spamservice account is the manager's")
-            .contains("SPAMSERVICE_USER=\"" + SpamserviceManager.DEDICATED_SYSTEM_USER + "\"");
+            .as("step 4: no spamservice account")
+            .doesNotContain("SPAMSERVICE_USER").doesNotContain("hohenheim-spamservice");
 
         // 5. The unrestricted pre-helper grants are never written again.
         assertThat(script)
@@ -93,6 +93,6 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("2 14396bad315150add494d0633d21f59a91db5cf789b937bb4f1fa144e501cbf7");
+            .isEqualTo("3 e8655b6adc82b3bb06ad24f200eab6177366486257f9f0c3febe9ca1900dbc02");
     }
 }

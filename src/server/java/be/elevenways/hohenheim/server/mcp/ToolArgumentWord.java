@@ -26,8 +26,6 @@ public enum ToolArgumentWord {
     DOMAIN("domain", "dns_zone"),
     /** A database server (a record DE). */
     DATABASE_SERVER("database_server", "database_engine"),
-    /** An account on Hohenheim's own machine (a record SU). */
-    SERVER_ACCOUNT("server_account", "host_account"),
     /** The most sites an owner or project holds. */
     MAX_ADDRESSES("max_addresses", "max_sites");
 

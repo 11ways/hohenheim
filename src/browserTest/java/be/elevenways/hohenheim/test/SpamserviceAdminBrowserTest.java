@@ -11,53 +11,33 @@ import be.elevenways.zenit.test.support.FlashHandoff;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+import java.util.concurrent.Callable;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Browser coverage for disconnected Spamservice administration and canonical /admin routes. */
+/** Browser coverage for the spam service's admin pages while none is set, and canonical /admin routes. */
 class SpamserviceAdminBrowserTest extends HohenheimTestBase {
 
-    /** Overview, installation, settings and reputation all live inside the hohenheim admin. */
+    /** With no spam service set, the Abuse protection tab and the reputation page lead to its choice in Settings. */
     @Test
-    void disconnectedSpamserviceAdminJourney() {
+    void noSpamServiceSetAdminJourney() {
+        // 1. The tab's address opens Settings, Abuse protection: the one choice of two, nothing chosen.
         navigateToApp("/admin/spamservice");
         waitForHydration();
-
-        // The front door is named for what it DOES, not for the daemon behind it: the
-        // product-neutral label is what a newcomer scanning the sidebar reads.
-        // As the Access cluster's member, the page has one heading, the cluster's; the page is its active tab.
-        assertThat(page.locator("h1").count()).as("one heading on a cluster member's page").isEqualTo(1);
-        assertThat(page.locator("[data-cms-cluster-title]").innerText()).isEqualTo("Access");
-        assertThat(page.locator("[data-cms-cluster-tabs]").innerText()).contains("Abuse protection");
-        assertThat(page.locator("pl-alert").innerText()).contains("not connected");
-        assertThat(page.locator("pl-card").count()).isGreaterThanOrEqualTo(2);
-        // It is also the ONLY nav entry for this subsystem now, so it must link the five
-        // sub-resources plus the reputation page it swallowed.
-        assertThat(page.locator("pl-nav-item[href='/admin/spamservice-installation']").count())
-            .isEqualTo(1);
-        assertThat(page.locator(".hh-spamservice-sections pl-nav-item").count()).isEqualTo(6);
-
-        // The installation form never renders the controller key.
-        navigateToApp("/admin/spamservice-installation");
-        waitForHydration();
-
-        assertThat(page.locator("pl-switch[name='enabled']").count()).isEqualTo(1);
-        assertThat(page.locator("input[type='hidden'][name='enabled']").count()).isEqualTo(1);
-        assertThat(page.locator("[name='working_directory']").count()).isZero();
-        assertThat(page.locator("pl-number-input[name='port']").count()).isEqualTo(1);
-        assertThat(page.locator("zf-relation-field").count()).isEqualTo(1);
-        assertThat(page.locator("pl-number-input[name='max_heap_mb']").count()).isEqualTo(1);
-        assertThat(page.locator("[name='controller_key']").count()).isZero();
+        assertThat(page.url()).as("step 1: the tab's address leads to the choice").contains("/admin/settings");
+        assertThat(page.locator("[data-hh-spam-choice]").count()).as("step 1: the choice is drawn").isEqualTo(1);
+        assertThat(page.locator("[data-hh-spam-choice] pl-choice-card").count()).as("step 1: two choices")
+            .isEqualTo(2);
+        assertThat(page.locator("[data-hh-spam-state]").count()).as("step 1: no state while none is set").isZero();
         assertThat(page.content()).doesNotContain("controller_key");
 
-        navigateToApp("/admin/settings");
-        waitForHydration();
-        assertThat(page.locator(".cms-settings-nav a[data-cms-settings-nav='setting-spamservice']").innerText())
-            .as("the settings mount uses the same product-neutral label").isEqualTo("Abuse protection");
-
+        // 2. An old link to the reputation page opens the same choice, never a page with nothing to read.
         navigateToApp("/admin/spamservice-reputation");
         waitForHydration();
-        assertThat(page.locator("pl-input[name='ip']").count()).isEqualTo(1);
-        assertThat(page.locator("form[action='/admin/spamservice-reputation']").count()).isEqualTo(1);
+        assertThat(page.url()).as("step 2: the reputation page's address leads to the choice")
+            .contains("/admin/settings");
+        assertThat(page.locator("[data-hh-spam-choice]").count()).as("step 2: the choice is drawn").isEqualTo(1);
     }
 
     /** App-owned Spamservice pages leave flash extraction to the CMS dispatch. */
@@ -73,13 +53,21 @@ class SpamserviceAdminBrowserTest extends HohenheimTestBase {
             HohenheimMicrocopy.SETTINGS.of("saved"), FlashLevel.ERROR);
         Zenit.getSessionStore().save(session);
 
-        var response = adminGet("/admin/spamservice");
+        // A spam service is set, or the page's address would open Settings instead (board FO138 2a).
+        var response = withSpamService(() -> adminGet("/admin/spamservice-reputation"));
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body())
             .as("the app-owned page must render the centrally injected flash")
             .contains("data-flash-toast");
         assertThat(FlashHandoff.pending(storedSession())).as("rendering consumed the one-shot flash").isZero();
+    }
+
+    /** @return what {@code read} answered while a spam service at an address is set and answers */
+    private static <T> T withSpamService(@NonNull Callable<T> read) throws Exception {
+        try (FakeSpamservice spam = FakeSpamservice.start(Map.of())) {
+            return read.call();
+        }
     }
 
     /** The admin session as the store holds it now, looked up afresh so a render's writes are seen. */

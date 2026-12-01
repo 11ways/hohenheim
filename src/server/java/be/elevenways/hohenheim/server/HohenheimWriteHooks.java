@@ -158,8 +158,6 @@ public final class HohenheimWriteHooks implements ZenitModule {
         SiteAuthProviderGuards.install();
         // A storage a live site keeps its own files in refuses to go, and a site choosing a gone storage is refused.
         SiteStorageGuards.install();
-        // The system user the Spamservice installation runs as refuses to go.
-        SystemUserGuards.install();
         // A tenant-originated instance write may only run an APPROVED template's image;
         // anything else needs the image_any record capability. Installed BEFORE the
         // quota hook fires (beforeValidate vs beforeWrite), so a refused image never

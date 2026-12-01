@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.KeptFromAssistants;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.security.ThreatScorer;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
@@ -208,6 +209,12 @@ public final class BanParts {
                 .source(source -> source.vocabularyFrom(BanParts::filterVocabulary)))
             .list(ResourceList.rows(table).chrome(CmsSupport.FILTERABLE_LIST).facets().ruleFilters()
                 .search(BanModel.IP, BanModel.REASON)
+                // No spam service set: nobody is blocked for reputation, and the list says so first, with the way to
+                // set one under its sentence (board FO138 2a).
+                .lead(access -> SpamserviceConnection.get().snapshot().set() ? null
+                    : HohenheimMicrocopy.SPAMSERVICE.of("no_reputation_lead"))
+                .leadSettings(SpamserviceChoicePage.SETTINGS_MOUNT, access -> SpamserviceConnection.get().snapshot()
+                    .set() ? null : HohenheimMicrocopy.SPAMSERVICE.of("no_reputation_link"))
                 // Opens on what is blocked NOW: a default the reader removes to see lifted and expired bans.
                 .defaultFilter(FilterState.empty().with(BanModel.BLOCKED_NOW, Boolean.TRUE.toString()),
                     filter -> BanModel.BLOCKED_NOW.equals(filter) ? HohenheimMicrocopy.BAN.of("blocked_now") : null)

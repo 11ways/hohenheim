@@ -104,6 +104,7 @@ public final class SpamserviceSecurityEventsResource {
             .navOrder(50)
             .showInNav(false)
             .standsUnder(HohenheimSlugs.SPAMSERVICE)
+            .opensInstead(SpamserviceRemoteStore::opensInstead)
             .icon(Icon.of("shield-halved"))
             .reads(ResourceReads.<SecurityEventEntry>typed(SecurityEventEntry::id)
                 .load((key, access) -> {
@@ -126,7 +127,7 @@ public final class SpamserviceSecurityEventsResource {
                             days == null ? null : Texts.trimmedOrNull(days.to()));
                     }), HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .chrome(ListChrome.MINIMAL)
-                .notice(SpamserviceRemoteStore.notice(ID, clients))
+                .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))
                 .build())
             .form(ResourceForm.<SecurityEventEntry>of(FormSpec.builder()
                 .add(CLIENT_ID).add(TYPE).add(IP).add(DAY).add(COUNT).add(FIRST_AT).add(LAST_AT).add(DETAIL)

@@ -91,11 +91,7 @@ What each step does, in order:
    `/usr/local/libexec/hohenheim/hohenheim-helper` (root:root 0755) and
    `/etc/sudoers.d/hohenheim-helper`, which grants that ONE file. nft runs
    through its `nft-apply` (ruleset on stdin, confined to `inet hohenheim_*`
-   tables) and `nft-list` verbs; there is no bare `nft` grant. For the
-   firewall role: the unprivileged `spamservice` account and
-   `/etc/sudoers.d/hohenheim-spamservice` (run-as `spamservice`, `SETENV`,
-   `/usr/bin/prlimit` only), which is what the managed Spamservice is launched
-   through. The pre-helper `/etc/sudoers.d/hohenheim-volumes` and
+   tables) and `nft-list` verbs; there is no bare `nft` grant. The pre-helper `/etc/sudoers.d/hohenheim-volumes` and
    `/etc/sudoers.d/hohenheim-nft` grants are REMOVED on every run, once the
    helper is in place (deploy the jar first: a controller whose installed
    helper lacks a verb falls back to the legacy grant for that verb). Every
@@ -261,14 +257,13 @@ box with no sites yet.
     usermod -aG docker,incus-admin hohenheim       # both daemon sockets
 
 Do NOT grant `nft` itself: as root, `nft -f <file>` reads any file and loads
-any ruleset. A host with nftables enforcement (the proxy or firewall role), one
-that places WORKSPACES or APPLICATIONS (a btrfs volume root), or one that runs
-the firewall role's managed Spamservice needs the privileged helper, because
-that work is root by nature -- nft rulesets, chown to the workspace's foreign
+any ruleset. A host with nftables enforcement (the proxy or firewall role), or one
+that places WORKSPACES or APPLICATIONS (a btrfs volume root), needs the
+privileged helper, because that work is root by nature -- nft rulesets, chown to the workspace's foreign
 uid, qgroup limits, subvolume snapshot and delete all refuse to an ordinary
 user. Do NOT hand-write it: take the helper
 out of `tools/install-host.sh` (run the installer, or copy the `HELPER_BODY`
-heredoc with its three `@...@` roots filled in) to
+heredoc with its `@VOLUME_ROOT@` root filled in) to
 `/usr/local/libexec/hohenheim/hohenheim-helper`, root:root 0755, and grant that
 one file:
 
@@ -278,11 +273,10 @@ one file:
     visudo -cf /etc/sudoers.d/.hohenheim-helper.new \
         && mv /etc/sudoers.d/.hohenheim-helper.new /etc/sudoers.d/hohenheim-helper
 
-`NftRunner.Sudo` (each nft call mapped onto the `nft-apply` or `nft-list` verb),
-`BtrfsVolumeOperations` and `SpamserviceManager` call it through
+`NftRunner.Sudo` (each nft call mapped onto the `nft-apply` or `nft-list` verb)
+and `BtrfsVolumeOperations` call it through
 `PrivilegedHelper` whenever the shell is not root (`HostShell.elevated`). The
-helper confines every path to the volume root (or the managed Spamservice
-directory), refuses symlinks, `..`, a leading dash and a volume owner below uid
+helper confines every path to the volume root, refuses symlinks, `..`, a leading dash and a volume owner below uid
 100000, and acts from a working directory it entered physically. NEVER grant
 `/usr/bin/chown`, `chmod`, `rm`, `mkdir` or `btrfs` bare: with no argument
 restriction any of them is root for whoever runs as the service user (the old
@@ -290,22 +284,6 @@ restriction any of them is root for whoever runs as the service user (the old
 helper is not installed yet keeps working through that old grant until the
 installer is re-run, because every call site falls back to the legacy command
 when the helper file is absent.
-
-The managed Spamservice additionally needs its own account and a run-as grant
-(the installer's firewall role does both):
-
-    useradd --system --user-group --no-create-home \
-        --home-dir /opt/hohenheim/data/managed-services/spamservice/instance \
-        --shell /usr/sbin/nologin spamservice
-    printf 'hohenheim ALL=(spamservice : spamservice) NOPASSWD:SETENV: /usr/bin/prlimit\n' \
-        > /etc/sudoers.d/hohenheim-spamservice     # validate as above
-
-`SystemUsers.execution` launches it as `setsid -- sudo -n --preserve-env -u #uid
--g #gid -- /usr/bin/prlimit --nproc=<process.pids_limit> -- setpriv --no-new-privs
--- java`, so util-linux must provide `setsid`, `setpriv` and `prlimit` (it does by
-default), and `--preserve-env` is what needs `SETENV`; the environment is the
-explicit map the controller built, and the controller key travels on stdin. Pick the `spamservice` account in the Spamservice
-settings once the system-user sync has seen it.
 
 These lines are the entire root surface the controller needs; a missing
 grant surfaces as `volume_own_failed` (or a sibling) carrying sudo's own

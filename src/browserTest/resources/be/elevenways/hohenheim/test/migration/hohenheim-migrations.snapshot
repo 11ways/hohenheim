@@ -325,3 +325,16 @@ table migration:be.elevenways.hohenheim@2026_12_02_000001
   op add_column:instance_volumes:fill_began_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_volumes:filled_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op data:count every folder of an app that was ever deployed as filled@1
+table migration:be.elevenways.hohenheim@2026_12_02_000002
+  checksum 296a224effe6e2119278a8407b23840ccff4c2536a1644c863a62ca969b84567
+  class be.elevenways.hohenheim.migration.M016_SpamServiceAtAnAddress
+  name spam_service_at_an_address
+  op add_column:spamservice_installations:address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null
+  op add_column:spamservice_installations:instance_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:SET_NULL:null
+  op add_column:spamservice_installations:key_set_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:spamservice_installations:use|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
+  op data:an installation that ran the spam service as a child runs its own as an app@1
+  op drop_column:spamservice_installations:enabled
+  op drop_column:spamservice_installations:max_heap_mb
+  op drop_column:spamservice_installations:port
+  op drop_column:spamservice_installations:system_user_id

@@ -1,11 +1,7 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.model.NotificationChannelModel;
-import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceState;
-import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -22,7 +18,6 @@ import be.elevenways.zenit.notifications.server.NotificationInboxOwners;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,10 +29,10 @@ import static be.elevenways.hohenheim.test.ApiSupport.user;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The spam service Hohenheim runs and its notification channels through the real MCP endpoint as an administrator's
- * key: the service checked, a word added, changed and removed, an address's reputation explained against a fake
- * service, the installation changed and its start refused while disabled; a channel made, read, changed, tested and
- * deleted; each wrong call refused by the argument it names, and a person who is no administrator refused.
+ * The spam service Hohenheim uses and its notification channels through the real MCP endpoint as an administrator's
+ * key: the service at an address checked, a word added, changed and removed, an address's reputation explained, and
+ * every spam call refused while none is set; a channel made, read, changed, tested and deleted; each wrong call
+ * refused by the argument it names, and a person who is no administrator refused.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -53,20 +48,15 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
         String tag = HohenheimMcpTest.letters();
         McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-        SpamserviceInstallationModel installations = Models.get(SpamserviceInstallationModel.class);
-        Row before = installations.installation();
-        Integer port = before == null ? null : before.get(SpamserviceInstallationModel.PORT);
-        Integer heap = before == null ? null : before.get(SpamserviceInstallationModel.MAX_HEAP_MB);
         String channel = null;
         try {
-            // 1. The spam service and the channels are tools of their own; the one-per-button tools are gone.
+            // 1. The spam service and the channels are tools of their own; the one-per-button tools are gone, and so
+            //    is the power tool: starting and stopping its own spam service are its app's tools.
             assertThat(admin.toolNames()).as("step 1: the tools")
-                .contains("spam_service_set", "spam_service_power", "spam_service_test", "spam_word_set",
-                    "spam_reputation_read", "notification_channel_set")
-                .doesNotContain("spamservice_installation_start", "spamservice_installation_stop",
-                    "spamservice_installation_restart", "spamservice_installation_test", "notification_channel_test");
-            assertThat(admin.call("spam_service_power", Map.of("action", "pause")).text())
-                .as("step 1: an action of no allowed value is refused by its name").contains("action");
+                .contains("spam_service_set", "spam_service_test", "spam_word_set", "spam_reputation_read",
+                    "notification_channel_set")
+                .doesNotContain("spam_service_power", "spamservice_installation_start",
+                    "spamservice_installation_test", "notification_channel_test");
 
             // 2. Against a running service: its status, a word added, changed, refused and removed, an address
             //    explained.
@@ -74,7 +64,7 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             try (FakeSpamservice fake = FakeSpamservice.start(Map.of())) {
                 McpHttpSession.Answer status = admin.call("spam_service_test", Map.of());
                 assertThat(status.error()).as("step 2: " + status.text()).isFalse();
-                assertThat(status.text()).as("step 2: the status it reports").containsIgnoringCase("ready");
+                assertThat(status.text()).as("step 2: the answer of the screen").contains("answers and accepts the key");
 
                 McpHttpSession.Answer unscored = admin.call("spam_word_set", Map.of("word", word));
                 assertThat(unscored.error()).as("step 2: a new word without a score: " + unscored.text()).isTrue();
@@ -105,32 +95,12 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
                     .contains("203.0.113.9").contains("auth_failure").contains("net score:");
             }
 
-            // 3. The installation, changed by what is sent alone; a port out of range refused by its name.
-            McpHttpSession.Answer wrongPort = admin.call("spam_service_set", Map.of("port", 70000));
-            assertThat(wrongPort.error()).as("step 3: " + wrongPort.text()).isTrue();
-            assertThat(wrongPort.text()).as("step 3: names the port").contains("port");
-            McpHttpSession.Answer set = admin.call("spam_service_set", Map.of("port", 8097, "max_heap_mb", 256));
-            assertThat(set.error()).as("step 3: " + set.text()).isFalse();
-            assertThat(set.text()).as("step 3: what it wrote").contains("port").contains("max_heap_mb");
-            Row installed = Objects.requireNonNull(installations.installation(), "step 3: the installation is saved");
-            assertThat((Integer) installed.get(SpamserviceInstallationModel.PORT)).as("step 3: port").isEqualTo(8097);
-            assertThat((Integer) installed.get(SpamserviceInstallationModel.MAX_HEAP_MB)).as("step 3: heap")
-                .isEqualTo(256);
-            assertThat((Boolean) installed.get(SpamserviceInstallationModel.ENABLED)).as("step 3: still disabled")
-                .isFalse();
-            SpamserviceManager manager = SpamserviceManager.get();
-            Poll.until("step 3: the service is brought in line: disabled", Duration.ofSeconds(10),
-                () -> manager.snapshot().configured()
-                    && SpamserviceState.DISABLED.token().equals(manager.snapshot().state()));
-
-            // 4. A disabled service is neither started nor stopped nor checked, each refused in its own words.
-            McpHttpSession.Answer start = admin.call("spam_service_power", Map.of("action", "start"));
-            assertThat(start.error()).as("step 4: start: " + start.text()).isTrue();
-            assertThat(start.text()).as("step 4: says it is disabled").contains("disabled");
-            assertThat(admin.call("spam_service_power", Map.of("action", "stop")).error()).as("step 4: stop").isTrue();
-            assertThat(admin.call("spam_service_test", Map.of()).error()).as("step 4: test").isTrue();
+            // 3. With no spam service set, its test and every spam write are refused in the screen's words.
+            McpHttpSession.Answer unset = admin.call("spam_service_test", Map.of());
+            assertThat(unset.error()).as("step 3: test: " + unset.text()).isTrue();
+            assertThat(unset.text()).as("step 3: says none is set").contains("No spam service is set");
             assertThat(admin.call("spam_word_set", Map.of("word", word, "score", 1)).error())
-                .as("step 4: no word while the service does not answer").isTrue();
+                .as("step 3: no word while no spam service is set").isTrue();
 
             // 5. A channel: a create lacking its URL refused, then made, read without its URL, changed and refused.
             String hook = "http://127.0.0.1:1/hook-" + tag;
@@ -168,8 +138,8 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             // 7. A person who is no administrator changes neither.
             McpHttpSession person = HohenheimMcpTest.presetSession(server, endpoint,
                 user("mcp-spam-" + tag + "@surface.test", "Mcp Spam"), "Mcp Spam");
-            assertThat(person.call("spam_service_set", Map.of("port", 8098)).error())
-                .as("step 7: no installation change").isTrue();
+            assertThat(person.call("spam_service_set", Map.of("use", "none")).error())
+                .as("step 7: no spam service choice").isTrue();
             assertThat(person.call("notification_channel_set", Map.of("code", channel, "name", "taken " + tag))
                 .error()).as("step 7: no channel change").isTrue();
 
@@ -180,15 +150,6 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             channel = null;
         } finally {
             if (channel != null) admin.call("delete", Map.of("code", channel));
-            if (before == null) {
-                HardDeletes.byId(installations, SpamserviceInstallationModel.SINGLETON_ID);
-            } else {
-                Row restored = Objects.requireNonNull(installations.installation());
-                restored.set(SpamserviceInstallationModel.PORT, port);
-                restored.set(SpamserviceInstallationModel.MAX_HEAP_MB, heap);
-                installations.save(restored);
-            }
-            SpamserviceManager.get().reconcile();
         }
     }
 

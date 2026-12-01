@@ -340,7 +340,7 @@ public final class SpamserviceClientKeysResource {
                             : new PageResult<>(List.of(), applied.page(), applied.schema().pageSize(), 0);
                     }), HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .chrome(ListChrome.MINIMAL)
-                .notice(SpamserviceRemoteStore.notice(ID, clients))
+                .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))
                 .build())
             .form(ResourceForm.<ManagedClientKey>of(FORM)
                 .bindings(List.of(

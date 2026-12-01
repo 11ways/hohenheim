@@ -87,16 +87,16 @@ final class HohenheimSettingsTools {
             HohenheimSources.OPERATOR, WRITES);
     }
 
-    /**
-     * The section as the settings page shows it, after the build this server runs: an administrator's read, so an
-     * assistant tells which code answers without a public version endpoint or a look inside the jar.
-     */
+    /** @return the section as the settings page shows it: its part's state first, then the build, then its settings */
     private static @NonNull McpResponse read(@NonNull McpToolContext context,
                                              SettingsOperations.@Nullable Reading reading) {
+        // The build this server runs, so an assistant tells which code answers without a public version endpoint or
+        // a look inside the jar; after the spam service's state, which a read of its section opens with (board FO138).
         List<String> lines = new ArrayList<>();
+        if (reading != null) lines.addAll(reading.openingLines(context.access()));
         lines.add(context.access().text(HohenheimMicrocopy.HOHENHEIM.of("settings_read_build")
             .withArg("version", HostPreflight.controllerVersion())));
-        if (reading != null) lines.addAll(reading.lines(context.access()));
+        if (reading != null) lines.addAll(reading.settingLines(context.access()));
         return said(lines);
     }
 

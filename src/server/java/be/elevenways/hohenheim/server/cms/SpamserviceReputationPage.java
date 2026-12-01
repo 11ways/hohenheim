@@ -9,7 +9,8 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.server.security.ReputationScore;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceUses;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.spamservice.client.ReputationDiagnostic;
@@ -30,9 +31,12 @@ import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
+import be.elevenways.zenit.common.routing.RouteTarget;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -81,7 +85,7 @@ public final class SpamserviceReputationPage extends PanelPage {
 
     static {
         OperationHandlers.attach(READ)
-            .availability((none, access) -> SpamserviceOperations.connectedReason(SpamserviceManager.get()))
+            .availability((none, access) -> SpamservicePartWords.unavailable())
             .handle(call -> SpamserviceRemoteStore.answered(() -> explain(
                 SpamserviceRemoteStore.require(SpamserviceRemoteStore.MANAGED),
                 String.valueOf(Objects.requireNonNull(call.input()).get(IP.getName())).trim())));
@@ -90,7 +94,7 @@ public final class SpamserviceReputationPage extends PanelPage {
     private final Supplier<SpamserviceClient> clientSupplier;
 
     public SpamserviceReputationPage() {
-        this(() -> SpamserviceManager.get().client());
+        this(() -> SpamserviceConnection.get().client());
     }
 
     SpamserviceReputationPage(Supplier<SpamserviceClient> clientSupplier) {
@@ -106,6 +110,12 @@ public final class SpamserviceReputationPage extends PanelPage {
     @Override public boolean showInNav() { return false; }
     @Override public @NonNull String standsUnder() { return HohenheimSlugs.SPAMSERVICE; }
     @Override public @NonNull Icon icon() { return Icon.of("magnifying-glass"); }
+
+    /** While none is set its address opens Settings, Abuse protection (board FO138 2a). */
+    @Override
+    public @Nullable RouteTarget opensInstead(@NonNull AccessContext access) {
+        return SpamserviceRemoteStore.opensInstead(access);
+    }
 
     @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request) {
@@ -127,23 +137,24 @@ public final class SpamserviceReputationPage extends PanelPage {
         vars.put("positiveWeight", settings.positiveWeight());
         vars.put("net", 0L);
 
-        if (ip != null) {
-            SpamserviceClient client = this.clientSupplier.get();
-            if (client == null) {
-                vars.put("error", HohenheimMicrocopy.SPAMSERVICE.of("disconnected")
-                    .asString(conduit));
-            } else {
-                try {
-                    Explanation explained = explain(client, ip);
-                    vars.put("result", Map.of("ip", explained.ip(), "subnet", explained.subnet()));
-                    vars.put("datasets", explained.datasets());
-                    vars.put("negative", explained.negative());
-                    vars.put("positive", explained.positive());
-                    vars.put("weighted", explained.weighted());
-                    vars.put("net", explained.net());
-                } catch (SpamserviceApiException failure) {
-                    vars.put("error", failure.getMessage());
-                }
+        SpamserviceClient client = this.clientSupplier.get();
+        if (client == null) {
+            // While the spam service does not answer the page says the one statement every spam page says.
+            Microcopy unavailable = SpamservicePartWords.unavailable();
+            vars.put("error", (unavailable != null ? unavailable
+                : HohenheimMicrocopy.SPAMSERVICE.of("not_answering_title")).asString(conduit));
+        } else if (ip != null) {
+            try {
+                Explanation explained = explain(client, ip);
+                SpamserviceConnection.get().answered(SpamserviceUses.ADMIN_PAGES);
+                vars.put("result", Map.of("ip", explained.ip(), "subnet", explained.subnet()));
+                vars.put("datasets", explained.datasets());
+                vars.put("negative", explained.negative());
+                vars.put("positive", explained.positive());
+                vars.put("weighted", explained.weighted());
+                vars.put("net", explained.net());
+            } catch (SpamserviceApiException failure) {
+                vars.put("error", SpamservicePartWords.readFailed(failure).asString(conduit));
             }
         }
         return new RenderTemplateResult(HohenheimTemplateIds.SPAMSERVICE_REPUTATION, vars);

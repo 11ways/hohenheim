@@ -8,8 +8,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class UpdateSystemUsersTest {
 
     @Test
-    void dedicatedSpamserviceSystemAccountSurvivesTheDaemonAccountFilter() {
-        assertThat(UpdateSystemUsers.isEligibleUser("spamservice", 997)).isTrue();
+    void daemonAccountsAreFilteredOutAndRootAndPeopleKept() {
+        assertThat(UpdateSystemUsers.isEligibleUser("spamservice", 997)).isFalse();
         assertThat(UpdateSystemUsers.isEligibleUser("daemon", 998)).isFalse();
         assertThat(UpdateSystemUsers.isEligibleUser("root", 0)).isTrue();
         assertThat(UpdateSystemUsers.isEligibleUser("app", 1_000)).isTrue();

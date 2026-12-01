@@ -24,6 +24,7 @@ import be.elevenways.zenit.cms.common.panel.PanelNav;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
+import be.elevenways.zenit.cms.server.page.SettingsPage;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.KnownCapabilities;
@@ -62,8 +63,9 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
         // The linked Hohenheim servers first, then this server's hosts.
         HohenheimSlugs.Cluster.CLUSTER, List.of(HohenheimSlugs.SERVERS, HohenheimSlugs.HOSTS),
         HohenheimSlugs.Cluster.DOMAIN_NAMES, List.of("domains", "certificates", "dns-zones", "released-claims"),
-        // Roles stay a member (their pages stand under Access) but no tab: zenit-auth's People list reaches them.
-        HohenheimSlugs.Cluster.ACCESS, List.of("access-lists", "bans", "users", "auth-providers", "spamservice"),
+        // Roles stay a member (their pages stand under Access) but no tab: zenit-auth's People list reaches them. Abuse
+        // protection is a tab only while a spam service is set (SpamServiceUseJourneyTest), never here.
+        HohenheimSlugs.Cluster.ACCESS, List.of("access-lists", "bans", "users", "auth-providers"),
         HohenheimSlugs.Cluster.LOG, List.of("activity", "inbox", "deliveries"),
         HohenheimSlugs.Cluster.CONFIGURE, List.of("settings", "instance-templates", "runtime-images", "git-providers",
             "task-schedules", "task-runs", "build-info"));
@@ -86,18 +88,19 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
         "roles",
         // Settings: the Notifications and Backups sections list them; a storage record stands under Storages.
         "notifications", HohenheimSlugs.STORAGES, "backup-targets",
-        // Access: the abuse-protection overview page.
-        "spamservice-installation", "spamservice-clients", "spamservice-samples",
-        "spamservice-security-events", "spamservice-words", "spamservice-reputation",
         // Traffic: the Traffic page's Activity tab, the live picture.
         HohenheimSlugs.TRAFFIC_ACTIVITY,
         // Databases: its toolbar and its Database servers card (board FO135 Database-Servers).
         HohenheimSlugs.DATABASE_ENGINES);
 
-    /** The sub-surfaces the abuse-protection front door must link, now that nav does not. */
-    private static final List<String> SPAMSERVICE_SECTIONS = List.of(
-        "spamservice-installation", "spamservice-clients", "spamservice-samples",
-        "spamservice-security-events", "spamservice-words", "spamservice-reputation");
+    /**
+     * The abuse-protection pages: while no spam service is set (as here) each address opens Settings, Abuse protection,
+     * as the tab does (board FO138 2a); while one is set they answer (SpamServiceUseJourneyTest).
+     */
+    private static final List<String> SPAM_PAGES = List.of(HohenheimSlugs.SPAMSERVICE,
+        HohenheimSlugs.SPAMSERVICE_CLIENTS, HohenheimSlugs.SPAMSERVICE_SAMPLES,
+        HohenheimSlugs.SPAMSERVICE_SECURITY_EVENTS, HohenheimSlugs.SPAMSERVICE_WORDS,
+        HohenheimSlugs.SPAMSERVICE_REPUTATION);
 
     @Test
     void adminSidebarIsNineEntriesAndEveryDemotedPeerStaysReachable() throws Exception {
@@ -148,7 +151,8 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
             .isEqualTo("Addresses");
 
         // 4. Demotion removed ENTRIES, not routes: every demoted peer still answers on its own URL, and so does
-        //    every cluster, landing on its first member.
+        //    every cluster, landing on its first member; an abuse-protection page, with no spam service set, opens
+        //    the setting that chooses one.
         List<String> unreachable = new ArrayList<>();
         for (String slug : DEMOTED_SLUGS) {
             int status = adminGet("/admin/" + slug).statusCode();
@@ -168,9 +172,18 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
                 .as("step 4: the '" + cluster.getKey() + "' cluster lands on its first member")
                 .endsWith("/admin/" + cluster.getValue().get(0));
         }
+        for (String slug : SPAM_PAGES) {
+            HttpResponse<String> spam = adminGet("/admin/" + slug);
+            assertThat(spam.statusCode()).as("step 4: /admin/" + slug + " opens elsewhere while none is set")
+                .isEqualTo(302);
+            assertThat(spam.headers().firstValue("Location").orElse(""))
+                .as("step 4: /admin/" + slug + " opens Settings, Abuse protection")
+                .contains("/admin/settings").contains(SettingsPage.partAnchor("spamservice"));
+        }
 
         // 5. And each demoted peer is REACHABLE BY CLICKING, not only by typing: the Apps list's toolbar links what
-        //    an app is made of, and the abuse-protection front door every spamservice sub-surface it swallowed.
+        //    an app is made of; the abuse-protection front door links every spamservice sub-surface while a spam
+        //    service is set (SpamServiceUseJourneyTest).
         String settingsPage = adminGet("/admin/settings").body();
         // The Backups section embeds the Storages list, whose Add and rows open the storage records.
         for (String slug : List.of("notifications", "backup-targets")) {
@@ -179,12 +192,6 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
         String apps = adminGet("/admin/apps").body();
         for (String slug : List.of("sites", "instances", "stacks", "projects")) {
             assertThat(apps).as("step 5: the Apps list links /admin/" + slug).contains("/admin/" + slug);
-        }
-        String overview = adminGet("/admin/spamservice").body();
-        for (String slug : SPAMSERVICE_SECTIONS) {
-            assertThat(overview)
-                .as("step 5: the abuse-protection overview links /admin/" + slug)
-                .contains("/admin/" + slug);
         }
 
         // 6. The sibling catalogs demoted onto a parent list are linked from that list's header.
@@ -314,20 +321,23 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
                 .isEmpty();
         }
 
-        // 12. A hidden entry's page title ends with the sidebar row it stands under, never its own list's name.
+        // 12. A hidden entry's page title ends with the sidebar row it stands under, never its own list's name (a
+        //     spam service set, or the spam clients' address would open Settings instead).
         Map<String, String> titledUnder = Map.of(
             "instance-quotas", HohenheimSlugs.APPS,
             "dns-peers", HohenheimSlugs.Cluster.DOMAIN_NAMES,
             "spamservice-clients", HohenheimSlugs.Cluster.ACCESS,
             "reconcile-findings", HohenheimSlugs.Cluster.CLUSTER);
-        for (Map.Entry<String, String> expected : titledUnder.entrySet()) {
-            String sidebarLabel = admin.entryBySlug(expected.getValue()).label()
-                .tryResolve(LocaleChain.ofTags("en"), MessageResolvers.getDefault());
-            String body = adminGet("/admin/" + expected.getKey()).body();
-            String title = body.substring(body.indexOf("<title>") + "<title>".length(), body.indexOf("</title>"));
-            assertThat(title)
-                .as("step 12: the page of '" + expected.getKey() + "' is titled under its sidebar row")
-                .endsWith(" - " + sidebarLabel);
+        try (FakeSpamservice spam = FakeSpamservice.start(Map.of())) {
+            for (Map.Entry<String, String> expected : titledUnder.entrySet()) {
+                String sidebarLabel = admin.entryBySlug(expected.getValue()).label()
+                    .tryResolve(LocaleChain.ofTags("en"), MessageResolvers.getDefault());
+                String body = adminGet("/admin/" + expected.getKey()).body();
+                String title = body.substring(body.indexOf("<title>") + "<title>".length(), body.indexOf("</title>"));
+                assertThat(title)
+                    .as("step 12: the page of '" + expected.getKey() + "' is titled under its sidebar row")
+                    .endsWith(" - " + sidebarLabel);
+            }
         }
 
         // 13. Databases and Hosts are rows of every admin while their roles run, empty or not, and each list offers

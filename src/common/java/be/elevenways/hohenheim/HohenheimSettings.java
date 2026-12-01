@@ -1073,6 +1073,14 @@ public class HohenheimSettings {
             .restartRequired()
             .build();
 
+        /**
+         * Explicit operator opt-in for a spam service at an address on a private network (another Hohenheim on the
+         * LAN): without it the address an administrator gives reaches the public internet only. Its own app is on
+         * this server's loopback and needs none.
+         */
+        public static final Consumer SPAMSERVICE_PRIVATE_NETWORKS = PrivateNetworkOptIn.consumer(
+            HohenheimIds.id("spamservice_private_networks"), "hohenheim.security.spamservice_allow_private_networks");
+
     }
 
     // --- Managed processes ---

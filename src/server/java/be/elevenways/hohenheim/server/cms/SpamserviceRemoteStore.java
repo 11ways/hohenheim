@@ -1,8 +1,9 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceUses;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.key.IdentityKey;
@@ -20,6 +21,7 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationCall;
@@ -36,16 +38,28 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * The strict-client plumbing the remote Spamservice entries share: their store pages over the management API, the
- * disconnected list notice, and the readers of a remote write's values.
+ * The strict-client plumbing the remote spam service entries share: their store pages over the management API, the
+ * statement a list draws alone while the service does not answer, and the readers of a remote write's values.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
  */
 final class SpamserviceRemoteStore {
 
-    /** The client of the managed runtime, null while it is not ready. */
-    static final Supplier<SpamserviceClient> MANAGED = () -> SpamserviceManager.get().client();
+    /** The client of the spam service in use, null while it does not answer. */
+    static final Supplier<SpamserviceClient> MANAGED = () -> SpamserviceConnection.get().client();
+
+    /** The title of the statement a spam list draws alone while the service does not answer, as on the tab. */
+    static final Microcopy NOT_ANSWERING = HohenheimMicrocopy.SPAMSERVICE.of("not_answering_title");
+
+    /**
+     * Where a spam page's address opens while no spam service is set (board FO138 2a): Settings, Abuse protection, as
+     * the tab does; null while one is set.
+     */
+    static @Nullable RouteTarget opensInstead(@NonNull AccessContext access) {
+        return SpamserviceConnection.get().snapshot().set() ? null
+            : SpamserviceChoicePage.settingsTarget(HohenheimSlugs.ADMIN);
+    }
 
     /**
      * The client an operation writes through, attached by a caller holding its own (a test); an operation the panel
@@ -156,17 +170,21 @@ final class SpamserviceRemoteStore {
         }
     }
 
-    /** @return the service's refusal of a call as the operation's, in the service's own words */
+    /**
+     * @return the service's refusal of a call as the operation's: its own words for a request it judged, the closed
+     *         set's reason for one it never answered (an exchange's failure is no copy)
+     */
     private static @NonNull Violations refusedBy(@NonNull SpamserviceApiException refused) {
-        return Violations.ofForm(HohenheimMicrocopy.SPAMSERVICE.of("service_refused")
-            .withArg("reason", HohenheimViolations.reasonOf(refused)));
+        return Violations.ofForm(refused.status() == 0
+            ? SpamservicePartWords.readFailed(refused)
+            : HohenheimMicrocopy.SPAMSERVICE.of("service_refused").withArg("reason", refused.getMessage()));
     }
 
-    /** @return the refusal of a call while the service does not answer, in the words its lifecycle verbs use */
+    /** @return the refusal of a call while the service does not answer, in the words every spam page says */
     private static @NonNull DomainRefusal unanswered() {
-        Microcopy reason = SpamserviceOperations.connectedReason(SpamserviceManager.get());
+        Microcopy reason = SpamservicePartWords.unavailable();
         return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "the spam service does not answer",
-            reason != null ? reason : HohenheimMicrocopy.SPAMSERVICE.of("disconnected"));
+            reason != null ? reason : HohenheimMicrocopy.SPAMSERVICE.of("not_answering_title"));
     }
 
     /**
@@ -228,15 +246,20 @@ final class SpamserviceRemoteStore {
     }
 
     /**
-     * The disconnected notice, off this request's page read; a read with no request to carry the outcome still says
-     * so when no client exists at all.
+     * Why the entry's list cannot be read, off this request's page read (ResourceList.unavailable): the list then draws
+     * the one statement alone, never an empty table. A read with no request to carry the outcome still says so when no
+     * client exists at all.
      */
-    static @NonNull Function<AccessContext, @Nullable Microcopy> notice(@NonNull Identifier entry,
-                                                                       @NonNull Supplier<SpamserviceClient> clients) {
+    static @NonNull Function<AccessContext, @Nullable Microcopy> unavailable(@NonNull Identifier entry,
+                                                                            @NonNull Supplier<SpamserviceClient> clients) {
         return access -> {
             Boolean unavailable = outcome(entry, access);
             boolean failed = unavailable != null ? unavailable : clients.get() == null;
-            return failed ? HohenheimMicrocopy.SPAMSERVICE.of("disconnected") : null;
+            if (!failed) {
+                return null;
+            }
+            Microcopy reason = SpamservicePartWords.unavailable();
+            return reason != null ? reason : HohenheimMicrocopy.SPAMSERVICE.of("not_answering_title");
         };
     }
 
@@ -259,6 +282,7 @@ final class SpamserviceRemoteStore {
         try {
             PageResult<T> page = fetch.apply(client);
             remember(entry, access, false);
+            SpamserviceConnection.get().answered(SpamserviceUses.ADMIN_PAGES);
             return new RecordPage<>(page.items(),
                 PageWindow.of(applied.page(), page.total(), applied.schema().pageSize(), PageWindow.OutOfRange.EMPTY),
                 page.total());

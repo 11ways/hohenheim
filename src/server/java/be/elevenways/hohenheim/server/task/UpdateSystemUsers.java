@@ -9,7 +9,6 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.hohenheim.model.SystemUserModel;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -170,7 +169,6 @@ public class UpdateSystemUsers extends ScheduledTask {
     }
 
     static boolean isEligibleUser(String name, int uid) {
-        return uid == 0 || uid >= 1000 || "nobody".equals(name)
-            || SpamserviceManager.DEDICATED_SYSTEM_USER.equals(name);
+        return uid == 0 || uid >= 1000 || "nobody".equals(name);
     }
 }

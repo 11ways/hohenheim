@@ -28,7 +28,8 @@ import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.quota.QuotaReconciler;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
@@ -112,10 +113,10 @@ public class ServerMain {
             HostStep.on(HohenheimRoles.Role.PROXY, "release recovery",
                 "release recovery skipped, no sites are served here", ServerMain::recoverReleases),
             HostStep.always("shutdown registration", ServerMain::registerShutdown),
-            // The manager owns its own platform-thread lifecycle lane; never hold
-            // HTTP/proxy/DNS startup on its readiness.
-            HostStep.on(HohenheimRoles.Role.FIREWALL, "spamservice", "spamservice manager not booted",
-                () -> SpamserviceManager.get().boot()),
+            // The spam service it uses: its own app put online for a former child process, then the connection, which
+            // retries in the background; never hold HTTP/proxy/DNS startup on its answer.
+            HostStep.on(HohenheimRoles.Role.FIREWALL, "spamservice", "spam service connection not booted",
+                SpamserviceApp::boot),
             HostStep.on(HohenheimRoles.Role.PROXY, "proxy listeners", "proxy listeners not started",
                 ServerMain::startProxy),
             HostStep.on(HohenheimRoles.Role.DNS, "dns", "zone store, federation and DNS listeners not started",
@@ -130,7 +131,7 @@ public class ServerMain {
      * Every shutdown step, in order, each one independent of the others.
      *
      * AIDEV-NOTE: a step that throws is logged and the next one still runs ({@link HostStep#stop}). They used to
-     * share one lambda, so a throwing proxy or DNS stop skipped the Spamservice process-group
+     * share one lambda, so a throwing proxy or DNS stop skipped the old spam service child's process-group
      * cleanup (a setsid child that outlives the JVM outside systemd), the journalctl follow
      * and the host lease hand-back. The ingress stops first, then what it feeds (the ban
      * writer), then the workers, and the host leases go back last: every step that writes
@@ -158,7 +159,7 @@ public class ServerMain {
                 }
             }),
             HostStep.always("sftp server", HohenheimSftp::stop),
-            HostStep.always("spamservice", () -> SpamserviceManager.get().shutdown()),
+            HostStep.always("spamservice", () -> SpamserviceConnection.get().shutdown()),
             // Destroy the journalctl child; a leaked follow survives the JVM.
             HostStep.always("ssh auth watcher", SshAuthWatcher.INSTANCE::stop),
             // The automatic bans the stopped listeners and watcher queued are written now, not after the close.

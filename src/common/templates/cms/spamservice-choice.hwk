@@ -1,0 +1,4 @@
+{#- The spam service this Hohenheim uses, the part Settings, Abuse protection draws above the spam service's own
+    settings (SettingsPage.Mount#withPart): the page draws the part's forms outside its save form. -#}
+{% declare part: SpamserviceChoiceState %}
+<hh-spam-choice part={% part %} picked={% part.picked %}></hh-spam-choice>

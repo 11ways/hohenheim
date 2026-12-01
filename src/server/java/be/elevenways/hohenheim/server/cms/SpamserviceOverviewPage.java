@@ -4,7 +4,16 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SpamserviceUse;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceUses;
+import be.elevenways.hohenheim.spamservice.SpamserviceChoiceState;
+import be.elevenways.spamservice.client.SpamserviceClient;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.spamservice.client.ServiceStatus;
@@ -27,14 +36,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Runtime readiness and aggregate Spamservice control-plane overview, and THE front door
- * of the abuse-protection subsystem.
+ * The Abuse protection tab under Access and THE front door of the abuse-protection subsystem: the spam service's
+ * lists and its readiness while it answers, the one statement of board FO138 frame 2b while it does not, and nothing at
+ * all while none is set (the tab is then not offered and its address leads to Settings, Abuse protection).
  *
- * AIDEV-NOTE: this page is the reason the five spamservice sub-resources and the reputation
- * page are showInNav(false). Six near-identical "Spamservice ..." entries used to open the
- * Security group and taught a newcomer nothing about which one to click. The links below are
- * the reachability half of that demotion -- deleting one hides a working surface behind a
- * URL nobody types, so they are covered by AdminNavigationJourneyTest.
+ * AIDEV-NOTE: this page is the reason the five spamservice sub-resources and the reputation page are showInNav(false).
+ * The links below are the reachability half of that demotion, so they are covered by AdminNavigationJourneyTest.
  */
 public final class SpamserviceOverviewPage extends PanelPage {
 
@@ -47,10 +54,6 @@ public final class SpamserviceOverviewPage extends PanelPage {
 
     /** The demoted sub-surfaces, in the order an operator meets them. */
     private static final List<Section> SECTIONS = List.of(
-        new Section(HohenheimSlugs.SPAMSERVICE_INSTALLATION,
-            HohenheimMicrocopy.SPAMSERVICE.of("installation"),
-            HohenheimMicrocopy.SPAMSERVICE.of("installation_hint"),
-            Icon.of("download")),
         new Section(HohenheimSlugs.SPAMSERVICE_CLIENTS,
             HohenheimMicrocopy.SPAMSERVICE_CLIENT.of("plural"),
             CmsSupport.navHint(HohenheimMicrocopy.SPAMSERVICE_CLIENT), Icon.of("users")),
@@ -81,46 +84,57 @@ public final class SpamserviceOverviewPage extends PanelPage {
     @Override public @NonNull Icon icon() { return Icon.of("shield"); }
 
     @Override
+    public boolean hasInScopeRecords(@NonNull AccessContext access) {
+        return SpamserviceConnection.get().snapshot().set();
+    }
+
+    /** While none is set the tab is not offered and its address opens Settings, Abuse protection (board FO138 2a). */
+    @Override
+    public @Nullable RouteTarget opensInstead(@NonNull AccessContext access) {
+        return SpamserviceRemoteStore.opensInstead(access);
+    }
+
+    @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request) {
         Conduit conduit = request.conduit();
-        SpamserviceManager manager = SpamserviceManager.get();
-        SpamserviceManager.Snapshot snapshot = manager.snapshot();
+        SpamserviceConnection.Snapshot snapshot = SpamserviceConnection.get().snapshot();
         Map<String, Object> vars = new LinkedHashMap<>();
-        vars.put("title", HohenheimMicrocopy.SPAMSERVICE.of("overview")
-            .asString(conduit));
-        vars.put("runtime", Map.ofEntries(
-            Map.entry("configured", snapshot.configured()), Map.entry("enabled", snapshot.enabled()),
-            Map.entry("state", snapshot.state()), Map.entry("pid", snapshot.pid() != null ? snapshot.pid() : ""),
-            Map.entry("baseUrl", snapshot.baseUrl() != null ? snapshot.baseUrl() : ""),
-            Map.entry("artifactHash", snapshot.artifactHash() != null ? snapshot.artifactHash() : ""),
-            Map.entry("crashes", snapshot.consecutiveCrashes()),
-            Map.entry("error", snapshot.lastError() != null ? snapshot.lastError() : "")));
+        vars.put("title", HohenheimMicrocopy.SPAMSERVICE.of("overview").asString(conduit));
         vars.put("sections", sections(request));
         vars.put("connected", false);
-        vars.put("ready", snapshot.ready());
-        vars.put("service", Map.of());
+        vars.put("ready", false);
         vars.put("checks", List.of());
         vars.put("summary", Map.of());
-        vars.put("error", snapshot.lastError() != null ? snapshot.lastError() : "");
-
-        if (manager.client() != null) {
-            try {
-                ServiceStatus status = manager.requireClient().status();
-                ServiceSummary summary = manager.requireClient().summary();
-                vars.put("connected", true);
-                // The readiness FACT off the clientlib's own vocabulary: an unrecognized or
-                // absent token parses to UNKNOWN, which is never ready.
-                vars.put("ready", status.status().isReady());
-                vars.put("service", Map.of("status", status.status().token(),
-                    "service", status.service(),
-                    "managementApi", status.managementApi()));
-                vars.put("checks", status.checks().entrySet().stream().map(entry -> Map.<String, Object>of(
-                    "name", entry.getKey(), "ok", entry.getValue())).toList());
-                vars.put("summary", summary(summary));
-                vars.put("error", "");
-            } catch (SpamserviceApiException failure) {
-                vars.put("error", failure.getMessage());
-            }
+        vars.put("error", "");
+        SpamserviceClient client = SpamserviceConnection.get().client();
+        if (client == null) {
+            Microcopy statement = SpamservicePartWords.unavailable(snapshot);
+            vars.put("statement", statement == null ? "" : statement.asString(conduit));
+            SpamserviceChoiceState part = SpamserviceChoicePage.part(request);
+            vars.put("testForm", part == null ? null : part.forms().stream()
+                .filter(form -> form.id().equals(part.testForm())).findFirst().orElse(null));
+            Row app = snapshot.use() == SpamserviceUse.OWN ? SpamserviceApp.appOf(snapshot.instanceId()) : null;
+            vars.put("openUrl", app != null ? InstanceParts.recordRoute(request.panelSlug(), app, null).toUrl()
+                : SpamserviceChoicePage.settingsAddress(request.panelSlug()));
+            vars.put("openLabel", (app != null
+                ? HohenheimMicrocopy.SPAMSERVICE.of("open_app").withArg("app",
+                    String.valueOf((Object) app.get(InstanceModel.NAME)))
+                : HohenheimMicrocopy.SPAMSERVICE.of("open_settings")).asString(conduit));
+            return new RenderTemplateResult(HohenheimTemplateIds.SPAMSERVICE_OVERVIEW, vars);
+        }
+        try {
+            ServiceStatus status = client.status();
+            ServiceSummary summary = client.summary();
+            SpamserviceConnection.get().answered(SpamserviceUses.ADMIN_PAGES);
+            vars.put("connected", true);
+            // The readiness FACT off the clientlib's own vocabulary: an unrecognized or absent token parses to
+            // UNKNOWN, which is never ready.
+            vars.put("ready", status.status().isReady());
+            vars.put("checks", status.checks().entrySet().stream().map(entry -> Map.<String, Object>of(
+                "name", entry.getKey(), "ok", entry.getValue())).toList());
+            vars.put("summary", summary(summary));
+        } catch (SpamserviceApiException failure) {
+            vars.put("error", SpamservicePartWords.readFailed(failure).asString(conduit));
         }
         return new RenderTemplateResult(HohenheimTemplateIds.SPAMSERVICE_OVERVIEW, vars);
     }

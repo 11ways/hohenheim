@@ -3145,16 +3145,7 @@
     "text": "Netwerk",
     "scope": "hohenheim_nav"
   },
-  "test": [
-    {
-      "text": "Test versturen",
-      "scope": "notification_channel"
-    },
-    {
-      "text": "Verbinding testen",
-      "scope": "spamservice"
-    }
-  ],
+  "test": [{"text": "Test versturen", "scope": "notification_channel"}, {"text": "Testen", "scope": "spamservice"}],
   "test_failed_unknown": {
     "text": "het transport gaf geen reden",
     "scope": "notification_channel"
@@ -5204,10 +5195,6 @@
     "text": "Basis-URL",
     "scope": "spamservice"
   },
-  "crashes": {
-    "text": "Opeenvolgende crashes",
-    "scope": "spamservice"
-  },
   "readiness": {
     "text": "Gereedheid",
     "scope": "spamservice"
@@ -5218,30 +5205,6 @@
   },
   "not_configured": {
     "text": "De Spamservice-installatie is nog niet geconfigureerd.",
-    "scope": "spamservice"
-  },
-  "not_enabled": {
-    "text": "Spamservice is uitgeschakeld. Schakel het in en bewaar eerst.",
-    "scope": "spamservice"
-  },
-  "not_connected": {
-    "text": "Spamservice draait, maar de beheer-API is nog niet verbonden.",
-    "scope": "spamservice"
-  },
-  "settings_not_configured": {
-    "text": "Misbruikbescherming is nog niet ingesteld, dus er zijn geen instellingen om te tonen. Stel eerst de installatie in onder Toegang, Misbruikbescherming, Installatie.",
-    "scope": "spamservice"
-  },
-  "settings_not_enabled": {
-    "text": "Misbruikbescherming staat uit, dus de instellingen kunnen niet gelezen worden. Schakel ze in onder Toegang, Misbruikbescherming, Installatie om ze te wijzigen.",
-    "scope": "spamservice"
-  },
-  "settings_not_running": {
-    "text": "Misbruikbescherming staat aan maar draait niet, dus de instellingen kunnen niet gelezen worden. Start ze onder Toegang, Misbruikbescherming.",
-    "scope": "spamservice"
-  },
-  "settings_not_connected": {
-    "text": "Misbruikbescherming draait, maar Hohenheim bereikt de beheer-API nog niet. Toegang, Misbruikbescherming vertelt waarom.",
     "scope": "spamservice"
   },
   "settings_unreachable": {
@@ -5274,10 +5237,6 @@
   },
   "confirmed_counts": {
     "text": "Bevestigd: {$spam :integer} spam, {$ham :integer} ham",
-    "scope": "spamservice"
-  },
-  "start_hint": {
-    "text": "Start het geconfigureerde lokale Spamservice-proces.",
     "scope": "spamservice"
   },
   "stop": [
@@ -5340,10 +5299,6 @@
       "scope": "power_operation"
     }
   ],
-  "restart_hint": {
-    "text": "Herstart Spamservice en laad de runtimeconfiguratie opnieuw.",
-    "scope": "spamservice"
-  },
   "restart_confirm": [
     {
       "text": "Spamservice nu herstarten? Verzoeken zijn kort onbeschikbaar.",
@@ -5354,22 +5309,6 @@
       "scope": "instance"
     }
   ],
-  "test_hint": {
-    "text": "Roep het strikte managementstatus-endpoint aan.",
-    "scope": "spamservice"
-  },
-  "start_ok": {
-    "text": "Start van Spamservice aangevraagd",
-    "scope": "spamservice"
-  },
-  "stop_ok": {
-    "text": "Spamservice gestopt",
-    "scope": "spamservice"
-  },
-  "restart_ok": {
-    "text": "Herstart van Spamservice aangevraagd",
-    "scope": "spamservice"
-  },
   "trusted": {
     "text": "Vertrouwde rapporteur",
     "scope": "spamservice_client"
@@ -8642,16 +8581,7 @@
       "scope": "game_domain"
     }
   ],
-  "save": [
-    {
-      "text": "Opslaan",
-      "scope": "instance_files"
-    },
-    {
-      "text": "Opslaan",
-      "scope": "game_domain"
-    }
-  ],
+  "save": [{"text": "Opslaan", "scope": "instance_files"}, {"text": "Opslaan", "scope": "game_domain"}, {"text": "Opslaan", "scope": "spamservice"}],
   "upload": [
     {
       "text": "Uploaden",
@@ -9211,10 +9141,6 @@
   },
   "auth_provider_in_use": {
     "text": "Auth-provider {$name} bewaakt nog {$sites} en wordt genoemd door {$rules}; wijs ze eerst een andere provider toe",
-    "scope": "violations"
-  },
-  "system_user_in_use": {
-    "text": "Systeemgebruiker {$name} is de gebruiker waaronder de Spamservice-installatie draait; wijs eerst een andere gebruiker toe",
     "scope": "violations"
   },
   "server_migration_target": {
@@ -11772,28 +11698,7 @@
     "text": "Poorten waarop het rechtstreeks antwoordt, naast zijn adressen.",
     "scope": "instance_overview"
   },
-  "address": [
-    {
-      "text": "Adres",
-      "scope": "instance_overview"
-    },
-    {
-      "text": "Proxy naar een adres",
-      "scope": "upstream_kind"
-    },
-    {
-      "text": "Verzoeken doorsturen naar een adres dat je zelf opgeeft (host, poort of unix-socket)",
-      "scope": "upstream_kind_description"
-    },
-    {
-      "text": "Adres",
-      "scope": "app_list"
-    },
-    {
-      "text": "Adres",
-      "scope": "put_online"
-    }
-  ],
+  "address": [{"text": "Adres", "scope": "instance_overview"}, {"text": "Proxy naar een adres", "scope": "upstream_kind"}, {"text": "Verzoeken doorsturen naar een adres dat je zelf opgeeft (host, poort of unix-socket)", "scope": "upstream_kind_description"}, {"text": "Adres", "scope": "app_list"}, {"text": "Adres", "scope": "put_online"}, {"text": "Adres", "scope": "spamservice"}],
   "protocol": [
     {
       "text": "Protocol",
@@ -11972,10 +11877,6 @@
   },
   "sections": {
     "text": "Onderdelen",
-    "scope": "spamservice"
-  },
-  "installation_hint": {
-    "text": "De misbruikbeschermingsdienst zelf installeren, bijwerken of verwijderen.",
     "scope": "spamservice"
   },
   "reputation_hint": {
@@ -16830,10 +16731,7 @@
     "text": "De hostnaam die bezoekers typen. Je kunt later meer adressen toevoegen.",
     "scope": "put_online"
   },
-  "address_help": {
-    "text": "De hostnaam die bezoekers typen. Laat leeg om het later een adres te geven. Je kunt dan ook meer adressen toevoegen.",
-    "scope": "put_online"
-  },
+  "address_help": [{"text": "De hostnaam die bezoekers typen. Laat leeg om het later een adres te geven. Je kunt dan ook meer adressen toevoegen.", "scope": "put_online"}, {"text": "Het adres van de spamdienst, zoals https://spamservice.example.com.", "scope": "spamservice"}],
   "https_automatic": {
     "text": "Automatisch (Let's Encrypt)",
     "scope": "put_online"
@@ -20678,7 +20576,7 @@
   ],
   "list_deploys": {"text": "Deploys tonen", "scope": "instance"},
   "list": {"text": "Variabelen tonen", "scope": "instance_variable"},
-  "set": {"text": "Variabele instellen", "scope": "instance_variable"},
+  "set": [{"text": "Variabele instellen", "scope": "instance_variable"}, {"text": "De spamdienst kiezen", "scope": "spamservice"}],
   "unset": {"text": "Variabele verwijderen", "scope": "instance_variable"},
   "generate_secret": {"text": "Geheim genereren", "scope": "instance_variable"},
   "reaches_at_deploy": {"text": "De app krijgt de wijziging bij de volgende deploy.", "scope": "instance_variable"},
@@ -21710,10 +21608,8 @@
   "keyed_change_only": {"text": "{$name} hernoemt er een die bestaat; deze sleutels noemen er nog geen.", "scope": "violations"},
   "build_hook_no_account": {"text": "De URL van een build hook wordt alleen getoond aan het account dat hem maakte, en achter deze aanroep staat geen account.", "scope": "violations"},
   "build_hook_urls_waiting": {"text": "Build hook-URL's die een assistent voor u maakte, alleen nu getoond: {$urls}", "scope": "build_hook"},
-  "mcp_tool_spam_service_set": {"text": "Stelt de spamdienst in die deze Hohenheim zelf draait: of hij draait, zijn poort, het serveraccount waaronder hij draait en zijn heapgrootte. Alleen wat u stuurt wijzigt. Bewaren brengt de draaiende dienst op de achtergrond in lijn: spam_service_test toont of hij antwoordt, spam_service_power start, stopt of herstart hem met de hand. Een ingeschakelde dienst start niet zonder serveraccount. Zijn score-instellingen leest u met settings_read section=spam. Alleen voor beheerders. Antwoordt de geschreven instellingen.", "scope": "hohenheim"},
-  "mcp_tool_spam_service_power": {"text": "Start, stopt of herstart de spamdienst die deze Hohenheim zelf draait; hij heeft geen code. Starten en herstarten vragen dat hij ingeschakeld is (spam_service_set enabled); stoppen vraagt dat hij draait en laat enabled zoals het is. Stoppen en herstarten maken de dienst intussen onbeschikbaar, en elke spamtool wordt geweigerd tot hij weer antwoordt. Het werk loopt op de achtergrond verder: spam_service_test toont wanneer hij antwoordt. Alleen voor beheerders. Antwoordt dat het gevraagd werd.", "scope": "hohenheim"},
-  "mcp_spam_service_action": {"text": "Of de dienst start, stopt of herstart; herstarten laadt ook zijn configuratie opnieuw.", "scope": "hohenheim"},
-  "mcp_tool_spam_service_test": {"text": "Vraagt de spamdienst die deze Hohenheim zelf draait nu naar zijn status; hij heeft geen code. Het wijzigt niets in de dienst, maar schrijft per controle een activiteitsregel. Geweigerd zolang de dienst niet ingesteld, uitgeschakeld, niet actief of nog niet verbonden is, elk in een eigen zin. Alleen voor beheerders. Antwoordt de status die de dienst meldt, of waarom hij niet antwoordde.", "scope": "hohenheim"},
+  "mcp_tool_spam_service_set": {"text": "De enige manier om de spamdienst te kiezen die deze Hohenheim gebruikt. use=own: Hohenheim draait er een als app op deze server en verbindt zichzelf ermee. use=address met address en key: hij vraagt die spamdienst eerst en wordt geweigerd, zonder iets te bewaren, tenzij die antwoordt en de sleutel aanvaardt. use=none gebruikt er geen meer. Er wordt niets verwijderd of gestopt: het antwoord zegt wat er met de andere gebeurt. De sleutel gaat erin als geheim en wordt nooit geantwoord. Alleen voor beheerders.", "scope": "hohenheim"},
+  "mcp_tool_spam_service_test": {"text": "Vraagt de spamdienst die nu in gebruik is: hij antwoordt en aanvaardt de sleutel, weigert de sleutel, antwoordt niet, of is te oud. Er verandert niets. Geweigerd zolang er geen is ingesteld. Alleen voor beheerders.", "scope": "hohenheim"},
   "mcp_tool_spam_word_set": {"text": "Voegt een gescoord woord of zinsdeel van het woordenboek van de spamdienst toe, wijzigt of verwijdert het: een inzending die het bevat weegt zoveel punten richting spam. Een woord heet naar zichzelf en zijn word_language: hetzelfde paar opnieuw wijzigt het, remove neemt het weg. Alleen wat u stuurt wijzigt. De spamdienst moet draaien. Een gewijzigde score of een verwijderd woord wordt nergens bewaard. Alleen voor beheerders. Antwoordt of het woord toegevoegd, gewijzigd of verwijderd werd.", "scope": "hohenheim"},
   "mcp_tool_spam_reputation_read": {"text": "Verklaart de reputatie van een IP-adres zoals deze Hohenheim die weegt voor automatische bans: de IP-datasets die het kennen (hosting, VPN, Tor en dergelijke, die nooit meetellen voor een ban), het aantal negatieve en positieve beveiligingsgebeurtenissen per categorie, de gewogen score per categorie en de nettoscore tegenover de bandrempel. De spamdienst moet draaien. Het wijzigt niets; bannen doet ban_set. Alleen voor beheerders.", "scope": "hohenheim"},
   "mcp_tool_notification_channel_set": {"text": "Maakt of wijzigt een meldingskanaal (NC2): een webhook (Slack, Discord of algemene JSON) waar deze Hohenheim zijn meldingen naartoe stuurt, en welke meldingen het krijgt. Een kanaal zonder gebeurtenissen krijgt elke gebeurtenis, ook die een latere versie toevoegt. Elke melding komt ook in de inbox van elke beheerder. De URL gaat er eenmaal in en wordt nooit meer getoond. Stuur een testmelding met test code=NC2; na delete stoppen zijn meldingen stil. Alleen voor beheerders. Antwoordt de code.", "scope": "hohenheim"},
@@ -21734,7 +21630,6 @@
   "mcp_code_app_webhook_set": {"text": "De app waarvan de push-webhook geregistreerd wordt (AP12).", "scope": "hohenheim"},
   "mcp_tool_app_deploy_list": {"text": "Somt de deploys van een app op en de builds die er nooit een werden, nieuwste eerst, een pagina tegelijk, elk met zijn code (RL4, BU7), status, commit, aanleiding, start en duur; logs leest het logboek van een code. Antwoordt een pagina; bij meer dan een, welke van hoeveel.", "scope": "hohenheim"},
   "mcp_code_app_deploy_list": {"text": "De app waarvan de deploys opgesomd worden (AP12).", "scope": "hohenheim"},
-  "set_spamservice_installation_description": {"text": "Bewaart de installatie van de spamdienst zoals haar formulier dat doet: of hij draait, zijn poort, zijn hostaccount en zijn heapgrootte; een weggelaten instelling blijft zoals ze is.", "scope": "hohenheim"},
   "set_spamservice_word_description": {"text": "Voegt het spamwoord dat zijn tekst en taal noemen toe, wijzigt of verwijdert het, zoals de woordenboekpagina het schrijft; een weggelaten instelling blijft zoals ze is.", "scope": "hohenheim"},
   "read_spamservice_reputation_description": {"text": "Verklaart de reputatie van één IP-adres zoals de reputatiepagina dat doet: zijn datasets, zijn aantallen gebeurtenissen en zijn gewogen score.", "scope": "hohenheim"},
   "create_notification_channel": {"text": "Een meldingskanaal toevoegen", "scope": "hohenheim"},
@@ -21743,10 +21638,6 @@
   "change_notification_channel_description": {"text": "Wijzigt wat de aanroep stuurt van een meldingskanaal via zijn eigen formulier; elke andere instelling blijft zoals ze is.", "scope": "hohenheim"},
   "delete_notification_channel": {"text": "Een meldingskanaal verwijderen", "scope": "hohenheim"},
   "delete_notification_channel_description": {"text": "Verwijdert een meldingskanaal via de eigen verwijdering van de kanalenlijst; zijn meldingen stoppen stil.", "scope": "hohenheim"},
-  "spam_service_host_account": {"text": "Het account op Hohenheims eigen server waaronder de dienst draait, op zijn code (SU12); list kind=server_account toont ze.", "scope": "help"},
-  "spam_service_enabled": {"text": "Of Hohenheim de spamdienst op zijn eigen machine draait; uit stopt hem.", "scope": "help"},
-  "spam_service_port": {"text": "De lokale poort waarop de spamdienst luistert.", "scope": "help"},
-  "spam_service_max_heap": {"text": "Het meeste heapgeheugen dat het Java-proces van de spamdienst mag gebruiken.", "scope": "help"},
   "spam_word_word": {"text": "Het woord of zinsdeel om te scoren, zoals het in ingezonden tekst staat.", "scope": "help"},
   "spam_word_language": {"text": "De taal waarin het woord telt, een ISO 639-3-code zoals nld; weggelaten, elke taal. Deel van de sleutel van het woord.", "scope": "help"},
   "spam_word_score": {"text": "Punten die het woord richting spam telt; negatieve punten trekken richting gewenste mail. Nodig om een woord toe te voegen.", "scope": "help"},
@@ -21758,7 +21649,6 @@
   "notification_channel_url": {"text": "De webhook-URL waar meldingen naartoe gaan; Slack en Discord dragen er hun token in, dus hij wordt nooit meer getoond.", "scope": "help"},
   "spam_word_duplicates": {"text": "{$word} staat {$count} keer in het woordenboek voor deze taal; verwijder eerst de dubbels in het paneel.", "scope": "violations"},
   "spam_word_score_needed": {"text": "Geef een score om een spamwoord toe te voegen.", "scope": "violations"},
-  "set_spamservice_installation": [{"text": "De spamdienst instellen", "scope": "hohenheim"}, {"text": "{$actor} wijzigde de installatie van de spamdienst", "scope": "hohenheim", "target": "happened"}],
   "set_spamservice_word": [{"text": "Een spamwoord instellen", "scope": "hohenheim"}, {"text": "{$actor} stelde een spamwoord in", "scope": "hohenheim", "target": "happened"}],
   "read_spamservice_reputation": [{"text": "De reputatie van een IP-adres verklaren", "scope": "hohenheim"}, {"text": "{$actor} las de reputatie van een IP-adres", "scope": "hohenheim", "target": "happened"}],
   "service_refused": {"text": "De spamdienst weigerde het: {$reason}", "scope": "spamservice"},
@@ -22284,7 +22174,7 @@
   "follows_host_notice": {"text": "Deze opslag volgt de server {$host}: het adres, de login, de aanmeldsleutel en de vastgezette serversleutel komen bij elk gebruik uit de gegevens van die server. Wijzig ze daar; wilt u back-ups ergens anders heen sturen, voeg dan een nieuwe opslag toe.", "scope": "backup_target"},
   "room_read_lead": {"text": "Gelezen op {$at :datetime}.", "scope": "backup_target"},
   "manage_storage_description": {"text": "Deze opslagplaats bewerken, testen en verwijderen.", "scope": "capability"},
-  "use": {"text": "Gebruiken", "scope": "capability"},
+  "use": [{"text": "Gebruiken", "scope": "capability"}, {"text": "De spamdienst die hij gebruikt", "scope": "spamservice"}],
   "use_description": {"text": "De mensen van een project mogen van dit sjabloon een nieuwe server maken, of er een op deze host laten plaatsen.", "scope": "capability"},
   "site_storage_not_usable": {"text": "Opslagplaats '{$storage}' is er geen waarin u de bestanden van deze site mag bewaren", "scope": "violations"},
   "backup_target_database_own": {"text": "Opslag {$name} bewaart de dumps van {$databases}; kies er eerst een andere opslag voor", "scope": "violations"},
@@ -22667,5 +22557,97 @@
   "capture_stop_first": {"text": "{$app} is niet gestopt: stop hem eerst en leg hem dan vast als sjabloon.", "scope": "instance"},
   "capture_kind_unsupported": {"text": "{$app} kan op deze manier geen sjabloon worden: alleen een gestopte systeemcontainer of virtuele machine wordt er zo een. Het sjabloon van een container-app maakt u met template_set vanuit zijn image.", "scope": "instance"},
   "backups_kept": {"text": ".match {$count :number}\none {{Zijn back-up {$backups} blijft bewaard: een app verwijderen verwijdert geen van zijn back-ups; verwijder hem met zijn code wanneer hij niet meer nodig is.}}\n* {{Zijn {$count :number} back-ups blijven bewaard ({$backups}): een app verwijderen verwijdert geen van zijn back-ups; verwijder elk met zijn code wanneer ze niet meer nodig zijn.}}", "scope": "instance"},
-  "move_volumes_first": {"text": "Verhuis eerst zijn volumes", "scope": "instance_overview"}
+  "move_volumes_first": {"text": "Verhuis eerst zijn volumes", "scope": "instance_overview"},
+  "choice_heading": {"text": "De spamdienst die deze Hohenheim gebruikt", "scope": "spamservice"},
+  "use_own": {"text": "Er een op deze Hohenheim draaien", "scope": "spamservice"},
+  "use_own_hint": {"text": "Hohenheim zet hem online als app en verbindt zichzelf ermee. U geeft geen adres en geen sleutel.", "scope": "spamservice"},
+  "use_address": {"text": "Er een op een adres gebruiken", "scope": "spamservice"},
+  "use_address_hint": {"text": "Een die ergens anders draait. U geeft zijn adres en een sleutel.", "scope": "spamservice"},
+  "use_none": {"text": "Geen", "scope": "spamservice"},
+  "use_required": {"text": "Kies welke spamdienst deze Hohenheim gebruikt: own, address of none.", "scope": "spamservice"},
+  "address_required": {"text": "Geef het adres van de spamdienst.", "scope": "spamservice"},
+  "address_invalid": {"text": "Dit is geen adres: geef er een dat met https:// of http:// begint.", "scope": "spamservice"},
+  "key": {"text": "Sleutel", "scope": "spamservice"},
+  "key_help": {"text": "De sleutel die de spamdienst gaf. Hij wordt eenmaal geschreven en nooit meer getoond.", "scope": "spamservice"},
+  "key_required": {"text": "Geef de sleutel die de spamdienst gaf.", "scope": "spamservice"},
+  "key_placeholder": {"text": "Plak de sleutel die de spamdienst gaf", "scope": "spamservice"},
+  "key_new_placeholder": {"text": "Plak de nieuwe sleutel", "scope": "spamservice"},
+  "key_replacing": {"text": "De oude sleutel blijft in gebruik tot Opslaan de nieuwe aanvaardt.", "scope": "spamservice"},
+  "key_set": {"text": "Ingesteld op {$at :datetime}. Hij wordt niet meer getoond.", "scope": "spamservice"},
+  "replace_key": {"text": "De sleutel vervangen", "scope": "spamservice"},
+  "app": {"text": "App", "scope": "spamservice"},
+  "app_hint": {"text": "Starten en stoppen, logboeken, back-ups, geheugen en poort staan op de pagina van de app.", "scope": "spamservice"},
+  "app_line_running": {"text": "{$code}, draait", "scope": "spamservice"},
+  "app_line_stopped": {"text": "{$code}, gestopt", "scope": "spamservice"},
+  "stop_using": {"text": "Niet meer gebruiken", "scope": "spamservice"},
+  "stop_using_confirm_own": {"text": "Hohenheim gebruikt dan geen spamdienst meer. De app {$app} blijft draaien, met zijn gegevens, tot u hem op zijn pagina stopt.", "scope": "spamservice"},
+  "stop_using_confirm_address": {"text": "Hohenheim gebruikt dan geen spamdienst meer en vergeet zijn adres en sleutel. Tot er weer een is ingesteld, wordt niemand op reputatie geblokkeerd en worden er geen gebeurtenissen gemeld.", "scope": "spamservice"},
+  "used_for": {"text": "Hohenheim gebruikt hem voor", "scope": "spamservice"},
+  "last_time": {"text": "Laatste keer", "scope": "spamservice"},
+  "use_never": {"text": "nog niet", "scope": "spamservice"},
+  "use_last": {"text": "{$at :datetime}", "scope": "spamservice"},
+  "last_answered": {"text": "Laatst geantwoord op {$at :datetime}.", "scope": "spamservice"},
+  "never_answered": {"text": "Hij heeft nog niet geantwoord.", "scope": "spamservice"},
+  "switch_to_own": {"text": "Hohenheim gebruikt de app {$app} weer, met de gegevens die hij heeft, en start hem als hij gestopt is. Het adres en de sleutel van {$host} worden vergeten.", "scope": "spamservice"},
+  "switch_to_own_again": {"text": "Hohenheim gebruikt de app {$app} weer, met de gegevens die hij heeft, en start hem als hij gestopt is.", "scope": "spamservice"},
+  "switch_to_own_first": {"text": "Hohenheim zet een spamdienst online als de app spam-service, op deze server, en gebruikt hem.", "scope": "spamservice"},
+  "switch_to_address": {"text": "Hohenheim gebruikt de spamdienst op dit adres. De app {$app} blijft draaien, met zijn gegevens, tot u hem op zijn pagina stopt.", "scope": "spamservice"},
+  "set_description": {"text": "Kiest de spamdienst die deze Hohenheim gebruikt: zijn eigen app, een op een adres, of geen.", "scope": "spamservice"},
+  "set_none": {"text": "Ingesteld: deze Hohenheim gebruikt geen spamdienst. Niemand wordt op reputatie geblokkeerd en er worden geen gebeurtenissen gemeld.", "scope": "spamservice"},
+  "set_own": {"text": "Ingesteld: deze Hohenheim draait zijn eigen spamdienst, de app {$app}, en gebruikt hem.", "scope": "spamservice"},
+  "set_answers": {"text": "Hij antwoordt.", "scope": "spamservice"},
+  "set_starting": {"text": "Hij start: hij antwoordt zodra zijn app gestart is.", "scope": "spamservice"},
+  "set_address": {"text": "Ingesteld: deze Hohenheim gebruikt de spamdienst op {$host}. Hij antwoordt en aanvaardt de sleutel. De sleutel is bewaard en wordt nooit meer getoond.", "scope": "spamservice"},
+  "other_app_keeps_running": {"text": "De app {$app} blijft draaien tot u hem stopt.", "scope": "spamservice"},
+  "other_address_forgotten": {"text": "Het adres en de sleutel van {$host} zijn vergeten.", "scope": "spamservice"},
+  "test_description": {"text": "Vraagt de spamdienst die nu in gebruik is of hij antwoordt en de sleutel aanvaardt; er verandert niets.", "scope": "spamservice"},
+  "not_set": {"text": "Er is geen spamdienst ingesteld. Stel er een in bij Instellingen, Misbruikbescherming.", "scope": "spamservice"},
+  "answer_accepts": {"text": "{$who} antwoordt en aanvaardt de sleutel.", "scope": "spamservice"},
+  "answer_refuses_key": {"text": "{$who} antwoordt maar weigert deze sleutel. Maak een nieuwe sleutel in de spamdienst en vervang hem hier.", "scope": "spamservice"},
+  "answer_no_answer": {"text": "{$who} antwoordde niet: {$reason}. Kijk na of de app draait en of het adres ernaar leidt.", "scope": "spamservice"},
+  "answer_too_old": {"text": "{$who} antwoordt, maar is te oud om mee te spreken: hij spreekt versie {$speaks :integer}, deze Hohenheim heeft versie {$needs :integer} nodig. Werk de spamdienst bij.", "scope": "spamservice"},
+  "not_answering_title": {"text": "De spamdienst antwoordt niet", "scope": "spamservice"},
+  "who_app": {"text": "De app {$app}", "scope": "spamservice"},
+  "who_app_inline": {"text": "de app {$app}", "scope": "spamservice"},
+  "who_own": {"text": "Zijn eigen spamdienst", "scope": "spamservice"},
+  "who_own_inline": {"text": "zijn eigen spamdienst", "scope": "spamservice"},
+  "answered_never": {"text": "heeft nog niet geantwoord", "scope": "spamservice"},
+  "answered_last": {"text": "antwoordde laatst op {$last :datetime}", "scope": "spamservice"},
+  "answered_last_ago": {"text": "antwoordde laatst op {$last :datetime}, {$ago :duration style=hours} geleden", "scope": "spamservice"},
+  "not_answering_statement": {"text": "{$who} {$answered}. De laatste poging, om {$tried :datetime}: {$reason}. Tot hij antwoordt, wordt niemand op reputatie geblokkeerd en worden er geen gebeurtenissen aan gemeld.", "scope": "spamservice"},
+  "reason_connection_refused": {"text": "verbinding geweigerd", "scope": "spamservice"},
+  "reason_no_answer_in_time": {"text": "geen antwoord binnen {$seconds :integer} seconden", "scope": "spamservice"},
+  "reason_not_reached": {"text": "het adres is vanaf deze Hohenheim niet te bereiken", "scope": "spamservice"},
+  "reason_answered_with_error": {"text": "hij antwoordde met een fout", "scope": "spamservice"},
+  "reason_refused_key": {"text": "hij weigerde de sleutel", "scope": "spamservice"},
+  "reason_too_old": {"text": "hij is te oud om mee te spreken", "scope": "spamservice"},
+  "last_accepted": {"text": "Hij aanvaardde hem laatst op {$at :datetime}.", "scope": "spamservice"},
+  "own_settings_heading": {"text": "De eigen instellingen van de spamdienst", "scope": "spamservice"},
+  "own_settings_read": {"text": "Gelezen bij {$who} op {$at :datetime}.", "scope": "spamservice"},
+  "read_failed": {"text": "De spamdienst antwoordde niet op deze pagina: {$reason}.", "scope": "spamservice"},
+  "not_answering_waiting": {"text": "Hohenheim heeft {$who} nog niet bereikt. Tot hij antwoordt, wordt niemand op reputatie geblokkeerd en worden er geen gebeurtenissen aan gemeld.", "scope": "spamservice"},
+  "not_answering_lead": {"text": "Clients, voorbeelden, beveiligingsgebeurtenissen, spamwoorden en reputatie worden uit de spamdienst gelezen. Ze verschijnen weer zodra hij antwoordt.", "scope": "spamservice"},
+  "open_app": {"text": "De app {$app} openen", "scope": "spamservice"},
+  "open_settings": {"text": "Zijn instellingen openen", "scope": "spamservice"},
+  "no_reputation_lead": {"text": "Er is geen spamdienst ingesteld, dus niemand wordt op reputatie geblokkeerd.", "scope": "spamservice"},
+  "no_reputation_link": {"text": "Stel er een in bij Instellingen, Misbruikbescherming.", "scope": "spamservice"},
+  "reading_own_running": {"text": "Spamdienst: de eigen, de app {$app}, draait", "scope": "spamservice"},
+  "reading_own_stopped": {"text": "Spamdienst: de eigen, de app {$app}, gestopt", "scope": "spamservice"},
+  "reading_own_waiting": {"text": "Spamdienst: de eigen, nog niet online", "scope": "spamservice"},
+  "reading_address": {"text": "Spamdienst: die op {$host}", "scope": "spamservice"},
+  "reading_last_answered": {"text": "laatst geantwoord: {$at :datetime}", "scope": "spamservice"},
+  "reading_never_answered": {"text": "laatst geantwoord: nooit", "scope": "spamservice"},
+  "reading_use": {"text": "gebruikt voor: {$use}", "scope": "spamservice"},
+  "reading_use_last": {"text": "gebruikt voor: {$use}, laatst {$at :datetime}", "scope": "spamservice"},
+  "app_used_for": {"text": "Door deze Hohenheim gebruikt voor misbruikbescherming", "scope": "spamservice"},
+  "use_reputation_lookups": {"text": "Reputatieopvragingen", "scope": "spamservice"},
+  "use_reputation_lookups_hint": {"text": "Of het IP-adres van een bezoeker geblokkeerd wordt.", "scope": "spamservice"},
+  "use_reporting_events": {"text": "Gebeurtenissen melden", "scope": "spamservice"},
+  "use_reporting_events_hint": {"text": "Mislukte aanmeldingen en geblokkeerde verzoeken worden eraan gemeld.", "scope": "spamservice"},
+  "use_admin_pages": {"text": "De beheerpagina's", "scope": "spamservice"},
+  "use_admin_pages_hint": {"text": "Clients, voorbeelden, beveiligingsgebeurtenissen, spamwoorden en reputatie, onder Toegang.", "scope": "spamservice"},
+  "spam_service_set": {"text": "{$actor} koos de spamdienst die deze Hohenheim gebruikt", "scope": "hohenheim", "target": "happened"},
+  "spam_service_test": {"text": "{$actor} testte de spamdienst", "scope": "hohenheim", "target": "happened"},
+  "spam_service_address": {"text": "Adres", "scope": "hohenheim_field"},
+  "spam_service_use": {"text": "Spamdienst", "scope": "hohenheim_field"}
 }

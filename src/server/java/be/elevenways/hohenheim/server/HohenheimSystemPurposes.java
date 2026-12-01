@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.zenit.common.security.SystemPurpose;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -49,6 +50,13 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose IMAGE_FOLLOW = declare("image_follow");
     /** A join code redeemed by another Hohenheim: the code was the gate, and the row of its master is made. */
     public static final @NonNull SystemPurpose CLUSTER_JOIN = declare("cluster_join");
+    /**
+     * Hohenheim putting its own spam service online at boot for an install whose former child process it replaces,
+     * and starting that app in the background after a choice: under its own authority, which may pick the "Spam
+     * service" template no one but an administrator is offered.
+     */
+    public static final @NonNull SystemPurpose SPAM_SERVICE = SystemPurpose.declare(HohenheimIds.id("spam_service"),
+        HohenheimSources.ADMIN_ACCESS);
 
     private HohenheimSystemPurposes() {
     }

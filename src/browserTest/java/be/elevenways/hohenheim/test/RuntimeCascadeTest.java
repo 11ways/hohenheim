@@ -388,39 +388,6 @@ class RuntimeCascadeTest {
     }
 
     /**
-     * The system user the Spamservice installation runs as refuses to go; a user nothing
-     * runs as goes.
-     */
-    @Test
-    void aSystemUserRefusesWhileTheSpamserviceInstallationRunsAsIt() {
-        Db.run(datasource, () -> {
-            int userId = systemUser("cascade-spam", 1500);
-            int otherId = systemUser("cascade-idle", 1501);
-            Model users = Models.get(SystemUserModel.class);
-            Row installation = spamserviceInstallation();
-            installation.set(SpamserviceInstallationModel.SYSTEM_USER_ID, userId);
-            Models.get(SpamserviceInstallationModel.class).save(installation);
-
-            // 1. The installation runs as it: refused by name.
-            assertThatThrownBy(() -> users.delete(users.findById(userId)))
-                .as("step 1: the Spamservice user refuses to go")
-                .isInstanceOf(Violations.class)
-                .hasMessageContaining("cascade-spam");
-            assertThat(users.findById(userId)).as("step 1: the user is kept").isNotNull();
-
-            // 2. A user nothing runs as goes.
-            users.delete(users.findById(otherId));
-            assertThat(users.findById(otherId)).as("step 2: an unreferenced user goes").isNull();
-
-            // 3. Reassigned, the former user goes too.
-            installation.set(SpamserviceInstallationModel.SYSTEM_USER_ID, null);
-            Models.get(SpamserviceInstallationModel.class).save(installation);
-            users.delete(users.findById(userId));
-            assertThat(users.findById(userId)).as("step 3: released, the user goes").isNull();
-        });
-    }
-
-    /**
      * A host that is the DESTINATION of an in-flight cold migration refuses to go naming
      * the workload: mid-flight the record still names its source host, so the ownership
      * count alone never sees the destination.
@@ -529,29 +496,6 @@ class RuntimeCascadeTest {
         row.set(AccessRuleModel.DATA, Map.of(AccessRuleModel.PROVIDER_ID.getName(), providerId));
         Models.get(AccessRuleModel.class).save(row);
         return row.get(AccessRuleModel.ID);
-    }
-
-    private static int systemUser(String name, int uid) {
-        Row row = Models.get(SystemUserModel.class).createEmptyRow();
-        row.set(SystemUserModel.NAME, name);
-        row.set(SystemUserModel.UID, uid);
-        row.set(SystemUserModel.GID, uid);
-        row.set(SystemUserModel.HOME, "/home/" + name);
-        Models.get(SystemUserModel.class).save(row);
-        return row.get(SystemUserModel.ID);
-    }
-
-    /** The seeded singleton installation row, created here when the seed did not run. */
-    private static Row spamserviceInstallation() {
-        Row row = Models.get(SpamserviceInstallationModel.class).installation();
-        if (row != null) {
-            return row;
-        }
-        row = Models.get(SpamserviceInstallationModel.class).createEmptyRow();
-        row.set(SpamserviceInstallationModel.ID, SpamserviceInstallationModel.SINGLETON_ID);
-        row.set(SpamserviceInstallationModel.ENABLED, false);
-        Models.get(SpamserviceInstallationModel.class).save(row);
-        return row;
     }
 
     private static int server(String name) {

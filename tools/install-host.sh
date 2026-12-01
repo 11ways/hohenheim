@@ -116,12 +116,10 @@ Options:
   --help                    this text
 
 Root surface: the service user gets NO unrestricted root binary. Every nftables
-(proxy and firewall roles), volume and Spamservice ownership operation goes through
+(proxy and firewall roles) and volume operation goes through
 /usr/local/libexec/hohenheim/hohenheim-helper, which confines nft to rulesets on
 stdin inside Hohenheim's own inet hohenheim_* tables and its other verbs' arguments
-to the volume root and the managed Spamservice directory, and is the only file the
-hohenheim-helper sudoers line names. The firewall role also creates the dedicated
-'spamservice' account and the grant to launch the managed Spamservice as it.
+to the volume root, and is the only file the hohenheim-helper sudoers line names.
 A re-run replaces the pre-helper hohenheim-volumes and hohenheim-nft grants.
 Every sudoers file is validated with visudo -cf BEFORE it is installed.
 
@@ -197,14 +195,12 @@ export DEBIAN_FRONTEND=noninteractive
 
 SETTINGS_DIR="$PREFIX/settings"
 VOLUME_ROOT_DIR="${VOLUME_ROOT_DIR:-$PREFIX/data/volumes}"
-SPAMSERVICE_USER="spamservice"
-SPAMSERVICE_ROOT="$PREFIX/data/managed-services/spamservice"
 HELPER_DIR="/usr/local/libexec/hohenheim"
 HELPER_PATH="$HELPER_DIR/hohenheim-helper"
 
 # The helper bakes these roots in between single quotes; anything but a plain absolute
 # path is refused rather than quoted, because the helper is root code.
-for root_dir in "$VOLUME_ROOT_DIR" "$SPAMSERVICE_ROOT"; do
+for root_dir in "$VOLUME_ROOT_DIR"; do
     case "$root_dir" in
         /*) ;;
         *) fail "'$root_dir' is not an absolute path" ;;
@@ -467,21 +463,15 @@ NEED_VOLUMES="no"
 if [ -n "$VOLUME_ROOT_GB" ] || [ "$role_instances" = "true" ]; then
     NEED_VOLUMES="yes"
 fi
-NEED_SPAMSERVICE="no"
-if [ "$role_firewall" = "true" ]; then
-    # SpamserviceManager boots under the firewall role only.
-    NEED_SPAMSERVICE="yes"
-fi
-
-# The helper script: THE root surface of the volume, Spamservice and nftables lanes (the Java side
+# The helper script: THE root surface of the volume and nftables lanes (the Java side
 # is be.elevenways.hohenheim.server.host.PrivilegedHelper; PrivilegedHelperDriftTest binds
 # the path, the verbs and the uid floor below to it).
 HELPER_BODY="$(cat <<'HELPER'
 #!/bin/bash
 # hohenheim-helper -- installed by tools/install-host.sh; do not edit, re-run the installer.
 #
-# The ONLY root surface the Hohenheim service user is granted for volume and Spamservice
-# ownership work. Every verb confines its paths to its own root, refuses a symlink and any
+# The ONLY root surface the Hohenheim service user is granted for volume work and nftables.
+# Every verb confines its paths to its own root, refuses a symlink and any
 # unsafe component, and works from a working directory it entered PHYSICALLY and verified
 # with pwd -P, so an ancestor renamed after the check cannot redirect the operation.
 set -euo pipefail
@@ -493,13 +483,11 @@ export LC_ALL=C
 
 BELOW=""
 VOLUME_ROOT='@VOLUME_ROOT@'
-SPAMSERVICE_ROOT='@SPAMSERVICE_ROOT@'
-SPAMSERVICE_USER='@SPAMSERVICE_USER@'
 MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=2
+HELPER_VERSION=3
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -515,7 +503,6 @@ usage() {
     printf '       hohenheim-helper volume-own <path> <uid>\n' >&2
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
     printf '       hohenheim-helper volume-write <path> <uid|keep>\n' >&2
-    printf '       hohenheim-helper spamservice-own <path>\n' >&2
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
     printf '       hohenheim-helper nft-list table inet <table> | chain inet <table> <chain> | table bridge incus\n' >&2
     printf '       hohenheim-helper helper-version\n' >&2
@@ -885,20 +872,6 @@ case "$verb" in
         tar --numeric-owner -xf -
         [ "$2" = keep ] || chown -R -h "$2:$2" .
         ;;
-    spamservice-own)
-        [ $# -eq 1 ] || usage
-        below "$SPAMSERVICE_ROOT" "$1" 1 2
-        rel="$BELOW"
-        case "$rel" in
-            instance|instance/data|instance/settings|instance/tmp) ;;
-            *) refuse "'$1' is not a managed Spamservice directory" ;;
-        esac
-        owner_uid="$(id -u "$SPAMSERVICE_USER")" || refuse "no '$SPAMSERVICE_USER' account"
-        owner_gid="$(id -g "$SPAMSERVICE_USER")" || refuse "no '$SPAMSERVICE_USER' account"
-        [ "$owner_uid" != "0" ] || refuse "'$SPAMSERVICE_USER' is root"
-        enter "$SPAMSERVICE_ROOT" "$rel"
-        chown -h "$owner_uid:$owner_gid" .
-        ;;
     nft-apply)
         # One command per line, refused WHOLE before nft reads any of it: add, flush or
         # delete of a table, chain, set, rule or element in an inet hohenheim_* table. No
@@ -961,13 +934,10 @@ case "$verb" in
 esac
 HELPER
 )"
-HELPER_BODY="${HELPER_BODY//@VOLUME_ROOT@/$VOLUME_ROOT_DIR}"
-HELPER_BODY="${HELPER_BODY//@SPAMSERVICE_ROOT@/$SPAMSERVICE_ROOT}"
-HELPER_BODY="${HELPER_BODY//@SPAMSERVICE_USER@/$SPAMSERVICE_USER}
+HELPER_BODY="${HELPER_BODY//@VOLUME_ROOT@/$VOLUME_ROOT_DIR}
 "
 
-if [ "$HELPER_ONLY" = "yes" ] || [ "$NEED_VOLUMES" = "yes" ] || [ "$NEED_SPAMSERVICE" = "yes" ] \
-        || [ "$NEED_NFT" = "yes" ]; then
+if [ "$HELPER_ONLY" = "yes" ] || [ "$NEED_VOLUMES" = "yes" ] || [ "$NEED_NFT" = "yes" ]; then
     # Grant first, helper second: the controller switches to the helper the moment the
     # file is executable, so the narrow grant must already be live by then.
     write_sudoers hohenheim-helper "$SERVICE_USER ALL=(root) NOPASSWD: $HELPER_PATH
@@ -1003,23 +973,6 @@ if [ "$HELPER_ONLY" = "yes" ]; then
     step "Done"
     info "the privileged helper and its sudoers grant are level with this installer; nothing else was touched"
     exit 0
-fi
-
-# The managed Spamservice runs as its own unprivileged account: SystemUsers launches it
-# with sudo -n --preserve-env -u #uid -g #gid -- /usr/bin/prlimit ..., which needs this
-# run-as grant WITH SETENV (--preserve-env hands over the explicit, secret-free env the
-# controller built). The account is unprivileged, so the grant widens nothing beyond it.
-if [ "$NEED_SPAMSERVICE" = "yes" ]; then
-    if id "$SPAMSERVICE_USER" >/dev/null 2>&1; then
-        skip "user $SPAMSERVICE_USER exists"
-    else
-        run useradd --system --user-group --no-create-home --home-dir "$SPAMSERVICE_ROOT/instance" \
-            --shell /usr/sbin/nologin "$SPAMSERVICE_USER"
-    fi
-    write_sudoers hohenheim-spamservice "$SERVICE_USER ALL=($SPAMSERVICE_USER : $SPAMSERVICE_USER) NOPASSWD:SETENV: /usr/bin/prlimit
-"
-else
-    skip "no spamservice account needed for these roles"
 fi
 
 # --- 8. volume root ---------------------------------------------------------
@@ -1355,8 +1308,8 @@ fi
 # verification of every class the boot loads (median of 3 boots on one pinned core
 # under these limits: 8.81 s -> 6.85 s to a healthy /api/health). A changed jar or JDK
 # invalidates it and the JVM simply regenerates it at the following stop, so a deploy
-# needs no step. An offline command or the spamservice child JVM must not share it:
-# their class path differs, and every one of them would rewrite it.
+# needs no step. An offline command must not share it: its class path differs, and it
+# would rewrite it.
 UNIT_BODY="[Unit]
 Description=Hohenheim controller
 After=network-online.target$DOCKER_AFTER

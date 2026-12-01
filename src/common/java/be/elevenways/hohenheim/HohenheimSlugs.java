@@ -88,8 +88,9 @@ public final class HohenheimSlugs {
     public static final String SERVERS = "servers";
     public static final String SITES = "sites";
     public static final String SPAMSERVICE = "spamservice";
+    /** Where the spam service operations stand; never in the menu, it stands under the settings page. */
+    public static final String SPAMSERVICE_CHOICE = "spamservice-choice";
     public static final String SPAMSERVICE_CLIENTS = "spamservice-clients";
-    public static final String SPAMSERVICE_INSTALLATION = "spamservice-installation";
     public static final String SPAMSERVICE_KEYS = "spamservice-keys";
     public static final String SPAMSERVICE_REPUTATION = "spamservice-reputation";
     public static final String SPAMSERVICE_SAMPLES = "spamservice-samples";

@@ -6,8 +6,7 @@ import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.NotificationChannelParts;
 import be.elevenways.hohenheim.server.cms.SpamserviceClientKeysResource;
 import be.elevenways.hohenheim.server.cms.SpamserviceClientsResource;
-import be.elevenways.hohenheim.server.cms.SpamserviceInstallationResource;
-import be.elevenways.hohenheim.server.cms.SpamserviceOperations;
+import be.elevenways.hohenheim.server.cms.SpamserviceUseOperations;
 import be.elevenways.hohenheim.server.cms.SpamserviceReputationPage;
 import be.elevenways.hohenheim.server.cms.SpamserviceSamplesResource;
 import be.elevenways.hohenheim.server.cms.SpamserviceWordsResource;
@@ -46,7 +45,6 @@ import java.util.Map;
  */
 final class HohenheimSpamNotificationTools {
 
-    private static final String ACTION = "action";
     private static final String ABOUT = "about";
     private static final String VERDICT = "verdict";
     private static final String RESCORE = "rescore";
@@ -56,20 +54,12 @@ final class HohenheimSpamNotificationTools {
 
     /** @return every tool of this class, in the order an assistant is offered them */
     static @NonNull List<McpHostTool> declared() {
-        McpHostTool serviceSet = McpCodeTool.builder("spam_service_set",
-                HohenheimTools.words("mcp_tool_spam_service_set"), HohenheimTools.writes())
-            .formerArgument(ToolArgumentWord.SERVER_ACCOUNT.former(), ToolArgumentWord.SERVER_ACCOUNT.word())
-            .single(SpamserviceInstallationResource.SET, HohenheimMcpAnswers::changed, Map.of());
-        // The service exists once and has no code: the action alone names the route.
-        McpHostTool power = McpCodeTool.builder("spam_service_power",
-                HohenheimTools.words("mcp_tool_spam_service_power"), HohenheimTools.writes())
-            .choice(ACTION, HohenheimTools.words("mcp_spam_service_action"), List.of("start", "stop", "restart"), null)
-            .routeWithoutRecord(SpamserviceOperations.START, requested("start"), ACTION, "start")
-            .routeWithoutRecord(SpamserviceOperations.STOP, requested("stop"), ACTION, "stop")
-            .routeWithoutRecord(SpamserviceOperations.RESTART, requested("restart"), ACTION, "restart")
-            .build();
+        // The one choice (board FO138 frame 4): use=own|address|none; the key goes in as a secret and comes out nowhere.
+        McpHostTool serviceSet = McpCodeTool.single("spam_service_set",
+            HohenheimTools.words("mcp_tool_spam_service_set"), HohenheimTools.writes(),
+            SpamserviceUseOperations.SET, HohenheimMcpAnswers::said);
         McpHostTool test = McpCodeTool.single("spam_service_test", HohenheimTools.words("mcp_tool_spam_service_test"),
-            HohenheimTools.writes(), SpamserviceOperations.TEST, HohenheimMcpAnswers::output);
+            HohenheimTools.writes(), SpamserviceUseOperations.TEST, HohenheimMcpAnswers::said);
         McpHostTool wordSet = McpCodeTool.single("spam_word_set", HohenheimTools.words("mcp_tool_spam_word_set"),
             HohenheimTools.writes(), SpamserviceWordsResource.SET, HohenheimMcpAnswers::changed);
         McpHostTool reputation = McpCodeTool.single("spam_reputation_read",
@@ -103,7 +93,7 @@ final class HohenheimSpamNotificationTools {
             .routeWithoutRecord(NotificationOperations.MARK_ALL_READ,
                 (context, none) -> McpResponse.create().line("marked read: every item of yours"))
             .build();
-        return List.of(serviceSet, power, test, clientSet(), keySet(), sampleSet(), wordSet, reputation, channelSet,
+        return List.of(serviceSet, test, clientSet(), keySet(), sampleSet(), wordSet, reputation, channelSet,
             retry, markRead);
     }
 
@@ -188,12 +178,6 @@ final class HohenheimSpamNotificationTools {
             : HohenheimTools.words("mcp_spam_key_adopted");
         return McpResponse.create().line(context.access().text(said.withArg("key", made.code())
             .withArg("client", made.client())));
-    }
-
-    /** @return the answer of a start, stop or restart: requested, in the words of the panel's toast */
-    private static @NonNull ResultStep<McpToolContext, Void, McpResponse> requested(@NonNull String action) {
-        return (context, none) -> HohenheimMcpAnswers.said(context,
-            HohenheimMicrocopy.SPAMSERVICE.of(action + "_ok"));
     }
 
     /** An address's reputation: its datasets, its event counts and the weighed score against the ban threshold. */

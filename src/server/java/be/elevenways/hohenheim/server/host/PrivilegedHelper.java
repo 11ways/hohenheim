@@ -13,14 +13,13 @@ import java.util.List;
 
 /**
  * THE root surface of an unprivileged controller: the one helper {@code tools/install-host.sh}
- * installs and grants through sudoers, and the verbs the volume, Spamservice and nftables lanes
- * call it with.
+ * installs and grants through sudoers, and the verbs the volume and nftables lanes call it with.
  *
  * AIDEV-NOTE: this replaced {@code NOPASSWD: /usr/bin/chown, /usr/bin/chmod, /usr/bin/rm,
  * /usr/bin/mkdir, /usr/bin/btrfs} with no argument restriction, which was root for anyone who
  * could run a command as the service user ({@code chmod 4755 /bin/sh}). The helper validates
- * every path against the volume root (or the managed Spamservice root), refuses any symlink on
- * the way, pins its working directory to the verified parent before acting, and refuses a
+ * every path against the volume root, refuses any symlink on the way, pins its working
+ * directory to the verified parent before acting, and refuses a
  * volume owner below {@link #MIN_OWNER_UID}. The script itself lives in install-host.sh;
  * {@code PrivilegedHelperDriftTest} binds its path, its verbs and its uid floor to this class.
  * The nft verbs replaced a bare {@code NOPASSWD: /usr/sbin/nft}, whose {@code -f <file>} read
@@ -51,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 2;
+    public static final int VERSION = 3;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -95,9 +94,6 @@ public final class PrivilegedHelper {
 
         /** {@code <path> <uid|keep>}: unpack a tar from stdin into the volume, then give every entry to the uid. */
         VOLUME_WRITE("volume-write", 1),
-
-        /** {@code <path>}: give one managed Spamservice directory to the spamservice account. */
-        SPAMSERVICE_OWN("spamservice-own", 1),
 
         /**
          * Apply the nft ruleset on stdin, one command per line, refused whole unless every line

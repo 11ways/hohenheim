@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
@@ -94,8 +94,8 @@ public final class ReputationBanPolicy {
 
     private ReputationBanPolicy() {
         this.clock = Now::millis;
-        this.availabilitySource = () -> SpamserviceManager.get().client() != null;
-        this.clientSource = () -> SpamserviceManager.get().client();
+        this.availabilitySource = () -> SpamserviceConnection.get().client() != null;
+        this.clientSource = () -> SpamserviceConnection.get().client();
         this.categoriesSource = () -> Zenit.SETTINGS_VALUES.getValue(
                 HohenheimSettings.Security.REPUTATION_BAN_CATEGORIES);
         this.thresholdSource = () -> Zenit.SETTINGS_VALUES.getValue(

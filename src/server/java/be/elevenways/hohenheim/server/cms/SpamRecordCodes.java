@@ -4,7 +4,6 @@ import be.elevenways.hohenheim.HohenheimOperations;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.activity.OperationSentences;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
 import be.elevenways.spamservice.client.ManagedClient;
 import be.elevenways.spamservice.client.ManagedClientKey;
 import be.elevenways.spamservice.client.PageResult;
@@ -167,7 +166,7 @@ public final class SpamRecordCodes {
     private static void attach(@NonNull Operation<Void, OperationInput.Values, ForeignCodes.Listing> operation,
                                @NonNull Lister lister) {
         OperationHandlers.attach(operation)
-            .availability((none, access) -> SpamserviceOperations.connectedReason(SpamserviceManager.get()))
+            .availability((none, access) -> SpamservicePartWords.unavailable())
             .handle(call -> SpamserviceRemoteStore.answered(() -> lister.list(
                 SpamserviceRemoteStore.require(SpamserviceRemoteStore.MANAGED), Objects.requireNonNull(call.input()))));
     }

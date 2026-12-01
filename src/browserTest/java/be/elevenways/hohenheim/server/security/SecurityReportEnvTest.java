@@ -7,7 +7,7 @@ import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.revision.RevisionModel;
@@ -165,7 +165,7 @@ class SecurityReportEnvTest {
         ensured.clear();
 
         SecurityReportEnv.reconcilePersistedReporters();
-        String expectedPrefix = SpamserviceManager.siteExternalId(siteId) + "|";
+        String expectedPrefix = SpamserviceConnection.siteExternalId(siteId) + "|";
         Poll.until("the persisted reporter of the site is ensured", Duration.ofSeconds(5),
             Duration.ofMillis(20), () -> ensured.stream().anyMatch(value -> value.startsWith(expectedPrefix)));
         assertThat(ensured).anySatisfy(value -> assertThat(value)

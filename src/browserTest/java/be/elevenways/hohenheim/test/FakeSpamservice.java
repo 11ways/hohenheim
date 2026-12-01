@@ -1,16 +1,19 @@
 package be.elevenways.hohenheim.test;
 
-import be.elevenways.hohenheim.server.spamservice.ManagedServiceProcess;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
+import be.elevenways.hohenheim.model.SpamserviceUse;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.util.Json;
-import be.elevenways.protoblast.server.process.Subprocess;
-import be.elevenways.spamservice.client.SpamserviceClient;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.spamservice.client.SpamserviceTransport;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
-import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -19,38 +22,67 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * A spam service's management API in this process, installed as the managed runtime's client, so the installation
- * reads as configured, enabled, running and connected; its word dictionary, its clients, their keys, its samples and
- * reputation answer from memory, a client, key and sample named by its id or by the code the service gives it.
- * AIDEV-NOTE: the runtime facts of the manager singleton are swapped, never its operations' handlers, so a call
- * reaches the production availability checks and the real client; {@link #close()} puts every fact back.
+ * A spam service AT AN ADDRESS in this process (board FO138): its management API answers the one key it accepts
+ * ({@link #KEY}) and refuses any other with 401, ensures clients, and holds its word dictionary, its clients, their
+ * keys, its samples and reputation in memory, a client, key and sample named by its id or by the code it gives.
+ *
+ * AIDEV-NOTE: Hohenheim reaches it through its one connection ({@link SpamserviceConnection}) as an operator's choice
+ * of "one at an address" stores it; only the dial is this process's plain transport (the connection's
+ * {@link SpamserviceConnection#DIALER} seam), because the production guard keeps an address given in the panel off
+ * this host. {@link #close()} forgets the choice and puts the dial back.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
  */
 public final class FakeSpamservice implements AutoCloseable {
 
+    /** The one key this spam service accepts. */
+    public static final String KEY = "fake-spam-service-key";
+
+    /** Every dial Hohenheim made, with the guard it rode, newest last. */
+    public static final List<String> GUARDS = new CopyOnWriteArrayList<>();
+
     private final HttpServer server;
-    private ManagedServiceProcess process;
-    private final Map<Field, Object> original = new LinkedHashMap<>();
+    private volatile String managementApi = "v1";
     private final Map<String, Map<String, Object>> words = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Object>> clients = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Object>> keys = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Object>> samples = new ConcurrentHashMap<>();
+    /** The external ids Hohenheim ensured a client for, with the key it gave each. */
+    private final Map<String, String> ensured = new ConcurrentHashMap<>();
     /** Per sample, the score a rescore gives it. */
     private final Map<String, Integer> rescores = new ConcurrentHashMap<>();
+    /** The keys it accepts: {@link #KEY}, and an own app's it stands in for. */
+    private final Set<String> accepted = ConcurrentHashMap.newKeySet();
+    /** The addresses it answers for besides its own: an own app's loopback address. */
+    private final Set<String> standsInFor = ConcurrentHashMap.newKeySet();
+    private SpamserviceConnection.@Nullable Dialer dialer;
+    private boolean chosen;
 
-    private FakeSpamservice(Map<String, HttpHandler> own) throws IOException, ReflectiveOperationException {
+    private FakeSpamservice(Map<String, HttpHandler> own) throws IOException {
+        this.accepted.add(KEY);
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         Map<String, HttpHandler> handlers = new LinkedHashMap<>();
         handlers.put("/v1/manage/status", exchange -> answer(exchange, 200, Map.of("status", "ready",
-            "service", "spamservice", "management_api", "v1", "checks", Map.of("database", true))));
+            "service", "spamservice", "management_api", this.managementApi, "checks", Map.of("database", true))));
+        handlers.put("/v1/clients/ensure", exchange -> {
+            String body = body(exchange);
+            this.ensured.put(String.valueOf(field(body, "external_id")), String.valueOf(field(body, "key")));
+            answer(exchange, 200, Map.of("client_id", UUID.randomUUID().toString(),
+                "external_id", String.valueOf(field(body, "external_id")), "created", true, "key_added", true));
+        });
+        handlers.put("/v1/reputation", exchange -> answer(exchange, 200, Map.of("ip", "", "score", 0)));
+        // Its own settings, one per group the settings page words, read as the spam service's settings API answers.
+        handlers.put("/v1/manage/settings", exchange -> answer(exchange, 200, Map.of("revision", "r1",
+            "settings", List.of(setting("scoring.spam_threshold", "Spam threshold", 50)))));
         handlers.put("/v1/manage/spam-words", this::words);
         handlers.put("/v1/manage/clients", this::clients);
         handlers.put("/v1/manage/keys", this::keys);
@@ -62,26 +94,102 @@ public final class FakeSpamservice implements AutoCloseable {
                 "positive", Map.of("categories", Map.of())));
         });
         handlers.putAll(own);
-        handlers.forEach(this.server::createContext);
+        handlers.forEach((path, handler) -> this.server.createContext(path, exchange -> {
+            String given = exchange.getRequestHeaders().getFirst("Authorization");
+            if (given == null || !given.startsWith("Bearer ") || !this.accepted.contains(given.substring(7))) {
+                answer(exchange, 401, Map.of("error", Map.of("code", "unauthorized", "message", "Unknown key")));
+                return;
+            }
+            handler.handle(exchange);
+        }));
         this.server.start();
     }
 
-    /** @return the fake, its own handlers answering the paths they name instead of the fake's */
-    public static FakeSpamservice start(Map<String, HttpHandler> own) throws IOException, ReflectiveOperationException {
-        FakeSpamservice fake = new FakeSpamservice(own);
+    /**
+     * @return the spam service answering, chosen as the one at its address with its key and connected, its own
+     *         handlers answering the paths they name instead of the fake's
+     */
+    public static FakeSpamservice start(Map<String, HttpHandler> own) throws IOException {
+        FakeSpamservice fake = serving(own);
         try {
-            fake.process = ManagedServiceProcess.start(Subprocess.of("sleep", "300"), List.of());
-            SpamserviceManager manager = SpamserviceManager.get();
-            fake.replace(manager, "configurationPresent", true);
-            fake.replace(manager, "configurationEnabled", true);
-            fake.replace(manager, "process", fake.process);
-            fake.replace(manager, "client", SpamserviceClient.builder(
-                "http://127.0.0.1:" + fake.server.getAddress().getPort(), "test-key").build());
-        } catch (IOException | ReflectiveOperationException | RuntimeException failed) {
+            fake.choose();
+        } catch (RuntimeException failed) {
             fake.close();
             throw failed;
         }
         return fake;
+    }
+
+    /** @return the spam service answering at its address, which no Hohenheim has chosen yet; its dial installed */
+    public static FakeSpamservice serving(Map<String, HttpHandler> own) throws IOException {
+        FakeSpamservice fake = new FakeSpamservice(own);
+        fake.dialer = SpamserviceConnection.DIALER.installed();
+        SpamserviceConnection.DIALER.install((guard, method, url, headers, body, timeoutMs) -> {
+            GUARDS.add(url + " " + guard);
+            String reached = url;
+            for (String address : fake.standsInFor) {
+                if (url.startsWith(address + "/")) {
+                    reached = fake.address() + url.substring(address.length());
+                }
+            }
+            return SpamserviceTransport.PLAIN.exchange(method, reached, headers, body, timeoutMs);
+        });
+        return fake;
+    }
+
+    /** @return the address it answers at */
+    public String address() {
+        return "http://127.0.0.1:" + this.server.getAddress().getPort();
+    }
+
+    /** Makes it speak an older management API ("v0"), or the current one again. */
+    public void speaks(String managementApi) {
+        this.managementApi = managementApi;
+    }
+
+    /** @return the external ids Hohenheim ensured a client for, each with the key it gave */
+    public Map<String, String> ensured() {
+        return this.ensured;
+    }
+
+    /**
+     * Answers as the spam service an own app runs: a dial to {@code address} reaches this one, which accepts
+     * {@code key}, as the app's container would on its loopback port.
+     */
+    public void standsInFor(String address, String key) {
+        this.standsInFor.add(address);
+        this.accepted.add(key);
+    }
+
+    /** Stops answering for good: every later dial finds nothing at the address. */
+    public void stopAnswering() {
+        this.server.stop(0);
+    }
+
+    /** Refuses every key from now on with 401, as a spam service whose key was revoked does. */
+    public void refusesEveryKey() {
+        this.accepted.clear();
+    }
+
+    /** Stores it as the spam service this Hohenheim uses, as a Save of "one at an address" does, and connects. */
+    public void choose() {
+        SpamserviceInstallationModel installations = Models.get(SpamserviceInstallationModel.class);
+        Row row = installations.installation();
+        if (row == null) {
+            row = installations.createEmptyRow();
+            row.set(SpamserviceInstallationModel.ID, SpamserviceInstallationModel.SINGLETON_ID);
+        }
+        row.set(SpamserviceInstallationModel.USE, SpamserviceUse.ADDRESS.token());
+        row.set(SpamserviceInstallationModel.ADDRESS, address());
+        row.set(SpamserviceInstallationModel.KEY, KEY);
+        row.set(SpamserviceInstallationModel.KEY_SET_AT, Now.instant());
+        installations.save(row);
+        this.chosen = true;
+        SpamserviceConnection.get().reconnect().join();
+        if (SpamserviceConnection.get().client() == null) {
+            throw new IllegalStateException("The fake spam service was not connected: "
+                + SpamserviceConnection.get().snapshot().lastFailure());
+        }
     }
 
     /** @return the dictionary as the service holds it: per entry id, its word, score, language and leet */
@@ -128,22 +236,31 @@ public final class FakeSpamservice implements AutoCloseable {
         return String.valueOf(sample.get("code"));
     }
 
+    /** Forgets the choice (none is set again), lets go of the connection, puts the dial back and stops. */
     @Override
-    public void close() throws ReflectiveOperationException {
+    public void close() {
         try {
-            SpamserviceManager manager = SpamserviceManager.get();
-            for (Map.Entry<Field, Object> fact : this.original.entrySet()) fact.getKey().set(manager, fact.getValue());
-            if (this.process != null) this.process.stop();
+            if (this.chosen) {
+                forget();
+            }
         } finally {
+            SpamserviceConnection.DIALER.restoreInstalled(this.dialer);
             this.server.stop(0);
         }
     }
 
-    private void replace(SpamserviceManager manager, String name, Object value) throws ReflectiveOperationException {
-        Field field = SpamserviceManager.class.getDeclaredField(name);
-        field.setAccessible(true);
-        this.original.put(field, field.get(manager));
-        field.set(manager, value);
+    /** Sets no spam service on this Hohenheim, as "Stop using it" does, and lets go of the connection. */
+    public static void forget() {
+        Row row = Models.get(SpamserviceInstallationModel.class).installation();
+        if (row != null) {
+            row.set(SpamserviceInstallationModel.USE, null);
+            row.set(SpamserviceInstallationModel.ADDRESS, null);
+            row.set(SpamserviceInstallationModel.KEY, null);
+            row.set(SpamserviceInstallationModel.KEY_SET_AT, null);
+            row.set(SpamserviceInstallationModel.INSTANCE_ID, null);
+            Models.get(SpamserviceInstallationModel.class).save(row);
+        }
+        SpamserviceConnection.get().reconnect().join();
     }
 
     /** The dictionary's list (its q a word match), create, read, change and delete. */
@@ -346,6 +463,24 @@ public final class FakeSpamservice implements AutoCloseable {
         if (language != null) entry.put("language", language);
         entry.put("leet", Boolean.parseBoolean(field(body, "leet")));
         return entry;
+    }
+
+    /** @return one whole-number setting of its own, configured at its default, as its settings API lists it */
+    private static Map<String, Object> setting(String path, String label, int value) {
+        Map<String, Object> setting = new LinkedHashMap<>();
+        setting.put("path", path);
+        setting.put("label", label);
+        setting.put("type", "integer");
+        setting.put("secret", false);
+        setting.put("multiline", false);
+        setting.put("filesystem_path", false);
+        setting.put("restart_required", false);
+        setting.put("configured", false);
+        setting.put("readonly", false);
+        setting.put("value", value);
+        setting.put("has_secret", false);
+        setting.put("default_value", value);
+        return setting;
     }
 
     /** @return the value of a flat JSON body's member, unquoted; null for a missing or null one */

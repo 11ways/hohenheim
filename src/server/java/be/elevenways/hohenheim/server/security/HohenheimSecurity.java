@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
  * {@link ThreatScorer} (fed by the proxy dispatcher and the in-process
  * {@link SecurityEvents} sink) and its auto-ban hookup into
  * {@link BanService}. Event ANALYTICS live in spamservice: Hohenheim's own
- * events travel there through the sink installed by {@code SpamserviceManager};
+ * events travel there through the sink installed by {@code SpamserviceConnection};
  * nothing is stored locally.
  */
 public final class HohenheimSecurity {

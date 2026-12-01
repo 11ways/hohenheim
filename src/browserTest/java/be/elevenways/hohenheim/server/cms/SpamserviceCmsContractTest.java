@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
-import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.spamservice.client.ManagedClient;
 import be.elevenways.spamservice.client.ManagedClientKey;
 import be.elevenways.spamservice.client.SampleSummary;
@@ -11,10 +10,6 @@ import be.elevenways.spamservice.client.SpamserviceApiException;
 import be.elevenways.spamservice.client.SpamWordEntry;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
-import be.elevenways.zenit.cms.common.action.ActionPlacement;
-import be.elevenways.zenit.cms.common.action.ActionStyle;
-import be.elevenways.zenit.cms.common.action.PanelAction;
-import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.PartialWrite;
@@ -33,7 +28,6 @@ import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.setting.SettingGroup;
-import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.test.support.SettingAuthorityTestSupport;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import com.sun.net.httpserver.HttpExchange;
@@ -90,7 +84,6 @@ class SpamserviceCmsContractTest {
         assertThat(page.total())
             .as("a disconnected list totals the nothing it listed, never a negative total")
             .isZero();
-        assertThat(clients.list().notice(AccessContext.anonymous())).isNotNull();
         assertThatThrownBy(() -> clients.reads().load().apply(UUID.randomUUID().toString(),
             AccessContext.anonymous())).isInstanceOf(SpamserviceApiException.class);
 
@@ -120,18 +113,6 @@ class SpamserviceCmsContractTest {
         assertThat(field(events, "last_at")).isInstanceOf(DateTimeField.class);
         assertThat(field(samples, "client_id")).isInstanceOf(UuidField.class);
         assertThat(field(samples, "created_at")).isInstanceOf(DateTimeField.class);
-    }
-
-    @Test
-    void installationUsesTypedDefaultsAndNeverRendersControllerKey() {
-        SpamserviceInstallationResource installation = new SpamserviceInstallationResource();
-        List<String> fields = installation.formSpec().entries().stream()
-            .map(entry -> entry.field().getName()).toList();
-
-        assertThat(fields).containsExactly("enabled", "port", "system_user_id", "max_heap_mb");
-        assertThat(fields).doesNotContain(SpamserviceInstallationModel.CONTROLLER_KEY.getName());
-        assertThat(installation.formSpec().defaultValues())
-            .containsEntry("enabled", false).containsEntry("port", 8095).containsEntry("max_heap_mb", 512);
     }
 
     @Test
@@ -236,27 +217,6 @@ class SpamserviceCmsContractTest {
         assertThat(as(operator, () -> backend.apply(
             new SettingsBackend.Patch("r1", List.of(SettingsBackend.Change.set("scoring.threshold", "70")))))
             .succeeded()).isFalse();
-    }
-
-    /** A switched-off installation's settings section says what is missing and where to fix it, in both languages. */
-    @Test
-    void anUnreachableInstallationsSettingsSayWhatIsMissing() {
-        ShippedCatalogs catalogs = new ShippedCatalogs();
-        for (SpamserviceGap gap : SpamserviceGap.values()) {
-            SettingsBackend.Snapshot snapshot = new SpamserviceSettingsBackend(() -> null, () -> gap).snapshot();
-            assertThat(snapshot.available()).as("%s: unavailable", gap).isFalse();
-            assertThat(snapshot.unavailableReason()).as("%s: names a reason", gap).isNotNull();
-            assertThat(snapshot.unavailableReason().key()).as("%s: its own", gap).isEqualTo(gap.settingsReason().key());
-            for (String language : List.of("en", "nl")) {
-                assertThat(catalogs.resolveSource(gap.settingsReason().key(), LocaleChain.ofTags(language),
-                        gap.settingsReason().filters()))
-                    .as("%s: the reason ships in %s", gap, language).isNotNull();
-            }
-        }
-        assertThat(new SpamserviceSettingsBackend(() -> null, () -> SpamserviceGap.NOT_ENABLED).snapshot()
-                .unavailableReason().resolve(LocaleChain.ofTags("en"), catalogs))
-            .isEqualTo("Abuse protection is switched off, so its settings cannot be read. Enable it under Access, "
-                + "Abuse protection, Installation to change them.");
     }
 
     private static List<SettingDefinition<?>> definitionsUnder(SettingGroup group) {
@@ -420,45 +380,6 @@ class SpamserviceCmsContractTest {
             10, false, "", "eng", null, null);
         SpamserviceSamplesResource.markSpam(() -> client, sample);
         assertThat(lastPath.get()).isEqualTo("/v1/manage/samples/" + sampleId + "/mark-spam");
-    }
-
-    /**
-     * BEHAVIOUR journey: on a control plane where Spamservice was never configured, every
-     * lifecycle action must SAY so -- rendered dead with the reason and refused with it --
-     * instead of offering a live Stop button whose only possible answer is a generic failure.
-     */
-    @Test
-    @SuppressWarnings("unchecked")
-    void installationLifecycleActionsNameTheStateThatBlocksThem() {
-        SpamserviceInstallationResource installation = new SpamserviceInstallationResource();
-        AccessContext operator = TestAccessContexts.allAllowed();
-
-        // 1. All four lifecycle verbs are placed HEADER operations, in the order an operator meets them.
-        List<PanelAction<Void>> actions = installation.actions();
-        assertThat(actions).hasSize(4).allSatisfy(action -> {
-            assertThat(action.placement()).isEqualTo(ActionPlacement.HEADER);
-            assertThat(action.verb()).isEqualTo(PanelAction.Verb.OPERATION);
-        });
-        assertThat(actions.stream().map(action -> action.id().getPath()).toList())
-            .containsExactly("spamservice_start", "spamservice_stop", "spamservice_restart",
-                "spamservice_test");
-
-        // 2. Stop and restart are destructive and confirm first; start and test do neither.
-        assertThat(actions.stream().map(PanelAction::style).toList()).containsExactly(ActionStyle.DEFAULT,
-            ActionStyle.DESTRUCTIVE, ActionStyle.DESTRUCTIVE, ActionStyle.DEFAULT);
-        assertThat(actions.stream().map(action -> action.confirmation() != null).toList())
-            .containsExactly(false, true, true, false);
-
-        // 3. Nothing is configured in this JVM, so every one of them is offered DEAD with the SAME root state rather
-        //    than a per-action guess: the availability the toolbar draws and the pipeline refuses a POST with.
-        for (PanelAction<Void> action : actions) {
-            OperationPipeline.Offer offer = OperationPipeline.offer(
-                (Operation<Void, ?, ?>) action.operation(), operator, null);
-            assertThat(offer).as("%s is offered unavailable", action.id())
-                .isInstanceOf(OperationPipeline.Offer.Unavailable.class);
-            assertThat(((OperationPipeline.Offer.Unavailable) offer).reason().key())
-                .as("%s names the unconfigured state", action.id()).isEqualTo("not_configured");
-        }
     }
 
     private static Field<?, ?> field(PanelResource<?> resource, String name) {

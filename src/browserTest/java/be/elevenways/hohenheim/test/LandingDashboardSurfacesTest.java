@@ -11,7 +11,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.zenit.auth.model.GrantModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
@@ -175,8 +175,8 @@ class LandingDashboardSurfacesTest extends HohenheimHttpTestBase {
         ServerMain.adoptDnsServer(null);
         assertThat(DockerHealth.instance().status()).as("setup: no boot probed the shared Docker health")
             .isEqualTo(DockerHealth.Status.UNPROBED);
-        assertThat(SpamserviceManager.get().snapshot().needsAttention())
-            .as("setup: no boot started the shared Spamservice manager").isFalse();
+        assertThat(SpamserviceConnection.get().snapshot().notAnswering())
+            .as("setup: no spam service is set in the shared world").isFalse();
     }
 
     @AfterAll

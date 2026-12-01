@@ -1,0 +1,148 @@
+{% tag HhSpamChoice {
+    /* The spam service this Hohenheim uses (board FO138 frames 1a to 1c): the one choice of two, then what belongs to
+       the choice picked (its own app as a link, or the address and the key), the line saying what a Save does to the
+       other one, Save, Test and Stop using it, the last answer under the buttons, and how it stands. It stands inside
+       the settings page's save form, so every input and button names its own form (part.saveForm, testForm,
+       stopForm), which the page draws outside. The key is never drawn: only when it was set. */
+    public required part: SpamserviceChoiceState
+
+    /* The choice picked on the screen, the stored one at first (the partial hands part.chosen). */
+    public picked: String = ""
+    /* Whether "Replace the key" opened the key field over the stored key. */
+    private replacing: Boolean = false
+
+    style {
+        display: block;
+
+        .hh-spam-choice {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-md);
+        }
+
+        .hh-spam-choice-line {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: var(--pl-space-sm);
+        }
+
+        .hh-spam-choice-buttons {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: var(--pl-space-sm);
+        }
+
+        .hh-spam-choice-end {
+            margin-inline-start: auto;
+        }
+
+        .hh-spam-choice-muted {
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-spam-choice-uses {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            column-gap: var(--pl-space-lg);
+            row-gap: var(--pl-space-sm);
+        }
+
+        .hh-spam-choice-use {
+            display: flex;
+            flex-direction: column;
+        }
+    }
+
+    template {
+        <div class="hh-spam-choice" data-hh-spam-choice={% part.chosen %}>
+            <pl-choice-group name="use" attr:form={% part.saveForm %} required={% true %}
+                             state:plumage.choice.value={% picked{:} %}
+                             event:change={% (e) => picked = e.detail %}>
+                <pl-choice-card value="own" attr:data-value="own" icon="server"
+                                label={% t("use_own", scope: "spamservice") %}
+                                description={% t("use_own_hint", scope: "spamservice") %}></pl-choice-card>
+                <pl-choice-card value="address" attr:data-value="address" icon="globe"
+                                label={% t("use_address", scope: "spamservice") %}
+                                description={% t("use_address_hint", scope: "spamservice") %}></pl-choice-card>
+            </pl-choice-group>
+
+            {% if picked{:} == "own" and part.appName != null %}
+            <pl-field data-hh-spam-app>
+                <pl-label>{{ t("app", scope: "spamservice") }}</pl-label>
+                <span class="hh-spam-choice-line">
+                    <a href={% part.appUrl %}>{{ part.appName }}</a>
+                    {% if part.appLine != null %}<span class="hh-spam-choice-muted">{{ part.appLine }}</span>{% /if %}
+                </span>
+                <pl-field-description>{{ t("app_hint", scope: "spamservice") }}</pl-field-description>
+            </pl-field>
+            {% /if %}
+
+            {% if picked{:} == "address" %}
+            <pl-field>
+                <pl-label>{{ t("address", scope: "spamservice") }}</pl-label>
+                <pl-input name="address" form={% part.saveForm %} value={% part.address %} type="url"
+                          placeholder="https://" data-hh-spam-address></pl-input>
+            </pl-field>
+            <pl-field>
+                <pl-label>{{ t("key", scope: "spamservice") }}</pl-label>
+                {% if part.keyLine != null and part.chosen == "address" and !replacing{:} %}
+                <span class="hh-spam-choice-line" data-hh-spam-key-set>
+                    <span>{{ part.keyLine }}</span>
+                    <pl-button type="button" variant="secondary" size="sm" event:click={% () => replacing = true %}>{{ t("replace_key", scope: "spamservice") }}</pl-button>
+                </span>
+                {% else %}
+                <pl-input type="password" name="key" form={% part.saveForm %} autocomplete="off"
+                          placeholder={% replacing{:} ? t("key_new_placeholder", scope: "spamservice") : t("key_placeholder", scope: "spamservice") %}
+                          data-hh-spam-key></pl-input>
+                {% if replacing{:} %}<pl-field-description>{{ t("key_replacing", scope: "spamservice") }}</pl-field-description>{% /if %}
+                {% /if %}
+            </pl-field>
+            {% /if %}
+
+            {% if picked{:} == "own" and part.switchToOwn != null %}
+            <p data-hh-spam-switch>{{ part.switchToOwn }}</p>
+            {% /if %}
+            {% if picked{:} == "address" and part.switchToAddress != null %}
+            <p data-hh-spam-switch>{{ part.switchToAddress }}</p>
+            {% /if %}
+
+            {% if part.refusal != null %}
+            <pl-alert variant="destructive" data-hh-spam-refusal>{{ part.refusal }}</pl-alert>
+            {% /if %}
+
+            <div class="hh-spam-choice-buttons">
+                <pl-button type="submit" variant="primary" form={% part.saveForm %} data-hh-spam-save>{{ t("save", scope: "spamservice") }}</pl-button>
+                {% if part.chosen != "" %}
+                <pl-button type="submit" variant="secondary" form={% part.testForm %} data-hh-spam-test>{{ t("test", scope: "spamservice") }}</pl-button>
+                <span class="hh-spam-choice-end">
+                    <input type="hidden" name="use" value="none" form={% part.stopForm %}>
+                    <pl-button type="submit" variant="destructive-outline" form={% part.stopForm %} data-hh-spam-stop>{{ t("stop_using", scope: "spamservice") }}</pl-button>
+                </span>
+                {% /if %}
+            </div>
+
+            {% if part.lastTest != null %}
+            <pl-alert variant={% part.lastTestGood ? "success" : "destructive" %} data-hh-spam-answer>{{ part.lastTest }}</pl-alert>
+            {% /if %}
+
+            {% if part.answered != null %}
+            <div data-hh-spam-state>
+                <p>{{ part.answered }}</p>
+                <div class="hh-spam-choice-uses">
+                    <span class="hh-spam-choice-muted">{{ t("used_for", scope: "spamservice") }}</span>
+                    <span class="hh-spam-choice-muted">{{ t("last_time", scope: "spamservice") }}</span>
+                    {% each part.uses as use %}
+                    <span class="hh-spam-choice-use">
+                        <span>{{ use.label }}</span>
+                        <span class="hh-spam-choice-muted">{{ use.hint }}</span>
+                    </span>
+                    <span>{% if use.last != null %}{{ use.last }}{% elseif use.timed %}<span class="hh-spam-choice-muted">{{ t("use_never", scope: "spamservice") }}</span>{% /if %}</span>
+                    {% /each %}
+                </div>
+            </div>
+            {% /if %}
+        </div>
+    }
+} %}

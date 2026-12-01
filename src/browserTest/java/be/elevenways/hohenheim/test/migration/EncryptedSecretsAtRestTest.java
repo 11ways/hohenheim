@@ -138,15 +138,13 @@ class EncryptedSecretsAtRestTest {
             site.set(SiteModel.SECURITY_REPORT_TOKEN, REPORT_TOKEN);
             sites.save(site);
 
-            // The singleton stub is SEEDED (SpamserviceInstallationSeeder), and a bare
-            // migrate never runs the SEED boot stage -- so create it the way the seeder does,
-            // WITHOUT a system user: system_user_id is a real foreign key to system_users, so
-            // the invented id this used to carry is refused now that SQLite enforces keys.
+            // The singleton row is made by its first writer (the spam service choice), so create it the way that
+            // writer does.
             Model spamservice = Models.get(SpamserviceInstallationModel.class);
             Row installation = spamservice.createEmptyRow();
             installation.set(SpamserviceInstallationModel.ID,
                 SpamserviceInstallationModel.SINGLETON_ID);
-            installation.set(SpamserviceInstallationModel.CONTROLLER_KEY, CONTROLLER);
+            installation.set(SpamserviceInstallationModel.KEY, CONTROLLER);
             spamservice.save(installation);
 
             Model providers = Models.get(be.elevenways.hohenheim.model.GitProviderModel.class);
@@ -209,7 +207,7 @@ class EncryptedSecretsAtRestTest {
                 .get(SiteModel.SECURITY_REPORT_TOKEN))
                 .as("step 5: report token round-trips").isEqualTo(REPORT_TOKEN);
             assertThat((String) spamservice.find().first()
-                .get(SpamserviceInstallationModel.CONTROLLER_KEY))
+                .get(SpamserviceInstallationModel.KEY))
                 .as("step 5: controller key round-trips").isEqualTo(CONTROLLER);
             Map<String, String> env = services.findById(service.get(StackServiceModel.ID))
                 .get(StackServiceModel.ENVIRONMENT);

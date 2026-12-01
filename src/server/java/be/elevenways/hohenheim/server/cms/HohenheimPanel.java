@@ -198,7 +198,7 @@ public final class HohenheimPanel extends Panel {
         peers.add(AuthAdminParts.roles(SECURITY_GROUP, 20,
             HohenheimMicrocopy.ROLE.of("nav_hint")));
         addIf(peers, new SpamserviceOverviewPage(), Role.FIREWALL);
-        addIf(peers, new SpamserviceInstallationResource(), Role.FIREWALL);
+        addIf(peers, new SpamserviceChoicePage(), Role.FIREWALL);
         addIf(peers, SpamserviceSamplesResource.create(), Role.FIREWALL);
         addIf(peers, SpamserviceClientsResource.create(), Role.FIREWALL);
         addIf(peers, SpamserviceClientKeysResource.create(), Role.FIREWALL);

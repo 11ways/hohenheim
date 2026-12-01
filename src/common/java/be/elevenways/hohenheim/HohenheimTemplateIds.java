@@ -57,6 +57,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier SPAMSERVICE_REPUTATION = Identifier.of("hohenheim", "cms/spamservice-reputation");
     public static final Identifier SPAMSERVICE_SAMPLE_ANALYSIS =
         Identifier.of("hohenheim", "cms/spamservice-sample-analysis");
+    /** The part Settings, Abuse protection draws: the spam service this Hohenheim uses. */
+    public static final Identifier SPAMSERVICE_CHOICE = Identifier.of("hohenheim", "cms/spamservice-choice");
     public static final Identifier STACK_DEPLOYMENTS = Identifier.of("hohenheim", "cms/stack-deployments");
     public static final Identifier STACK_SERVICES = Identifier.of("hohenheim", "cms/stack-services");
     public static final Identifier TEMPLATE_IMPORT = Identifier.of("hohenheim", "cms/template-import");

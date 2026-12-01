@@ -7,7 +7,6 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.spamservice.client.PageResult;
 import be.elevenways.spamservice.client.SpamWordEntry;
@@ -116,7 +115,7 @@ public final class SpamserviceWordsResource {
     static {
         // No stored entry is the base (the word and its language name it), so a change writes what it sent.
         OperationHandlers.attach(SET)
-            .availability((none, access) -> SpamserviceOperations.connectedReason(SpamserviceManager.get()))
+            .availability((none, access) -> SpamservicePartWords.unavailable())
             .patchBase(PatchBase.ofValues(SET, (none, access) -> Map.of()))
             .handle(call -> SpamserviceRemoteStore.answered(() -> set(
                 SpamserviceRemoteStore.require(SpamserviceRemoteStore.MANAGED), Objects.requireNonNull(call.input()),
@@ -143,6 +142,7 @@ public final class SpamserviceWordsResource {
             .navOrder(60)
             .showInNav(false)
             .standsUnder(HohenheimSlugs.SPAMSERVICE)
+            .opensInstead(SpamserviceRemoteStore::opensInstead)
             .icon(Icon.of("book"))
             .reads(ResourceReads.<SpamWordEntry>typed(SpamWordEntry::id)
                 .load((key, access) -> {
@@ -157,7 +157,7 @@ public final class SpamserviceWordsResource {
                         applied.searchTerm())), HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .search("word")
                 .chrome(ListChrome.MINIMAL)
-                .notice(SpamserviceRemoteStore.notice(ID, clients))
+                .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))
                 .build())
             .form(ResourceForm.<SpamWordEntry>of(FormSpec.builder().add(WORD).add(SCORE).add(LANGUAGE).add(LEET)
                 .build()).build())

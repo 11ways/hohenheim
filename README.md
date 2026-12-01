@@ -137,10 +137,10 @@ with `bind()`, nothing else. Option 1 supersedes it.
 ## Root grants
 
 Hohenheim runs as an unprivileged service user and reaches for root through
-`sudo -n` in exactly two places: the privileged helper (nftables and the volume
-root) and the managed spamservice child. `tools/install-host.sh` writes the matching
-sudoers files and validates each with `visudo -cf`; the grants are narrow, not
-the blanket `NOPASSWD: ALL` earlier versions of this document described.
+`sudo -n` in one place: the privileged helper (nftables and the volume root).
+`tools/install-host.sh` writes the matching sudoers file and validates it with
+`visudo -cf`; the grant is narrow, not the blanket `NOPASSWD: ALL` earlier
+versions of this document described.
 
 - **nftables** (`proxy` or `firewall` role). `NftRunner` goes through the
   privileged helper's `nft-apply` verb (a ruleset on stdin, refused whole
@@ -154,10 +154,9 @@ the blanket `NOPASSWD: ALL` earlier versions of this document described.
   `sudo -n -- nft` per verb, so deploy the new jar first and re-run the
   installer second.
 
-- **Volume root** (`instances` role, `--volume-root-size`, or the firewall role's
-  managed Spamservice directory). Btrfs subvolume and quota operations and the
-  ownership fixes that go with them run as the same helper's volume verbs,
-  each confined to the volume root (or the Spamservice directory) the installer
+- **Volume root** (`instances` role or `--volume-root-size`). Btrfs subvolume
+  and quota operations and the ownership fixes that go with them run as the
+  same helper's volume verbs, each confined to the volume root the installer
   baked into it. The helper is the only file the root grant names:
 
   ```
@@ -168,22 +167,8 @@ the blanket `NOPASSWD: ALL` earlier versions of this document described.
   The pre-helper `/etc/sudoers.d/hohenheim-volumes` grant is removed by the
   installer like the nft one.
 
-- **The managed spamservice child.** This is the only process Hohenheim still
-  spawns under a different unix uid, and the setsid + `sudo --preserve-env -u
-  #<uid>` + `prlimit` + `setpriv --no-new-privs` chain in `SystemUsers`
-  (`server/SystemUsers.java`) is built for it alone. The uid comes from the
-  Spamservice installation singleton's `system_user_id`; there is no per-site
-  or per-instance uid switching any more. Containerised workloads are isolated
-  by their runtime (Docker or Incus), not by a uid drop on the host.
-
-If you configure that child, `/usr/bin/sudo` must be owned by root with its
-setuid bit intact on a filesystem mounted without `nosuid`, the host must
-provide util-linux `/usr/bin/setsid` with `--wait`, and the unit must keep
-`NoNewPrivileges=false`, because systemd otherwise blocks `sudo` from raising
-privileges. Do not narrow `CapabilityBoundingSet` to only
-`CAP_NET_BIND_SERVICE`: that also constrains the setuid `sudo` child. The
-child's environment is reduced to an explicit map and carried through
-`--preserve-env`, so secrets never appear in the inspectable argument vector.
+Containerised workloads are isolated by their runtime (Docker or Incus), not by
+a uid drop on the host.
 
 The unit's `KillMode=control-group` asks systemd to reap everything left in the
 service cgroup when the service stops. That is lifecycle cleanup, not a
@@ -785,8 +770,8 @@ address is normalized to the same key), and what the kernel gets as a prefix
 element (`banned_v6` carries `flags interval`). Spamservice mirrors this by
 rolling reputation up per /64 server-side.
 
-**Reputation-informed banning.** When the local managed Spamservice installation
-is enabled and ready, every not-banned client IP seen by the proxy is (asynchronously,
+**Reputation-informed banning.** While the spam service this Hohenheim uses
+(Settings, Abuse protection) answers, every not-banned client IP seen by the proxy is (asynchronously,
 throttled per IP, cached `reputation_ttl_seconds`) looked up against
 spamservice. For each category in `reputation_ban_categories` (event-type
 category = the prefix before the first dot: `spam`, `auth`, `http`, `ws`,
@@ -851,19 +836,16 @@ through the privileged helper's `nft-apply` and `nft-list` verbs as root
 nft failures are logged, never fatal: dev machines without sudo/nft run fine
 with `nftables_enabled` off (the default).
 
-**Operator setup.** Configure the Spamservice installation singleton in the
-Hohenheim admin: enable it, select the dedicated non-root `spamservice` system
-user, choose an unprivileged loopback port, and set a bounded JVM heap. Runtime
-data lives under `<storage.data_path>/managed-services/spamservice/instance`;
-the root-owned executable lives separately under `runtime` and is never writable
-by the child. Hohenheim extracts the embedded distribution by content hash, runs
-its migrations, and supervises that one local runtime. Its controller key is
-generated automatically and delivered once over stdin, never through argv or the
-environment. No external URL, manually-created client, or framework report token
-is required. Hohenheim's own events use an installation reporter provisioned by
-that manager, which installs zenit's remote sink directly. Those events also
+**Operator setup.** Choose the spam service in Settings, Abuse protection: run
+one on this Hohenheim (Hohenheim puts it online as an app from its "Spam
+service" template, on this server's loopback, and holds its key itself; start,
+stop, logs, backups, memory and port are on that app's page) or use one at an
+address with a key (Save tests it first and stores nothing unless it answers and
+accepts the key). Hohenheim's own events use an installation reporter derived
+from that key, which installs zenit's remote sink directly. Those events also
 feed the local threat scorer for immediate banning regardless of remote
-reporting.
+reporting. `spam_service_set`, `spam_service_test` and `settings_read
+section=spam` do the same for an assistant.
 
 Per-workload reporting (`ZENIT_SECURITY_REPORT_URL` /
 `ZENIT_SECURITY_REPORT_TOKEN` injected into a managed zenit app, provisioned
@@ -959,8 +941,7 @@ Tune:
 ### Keep `NoNewPrivileges` in mind
 
 If you enable `NoNewPrivileges=true` systemd will block `sudo` from raising
-privileges. That breaks the helper grant (nft and volumes) and the managed
-spamservice child's uid drop. Leave it `false`.
+privileges. That breaks the helper grant (nft and volumes). Leave it `false`.
 
 ## Troubleshooting
 

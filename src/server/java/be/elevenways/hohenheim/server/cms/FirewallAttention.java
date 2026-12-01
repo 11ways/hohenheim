@@ -6,7 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
@@ -20,7 +20,7 @@ import static be.elevenways.hohenheim.server.cms.AttentionItems.literal;
 import static be.elevenways.hohenheim.HohenheimSlugs.ADMIN;
 
 /**
- * The FIREWALL role's attention items: the managed Spamservice and the SSH watcher, each judged
+ * The FIREWALL role's attention items: the spam service it uses and the SSH watcher, each judged
  * on its own in-memory snapshot.
  *
  * @author Jelle De Loecker
@@ -46,30 +46,26 @@ public final class FirewallAttention {
             HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_bans"));
     }
 
-    /** Surfaces an enabled managed Spamservice that is not currently ready. */
+    /** Surfaces a spam service that is set and does not answer. */
     static void spamserviceIssue(List<AttentionItem> items) {
-        AttentionItem issue = spamserviceIssue(SpamserviceManager.get().snapshot());
+        AttentionItem issue = spamserviceIssue(SpamserviceConnection.get().snapshot());
         if (issue != null) {
             items.add(issue);
         }
     }
 
     /**
-     * The decision behind the spamservice item, on a snapshot so it is testable.
-     * An unconfigured or deliberately disabled service is a CHOICE, never a warning;
-     * only an enabled one that is not ready gets an item, and that item explains
-     * itself (the last error when there is one, else a localized state sentence)
-     * and links to the settings mount where the service is administered.
+     * The decision behind the spam service item, on a snapshot so it is testable. None set is a CHOICE, never a
+     * warning; only one that is set and does not answer gets an item, saying the one statement every spam page says.
      */
-    static @Nullable AttentionItem spamserviceIssue(SpamserviceManager.Snapshot snapshot) {
-        if (!snapshot.needsAttention()) {
+    static @Nullable AttentionItem spamserviceIssue(SpamserviceConnection.Snapshot snapshot) {
+        if (!snapshot.notAnswering()) {
             return null;
         }
-        Microcopy detail = snapshot.lastError() != null
-            ? literal(snapshot.lastError())
-            : HohenheimMicrocopy.ATTENTION_DETAIL.of("spamservice_not_ready").withArg("state", snapshot.state());
+        Microcopy detail = SpamservicePartWords.unavailable(snapshot);
         return item(AttentionSeverity.WARNING, "shield",
-            HohenheimMicrocopy.SPAMSERVICE.of("not_ready"), detail,
+            HohenheimMicrocopy.SPAMSERVICE.of("not_answering_title"),
+            detail == null ? HohenheimMicrocopy.SPAMSERVICE.of("not_answering_title") : detail,
             CmsRoutes.list(ADMIN, SettingsPage.DEFAULT_SLUG),
             HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings"));
     }

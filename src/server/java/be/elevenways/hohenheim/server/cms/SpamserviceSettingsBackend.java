@@ -1,16 +1,17 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
-import be.elevenways.hohenheim.HohenheimViolations;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.spamservice.client.SettingEntry;
 import be.elevenways.spamservice.client.SettingsApplyResult;
 import be.elevenways.spamservice.client.SpamserviceApiException;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.cms.server.page.SettingsBackend;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.setting.SettingGroup;
 import be.elevenways.zenit.server.setting.SettingAccess;
@@ -26,14 +27,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
  * Adapts Spamservice's metadata-rich management settings API to a SettingsPage mount.
  *
- * AIDEV-NOTE: an unavailable snapshot always says why ({@link SpamserviceGap#settingsReason}, or the failed read's own
- * reason): the installation being switched off is a host's choice, and the generic "currently unavailable" left the
- * operator guessing which.
+ * AIDEV-NOTE: an unavailable snapshot always says why: the one statement every spam page says while the spam service
+ * does not answer ({@link SpamservicePartWords#unavailable}), or the failed read's own reason.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -50,42 +51,65 @@ public final class SpamserviceSettingsBackend implements SettingsBackend {
         "events", new GroupLook(Microcopy.of("settings.spamservice.events.help"), "list"));
 
     private final Supplier<SpamserviceClient> clientSupplier;
-    private final Supplier<@Nullable SpamserviceGap> gapSupplier;
+    private final Supplier<@Nullable Microcopy> reasonSupplier;
+    private final BooleanSupplier set;
     private volatile @Nullable BuiltSnapshot lastSnapshot;
+    /** Where and when the spam service last answered a read of its settings, said as read; null before one. */
+    private volatile @Nullable Microcopy readFrom;
 
     public SpamserviceSettingsBackend() {
-        this(() -> SpamserviceManager.get().client(), () -> SpamserviceGap.of(SpamserviceManager.get()));
+        this(() -> SpamserviceConnection.get().client(), SpamservicePartWords::unavailable,
+            () -> SpamserviceConnection.get().snapshot().set());
     }
 
     SpamserviceSettingsBackend(@NonNull Supplier<SpamserviceClient> clientSupplier) {
-        this(clientSupplier, () -> SpamserviceGap.NOT_CONNECTED);
+        this(clientSupplier, () -> null, () -> true);
     }
 
     /**
-     * @param gapSupplier the installation's first missing step, read when no client is installed; null there (the
-     *                    client went away between the two reads) words it as not connected
+     * @param reasonSupplier why no client is installed, read when none is; null there (the client went away between the
+     *                       two reads) words it as not answering
+     * @param set            whether a spam service is set at all
      */
     SpamserviceSettingsBackend(@NonNull Supplier<SpamserviceClient> clientSupplier,
-                               @NonNull Supplier<@Nullable SpamserviceGap> gapSupplier) {
+                               @NonNull Supplier<@Nullable Microcopy> reasonSupplier, @NonNull BooleanSupplier set) {
         this.clientSupplier = Objects.requireNonNull(clientSupplier, "clientSupplier cannot be null");
-        this.gapSupplier = Objects.requireNonNull(gapSupplier, "gapSupplier cannot be null");
+        this.reasonSupplier = Objects.requireNonNull(reasonSupplier, "reasonSupplier cannot be null");
+        this.set = Objects.requireNonNull(set, "set cannot be null");
     }
 
     @Override
     public @NonNull Snapshot snapshot() {
+        if (!this.set.getAsBoolean()) {
+            // None set (board FO138 2a): the spam service's own settings draw nothing at all, not even why, and a
+            // spam service set later never shows the settings of the one used before.
+            this.lastSnapshot = null;
+            this.readFrom = null;
+            return new Snapshot(rootGroup(), Map.of(), "", true, null);
+        }
         SpamserviceClient client = this.clientSupplier.get();
         if (client == null) {
-            SpamserviceGap gap = this.gapSupplier.get();
-            return unavailableSnapshot((gap != null ? gap : SpamserviceGap.NOT_CONNECTED).settingsReason());
+            Microcopy reason = this.reasonSupplier.get();
+            return unavailableSnapshot(reason != null ? reason
+                : HohenheimMicrocopy.SPAMSERVICE.of("not_answering_title"));
         }
         try {
             BuiltSnapshot built = buildData(client.settings());
             this.lastSnapshot = built;
+            this.readFrom = SpamservicePartWords.ownSettingsRead(Now.instant());
             return built.snapshot();
         } catch (SpamserviceApiException unavailable) {
             return unavailableSnapshot(HohenheimMicrocopy.SPAMSERVICE.of("settings_unreachable")
-                .withArg("reason", HohenheimViolations.reasonOf(unavailable)));
+                .withArg("reason", SpamservicePartWords.reason(SpamserviceConnection.Unanswered.of(unavailable))));
         }
+    }
+
+    /**
+     * @return the sentence under the heading of the spam service's own settings (board FO138 1a, 1b): where and when
+     *         the settings shown were read, which a cached read keeps naming; null before a read
+     */
+    public @Nullable Microcopy readFrom(@NonNull AccessContext reader) {
+        return this.readFrom;
     }
 
     @Override
@@ -150,7 +174,7 @@ public final class SpamserviceSettingsBackend implements SettingsBackend {
         } catch (SpamserviceApiException failure) {
             if (failure.status() == 409 || failure.code().toLowerCase(Locale.ROOT).contains("revision")) {
                 return new ApplyResult(built.snapshot().revision(), List.of(
-                    new Refusal("", RefusalKind.STALE_REVISION, failure.getMessage())), 0, false, Set.of());
+                    new Refusal("", RefusalKind.STALE_REVISION, built.snapshot().revision())), 0, false, Set.of());
             }
             return new ApplyResult(built.snapshot().revision(), List.of(
                 new Refusal("", RefusalKind.NOT_ALLOWED, null)), 0, false, Set.of());
@@ -160,12 +184,16 @@ public final class SpamserviceSettingsBackend implements SettingsBackend {
     private @NonNull Snapshot unavailableSnapshot(@NonNull Microcopy reason) {
         BuiltSnapshot cached = this.lastSnapshot;
         if (cached == null) {
-            return new Snapshot(new SettingGroup("spamservice").label(Microcopy.of("settings.spamservice.label"))
-                    .describe(Microcopy.of("settings.spamservice.help")).icon(ROOT_ICON),
-                Map.of(), "", false, reason);
+            return new Snapshot(rootGroup(), Map.of(), "", false, reason);
         }
         Snapshot snapshot = cached.snapshot();
         return new Snapshot(snapshot.rootGroup(), snapshot.settings(), snapshot.revision(), false, reason);
+    }
+
+    /** @return the root group of a snapshot holding no setting of the service */
+    private static @NonNull SettingGroup rootGroup() {
+        return new SettingGroup("spamservice").label(Microcopy.of("settings.spamservice.label"))
+            .describe(Microcopy.of("settings.spamservice.help")).icon(ROOT_ICON);
     }
 
     private static @NonNull Snapshot build(be.elevenways.spamservice.client.SettingsSnapshot remote) {

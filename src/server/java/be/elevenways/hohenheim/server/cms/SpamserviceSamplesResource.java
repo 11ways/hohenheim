@@ -167,6 +167,7 @@ public final class SpamserviceSamplesResource {
             .navOrder(20)
             .showInNav(false)
             .standsUnder(HohenheimSlugs.SPAMSERVICE)
+            .opensInstead(SpamserviceRemoteStore::opensInstead)
             .icon(Icon.of("file-lines"))
             .reads(ResourceReads.<SampleSummary>typed(SampleSummary::id)
                 .load((key, access) -> load(clients, key))
@@ -182,7 +183,7 @@ public final class SpamserviceSamplesResource {
                         SpamserviceRemoteStore.textFilter(applied, "ip"))),
                 HohenheimSources.SPAMSERVICE_SYSTEM_USER_SOURCE.liveFeed())
                 .chrome(ListChrome.MINIMAL)
-                .notice(SpamserviceRemoteStore.notice(ID, clients))
+                .unavailable(SpamserviceRemoteStore.NOT_ANSWERING, SpamserviceRemoteStore.unavailable(ID, clients))
                 .rowLinkToTab(HohenheimSlugs.Tab.ANALYSIS)
                 .build())
             .form(ResourceForm.<SampleSummary>of(FormSpec.builder()

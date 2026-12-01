@@ -4,7 +4,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
-import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -35,9 +35,9 @@ import java.util.function.Supplier;
  * AIDEV-NOTE: this whole lane is INERT since the host-user process lane was deleted.
  * Nothing calls {@link #forSite} any more (only its own test does), and its private
  * key-minting is the ONLY writer of {@code sites.security_report_token}, so the still-wired
- * boot hook {@link #reconcilePersistedReporters} (SpamserviceManager) can only ever iterate
+ * boot hook {@link #reconcilePersistedReporters} (SpamserviceConnection.boot) can only ever iterate
  * zero rows. Do not read the class as live plumbing: either a new spawner calls forSite, or
- * the lane is removed WHOLE -- this class, its test, SpamserviceManager's ReporterReconciler
+ * the lane is removed WHOLE -- this class, its test, the connection's reporter reconcile
  * seam, SiteModel.SECURITY_REPORT_TOKEN and its M001_HohenheimBaseline column, which is a schema
  * change on deployed installations and therefore a decision, not a cleanup.
  */
@@ -70,7 +70,7 @@ public final class SecurityReportEnv {
         (task, delayMs) -> RETRIES.get().schedule(task, delayMs);
     private static volatile Provisioner provisioner = DEFAULT_PROVISIONER;
     private static volatile RetryScheduler retryScheduler = DEFAULT_RETRY_SCHEDULER;
-    private static volatile Supplier<String> baseUrlSource = () -> SpamserviceManager.get().reportingBaseUrl();
+    private static volatile Supplier<String> baseUrlSource = () -> SpamserviceConnection.get().reportingBaseUrl();
     private static final ConcurrentHashMap<Integer, Boolean> pendingRetries = new ConcurrentHashMap<>();
     private static final long INITIAL_RETRY_MS = 5_000;
     private static final long MAX_RETRY_MS = 60_000;
@@ -103,7 +103,7 @@ public final class SecurityReportEnv {
             // batches, while the retry chain makes the key valid as soon as
             // spamservice returns.
             try {
-                provisioner.ensure(SpamserviceManager.siteExternalId(siteId),
+                provisioner.ensure(SpamserviceConnection.siteExternalId(siteId),
                     clientName(site, siteId), true, raw);
                 SpamserviceHealth.active().recordSuccess(HEALTH_CAPABILITY);
             } catch (RuntimeException e) {
@@ -145,7 +145,7 @@ public final class SecurityReportEnv {
 
     private static void ensureViaSpamservice(@NonNull String externalId, @NonNull String name,
                                              boolean trusted, @NonNull String rawKey) {
-        SpamserviceManager.get().requireClient()
+        SpamserviceConnection.get().requireClient()
             .ensureClient(externalId, name, trusted, rawKey);
     }
 
@@ -178,7 +178,7 @@ public final class SecurityReportEnv {
                     continue;
                 }
                 try {
-                    provisioner.ensure(SpamserviceManager.siteExternalId(siteId),
+                    provisioner.ensure(SpamserviceConnection.siteExternalId(siteId),
                         clientName(site, siteId), true, raw);
                     SpamserviceHealth.active().recordSuccess(HEALTH_CAPABILITY);
                 } catch (RuntimeException e) {
@@ -220,7 +220,7 @@ public final class SecurityReportEnv {
                 return;
             }
 
-            provisioner.ensure(SpamserviceManager.siteExternalId(siteId),
+            provisioner.ensure(SpamserviceConnection.siteExternalId(siteId),
                 clientName(site, siteId), true, raw);
             SpamserviceHealth.active().recordSuccess(HEALTH_CAPABILITY);
             pendingRetries.remove(siteId);
@@ -263,6 +263,6 @@ public final class SecurityReportEnv {
 
     /** Test seam: replace the managed runtime base URL source. */
     static void setBaseUrlSource(@Nullable Supplier<String> replacement) {
-        baseUrlSource = replacement != null ? replacement : () -> SpamserviceManager.get().reportingBaseUrl();
+        baseUrlSource = replacement != null ? replacement : () -> SpamserviceConnection.get().reportingBaseUrl();
     }
 }
