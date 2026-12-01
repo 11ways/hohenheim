@@ -102,6 +102,22 @@ public class InstanceVolumeModel extends Model {
             .help(HohenheimMicrocopy.HELP.of("exclusive_volume"))
             .build());
 
+    /** Whether the volume's files are overwritten in place, no copy-on-write: what a database's files want. */
+    public static final BooleanField IN_PLACE = SCHEMA.addField(inPlaceField());
+
+    /**
+     * THE declaration of the overwritten-in-place fact, a volume's and a template volume's field alike.
+     *
+     * AIDEV-NOTE: fixed once the folder is made: the filesystem applies it to files made after it, so a folder that
+     * holds files cannot change it (VolumeDeclarationOperations refuses, saying to make a new volume and copy).
+     */
+    public static @NonNull BooleanField inPlaceField() {
+        return BooleanField.builder("in_place").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_in_place"))
+            .help(HohenheimMicrocopy.HELP.of("volume_in_place"))
+            .build();
+    }
+
     public static final StringField HOST_PATH = SCHEMA.addField(
         StringField.builder().name("host_path")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("host_path"))

@@ -192,7 +192,8 @@ public final class VolumeParts {
             .column(ColumnSpec.fromField(InstanceVolumeModel.OBSERVED_AT).build())
             .column(ColumnSpec.fromField(InstanceVolumeModel.QUOTA_BYTES).hidden().build())
             .column(ColumnSpec.fromField(InstanceVolumeModel.USED_BYTES).hidden().build())
-            .column(ColumnSpec.fromField(InstanceVolumeModel.EXCLUSIVE).build()).build();
+            .column(ColumnSpec.fromField(InstanceVolumeModel.EXCLUSIVE).build())
+            .column(ColumnSpec.fromField(InstanceVolumeModel.IN_PLACE).build()).build();
     }
 
     /** @return the volume's use as the usage cell: the bar against its size limit, and the amounts in words */

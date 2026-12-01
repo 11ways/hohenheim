@@ -309,9 +309,11 @@ table migration:be.elevenways.hohenheim@2026_11_30_000002
   name kept_rows_retaken_with_bases
   op data:take every kept model in step again: a shared row tells the named bases it is in@1
 table migration:be.elevenways.hohenheim@2026_12_01_000001
-  checksum 418bdad8548b37dd9b668eb642de06532eb71e530b4508d71b91f390a8c2a3d0
+  checksum 8a9e7a05fd236e86276bc27490d6ae90b789e17731dde790939715b5510ec5a4
   class be.elevenways.hohenheim.migration.M014_ContainerVolumesOnHostFolders
   name container_volumes_on_host_folders
+  op add_column:instance_template_volumes:in_place|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:instance_volumes:in_place|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_index:dev_handles:dev_handles_account_id_unique(account_id):unique
   op add_index:dev_handles:dev_handles_handle_unique(handle):unique
   op create_table:dev_handles[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,account_id|uuid|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,handle|string|null=false|uniq=false|pk=false|auto=false|def=none|len=63|prec=null,null,site_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]

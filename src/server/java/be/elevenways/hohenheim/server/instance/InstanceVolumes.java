@@ -25,6 +25,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * THE volume mechanism of the instance tier: Hohenheim-owned host directories under
@@ -195,26 +196,34 @@ public final class InstanceVolumes {
     }
 
     /**
-     * Declare a volume on an instance, or update the declaration that is already there.
+     * Declare a volume on an instance, or update the declaration that is already there, its overwritten-in-place
+     * mark kept (a new one takes its kind's).
      *
      * @return the stored row
      */
     public static @NonNull Row declare(int instanceId, @NonNull String name,
                                        @NonNull String containerPath, @Nullable Long quotaBytes,
                                        boolean exclusive) {
-        return declare(instanceId, name, containerPath, quotaBytes, exclusive, null);
+        return declare(instanceId, name, containerPath, quotaBytes, exclusive, null, null);
     }
 
-    /** The reviewed version guards the service's actual save, including edits made after the operation loaded. */
+    /**
+     * {@link #declare(int, String, String, Long, boolean)}, saying whether its files are overwritten in place.
+     *
+     * AIDEV-NOTE: the reviewed version guards the service's actual save, including edits made after the operation
+     * loaded. The in-place mark is fixed once the volume is declared: its folder may hold files, which the filesystem
+     * would leave copy-on-write.
+     *
+     * @param inPlace whether its files are overwritten in place; null keeps the stored mark (a new volume: its kind's)
+     * @throws Violations {@code volume_in_place_fixed} for a declared volume asked to change its mark
+     */
     public static @NonNull Row declare(int instanceId, @NonNull String name,
-                                      @NonNull String containerPath, @Nullable Long quotaBytes,
-                                      boolean exclusive, @Nullable Long reviewedVersion) {
+                                       @NonNull String containerPath, @Nullable Long quotaBytes,
+                                       boolean exclusive, @Nullable Boolean inPlace,
+                                       @Nullable Long reviewedVersion) {
         requirePlainName(name);
         InstanceVolumeModel model = Models.get(InstanceVolumeModel.class);
-        Row volume = model.find()
-            .where(InstanceVolumeModel.INSTANCE_ID.eq(instanceId))
-            .where(InstanceVolumeModel.NAME.eq(name))
-            .first();
+        Row volume = declaredNamed(instanceId, name);
         if (volume == null) {
             if (reviewedVersion != null) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("unknown_instance"));
@@ -226,6 +235,7 @@ public final class InstanceVolumes {
         volume.set(InstanceVolumeModel.CONTAINER_PATH, containerPath);
         volume.set(InstanceVolumeModel.QUOTA_BYTES, quotaBytes);
         volume.set(InstanceVolumeModel.EXCLUSIVE, exclusive);
+        volume.set(InstanceVolumeModel.IN_PLACE, inPlaceOf(instanceId, name, volume, inPlace));
         volume.set(InstanceVolumeModel.HOST_PATH, hostPathFor(instanceId, name));
         if (reviewedVersion != null) {
             volume.set(InstanceVolumeModel.VERSION, Math.toIntExact(reviewedVersion));
@@ -238,24 +248,76 @@ public final class InstanceVolumes {
     }
 
     /**
-     * {@link #declare}, the volume's host directory created on the owner's host first with its quota and its kind's
-     * volume owner, so files can be put into it before the owner's first deploy.
+     * {@link #declare}, the volume's host directory created on the owner's host first with its quota, its
+     * overwritten-in-place mark and its kind's volume owner, so files can be put into it before the owner's first
+     * deploy.
      *
      * AIDEV-NOTE: the directory comes BEFORE the row, so a host that cannot deliver a volume refuses the declaration
      * by name instead of leaving one no deploy can mount; a declaration refused after it (a stale review) leaves an
      * empty directory that the next deploy creates anyway.
      *
-     * @throws Violations naming the backend when the owner's host cannot deliver a volume
+     * @param inPlace whether its files are overwritten in place; null keeps the stored mark (a new volume: its kind's)
+     * @throws Violations naming the backend when the owner's host cannot deliver a volume, or one overwritten in place
      */
     public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
-                                             @Nullable Long quotaBytes, boolean exclusive) {
+                                             @Nullable Long quotaBytes, boolean exclusive,
+                                             @Nullable Boolean inPlace) {
         String hostPath = hostPathFor(instanceId, name);
         Row owner = Models.get(InstanceModel.class).findById(instanceId);
         String serverName = HostModel.canonicalNameOf(owner == null ? null : owner.get(InstanceModel.HOST_ID));
         InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
         Integer ownerUid = handler == null ? null : handler.volumeOwnerUid(instanceId, serverName);
-        materialize(operationsFor(requireHost(serverName)), hostPath, quotaBytes, ownerUid);
-        return declare(instanceId, name, containerPath, quotaBytes, exclusive);
+        Row stored = declaredNamed(instanceId, name);
+        boolean overwrittenInPlace = inPlaceOf(instanceId, name, stored, inPlace);
+        Row server = requireHost(serverName);
+        if (overwrittenInPlace) {
+            requireInPlaceOn(server, name);
+        }
+        materialize(operationsFor(server), hostPath, quotaBytes, ownerUid, overwrittenInPlace);
+        return declare(instanceId, name, containerPath, quotaBytes, exclusive, overwrittenInPlace, null);
+    }
+
+    /** @return the owner's declaration of that name, null for none */
+    private static @Nullable Row declaredNamed(int instanceId, @NonNull String name) {
+        return Models.get(InstanceVolumeModel.class).find()
+            .where(InstanceVolumeModel.INSTANCE_ID.eq(instanceId))
+            .where(InstanceVolumeModel.NAME.eq(name))
+            .first();
+    }
+
+    /**
+     * @param asked the mark a declaration asks, null to keep the stored one
+     * @return whether the volume's files are overwritten in place: its kind's statement, else the stored mark, else
+     *         the one asked
+     * @throws Violations {@code volume_in_place_fixed} for a declared volume asked to change its mark
+     */
+    private static boolean inPlaceOf(int instanceId, @NonNull String name, @Nullable Row stored,
+                                     @Nullable Boolean asked) {
+        Row owner = Models.get(InstanceModel.class).findById(instanceId);
+        InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
+        boolean kindStates = handler != null && handler.volumesOverwrittenInPlace();
+        Boolean held = stored == null || stored.get(InstanceVolumeModel.ID) == null ? null
+            : Boolean.TRUE.equals(stored.get(InstanceVolumeModel.IN_PLACE));
+        if (held != null && asked != null && held != (asked || kindStates)) {
+            throw Violations.ofField(InstanceVolumeModel.IN_PLACE.getName(), asked,
+                HohenheimMicrocopy.VIOLATIONS.of("volume_in_place_fixed").withArg("name", name));
+        }
+        return kindStates || (held != null ? held : Boolean.TRUE.equals(asked));
+    }
+
+    /**
+     * @throws Violations {@code volume_in_place_unsupported} naming the host and its backend when its volume storage
+     *                    copies every write, before anything is made on it
+     */
+    private static void requireInPlaceOn(@NonNull Row server, @NonNull String name) {
+        VolumeBackend backend = HostModel.volumeBackendOf(server);
+        if (!backend.supportsOverwriteInPlace()) {
+            throw Violations.ofField(InstanceVolumeModel.IN_PLACE.getName(), true,
+                HohenheimMicrocopy.VIOLATIONS.of("volume_in_place_unsupported")
+                    .withArg("name", name)
+                    .withArg("host", String.valueOf((Object) server.get(HostModel.NAME)))
+                    .withArg("backend", backend.label()));
+        }
     }
 
     /**
@@ -364,12 +426,19 @@ public final class InstanceVolumes {
 
         Row server = requireHost(serverName);
         VolumeOperations operations = operationsFor(server);
+        for (Row volume : rows.values()) {
+            if (Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE))) {
+                // Refused before any folder is made: a folder made copy-on-write could not be made in place after.
+                requireInPlaceOn(server, volume.get(InstanceVolumeModel.NAME));
+            }
+        }
 
         try {
             for (Map.Entry<String, Row> mounted : rows.entrySet()) {
                 String hostPath = mounted.getKey();
                 Row volume = mounted.getValue();
-                if (materialize(operations, hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES), ownerUid)) {
+                if (materialize(operations, hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES), ownerUid,
+                        Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)))) {
                     made.put(volume.get(InstanceVolumeModel.NAME), mounts.get(hostPath));
                 }
                 // The stored host path is EVIDENCE (see InstanceVolumeModel): re-stamp it so a
@@ -437,37 +506,107 @@ public final class InstanceVolumes {
     /**
      * One declared volume's contents, captured for a backup or a move.
      *
-     * @param file the tar of its contents, numeric owners kept
+     * @param inPlace whether its files are overwritten in place, which its folder is made with again
+     * @param file    the tar of its contents, numeric owners kept
      */
     public record Archived(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
-                           boolean exclusive, @NonNull Path file, long size) {}
+                           boolean exclusive, boolean inPlace, @NonNull Path file, long size) {}
 
     /**
      * Capture every declared volume of an owner on its host into {@code directory}, files named by position so no
-     * volume name reaches a path.
+     * volume name reaches a path; each read from a snapshot taken for it, so the owner may run.
      *
-     * @throws Violations naming the volume the host could not read
+     * @throws Violations naming the volume the host could not snapshot or read
      */
     public static @NonNull List<Archived> archiveAll(int ownerInstanceId, @NonNull String serverName,
                                                      @NonNull Path directory, long maxBytesPerVolume) {
-        List<Archived> archived = new ArrayList<>();
-        List<Row> declared = declaredFor(ownerInstanceId);
+        try (Held held = hold(ownerInstanceId, serverName)) {
+            return held.archive(directory, maxBytesPerVolume);
+        }
+    }
+
+    /**
+     * Snapshot every declared volume of an owner on its host at one instant, read-only: what a backup or a snapshot
+     * holds still for ({@link SnapshotPause}) and archives once the owner runs again.
+     *
+     * @throws Violations naming the volume the host could not snapshot; the snapshots taken before it are removed
+     */
+    public static @NonNull Held hold(int ownerInstanceId, @NonNull String serverName) {
+        List<Row> declared = new ArrayList<>();
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            String containerPath = volume.get(InstanceVolumeModel.CONTAINER_PATH);
+            if (volume.get(InstanceVolumeModel.NAME) != null && containerPath != null && !containerPath.isBlank()) {
+                declared.add(volume);
+            }
+        }
         if (declared.isEmpty()) {
-            return archived;
+            return new Held(null);
         }
         VolumeOperations operations = operationsFor(requireHost(serverName));
-        for (Row volume : declared) {
-            String name = volume.get(InstanceVolumeModel.NAME);
-            String containerPath = volume.get(InstanceVolumeModel.CONTAINER_PATH);
-            if (name == null || containerPath == null || containerPath.isBlank()) {
-                continue;
+        Held held = new Held(operations);
+        try {
+            for (Row volume : declared) {
+                String hostPath = hostPathFor(ownerInstanceId, volume.get(InstanceVolumeModel.NAME));
+                held.snapshots.add(Map.entry(volume, operations.snapshot(hostPath, "backup")));
             }
-            Path file = directory.resolve("host-volume-" + (archived.size() + 1) + ".tar");
-            long size = operations.archive(hostPathFor(ownerInstanceId, name), file, maxBytesPerVolume);
-            archived.add(new Archived(name, containerPath, volume.get(InstanceVolumeModel.QUOTA_BYTES),
-                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)), file, size));
+        } catch (RuntimeException failed) {
+            held.close();
+            throw failed;
         }
-        return archived;
+        return held;
+    }
+
+    /**
+     * Every declared volume of an owner as one instant left it: read-only snapshots, archived after they were taken
+     * and removed on close, whatever the archive did.
+     */
+    public static final class Held implements AutoCloseable {
+
+        private final @Nullable VolumeOperations operations;
+
+        /** Each volume's row with its snapshot's host path, in declaration order. */
+        private final List<Map.Entry<Row, String>> snapshots = new ArrayList<>();
+
+        private Held(@Nullable VolumeOperations operations) {
+            this.operations = operations;
+        }
+
+        /** @return whether no volume was snapshotted: the owner declares none */
+        public boolean isEmpty() {
+            return this.snapshots.isEmpty();
+        }
+
+        /**
+         * @return each snapshot's contents as a tar in {@code directory}, files named by position
+         * @throws Violations naming the volume the host could not read
+         */
+        public @NonNull List<Archived> archive(@NonNull Path directory, long maxBytesPerVolume) {
+            List<Archived> archived = new ArrayList<>();
+            for (Map.Entry<Row, String> held : this.snapshots) {
+                Row volume = held.getKey();
+                Path file = directory.resolve("host-volume-" + (archived.size() + 1) + ".tar");
+                long size = Objects.requireNonNull(this.operations).archive(held.getValue(), file, maxBytesPerVolume);
+                archived.add(new Archived(volume.get(InstanceVolumeModel.NAME),
+                    volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
+                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
+                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), file, size));
+            }
+            return archived;
+        }
+
+        /** Removes the snapshots; one the host could not remove is logged, never thrown over the work's outcome. */
+        @Override
+        public void close() {
+            for (Map.Entry<Row, String> held : this.snapshots) {
+                try {
+                    Objects.requireNonNull(this.operations).deleteSnapshot(held.getValue());
+                } catch (RuntimeException cleanupFailed) {
+                    Blast.log("VOLUMES: could not remove the backup snapshot", held.getValue(), "-",
+                        cleanupFailed.getMessage());
+                }
+            }
+            this.snapshots.clear();
+        }
     }
 
     /**
@@ -709,11 +848,7 @@ public final class InstanceVolumes {
      */
     public static @NonNull String destroyOne(int ownerInstanceId, @NonNull String name,
                                              @NonNull String serverName) {
-        InstanceVolumeModel model = Models.get(InstanceVolumeModel.class);
-        Row volume = model.find()
-            .where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId))
-            .where(InstanceVolumeModel.NAME.eq(name))
-            .first();
+        Row volume = declaredNamed(ownerInstanceId, name);
         if (volume == null) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", name));
         }
@@ -771,13 +906,29 @@ public final class InstanceVolumes {
 
 
     /**
-     * Create one volume's host directory, apply its quota and hand it to the workload's uid when one is named.
+     * Create one volume's host directory, mark a new one overwritten in place before any file is in it, apply its
+     * quota and hand it to the workload's uid when one is named.
+     *
+     * AIDEV-NOTE: a folder made here whose in-place mark the host refused goes again, so the next attempt makes it
+     * anew instead of finding a copy-on-write folder and keeping it.
      *
      * @return whether the directory was made just now
      */
     private static boolean materialize(@NonNull VolumeOperations operations, @NonNull String hostPath,
-                                       @Nullable Long quotaBytes, @Nullable Integer ownerUid) {
+                                       @Nullable Long quotaBytes, @Nullable Integer ownerUid, boolean inPlace) {
         boolean made = operations.create(hostPath);
+        if (made && inPlace) {
+            try {
+                operations.overwriteInPlace(hostPath);
+            } catch (RuntimeException refused) {
+                try {
+                    operations.destroy(hostPath);
+                } catch (RuntimeException kept) {
+                    refused.addSuppressed(kept);
+                }
+                throw refused;
+            }
+        }
         if (quotaBytes != null && quotaBytes > 0) {
             operations.setQuota(hostPath, quotaBytes);
         }

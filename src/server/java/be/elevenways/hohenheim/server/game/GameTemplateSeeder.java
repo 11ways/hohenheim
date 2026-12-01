@@ -108,10 +108,19 @@ public final class GameTemplateSeeder implements Seeder {
     private static final String RCON_PORT_FIXED = PublishedPort.LOOPBACK + "::" + RCON_PORT + "/" + PublishedPort.TCP;
 
     /**
-     * The standalone Minecraft server's game package: who is online and their names, its version and MOTD, and the
-     * Players tab's lists (who is online, who is banned, the whitelist) with what each row and list may send.
+     * The standalone Minecraft server's game package: who is online and their names, its version and MOTD, the
+     * Players tab's lists (who is online, who is banned, the whitelist) with what each row and list may send, and how
+     * its world is held still for a snapshot (saving paused, every chunk flushed, saving resumed).
      */
-    public static final String MINECRAFT_PACKAGE = """
+    public static final String MINECRAFT_PACKAGE = withMember(GameTemplateSeeder.MINECRAFT_PACKAGE_LISTS, """
+        "snapshot": {"before": ["save-off", "save-all flush"], "wait": "Saved the game", "within": 120,
+                       "after": ["save-on"]}""");
+
+    /**
+     * The package {@link #declarePlayerLists} seeded, before it said how its world is held still for a snapshot:
+     * frozen, so the step that adds that ({@link #declareSnapshotPauses}) recognises a starter still carrying it.
+     */
+    private static final String MINECRAFT_PACKAGE_LISTS = """
         {
           "v": 1,
           "name": "Minecraft: Java Edition",
@@ -193,10 +202,15 @@ public final class GameTemplateSeeder implements Seeder {
         """;
 
     /**
-     * The Velocity proxy's game package: the players of its whole network, its version and MOTD, and the file it takes
-     * its backends in (velocity.toml in its data volume, the key naming its forwarding secret's file, its reload).
+     * The Velocity proxy's game package: the players of its whole network, its version and MOTD, the file it takes
+     * its backends in (velocity.toml in its data volume, the key naming its forwarding secret's file, its reload), and
+     * that a snapshot needs no pause: the proxy writes nothing a snapshot could tear, so it is never stopped for one.
      */
-    public static final String VELOCITY_PACKAGE = """
+    public static final String VELOCITY_PACKAGE = withMember(GameTemplateSeeder.VELOCITY_PACKAGE_FILE, """
+        "snapshot": {}""");
+
+    /** The package {@link #declareProxyAndBackend} seeded on the Velocity starter, before its snapshot: frozen. */
+    private static final String VELOCITY_PACKAGE_FILE = """
         {
           "v": 1,
           "name": "Velocity",
@@ -320,6 +334,12 @@ public final class GameTemplateSeeder implements Seeder {
         return null;
     }
 
+    /** @return a package text with one more member after its last, the member written as it stands in the text */
+    private static @NonNull String withMember(@NonNull String text, @NonNull String member) {
+        int end = text.lastIndexOf("\n}");
+        return text.substring(0, end) + ",\n  " + member + text.substring(end);
+    }
+
     @Override
     public void seed(@NonNull SeedContext ctx) {
         ctx.once("hohenheim.game-templates", () -> {
@@ -338,6 +358,7 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.own-version-and-port", GameTemplateSeeder::declareOwnVersionAndPort);
         ctx.once("hohenheim.game-templates.own-rcon-port", GameTemplateSeeder::declareOwnRconPort);
         ctx.once("hohenheim.game-templates.apps-follow-own-ports", GameTemplateSeeder::appsFollowOwnPorts);
+        ctx.once("hohenheim.game-templates.snapshot-pause", GameTemplateSeeder::declareSnapshotPauses);
     }
 
     /** The server type the Minecraft starters offered before they could run what is already in the files: frozen. */
@@ -700,6 +721,29 @@ public final class GameTemplateSeeder implements Seeder {
             row.set(InstanceTemplateModel.SETTINGS, settings);
             model.save(row);
         }
+    }
+
+    /**
+     * The starters say how their server is held still for a snapshot ({@link #MINECRAFT_PACKAGE}: saving paused;
+     * {@link #VELOCITY_PACKAGE}: no pause): only a starter still carrying the package seeded before changes; an
+     * operator's edit sticks. The backend builds on the Minecraft package and says it through it.
+     */
+    public static void declareSnapshotPauses() {
+        var model = Models.get(InstanceTemplateModel.class);
+        Map<String, Map.Entry<String, String>> upgrades = Map.of(
+            MINECRAFT_SERVER, Map.entry(MINECRAFT_PACKAGE_LISTS, MINECRAFT_PACKAGE),
+            VELOCITY_PROXY, Map.entry(VELOCITY_PACKAGE_FILE, VELOCITY_PACKAGE));
+        upgrades.forEach((name, upgrade) -> {
+            for (Row row : starters(name)) {
+                Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(row.get(
+                    InstanceTemplateModel.SETTINGS)));
+                if (upgrade.getKey().equals(settings.get(GamePackages.SETTING))) {
+                    settings.put(GamePackages.SETTING, upgrade.getValue());
+                    row.set(InstanceTemplateModel.SETTINGS, settings);
+                    model.save(row);
+                }
+            }
+        });
     }
 
     /**

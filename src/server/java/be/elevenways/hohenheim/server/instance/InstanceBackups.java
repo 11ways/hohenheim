@@ -47,6 +47,7 @@ import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.files.FileFailure;
+import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
@@ -79,6 +80,7 @@ import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
@@ -94,6 +96,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -358,16 +361,23 @@ public final class InstanceBackups {
         // its declarations and their contents, so it is not captured twice.
         List<InstanceVolumes.Archived> hostVolumes = new ArrayList<>();
         String serverName = HostModel.nameOf(resolved.serverId());
+        // How the app was held still for its folders' snapshot, said by the backup's read; null when nothing was.
+        SnapshotInstant.Taken taken;
         String payload;
         if (nativeSupport != null) {
             // -- capture phase (native lane: LIVE, crash-consistent) ------------
             // The daemon's own atomic export stands in for the stop; the CAPTURING
             // stamp still gates rival power actions for the operation's duration, and a
             // capture changes no data, so a failed one hands the record back as it was.
+            // Its declared host volumes are held at their own instant first (heldAtInstant), as every lane's are.
             String prior = wasRunning ? InstanceModel.STATUS_RUNNING
                 : InstanceModel.STATUS_STOPPED;
             payload = BackupManifest.PAYLOAD_INSTANCE_EXPORT;
-            try {
+            SnapshotInstant.Taken[] instant = new SnapshotInstant.Taken[1];
+            InstanceVolumes.Held held = heldAtInstant(instanceId, owner, resolved, wasRunning, serverName, instant,
+                targetId, started);
+            taken = instant[0];
+            try (InstanceVolumes.Held snapshots = held) {
                 InstanceMaintenanceWindow.run(this.instances, resolved,
                     new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_CAPTURING, false,
                         prior, false, InstanceMaintenanceWindow.Failure.HAND_BACK),
@@ -381,8 +391,7 @@ public final class InstanceBackups {
                             "instance", "/", export, size)));
                         disks.addAll(nativeSupport.exportDisks(resolved.spec(), staging,
                             cap));
-                        hostVolumes.addAll(InstanceVolumes.archiveAll(instanceId, serverName, staging,
-                            cap));
+                        hostVolumes.addAll(snapshots.archive(staging, cap));
                     });
             } catch (IOException | RuntimeException error) {
                 FileTrees.deleteQuietly(staging);
@@ -397,30 +406,38 @@ public final class InstanceBackups {
                 throw failed;
             }
         } else {
-            // -- capture phase (volume lane: COLD for the daemon's volumes) -------
+            // -- capture phase (volume lane) ------------------------------------
             // AIDEV-NOTE: the stop and the restart stay HERE rather than in the window's
             // plan: an application's serving release that cannot be started again is
             // stamped error on the APPLICATION record, a policy only this lane has. The
             // window still owns the protected status, so it can never outlive a failure.
             //
-            // AIDEV-NOTE: only the daemon's archive of a container's volumes needs the stop: it is no point in time.
-            // A plain instance whose data is its declared host volumes alone is captured LIVE, each read from a
-            // snapshot taken for it (VolumeOperations.archive), crash consistent like the native lane's export.
+            // AIDEV-NOTE: only the daemon's archive of a container's named volumes needs the app stopped for the whole
+            // copy: it is no point in time. The declared host volumes are held still for their snapshot's instant
+            // alone (SnapshotPause: the kind's or its game package's say, else a stop) and archived from the read-only
+            // snapshots once the app runs again; never weaker than a stopped app's files (fork D, 2026-12-01).
             payload = BackupManifest.PAYLOAD_VOLUME_TARS;
             boolean cold = application || !volumes.isEmpty();
+            boolean holds = !application && InstanceVolumes.declaresAny(instanceId);
+            SnapshotPause pause = !wasRunning ? null : cold ? SnapshotPause.STOPPED
+                : holds ? resolved.handler().snapshotPause(owner, GamePackages.of(owner)) : null;
+            boolean stops = pause == SnapshotPause.STOPPED;
             String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
             boolean stopped = false;
+            Instant stoppedAt = null;
             Exception captureFailure = null;
+            InstanceVolumes.Held[] held = new InstanceVolumes.Held[1];
             this.instances.leases().requireFence(resolved.serverId());
             ImageIdentity knownImage = applicationImage;
             try {
-                if (wasRunning && cold) {
+                if (stops) {
+                    stoppedAt = Now.instant();
                     TenantWrites.inAuthorizedOperation(() -> this.instances.stop(runtimeId));
                     stopped = true;
                 }
                 InstanceMaintenanceWindow.run(this.instances, resolved,
                     new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_CAPTURING, false,
-                        cold ? InstanceModel.STATUS_STOPPED : prior, false,
+                        stops ? InstanceModel.STATUS_STOPPED : prior, false,
                         InstanceMaintenanceWindow.Failure.HAND_BACK),
                     () -> {
                         Files.createDirectories(staging);
@@ -435,10 +452,9 @@ public final class InstanceBackups {
                             throw new IOException("Application volume capture is incomplete");
                         }
                         capturedHolder.add(volumeTars);
-                        if (!application) {
-                            // In a folder of their own: a container volume's tar is named by its settings key.
-                            hostVolumes.addAll(InstanceVolumes.archiveAll(instanceId, serverName,
-                                Files.createDirectories(staging.resolve("host-volumes")), cap));
+                        if (holds) {
+                            held[0] = SnapshotInstant.take(owner, pause,
+                                () -> InstanceVolumes.hold(instanceId, serverName));
                         }
                     });
             } catch (IOException | RuntimeException error) {
@@ -464,6 +480,7 @@ public final class InstanceBackups {
                         });
                     }
                 } catch (RuntimeException restartFailed) {
+                    release(held[0]);
                     FileTrees.deleteQuietly(staging);
                     if (application) {
                         InstanceOperationGuard.stampError(this.instances.leases(), instanceId,
@@ -483,8 +500,26 @@ public final class InstanceBackups {
                     throw refused;
                 }
                 if (captureFailure != null) {
+                    release(held[0]);
                     FileTrees.deleteQuietly(staging);
                     failedRow(instanceId, targetId, started, null, stored(captureWords(owner, captureFailure)));
+                }
+            }
+            taken = pause == null && !holds ? null : new SnapshotInstant.Taken(pause,
+                stoppedAt == null ? null : Duration.between(stoppedAt, Now.instant()));
+            // The host volumes are read from their snapshots now that the app runs again: in a folder of their own,
+            // since a container volume's tar is named by its settings key.
+            if (held[0] != null) {
+                try (InstanceVolumes.Held snapshots = held[0]) {
+                    hostVolumes.addAll(snapshots.archive(Files.createDirectories(staging.resolve("host-volumes")),
+                        cap));
+                } catch (IOException | RuntimeException error) {
+                    FileTrees.deleteQuietly(staging);
+                    failedRow(instanceId, targetId, started, null, stored(captureWords(owner, error)));
+                    Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
+                        "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, error)));
+                    refused.initCause(error);
+                    throw refused;
                 }
             }
         }
@@ -552,7 +587,13 @@ public final class InstanceBackups {
             backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
             backup.set(InstanceBackupModel.SHA256, storedSha);
             backup.set(InstanceBackupModel.SIZE_BYTES, size);
-            backup.set(InstanceBackupModel.SUMMARY, manifest.toSummary());
+            Map<String, Object> summary = new LinkedHashMap<>(manifest.toSummary());
+            if (taken != null) {
+                taken.into(summary);
+                // The answer of every surface says how the app was held still for it, as the backup's read does.
+                OperationTold.tell(taken.words());
+            }
+            backup.set(InstanceBackupModel.SUMMARY, summary);
             backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
             this.instances.operations().afterRelease(instanceId, () -> {
                 publish(backup);
@@ -975,7 +1016,7 @@ public final class InstanceBackups {
         for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
             BackupManifest.VolumeDeclaration declared = volume.declaration();
             InstanceVolumes.declare(newId, declared.name(), declared.containerPath(), declared.quotaBytes(),
-                declared.exclusive());
+                declared.exclusive(), declared.inPlace(), null);
         }
         // A container backed up while its volumes were named volumes lands on host folders: its daemon tars are
         // unpacked into them through the container (restorePayload), as the named volumes once were.
@@ -985,7 +1026,7 @@ public final class InstanceBackups {
                 requireRematerialized(profile, newId);
                 for (BackupManifest.VolumeDeclaration volume : manifest.application().declarations()) {
                     InstanceVolumes.declare(newId, volume.name(), volume.containerPath(),
-                        volume.quotaBytes(), volume.exclusive());
+                        volume.quotaBytes(), volume.exclusive(), volume.inPlace(), null);
                 }
                 Map<String, Path> applicationFiles = BackupArchive.extractApplication(opened,
                     staging.resolve("application"));
@@ -1488,7 +1529,8 @@ public final class InstanceBackups {
             declarations.add(new BackupManifest.VolumeDeclaration(
                 volume.get(InstanceVolumeModel.NAME), volume.get(InstanceVolumeModel.CONTAINER_PATH),
                 volume.get(InstanceVolumeModel.QUOTA_BYTES),
-                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE))));
+                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
+                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE))));
         }
         return new BackupManifest.ApplicationEntry(runtimeIdentity(RuntimeImages.requireFor(owner)),
             new BackupManifest.PayloadEntry("artifact.jar", digest, Files.size(artifact)),
@@ -1586,7 +1628,7 @@ public final class InstanceBackups {
         for (InstanceVolumes.Archived volume : archivedHostVolumes) {
             hostVolumes.add(new BackupManifest.HostVolumeEntry(
                 new BackupManifest.VolumeDeclaration(volume.name(), volume.containerPath(), volume.quotaBytes(),
-                    volume.exclusive()),
+                    volume.exclusive(), volume.inPlace()),
                 new BackupManifest.PayloadEntry(volume.file().getFileName().toString(),
                     BackupArchive.sha256Of(volume.file()), volume.size())));
         }
@@ -1883,6 +1925,70 @@ public final class InstanceBackups {
         backup.set(InstanceBackupModel.REMOTE_KEY, key);
         backup.set(InstanceBackupModel.ERROR, error);
         this.instances.operations().afterRelease(instanceId, () -> Models.get(InstanceBackupModel.class).save(backup));
+    }
+
+    /**
+     * Holds an owner's declared host volumes at their snapshot's instant before a lane whose own capture keeps the app
+     * running (the native export's): held still the way its kind says, stopped for the instant and started again or
+     * its game package's pause, and let go before the capture.
+     *
+     * @param taken gets how the app was held still; left null when it declares no host volume
+     * @return the held snapshots, empty when it declares none
+     * @throws Violations naming the backup's failure, its row written, when the stop, the snapshot or the start failed
+     */
+    private InstanceVolumes.@NonNull Held heldAtInstant(int instanceId, @NonNull Row owner, @NonNull Resolved resolved,
+                                                        boolean wasRunning, @NonNull String serverName,
+                                                        SnapshotInstant.@Nullable Taken @NonNull [] taken,
+                                                        @Nullable Integer targetId, @NonNull Instant started) {
+        if (!InstanceVolumes.declaresAny(instanceId)) {
+            return InstanceVolumes.hold(instanceId, serverName);
+        }
+        int runtimeId = resolved.row().get(InstanceModel.ID);
+        SnapshotPause pause = wasRunning ? resolved.handler().snapshotPause(owner, GamePackages.of(owner)) : null;
+        Instant stoppedAt = pause == SnapshotPause.STOPPED ? Now.instant() : null;
+        InstanceVolumes.Held held = null;
+        Exception failure = null;
+        try {
+            if (stoppedAt != null) {
+                TenantWrites.inAuthorizedOperation(() -> this.instances.stop(runtimeId));
+            }
+            held = SnapshotInstant.take(owner, pause, () -> InstanceVolumes.hold(instanceId, serverName));
+        } catch (IOException | RuntimeException error) {
+            failure = error;
+        }
+        if (stoppedAt != null) {
+            try {
+                TenantWrites.inAuthorizedOperation(() -> this.instances.deployWorkload(runtimeId));
+            } catch (RuntimeException restartFailed) {
+                release(held);
+                if (failure != null) {
+                    restartFailed.addSuppressed(failure);
+                }
+                Microcopy notRestarted = notRestarted(restartFailed);
+                failedRow(instanceId, targetId, started, null, stored(notRestarted));
+                Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
+                    "instance_backup_failed", owner, null).withArg("reason", notRestarted));
+                refused.initCause(restartFailed);
+                throw refused;
+            }
+        }
+        if (failure != null) {
+            failedRow(instanceId, targetId, started, null, stored(captureWords(owner, failure)));
+            Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
+                "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, failure)));
+            refused.initCause(failure);
+            throw refused;
+        }
+        taken[0] = new SnapshotInstant.Taken(pause, stoppedAt == null ? null
+            : Duration.between(stoppedAt, Now.instant()));
+        return held;
+    }
+
+    /** Lets held snapshots go, when there are any. */
+    private static void release(InstanceVolumes.@Nullable Held held) {
+        if (held != null) {
+            held.close();
+        }
     }
 
     /**

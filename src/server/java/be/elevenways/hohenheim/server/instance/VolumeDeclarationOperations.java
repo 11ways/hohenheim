@@ -44,7 +44,7 @@ public final class VolumeDeclarationOperations {
             HohenheimAccess.requireOperationCapability(owner, HohenheimCapabilities.CONFIG);
             Row volume = InstanceVolumes.declareOnHost(owner, Objects.requireNonNull(input.name()),
                 Objects.requireNonNull(input.container_path()), VolumeOperations.quotaBytes(input.size_limit_mb()),
-                Boolean.TRUE.equals(input.exclusive()));
+                Boolean.TRUE.equals(input.exclusive()), input.in_place());
             History.event(Models.get(InstanceModel.class), owner, Change.fact(HohenheimActivityAction.VOLUME_DECLARED,
                 Map.of(HohenheimActivityAction.VOLUME_KEY, input.name())));
             return volume.get(InstanceVolumeModel.ID);
@@ -69,7 +69,7 @@ public final class VolumeDeclarationOperations {
                 }
                 InstanceVolumes.declare(owner, name, Objects.requireNonNull(input.container_path()),
                     VolumeOperations.quotaBytes(input.size_limit_mb()), Boolean.TRUE.equals(input.exclusive()),
-                    call.expectedVersion());
+                    input.in_place(), call.expectedVersion());
                 History.event(Models.get(InstanceModel.class), owner, Change.fact(
                     HohenheimActivityAction.VOLUME_REDECLARED, Map.of(HohenheimActivityAction.VOLUME_KEY, name)));
                 return null;
@@ -125,7 +125,7 @@ public final class VolumeDeclarationOperations {
         return new Declaration(row.get(InstanceVolumeModel.INSTANCE_ID), row.get(InstanceVolumeModel.NAME),
             row.get(InstanceVolumeModel.CONTAINER_PATH),
             VolumeOperations.quotaMegabytes(row.get(InstanceVolumeModel.QUOTA_BYTES)),
-            row.get(InstanceVolumeModel.EXCLUSIVE));
+            row.get(InstanceVolumeModel.EXCLUSIVE), row.get(InstanceVolumeModel.IN_PLACE));
     }
 
     public static void destroy(@NonNull Row volume) {

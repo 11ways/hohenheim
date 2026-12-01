@@ -47,6 +47,7 @@ import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.DnsFixtures;
 import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -976,6 +977,58 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .isEqualTo(InstanceFigures.Why.NO_ANSWER);
             } finally {
                 daemon.stopOutside(container);
+            }
+
+            // 3d. A backup of the running server holds its folder still for the snapshot's instant alone, by its
+            //     package's lines through RCON, and keeps it running: the server is told save-off and save-all flush,
+            //     then save-on, once each and in that order; the backup's answer says so, and the app's read says how
+            //     its backups are taken. A snapshot that fails still sends save-on: a world never stays unsaved.
+            String backupHandle = daemon.seedRunning(appId);
+            String local = HostModel.nameOf(HostModel.localHostId());
+            Row backupTarget = Models.get(BackupTargetModel.class).createEmptyRow();
+            backupTarget.set(BackupTargetModel.NAME, PREFIX + "play-backups");
+            backupTarget.set(BackupTargetModel.KIND, "hohenheim:filesystem");
+            backupTarget.set(BackupTargetModel.SETTINGS, Map.of("path",
+                Files.createTempDirectory("game-play-backups").toString()));
+            Models.get(BackupTargetModel.class).save(backupTarget);
+            int backupTargetId = backupTarget.get(BackupTargetModel.ID);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                .assign(InstanceModel.BACKUP_TARGET_ID, backupTargetId).updateAll();
+            InstanceVolumes.declare(appId, "data", "/data", null, false);
+            InstanceVolumes.mountsFor(appId, local, null);
+            try {
+                server.answer("save-all flush", "Saved the game");
+                int pausedBefore = server.commands().size();
+                var backedUp = OperationPipeline.invoke(OperationRequest.of(InstanceOperations.BACKUP,
+                        CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                    .subjects(List.of(Models.get(InstanceModel.class).findById(appId))));
+                assertThat(server.commands().subList(pausedBefore, server.commands().size()))
+                    .as("step 3d: THE ASSERTION, its saving paused around the snapshot, each line once, in order")
+                    .containsExactly("save-off", "save-all flush", "save-on");
+                assertThat(daemon.callCount("stop:" + backupHandle)).as("step 3d: it was never stopped").isZero();
+                assertThat(backedUp.told().stream().map(MicrocopyText::say).toList())
+                    .as("step 3d: the backup's answer says how it was held still")
+                    .contains("Its saving was paused for the snapshot, then resumed; it kept running.");
+                assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator())
+                        .get("backups taken"))
+                    .as("step 3d: its read says how its backups are taken, in its package's lines")
+                    .contains("pause its saving").contains("save-off, save-all flush").contains("save-on");
+
+                int failedBefore = server.commands().size();
+                FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                    throw new IllegalStateException("the host refused the snapshot");
+                });
+                assertThat(catchThrowable(() -> new InstanceBackups().backupNow(appId, backupTargetId,
+                        BackupStorages.forTarget(backupTargetId))))
+                    .as("step 3d: a snapshot that fails fails the backup").isInstanceOf(Violations.class);
+                assertThat(server.commands().subList(failedBefore, server.commands().size()))
+                    .as("step 3d: THE ASSERTION, and its saving is still resumed")
+                    .containsExactly("save-off", "save-all flush", "save-on");
+            } finally {
+                FakeHostVolumes.DURING_SNAPSHOT.set(null);
+                daemon.stopOutside(backupHandle);
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                    .assign(InstanceModel.BACKUP_TARGET_ID, (Integer) null).updateAll();
             }
 
             // 4. Stopped, the cards keep their titles and say nothing.

@@ -1,0 +1,63 @@
+package be.elevenways.hohenheim.server.instance;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+/**
+ * How a running app is held still for the instant its folders are snapshotted, for a backup or a snapshot: the one
+ * vocabulary a backup records, its read and an app's read say.
+ *
+ * AIDEV-NOTE: never weaker than a stopped app, whose files are consistent: only an app whose game package says how
+ * to pause its writing (or that it writes nothing a snapshot could tear) keeps running; any other is stopped for the
+ * instant and started again. The archive is made from the read-only snapshot after it is let go, whichever.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public enum SnapshotPause {
+
+    /** Its package says it writes nothing a snapshot could tear: snapshotted as it runs. */
+    LIVE("live"),
+
+    /** Its package's lines pause its writing for the instant and resume it after. */
+    PAUSED_SAVING("paused_saving"),
+
+    /** It says nothing of how it is held still: stopped for the instant and started again. */
+    STOPPED("stopped");
+
+    private final String token;
+
+    SnapshotPause(@NonNull String token) {
+        this.token = token;
+    }
+
+    /** @return the token a backup's summary stores */
+    public @NonNull String token() {
+        return this.token;
+    }
+
+    /** @return the member a backup's summary stored, null for none or one this build does not know */
+    public static @Nullable SnapshotPause forToken(@Nullable Object token) {
+        for (SnapshotPause pause : values()) {
+            if (pause.token.equals(token)) {
+                return pause;
+            }
+        }
+        return null;
+    }
+
+    /** @return how an app whose package declares {@code declared} (null: says nothing) is held still */
+    public static @NonNull SnapshotPause declaredBy(GamePackage.@Nullable Snapshot declared) {
+        return declared == null ? STOPPED : declared.pauses() ? PAUSED_SAVING : LIVE;
+    }
+
+    /** @return how the app's backups and snapshots are taken, as its read says it */
+    public @NonNull Microcopy how(GamePackage.@Nullable Snapshot declared) {
+        Microcopy how = HohenheimMicrocopy.INSTANCE_BACKUP.of("snapshot_how_" + this.token);
+        return declared == null ? how : how.withArg("before", String.join(", ", declared.before()))
+            .withArg("after", String.join(", ", declared.after()));
+    }
+}

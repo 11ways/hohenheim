@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -288,6 +290,24 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      * affordance rather than offering one its driver ignores).
      */
     default boolean supportsVolumes() {
+        return false;
+    }
+
+    /**
+     * How a running app of this kind is held still for the instant its folders are snapshotted (a backup, a
+     * snapshot): its game package's say, else stopped for the instant and started again.
+     *
+     * @param declared the app's game package ({@link GamePackages#of}), null for none
+     */
+    default @NonNull SnapshotPause snapshotPause(@NonNull Row instance, @Nullable GamePackage declared) {
+        return SnapshotPause.declaredBy(declared == null ? null : declared.snapshot());
+    }
+
+    /**
+     * Whether this kind's volumes are overwritten in place (no copy-on-write) whatever their declaration says: a
+     * kind whose workload rewrites its files in place (a database's) states it once for all its volumes.
+     */
+    default boolean volumesOverwrittenInPlace() {
         return false;
     }
 

@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -81,6 +82,90 @@ public final class GameAsks {
         return ask;
     }
 
+    /**
+     * THE listening to an app's console around a send: what the console says from the moment before {@code send}
+     * runs, then what the send itself read back (an RCON reply), until every pattern finds its answer in it or the
+     * wait ends.
+     *
+     * AIDEV-NOTE: the console is THE app's console (InstanceConsoles); its output is read only from after the follow
+     * attached (the ring a follow replays first is skipped) and redacted as every viewer's is. An app whose console
+     * cannot be followed (none on its runtime) is heard by what the send read back alone: the send is never skipped
+     * for it, since a caller may need its lines sent (a snapshot's pause) more than it needs to hear them.
+     *
+     * @param send sends the lines and answers what it read back itself, empty for nothing; what it throws is thrown
+     * @return what was heard; null when the wait ran out before anything was sent, so nothing was
+     */
+    public static @Nullable String heard(int instanceId, @NonNull List<Pattern> patterns, @NonNull Duration within,
+                                         @NonNull Supplier<String> send) throws InterruptedException {
+        // The wait counts the attach and the send too, as a port's connect counts in an asking.
+        long deadline = Now.millis() + within.toMillis();
+        StringBuilder heard = new StringBuilder();
+        boolean[] listening = {false};
+        CompletableFuture<Void> answered = new CompletableFuture<>();
+        InstanceConsoles.Viewer console;
+        try {
+            console = InstanceConsoles.attach(instanceId);
+        } catch (RuntimeException unfollowed) {
+            console = null;
+        }
+        try {
+            if (console != null) {
+                console.follow(chunk -> {
+                    String text;
+                    synchronized (heard) {
+                        if (!listening[0]) {
+                            return;
+                        }
+                        text = append(heard, chunk);
+                    }
+                    if (allFound(patterns, text)) {
+                        answered.complete(null);
+                    }
+                });
+            }
+            synchronized (heard) {
+                // What the follow replayed above came before the lines: only what follows them is their answer.
+                listening[0] = true;
+            }
+            if (Now.millis() >= deadline) {
+                // The wait went on reaching the console: no line is sent that nobody would wait for.
+                return null;
+            }
+            String replied = send.get();
+            String text;
+            synchronized (heard) {
+                text = replied.isEmpty() ? heard.toString() : append(heard, replied);
+            }
+            long left = deadline - Now.millis();
+            if (console != null && !allFound(patterns, text) && left > 0) {
+                try {
+                    Pace.await(answered, Duration.ofMillis(left));
+                } catch (TimeoutException | ExecutionException partly) {
+                    // What arrived within the wait is the answer, however much of it the patterns find.
+                }
+            }
+        } finally {
+            if (console != null) {
+                console.close();
+            }
+        }
+        synchronized (heard) {
+            return heard.toString();
+        }
+    }
+
+    /** @return the text heard so far, {@code more} appended within {@link #MAX_CONSOLE} */
+    private static @NonNull String append(@NonNull StringBuilder heard, @NonNull String more) {
+        if (heard.length() < MAX_CONSOLE) {
+            heard.append(more, 0, Math.min(more.length(), MAX_CONSOLE - heard.length()));
+        }
+        return heard.toString();
+    }
+
+    private static boolean allFound(@NonNull List<Pattern> patterns, @NonNull String text) {
+        return patterns.stream().allMatch(pattern -> GamePatterns.finds(pattern, text));
+    }
+
     private static final class PingAsk implements GameAsk {
 
         @Override public @NonNull Identifier id() { return HohenheimIds.id("server_list_ping"); }
@@ -132,11 +217,10 @@ public final class GameAsks {
     }
 
     /**
-     * AIDEV-NOTE: the console is THE app's console (InstanceConsoles), the one every viewer and the console command
-     * share, so each line asked shows in it like a typed one; its output is read only from after the lines were sent
-     * (the ring a follow replays first is skipped) and redacted as every viewer's is. A server that answers in the
-     * same breath as other output is read by the facts' patterns, so every fact of this protocol declares one; the
-     * wait ends once each pattern found its answer, or with the asking's wait.
+     * AIDEV-NOTE: each line asked shows in the app's console like a typed one, its answer heard through
+     * {@link #heard}. A server that answers in the same breath as other output is read by the facts' patterns, so
+     * every fact of this protocol declares one; the wait ends once each pattern found its answer, or with the asking's
+     * wait.
      */
     private static final class ConsoleAsk implements GameAsk {
 
@@ -160,46 +244,15 @@ public final class GameAsks {
             if (asking.lines().isEmpty()) {
                 return null;
             }
-            // The asking's wait counts the attach and the send too (Asking.within, as a port's connect counts), so a
-            // round's time limit cuts a console ask as it cuts every other.
-            long deadline = Now.millis() + asking.within().toMillis();
             List<Pattern> patterns = asking.patterns().stream().filter(Objects::nonNull).toList();
-            StringBuilder heard = new StringBuilder();
-            boolean[] listening = {false};
-            CompletableFuture<Void> answered = new CompletableFuture<>();
-            try (InstanceConsoles.Viewer console = InstanceConsoles.attach(asking.instanceId())) {
-                console.follow(chunk -> {
-                    String text;
-                    synchronized (heard) {
-                        if (!listening[0] || heard.length() >= MAX_CONSOLE) {
-                            return;
-                        }
-                        heard.append(chunk, 0, Math.min(chunk.length(), MAX_CONSOLE - heard.length()));
-                        text = heard.toString();
+            String text;
+            try {
+                text = heard(asking.instanceId(), patterns, asking.within(), () -> {
+                    for (String line : asking.lines()) {
+                        InstanceConsoles.sendCommand(asking.instanceId(), line);
                     }
-                    if (patterns.stream().allMatch(pattern -> GamePatterns.finds(pattern, text))) {
-                        answered.complete(null);
-                    }
+                    return "";
                 });
-                synchronized (heard) {
-                    // What the follow replayed above came before the lines: only what follows them is their answer.
-                    listening[0] = true;
-                }
-                if (Now.millis() >= deadline) {
-                    // The wait went on reaching the console: no line is sent that nobody would wait for.
-                    return null;
-                }
-                for (String line : asking.lines()) {
-                    InstanceConsoles.sendCommand(asking.instanceId(), line);
-                }
-                long left = deadline - Now.millis();
-                if (left > 0) {
-                    try {
-                        Pace.await(answered, Duration.ofMillis(left));
-                    } catch (TimeoutException | ExecutionException partly) {
-                        // What arrived within the wait is the answer, however much of it the patterns find.
-                    }
-                }
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
                 return null;
@@ -207,11 +260,8 @@ public final class GameAsks {
                 // Not running, no console on its runtime, or the send refused: no answer.
                 return null;
             }
-            String text;
-            synchronized (heard) {
-                text = heard.toString();
-            }
-            return text.isBlank() ? null : new Answer(null, Collections.nCopies(asking.lines().size(), text));
+            return text == null || text.isBlank() ? null
+                : new Answer(null, Collections.nCopies(asking.lines().size(), text));
         }
     }
 

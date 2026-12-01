@@ -37,40 +37,46 @@ import java.util.List;
  */
 public enum VolumeBackend {
 
-    /** Subvolume per volume, qgroup quota, read-only snapshots. */
-    BTRFS("btrfs", "Btrfs", true, true, true, "layer-group", BadgeVariant.SUCCESS),
+    /** Subvolume per volume, qgroup quota, read-only snapshots; a folder may be overwritten in place (nodatacow). */
+    BTRFS("btrfs", "Btrfs", true, true, true, true, "layer-group", BadgeVariant.SUCCESS),
 
-    /** Dataset per volume, {@code refquota}, native read-only snapshots. */
-    ZFS("zfs", "ZFS", true, true, true, "database", BadgeVariant.SUCCESS),
+    /**
+     * Dataset per volume, {@code refquota}, native read-only snapshots. ZFS copies every write: no dataset property
+     * turns that off ({@code recordsize}, {@code logbias}, {@code primarycache} tune it), so a folder overwritten in
+     * place is refused here, never silently written copy-on-write.
+     */
+    ZFS("zfs", "ZFS", true, true, true, false, "database", BadgeVariant.SUCCESS),
 
     /** XFS with project quota ENABLED on the mount: quota yes, snapshot no -- NOT implemented. */
-    XFS_PRJQUOTA("xfs_prjquota", "XFS project quota", false, true, false, "hard-drive", BadgeVariant.WARNING),
+    XFS_PRJQUOTA("xfs_prjquota", "XFS project quota", false, true, false, false, "hard-drive", BadgeVariant.WARNING),
 
     /** A plain filesystem: no quota, no snapshot, and therefore no workspace or application. */
-    NONE("none", "None", false, false, false, "circle-xmark", BadgeVariant.DESTRUCTIVE),
+    NONE("none", "None", false, false, false, false, "circle-xmark", BadgeVariant.DESTRUCTIVE),
 
     /**
      * The probe could not read the volume root (the host refused or could not be reached): nothing is known, so it
      * refuses placement like {@link #NONE}, and the host page says it could not check and why instead of advising a
      * filesystem the host may well have.
      */
-    UNCHECKED("unchecked", "Not checked", false, false, false, "circle-exclamation", BadgeVariant.WARNING);
+    UNCHECKED("unchecked", "Not checked", false, false, false, false, "circle-exclamation", BadgeVariant.WARNING);
 
     private final String token;
     private final String displayName;
     private final boolean implemented;
     private final boolean quota;
     private final boolean snapshot;
+    private final boolean inPlace;
     private final String icon;
     private final BadgeColor color;
 
     VolumeBackend(String token, String displayName, boolean implemented, boolean quota,
-                  boolean snapshot, String icon, BadgeColor color) {
+                  boolean snapshot, boolean inPlace, String icon, BadgeColor color) {
         this.token = token;
         this.displayName = displayName;
         this.implemented = implemented;
         this.quota = quota;
         this.snapshot = snapshot;
+        this.inPlace = inPlace;
         this.icon = icon;
         this.color = color;
     }
@@ -105,6 +111,15 @@ public enum VolumeBackend {
     /** @return whether this build can take a point-in-time copy without copying bytes */
     public boolean supportsSnapshot() {
         return this.implemented && this.snapshot;
+    }
+
+    /**
+     * @return whether this build can make a folder whose files are overwritten in place (no copy-on-write), which a
+     *         database's files want; its snapshots still work, each block copied once the first time it changes after
+     *         one
+     */
+    public boolean supportsOverwriteInPlace() {
+        return this.implemented && this.inPlace;
     }
 
     /**

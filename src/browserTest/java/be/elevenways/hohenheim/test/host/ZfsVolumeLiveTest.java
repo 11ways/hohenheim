@@ -109,10 +109,12 @@ class ZfsVolumeLiveTest {
         assertThat(shell.run("touch " + HostShell.quote(snapshot + "/nope") + " 2>&1").ok())
             .as("step 5: and it is read-only").isFalse();
 
-        // 6. An ARCHIVE reads a snapshot of its own and leaves none behind; a restore unpacks it into a new volume.
+        // 6. An ARCHIVE reads a snapshot taken for it, which goes again after; a restore unpacks it into a new volume.
         Path tar = Files.createTempFile("zfs-live", ".tar");
         try {
-            long size = zfs.archive(volume, tar, 64L * 1024 * 1024);
+            String held = zfs.snapshot(volume, "backup");
+            long size = zfs.archive(held, tar, 64L * 1024 * 1024);
+            zfs.deleteSnapshot(held);
             assertThat(size).as("step 6: the archive holds the volume").isGreaterThan(0L);
             assertThat(shell.run("zfs list -H -t snapshot -o name -r " + HostShell.quote(dataset + "/1/home")
                 + " | grep -c backup || true").text())

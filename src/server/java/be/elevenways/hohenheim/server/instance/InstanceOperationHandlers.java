@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -317,6 +318,8 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             backupLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            volumeLines(apps, access).forEach((key, more) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             return lines;
         });
         OperationHandlers.attach(InstanceVariableOperations.SET_VARIABLE).source(SUBJECTS)
@@ -392,6 +395,45 @@ public final class InstanceOperationHandlers {
         RecordReadLines.Line line = new RecordReadLines.Line("backups go to", access.text(
             HohenheimMicrocopy.INSTANCE.of("backup_target_default").withArg("target", target)));
         for (Row app : following) lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), line);
+        return lines;
+    }
+
+    /**
+     * What each app that keeps Hohenheim folders says of them: how its backups and snapshots hold it still for the
+     * snapshot's instant (its kind's say, its game package's in it), and which of its folders are overwritten in
+     * place.
+     *
+     * @return per key of such an app, its lines in the reader's words; two reads whatever the number of apps
+     */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> volumeLines(@NonNull List<Row> apps,
+                                                                               @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
+        if (apps.isEmpty()) return lines;
+        Map<Integer, List<String>> inPlace = new HashMap<>();
+        Set<Integer> keeping = new HashSet<>();
+        for (Row volume : Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.in(
+                apps.stream().map(app -> (Integer) app.get(InstanceModel.ID)).toList())).all()) {
+            Integer owner = volume.get(InstanceVolumeModel.INSTANCE_ID);
+            keeping.add(owner);
+            if (Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE))) {
+                inPlace.computeIfAbsent(owner, nothing -> new ArrayList<>()).add(volume.get(InstanceVolumeModel.NAME));
+            }
+        }
+        Map<Integer, GamePackage> packages = keeping.isEmpty() ? Map.of() : GamePackages.of(apps);
+        for (Row app : apps) {
+            Integer id = app.get(InstanceModel.ID);
+            InstanceKindHandler handler = InstanceKinds.handlerOf(app);
+            if (!keeping.contains(id) || handler == null) continue;
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            GamePackage declared = packages.get(id);
+            said.add(new RecordReadLines.Line("backups taken", access.text(handler.snapshotPause(app, declared)
+                .how(declared == null ? null : declared.snapshot()))));
+            if (inPlace.containsKey(id)) {
+                said.add(new RecordReadLines.Line("overwritten in place", access.text(HohenheimMicrocopy.INSTANCE_VOLUME
+                    .of("in_place_volumes").withArg("volumes", String.join(", ", inPlace.get(id))))));
+            }
+            lines.put(String.valueOf(id), said);
+        }
         return lines;
     }
 
@@ -628,23 +670,32 @@ public final class InstanceOperationHandlers {
     }
 
     /**
-     * THE console writer: the line asked of the server where its game package asks lines by a protocol that answers
-     * each (RCON, {@link InstanceFigures#askLine}), else typed through {@link InstanceConsoles}, with what the console
-     * printed in the moment after it, then the activity line naming it, redacted.
-     *
-     * AIDEV-NOTE: never both: a line asked whose reply did not come is not typed into the console as well, since the
-     * server may have run it already; the answer says no reply was read.
+     * A line sent through {@link #writeLine}, then the activity line naming it, redacted.
      */
     private static InstanceOperations.@NonNull LineSent sendConsoleLine(@NonNull Row instance,
                                                                        @NonNull String command) {
-        int instanceId = instance.get(InstanceModel.ID);
+        InstanceOperations.LineSent sent = writeLine(instance, command);
+        History.event(Models.get(InstanceModel.class), instance.get(InstanceModel.ID),
+            Change.fact(HohenheimActivityAction.CONSOLE_COMMAND, Map.of(HohenheimActivityAction.COMMAND_KEY,
+                ConsoleRedaction.redactWhole(command.strip(), instance.get(InstanceModel.ID)))));
+        return sent;
+    }
+
+    /**
+     * THE console writer: the line asked of the server where its game package asks lines by a protocol that answers
+     * each (RCON, {@link InstanceFigures#askLine}), else typed through {@link InstanceConsoles}, with what the console
+     * printed in the moment after it.
+     *
+     * AIDEV-NOTE: never both: a line asked whose reply did not come is not typed into the console as well, since the
+     * server may have run it already; the answer says no reply was read. A snapshot's pause (SnapshotInstant) writes
+     * through here too, without an activity line of its own: the backup's or snapshot's line says what it did.
+     */
+    static InstanceOperations.@NonNull LineSent writeLine(@NonNull Row instance, @NonNull String command) {
         InstanceOperations.LineSent sent = InstanceFigures.askLine(instance, command);
         if (sent == null) {
-            String printed = InstanceConsoles.sendCommandReading(instanceId, command);
+            String printed = InstanceConsoles.sendCommandReading(instance.get(InstanceModel.ID), command);
             sent = new InstanceOperations.LineSent(null, printed.isBlank() ? null : printed);
         }
-        History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.CONSOLE_COMMAND,
-            Map.of(HohenheimActivityAction.COMMAND_KEY, ConsoleRedaction.redactWhole(command.strip(), instanceId))));
         return sent;
     }
 

@@ -22564,5 +22564,19 @@
   "move_instance_volumes": {"text": "{$actor} moved the volumes of {$subject} to Hohenheim folders", "scope": "hohenheim", "target": "happened"},
   "move_instance_volumes_description": {"text": "Moves a container app's Docker named volumes onto Hohenheim folders (quota, snapshots, live backups): the app stops for the copy, every file keeps its owner and mode, the folders are checked against the named volumes, which then go.", "scope": "hohenheim"},
   "mcp_tool_volume_move": {"text": "Moves the Docker named volumes of a container app (AP12) onto Hohenheim folders, once: the app stops for the copy and starts again if it ran, every file keeps its owner and mode, each folder is checked against its named volume, which then goes. Until it ran, the app's deploy, backup and snapshot are refused naming this. Refused on a host without a quota-capable volume root. Administrators only. Answers the volumes moved and what was checked.", "scope": "hohenheim"},
-  "mcp_code_volume_move": {"text": "The app's code.", "scope": "hohenheim"}
+  "mcp_code_volume_move": {"text": "The app's code.", "scope": "hohenheim"},
+  "snapshot_how_live": {"text": "Backups and snapshots read its folders as it runs: its game package says it needs no pause.", "scope": "instance_backup"},
+  "snapshot_how_paused_saving": {"text": "Backups and snapshots pause its saving for the snapshot's instant ({$before}; after it: {$after}), then read the snapshot as it runs.", "scope": "instance_backup"},
+  "snapshot_how_stopped": {"text": "Backups and snapshots stop it for the snapshot's instant and start it again, then read the snapshot as it runs.", "scope": "instance_backup"},
+  "snapshot_taken_not_running": {"text": "Its folders were snapshotted while it was stopped.", "scope": "instance_backup"},
+  "snapshot_taken_live": {"text": "Its folders were snapshotted as it ran: its game package says it needs no pause.", "scope": "instance_backup"},
+  "snapshot_taken_paused_saving": {"text": "Its saving was paused for the snapshot, then resumed; it kept running.", "scope": "instance_backup"},
+  "snapshot_taken_stopped": {"text": "It was stopped for {$took :duration style=hours precision=second} for the snapshot, then started again.", "scope": "instance_backup"},
+  "snapshot_pause_unanswered": {"text": "{$name} did not say within {$within :duration style=hours precision=second} that it paused its saving ({$lines}), so no snapshot was taken; its saving was resumed.", "scope": "violations"},
+  "snapshot_resume_failed": {"text": "The saving of {$name} could not be resumed after its snapshot ({$reason}): send {$lines} to its console now, or its changes are not saved.", "scope": "violations"},
+  "volume_in_place_fixed": {"text": "Volume {$name} already says whether its files are overwritten in place, and its folder may hold files the change would not reach. Make a new volume with the mark you want and copy the files into it.", "scope": "violations"},
+  "volume_in_place_unsupported": {"text": "Volume {$name} cannot be overwritten in place on host '{$host}': its volume storage is {$backend}, which copies every write. Leave it off there, or use a host whose volume root is btrfs.", "scope": "violations"},
+  "volume_in_place_failed": {"text": "The volume directory '{$path}' could not be made overwritten in place on the {$backend} backend: {$reason}", "scope": "violations"},
+  "volume_in_place": [{"text": "Overwritten in place (no copy-on-write)", "scope": "hohenheim_field"}, {"text": "Its files are overwritten in place instead of copied on every write, as a database's files want. Said when the volume is made and fixed after: its folder is made so before its first file. Snapshots still work: each block is copied once, the first time it changes after one. Not on a host whose volume root is ZFS, which copies every write.", "scope": "help"}],
+  "in_place_volumes": {"text": "Overwritten in place (no copy-on-write): {$volumes}", "scope": "instance_volume"}
 }

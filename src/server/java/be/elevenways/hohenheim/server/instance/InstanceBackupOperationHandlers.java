@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations.RestoreInput;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations.Restored;
@@ -72,8 +73,9 @@ public final class InstanceBackupOperationHandlers {
     }
 
     /**
-     * @return per backup, the line saying how long it took; none for one still uploading or settled at boot, whose
-     *     end is unknown, yet keyed so its raw stamps stay out of the read too
+     * @return per backup, the line saying how long it took and the one saying how its app was held still for its
+     *     snapshot; no took line for one still uploading or settled at boot, whose end is unknown, yet keyed so its
+     *     raw stamps stay out of the read too
      */
     private static @NonNull Map<String, List<RecordReadLines.Line>> tookLines(@NonNull Collection<String> keys,
                                                                               @NonNull AccessContext reader) {
@@ -82,9 +84,17 @@ public final class InstanceBackupOperationHandlers {
         Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
         for (Row backup : Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.in(ids)).all()) {
             Duration took = InstanceBackupModel.took(backup);
-            lines.put(String.valueOf((Object) backup.get(InstanceBackupModel.ID)), took == null ? List.of()
-                : List.of(new RecordReadLines.Line("took",
-                    reader.text(HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_took").withArg("took", took)))));
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            if (took != null) {
+                said.add(new RecordReadLines.Line("took",
+                    reader.text(HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_took").withArg("took", took))));
+            }
+            SnapshotInstant.Taken taken = SnapshotInstant.Taken.of(RawValues.map(
+                (Object) backup.get(InstanceBackupModel.SUMMARY)));
+            if (taken != null) {
+                said.add(new RecordReadLines.Line("snapshot", reader.text(taken.words())));
+            }
+            lines.put(String.valueOf((Object) backup.get(InstanceBackupModel.ID)), said);
         }
         return lines;
     }

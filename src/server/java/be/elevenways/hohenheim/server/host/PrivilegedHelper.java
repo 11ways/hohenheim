@@ -54,6 +54,9 @@ public final class PrivilegedHelper {
         /** {@code <path> <bytes|none>}: enable quotas on the volume root, then limit the subvolume. */
         VOLUME_QUOTA("volume-quota"),
 
+        /** {@code <path>}: mark the empty btrfs subvolume's directory no-copy-on-write; refused on ZFS. */
+        VOLUME_IN_PLACE("volume-in-place"),
+
         /** {@code <path>}: print {@code btrfs qgroup show --raw -f} for the subvolume. */
         VOLUME_USAGE("volume-usage"),
 

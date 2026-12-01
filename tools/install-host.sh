@@ -470,7 +470,7 @@ refuse() {
 }
 
 usage() {
-    printf 'usage: hohenheim-helper volume-create|volume-usage|volume-destroy <path>\n' >&2
+    printf 'usage: hohenheim-helper volume-create|volume-usage|volume-destroy|volume-in-place <path>\n' >&2
     printf '       hohenheim-helper volume-prune <instance folder>\n' >&2
     printf '       hohenheim-helper volume-quota <path> <bytes|none>\n' >&2
     printf '       hohenheim-helper volume-snapshot <path> <target>\n' >&2
@@ -629,6 +629,19 @@ case "$verb" in
         leaf="${rel##*/}"
         [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
         btrfs qgroup limit "$2" "./$leaf"
+        ;;
+    volume-in-place)
+        # The no-copy-on-write attribute on an EMPTY subvolume, which every file made in it inherits; btrfs leaves
+        # files already there copy-on-write, so a folder holding anything is refused. ZFS copies every write.
+        [ $# -eq 1 ] || usage
+        volume "$1"
+        rel="$BELOW"
+        if on_zfs; then
+            refuse "ZFS copies every write; '$1' cannot be overwritten in place"
+        fi
+        enter "$VOLUME_ROOT" "$rel"
+        [ -z "$(ls -A .)" ] || refuse "'$1' already holds files"
+        chattr +C .
         ;;
     volume-usage)
         [ $# -eq 1 ] || usage

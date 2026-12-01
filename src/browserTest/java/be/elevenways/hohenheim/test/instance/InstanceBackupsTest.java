@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -764,8 +765,10 @@ class InstanceBackupsTest {
                     assertThat(sourceHome.resolve("notes.txt"))
                         .as("step 3: the source keeps its own copy").hasContent("kept in home");
 
-                    // 4. An instance whose data is its host volumes alone is backed up without its workload stopping,
-                    //    and the backup restored in place replaces the volume: a file written since is gone.
+                    // 4. An instance whose data is its host volumes alone, saying nothing of how it is held still, is
+                    //    stopped for its folders' snapshot instant alone: the snapshot is taken while it stands
+                    //    stopped, it starts again, and only then is the snapshot read; the backup says so. Restored in
+                    //    place, the backup replaces the volume: a file written since is gone.
                     int liveId = volumeInstanceRecord("backup-host-live", hostId, Map.of("image", "fake/image"));
                     restored.add(liveId);
                     service.deploy(liveId);
@@ -777,30 +780,50 @@ class InstanceBackupsTest {
                         .resolve("world.dat");
                     Path later = world.resolveSibling("later.dat");
                     String handle = FakeNativeDaemons.handleOf(liveId);
+                    String data = InstanceVolumes.hostPathFor(liveId, "data");
                     write(world, "first");
-                    FakeNativeDaemons.STOP_GRACES.remove(handle);
+                    watchInstant(handle);
                     int liveBackup = backups.backupNow(liveId, targetId, target);
-                    assertThat(FakeNativeDaemons.STOP_GRACES).as("step 4: the backup never stopped the workload")
-                        .doesNotContainKey(handle);
+                    assertThat(instantSeen())
+                        .as("step 4: snapshotted while stopped, started again, and only then the snapshot read")
+                        .containsExactly("stopped", "snapshot " + data, "start", "archive " + data + "@");
                     assertThat((Object) Models.get(InstanceModel.class).findById(liveId).get(InstanceModel.STATUS))
                         .as("step 4: it is running as before").isEqualTo(InstanceModel.STATUS_RUNNING);
+                    assertThat(HohenheimMcpTest.readLines(InstanceBackupModel.MODEL_ID, liveBackup,
+                            TenantConduits.operator()).get("snapshot"))
+                        .as("step 4: the backup's read says it was stopped for the snapshot")
+                        .startsWith("It was stopped for").endsWith("for the snapshot, then started again.");
                     write(world, "second");
                     write(later, "written later");
                     backups.restoreInPlace(liveBackup, () -> { });
                     assertThat(world).as("step 4: the restore brought the backup's contents back").hasContent("first");
                     assertThat(later).as("step 4: replaced, not merged").doesNotExist();
 
-                    // 5. A snapshot of it is taken live too, and its restore replaces the volume the same way.
-                    FakeNativeDaemons.STOP_GRACES.remove(handle);
+                    // 5. A snapshot of it holds it still the same way, and its restore replaces the volume.
                     InstanceSnapshots snapshots = new InstanceSnapshots();
+                    watchInstant(handle);
                     int snapshotId = snapshots.create(liveId, null);
-                    assertThat(FakeNativeDaemons.STOP_GRACES).as("step 5: the snapshot never stopped the workload")
-                        .doesNotContainKey(handle);
+                    assertThat(instantSeen()).as("step 5: stopped for the snapshot's instant alone")
+                        .containsExactly("stopped", "snapshot " + data, "start", "archive " + data + "@");
                     write(world, "third");
                     write(later, "written later");
                     snapshots.restore(snapshotId);
                     assertThat(world).as("step 5: the snapshot's contents are back").hasContent("first");
                     assertThat(later).as("step 5: replaced, not merged").doesNotExist();
+
+                    // 6. A snapshot that fails leaves the instance running and nothing of the backup behind.
+                    long rowsBefore = Models.get(InstanceBackupModel.class).find()
+                        .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).count();
+                    FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                        throw new IllegalStateException("the host refused the snapshot");
+                    });
+                    assertThat(catchThrowable(() -> backups.backupNow(liveId, targetId, target)))
+                        .as("step 6: the backup fails").isInstanceOf(Violations.class);
+                    assertThat((Object) Models.get(InstanceModel.class).findById(liveId).get(InstanceModel.STATUS))
+                        .as("step 6: it was started again").isEqualTo(InstanceModel.STATUS_RUNNING);
+                    assertThat(Models.get(InstanceBackupModel.class).find()
+                            .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).count())
+                        .as("step 6: no backup completed").isEqualTo(rowsBefore);
                 } finally {
                     FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
@@ -1712,6 +1735,23 @@ class InstanceBackupsTest {
         Models.get(InstanceBackupModel.class).save(kept);
         return RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf((Object) kept.get(
             InstanceBackupModel.ID)));
+    }
+
+    /**
+     * Notes, among the host's volume acts, whether the workload stood stopped at the next snapshot and when it is next
+     * started.
+     */
+    private static void watchInstant(String handle) {
+        FakeNativeDaemons.STOP_GRACES.remove(handle);
+        FakeHostVolumes.SEEN.clear();
+        FakeHostVolumes.DURING_SNAPSHOT.set(() -> FakeHostVolumes.SEEN.add(
+            FakeNativeDaemons.STOP_GRACES.containsKey(handle) ? "stopped" : "running"));
+        FakeNativeDaemons.DURING_START.set(() -> FakeHostVolumes.SEEN.add("start"));
+    }
+
+    /** @return what {@link #watchInstant} saw, a snapshot's own name cut after its "@" */
+    private static List<String> instantSeen() {
+        return FakeHostVolumes.SEEN.stream().map(seen -> seen.replaceAll("@.*", "@")).toList();
     }
 
     private static String violationKeys(Throwable thrown) {

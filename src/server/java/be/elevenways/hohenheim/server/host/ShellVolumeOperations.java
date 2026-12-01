@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.VolumeBackend;
-import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -46,30 +45,18 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
             "volume_own_failed", hostPath);
     }
 
-    /**
-     * AIDEV-NOTE: the tar reads a read-only snapshot taken for it, never the live volume: the workload keeps running
-     * through a backup, and the snapshot is the one point in time the whole volume is read at (crash consistent, like
-     * the daemons' own exports). The snapshot goes again whatever the read did.
-     */
     @Override
-    public long archive(@NonNull String hostPath, @NonNull Path target, long maxBytes) {
-        String snapshot = snapshot(hostPath, "backup");
+    public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
         try {
             HostShell.Result result = this.shell.runReading(privileged(PrivilegedHelper.Verb.VOLUME_READ,
-                this.sudo + "tar --numeric-owner -C " + HostShell.quote(snapshot) + " -cf - .", snapshot),
+                this.sudo + "tar --numeric-owner -C " + HostShell.quote(snapshotPath) + " -cf - .", snapshotPath),
                 target, maxBytes, HostShell.PAYLOAD_TIMEOUT_SECONDS);
             if (!result.ok()) {
-                throw failure("volume_archive_failed", hostPath, result.text());
+                throw failure("volume_archive_failed", snapshotPath, result.text());
             }
             return Files.size(target);
         } catch (IOException unreadable) {
-            throw failure("volume_archive_failed", hostPath, String.valueOf(unreadable.getMessage()));
-        } finally {
-            try {
-                deleteSnapshot(snapshot);
-            } catch (RuntimeException cleanupFailed) {
-                Blast.log("VOLUMES: could not remove the backup snapshot", snapshot, "-", cleanupFailed.getMessage());
-            }
+            throw failure("volume_archive_failed", snapshotPath, String.valueOf(unreadable.getMessage()));
         }
     }
 

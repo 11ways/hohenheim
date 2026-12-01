@@ -11,8 +11,10 @@ import be.elevenways.hohenheim.model.Retention;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
+import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -38,12 +40,13 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Driver-level snapshots of one instance's volumes: a container's own volumes captured cold (the EXPLICIT
- * consistency model -- the workload is stopped for the copy, then restarted through
- * the ordinary deploy funnel so port claims stay honest), its declared host volumes read live from a snapshot taken
- * for the read (crash consistent), and verified in-place
+ * consistency model -- the workload is stopped for the copy, then started again so port claims stay honest), its
+ * declared host volumes snapshotted at one instant while it is held still the way its kind says (SnapshotPause) and
+ * read once it runs again, and verified in-place
  * restore. Snapshots live on the CONTROLLER host and die with it; they are not
  * backups and the model split enforces that distinction.
  *
@@ -77,7 +80,8 @@ public final class InstanceSnapshots {
 
     /**
      * Capture every volume of the instance into a new snapshot (cold when a container volume is captured: a running
-     * workload is stopped for the copy and redeployed after; live when only its host volumes are).
+     * workload is stopped for the copy and started after; its host volumes held still for their snapshot's instant
+     * alone, {@link SnapshotPause}).
      *
      * @return the snapshot row id
      * @throws Violations naming the refusal or failure
@@ -101,44 +105,66 @@ public final class InstanceSnapshots {
         }
         VolumeSnapshotSupport support = requireSupport(resolved);
         Map<String, String> volumes = logicalVolumes(resolved);
-        if (volumes.isEmpty() && InstanceVolumes.declaredPaths(instanceId).isEmpty()) {
+        boolean holds = InstanceVolumes.declaresAny(instanceId);
+        if (volumes.isEmpty() && !holds) {
             throw HohenheimViolations.instanceRefusal("snapshot_no_volumes", resolved.row(), null);
         }
         InstanceStatus live = resolved.liveStatus();
         requirePresent(live, resolved);
         boolean wasRunning = live.running();
-        // Cold only for the daemon lane: its archive of a named volume is no point in time, so the workload stops
-        // for the copy. The host volumes are read from a snapshot taken for the read (VolumeOperations.archive), so
-        // an instance with nothing else keeps running; the capturing stamp still gates rival power actions.
-        boolean cold = !volumes.isEmpty();
+        // Cold for the daemon lane: its archive of a named volume is no point in time, so the workload stops for the
+        // copy. The host volumes are held still for their snapshot's instant alone, the way the kind says, and read
+        // from the snapshots once the workload runs again; the capturing stamp still gates rival power actions.
+        SnapshotPause pause = !wasRunning ? null : !volumes.isEmpty() ? SnapshotPause.STOPPED
+            : resolved.handler().snapshotPause(resolved.row(), GamePackages.of(resolved.row()));
+        boolean stops = pause == SnapshotPause.STOPPED;
         String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
 
-        // A failed capture hands the workload back, because a capture changes no data; a cold one settles it through
-        // the ordinary stop funnel (releasing the port claims verified).
+        // A failed capture hands the workload back, because a capture changes no data; a stop for it goes through the
+        // ordinary stop funnel (releasing the port claims verified) and its start through the workload's own start.
         Row[] snapshot = new Row[1];
         Path[] directory = new Path[1];
+        Captured[] captured = new Captured[1];
         try {
-            InstanceMaintenanceWindow.run(this.instances, resolved,
-                new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_CAPTURING, cold && wasRunning,
-                    cold ? InstanceModel.STATUS_STOPPED : prior, cold && wasRunning,
-                    InstanceMaintenanceWindow.Failure.HAND_BACK),
-                () -> {
-                    snapshot[0] = newSnapshotRow(instanceId, note);
-                    // AIDEV-NOTE: the row id is part of the directory name for the reason
-                    // createNative spells out for the native name -- the stamp resolves to
-                    // the SECOND, so two captures of one instance inside the same second
-                    // used to resolve to the SAME directory, and then retention deleting
-                    // one row's payload took the other row's tars with it. Same hazard,
-                    // same fix, both lanes.
-                    String stamp = UtcStamp.now();
-                    directory[0] = snapshotRoot().resolve("instance-" + instanceId)
-                        .resolve(stamp + "-" + snapshot[0].get(InstanceSnapshotModel.ID));
-                    snapshot[0].set(InstanceSnapshotModel.DIRECTORY, directory[0].toString());
-                    Models.get(InstanceSnapshotModel.class).saveWritten(snapshot[0]);
-                    captureInto(snapshot[0], directory[0], support, resolved, volumes, this.instances.operations());
-                });
-        } catch (IOException error) {
-            throw HohenheimViolations.instanceRefusal("instance_snapshot_failed", resolved.row(), error);
+            try {
+                InstanceMaintenanceWindow.run(this.instances, resolved,
+                    new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_CAPTURING, stops,
+                        stops ? InstanceModel.STATUS_STOPPED : prior, false,
+                        InstanceMaintenanceWindow.Failure.HAND_BACK),
+                    () -> {
+                        snapshot[0] = newSnapshotRow(instanceId, note);
+                        // AIDEV-NOTE: the row id is part of the directory name for the reason
+                        // createNative spells out for the native name -- the stamp resolves to
+                        // the SECOND, so two captures of one instance inside the same second
+                        // used to resolve to the SAME directory, and then retention deleting
+                        // one row's payload took the other row's tars with it. Same hazard,
+                        // same fix, both lanes.
+                        String stamp = UtcStamp.now();
+                        directory[0] = snapshotRoot().resolve("instance-" + instanceId)
+                            .resolve(stamp + "-" + snapshot[0].get(InstanceSnapshotModel.ID));
+                        snapshot[0].set(InstanceSnapshotModel.DIRECTORY, directory[0].toString());
+                        Models.get(InstanceSnapshotModel.class).saveWritten(snapshot[0]);
+                        captured[0] = captureInto(snapshot[0], directory[0], support, resolved, volumes, pause,
+                            this.instances.operations());
+                    });
+            } finally {
+                if (stops) {
+                    // The RUNTIME the capture stopped comes back as it was, never a new build of it (the backup's
+                    // reason: a workspace whose current source does not build could otherwise never be snapshotted).
+                    TenantWrites.inAuthorizedOperation(() -> this.instances.deployWorkload(instanceId));
+                }
+            }
+            finish(Objects.requireNonNull(captured[0]), this.instances.operations());
+        } catch (IOException | RuntimeException error) {
+            // Once its snapshots were held, a failure after (the start, the read, the window's end) keeps nothing of
+            // the capture: failed here, once; a failure before is captureInto's own.
+            if (captured[0] != null) {
+                fail(captured[0], error, this.instances.operations());
+            }
+            if (error instanceof IOException unreadable) {
+                throw HohenheimViolations.instanceRefusal("instance_snapshot_failed", resolved.row(), unreadable);
+            }
+            throw (RuntimeException) error;
         }
         Blast.log("SNAPSHOT: captured instance", instanceId, "into", directory[0].toString());
         this.instances.operations().afterRelease(instanceId, () -> pruneForRetention(instanceId));
@@ -159,16 +185,26 @@ public final class InstanceSnapshots {
     }
 
     /**
-     * The capture itself: tar every daemon volume and every declared host volume into {@code directory} and complete
-     * the row once the instance's claim is let go (a client restoring the snapshot it saw complete is never refused by
-     * this capture); any failure removes the payload and fails the row, with its error, once the claim is let go,
-     * before it propagates.
+     * What the held-still part of a capture produced: the daemon volumes' entries, and the host volumes' snapshots
+     * still to be read.
      */
-    private static void captureInto(@NonNull Row snapshot, @NonNull Path directory,
-                                    @NonNull VolumeSnapshotSupport support,
-                                    @NonNull Resolved resolved,
-                                    @NonNull Map<String, String> volumes,
-                                    @NonNull InstanceOperationLock operations) throws IOException {
+    private record Captured(@NonNull Row snapshot, @NonNull Path directory, int instanceId,
+                            @NonNull Map<String, Map<String, Object>> inventory, long total,
+                            InstanceVolumes.@NonNull Held held) {
+    }
+
+    /**
+     * The held-still part of a capture: tar every daemon volume into {@code directory} and snapshot every declared host
+     * volume at one instant, inside its kind's pause; any failure removes the payload and fails the row, with its
+     * error, once the instance's claim is let go, before it propagates.
+     */
+    private static @NonNull Captured captureInto(@NonNull Row snapshot, @NonNull Path directory,
+                                                 @NonNull VolumeSnapshotSupport support,
+                                                 @NonNull Resolved resolved,
+                                                 @NonNull Map<String, String> volumes,
+                                                 @Nullable SnapshotPause pause,
+                                                 @NonNull InstanceOperationLock operations) throws IOException {
+        int instanceId = resolved.row().get(InstanceModel.ID);
         try {
             Files.createDirectories(directory);
             var captured = support.captureVolumes(resolved.spec(), volumes, directory,
@@ -180,39 +216,63 @@ public final class InstanceSnapshots {
                     volume.size(), false));
                 total += volume.size();
             }
-            int instanceId = resolved.row().get(InstanceModel.ID);
+            InstanceVolumes.Held held = SnapshotInstant.take(resolved.row(), pause,
+                () -> InstanceVolumes.hold(instanceId, HostModel.nameOf(resolved.serverId())));
+            return new Captured(snapshot, directory, instanceId, inventory, total, held);
+        } catch (IOException | RuntimeException error) {
+            FileTrees.deleteQuietly(directory);
+            failed(snapshot, error);
+            operations.afterRelease(instanceId, () -> publish(snapshot));
+            throw error;
+        }
+    }
+
+    /**
+     * The rest of a capture once the workload runs again: read every held host volume into {@code directory} and
+     * complete the row once the instance's claim is let go (a client restoring the snapshot it saw complete is never
+     * refused by this capture); the held snapshots go whatever the read did, a failure is the caller's to settle.
+     */
+    private static void finish(@NonNull Captured captured, @NonNull InstanceOperationLock operations)
+            throws IOException {
+        Map<String, Map<String, Object>> inventory = new LinkedHashMap<>(captured.inventory());
+        long total = captured.total();
+        try (InstanceVolumes.Held held = captured.held()) {
             // In a folder of their own: a container volume's tar is named by its settings key, which could be any
             // host volume tar's name.
-            for (InstanceVolumes.Archived volume : InstanceVolumes.archiveAll(instanceId,
-                    HostModel.nameOf(resolved.serverId()), Files.createDirectories(directory.resolve(HOST_FOLDER)),
-                    maxArchiveBytes())) {
+            for (InstanceVolumes.Archived volume : held.archive(
+                    Files.createDirectories(captured.directory().resolve(HOST_FOLDER)), maxArchiveBytes())) {
                 // One name, one volume: a logical volume and a declared one under the same name could not be told
                 // apart by the restore, so the capture refuses rather than keep one of them.
                 if (inventory.containsKey(volume.name())) {
                     throw new IOException("Volume '" + volume.name() + "' is declared twice: as a container volume"
                         + " and as a host volume");
                 }
-                inventory.put(volume.name(), inventoryEntry(directory, volume.containerPath(), volume.file(),
-                    volume.size(), true));
+                inventory.put(volume.name(), inventoryEntry(captured.directory(), volume.containerPath(),
+                    volume.file(), volume.size(), true));
                 total += volume.size();
             }
-            // AIDEV-NOTE: a NARROW write, never Models.save of the row held here. The row
-            // was created before the capture, which takes minutes, and the note is
-            // operator-editable through InstanceSnapshotResource for that whole window --
-            // a whole-row save rewinds the edit while reporting the capture complete.
-            long capturedTotal = total;
-            operations.afterRelease(resolved.row().get(InstanceModel.ID), () -> {
-                snapshot.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_COMPLETE);
-                snapshot.set(InstanceSnapshotModel.VOLUMES, inventory);
-                snapshot.set(InstanceSnapshotModel.TOTAL_BYTES, capturedTotal);
-                publish(snapshot);
-            });
-        } catch (IOException | RuntimeException error) {
-            FileTrees.deleteQuietly(directory);
-            failed(snapshot, error);
-            operations.afterRelease(resolved.row().get(InstanceModel.ID), () -> publish(snapshot));
-            throw error;
         }
+        // AIDEV-NOTE: a NARROW write, never Models.save of the row held here. The row
+        // was created before the capture, which takes minutes, and the note is
+        // operator-editable through InstanceSnapshotResource for that whole window --
+        // a whole-row save rewinds the edit while reporting the capture complete.
+        Row snapshot = captured.snapshot();
+        long capturedTotal = total;
+        operations.afterRelease(captured.instanceId(), () -> {
+            snapshot.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_COMPLETE);
+            snapshot.set(InstanceSnapshotModel.VOLUMES, inventory);
+            snapshot.set(InstanceSnapshotModel.TOTAL_BYTES, capturedTotal);
+            publish(snapshot);
+        });
+    }
+
+    /** Removes a capture's payload and held snapshots and fails its row, once the instance's claim is let go. */
+    private static void fail(@NonNull Captured captured, @NonNull Throwable error,
+                             @NonNull InstanceOperationLock operations) {
+        captured.held().close();
+        FileTrees.deleteQuietly(captured.directory());
+        failed(captured.snapshot(), error);
+        operations.afterRelease(captured.instanceId(), () -> publish(captured.snapshot()));
     }
 
     /**

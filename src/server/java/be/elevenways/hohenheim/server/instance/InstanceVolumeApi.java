@@ -170,6 +170,7 @@ final class InstanceVolumeApi {
         entry.put("container_path", declaration.container_path());
         entry.put("quota_mb", declaration.size_limit_mb());
         entry.put("exclusive", Boolean.TRUE.equals(declaration.exclusive()));
+        entry.put("in_place", Boolean.TRUE.equals(declaration.in_place()));
         entry.put("used_bytes", volume.get(InstanceVolumeModel.USED_BYTES));
         Object observed = volume.get(InstanceVolumeModel.OBSERVED_AT);
         entry.put("observed_at", observed == null ? null : String.valueOf(observed));

@@ -256,13 +256,19 @@ public final class InstanceTemplates {
      */
     public static @NonNull Row declareVolume(int templateId, @NonNull String name, @NonNull String containerPath,
                                              @Nullable Long quotaBytes, boolean exclusive) {
+        return declareVolume(templateId, new VolumeDeclaration(name, containerPath, quotaBytes, exclusive));
+    }
+
+    /** @return the saved row of one more volume on a template, as {@code declared} says it */
+    public static @NonNull Row declareVolume(int templateId, @NonNull VolumeDeclaration declared) {
         InstanceTemplateVolumeModel model = Models.get(InstanceTemplateVolumeModel.class);
         Row row = model.createEmptyRow();
         row.set(InstanceTemplateVolumeModel.TEMPLATE_ID, templateId);
-        row.set(InstanceTemplateVolumeModel.NAME, name);
-        row.set(InstanceTemplateVolumeModel.CONTAINER_PATH, containerPath);
-        row.set(InstanceTemplateVolumeModel.QUOTA_BYTES, quotaBytes);
-        row.set(InstanceTemplateVolumeModel.EXCLUSIVE, exclusive);
+        row.set(InstanceTemplateVolumeModel.NAME, declared.name());
+        row.set(InstanceTemplateVolumeModel.CONTAINER_PATH, declared.containerPath());
+        row.set(InstanceTemplateVolumeModel.QUOTA_BYTES, declared.quotaBytes());
+        row.set(InstanceTemplateVolumeModel.EXCLUSIVE, declared.exclusive());
+        row.set(InstanceTemplateVolumeModel.IN_PLACE, declared.inPlace());
         model.save(row);
         return row;
     }
@@ -521,9 +527,17 @@ public final class InstanceTemplates {
     /**
      * One template volume declaration, in the shape every surface that can author one
      * speaks: a stored row, a submitted admin form, an imported document.
+     *
+     * @param inPlace whether each app's folder of it is overwritten in place, no copy-on-write
      */
     public record VolumeDeclaration(@NonNull String name, @Nullable String containerPath,
-                                    @Nullable Long quotaBytes, boolean exclusive) {
+                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace) {
+
+        /** A declaration whose folders are copied on write. */
+        public VolumeDeclaration(@NonNull String name, @Nullable String containerPath, @Nullable Long quotaBytes,
+                                 boolean exclusive) {
+            this(name, containerPath, quotaBytes, exclusive, false);
+        }
 
         /** @return the declaration a stored {@code instance_template_volumes} row carries */
         public static @NonNull VolumeDeclaration of(@NonNull Row volume) {
@@ -531,7 +545,8 @@ public final class InstanceTemplates {
                 String.valueOf((Object) volume.get(InstanceTemplateVolumeModel.NAME)),
                 volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH),
                 volume.get(InstanceTemplateVolumeModel.QUOTA_BYTES),
-                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)));
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)),
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)));
         }
 
         public static @NonNull List<VolumeDeclaration> ofRows(@NonNull List<Row> volumes) {
@@ -628,7 +643,8 @@ public final class InstanceTemplates {
                 volume.get(InstanceTemplateVolumeModel.NAME),
                 volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH),
                 volume.get(InstanceTemplateVolumeModel.QUOTA_BYTES),
-                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)));
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)),
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)), null);
         }
     }
 

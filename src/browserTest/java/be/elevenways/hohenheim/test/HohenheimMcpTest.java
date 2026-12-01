@@ -49,6 +49,7 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.data.RecordSource;
@@ -71,8 +72,12 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRunOperations;
+import be.elevenways.zenit.server.operation.RecordCodeOperations;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.TestAccessContexts;
@@ -2374,6 +2379,18 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         String code = RecordCodes.codes(model, List.of(String.valueOf(id)), reader).get(String.valueOf(id));
         assertThat(code).as(model + " " + id + " has a code").isNotNull();
         return code;
+    }
+
+    /** @return what a read of the record by its code says beside its fields, line name to value, as a tool's read */
+    public static Map<String, String> readLines(Identifier model, int id, AccessContext reader) {
+        RecordCodeOperations.Reading reading = OperationPipeline.invoke(OperationRequest.of(RecordCodeOperations.READ,
+                CmsPlacementSurface.ADMIN_ACTION).caller(reader)
+            .form(Map.of("ids", List.of(code(model, id, reader))))).value();
+        Map<String, String> lines = new LinkedHashMap<>();
+        for (RecordReadLines.Line line : reading.records().getFirst().lines()) {
+            lines.put(line.name(), line.value());
+        }
+        return lines;
     }
 
     /** @return letters alone, so a name says no number an answer could be suspected of */

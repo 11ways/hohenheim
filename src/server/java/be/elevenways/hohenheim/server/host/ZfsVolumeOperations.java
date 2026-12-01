@@ -68,6 +68,13 @@ public final class ZfsVolumeOperations extends ShellVolumeOperations {
             "volume_quota_failed", hostPath);
     }
 
+    /** ZFS copies every write; no dataset property turns that off, so it is refused by name, never ignored. */
+    @Override
+    public void overwriteInPlace(@NonNull String hostPath) {
+        throw failure("volume_in_place_failed", hostPath, "ZFS copies every write, and no dataset property turns"
+            + " that off");
+    }
+
     @Override
     public long usage(@NonNull String hostPath) {
         HostShell.Result result = this.shell.run(privileged(PrivilegedHelper.Verb.VOLUME_USAGE, dataset(hostPath)

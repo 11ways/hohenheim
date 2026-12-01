@@ -115,7 +115,14 @@ public final class GamePackages {
 
     /** A package's own members; {@link #EXTENDS} and {@link #REMOVE} are a child's only. */
     private static final List<String> MEMBERS = List.of("v", "name", "headline", "asks", "facts", "actions", "cards",
-        "lists", "commands", "proxy", "proxy_secret", "files");
+        "lists", "commands", "proxy", "proxy_secret", "files", "snapshot");
+
+    /** The most lines a package's snapshot sends before it, and after it. */
+    private static final int MOST_SNAPSHOT_LINES = 4;
+
+    /** How long a snapshot's {@code wait} may take unless the package says otherwise, and the most it may say. */
+    private static final Duration SNAPSHOT_WAIT = Duration.ofSeconds(30);
+    private static final Duration MOST_SNAPSHOT_WAIT = Duration.ofSeconds(300);
 
     /** The sections whose entries are keyed by their name, merged entry by entry. */
     private static final List<String> KEYED_SECTIONS = List.of("asks", "facts", "actions", "lists");
@@ -944,7 +951,61 @@ public final class GamePackages {
             }
             return new GamePackage(this.text, name, headline, asks, facts, actions, List.copyOf(cards),
                 Collections.unmodifiableMap(lists), List.copyOf(commands), this.proxy(root), this.secretWays(root),
-                this.files(root), this.basis);
+                this.files(root), this.basis, this.snapshot(root));
+        }
+
+        /**
+         * @return how the package holds its server still for a snapshot, null for a package that says nothing of it
+         * AIDEV-NOTE: each line is one console line, as an action's; {@code within} bounds the {@code wait} alone, and
+         * a {@code wait} needs a line it waits on.
+         */
+        private GamePackage.@Nullable Snapshot snapshot(@NonNull Map<String, Object> root) {
+            if (root.get("snapshot") == null) {
+                return null;
+            }
+            String at = "snapshot";
+            Map<String, Object> entry = Tree.map(root.get(at), at);
+            Tree.onlyKeys(entry, at, "before", "after", "wait", "within");
+            List<String> before = this.snapshotLines(entry, at, "before");
+            List<String> after = this.snapshotLines(entry, at, "after");
+            if (before.isEmpty() != after.isEmpty()) {
+                // A pause resumes what it paused, and nothing resumes what was never paused.
+                throw shape(Tree.child(at, before.isEmpty() ? "before" : "after"));
+            }
+            String waitText = optional(entry, "wait", at);
+            Pattern wait = null;
+            if (waitText != null) {
+                if (before.isEmpty()) {
+                    throw shape(Tree.child(at, "wait"));
+                }
+                try {
+                    wait = Pattern.compile(waitText);
+                } catch (PatternSyntaxException unreadable) {
+                    throw refused(HohenheimMicrocopy.VIOLATIONS.of("game_package_pattern")
+                        .withArg("line", lineAt(Tree.child(at, "wait"))).withArg("entry", at)
+                        .withArg("reason", unreadable.getDescription()));
+                }
+            }
+            Duration within = SNAPSHOT_WAIT;
+            if (entry.get("within") != null) {
+                if (!(entry.get("within") instanceof Number seconds) || wait == null || seconds.longValue() < 1
+                        || seconds.longValue() > MOST_SNAPSHOT_WAIT.toSeconds()) {
+                    throw shape(Tree.child(at, "within"));
+                }
+                within = Duration.ofSeconds(seconds.longValue());
+            }
+            return new GamePackage.Snapshot(before, after, wait, within);
+        }
+
+        /** @return the snapshot's lines under {@code key}, each one console line; none when absent */
+        private @NonNull List<String> snapshotLines(@NonNull Map<String, Object> entry, @NonNull String at,
+                                                    @NonNull String key) {
+            List<String> lines = entry.get(key) == null ? List.of() : Tree.stringList(entry, key, at);
+            if (lines.size() > MOST_SNAPSHOT_LINES
+                    || lines.stream().anyMatch(line -> !GameInputKind.TEXT.admits(line))) {
+                throw shape(Tree.child(at, key));
+            }
+            return List.copyOf(lines);
         }
 
         /**

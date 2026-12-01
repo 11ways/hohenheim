@@ -35,6 +35,9 @@ import java.util.Set;
  * its own key until its move carries the named volumes' files (ContainerVolumeMoves): its data is on the daemon, which
  * no migration reaches. Down writes every container template's rows back into its settings and drops them; a size
  * limit or an exclusive mark set on one since is lost.
+ * Folders overwritten in place (lane hh-k, 2026-12-01): a volume and a template's volume say whether their files are
+ * overwritten in place, no copy-on-write ({@code in_place}, false for every existing row: their folders were made
+ * copy-on-write). Down drops the column; a mark set since is lost, its folders keep the attribute.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -63,10 +66,18 @@ public final class M014_ContainerVolumesOnHostFolders extends HohenheimMigration
         // Container volumes on Hohenheim folders: a container template's named volumes become its volume rows.
         builder.data("give every container template its named volumes as volume rows", "1",
             M014_ContainerVolumesOnHostFolders::toRows);
+        // Folders overwritten in place: a volume's and a template volume's mark.
+        builder.alterTable("instance_volumes", table -> table.addColumn("in_place", ColumnType.BOOLEAN,
+            column -> column.nullable(true).defaultValue(false)));
+        builder.alterTable("instance_template_volumes", table -> table.addColumn("in_place", ColumnType.BOOLEAN,
+            column -> column.nullable(true).defaultValue(false)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Folders overwritten in place: the marks go.
+        builder.alterTable("instance_template_volumes", table -> table.dropColumn("in_place"));
+        builder.alterTable("instance_volumes", table -> table.dropColumn("in_place"));
         // Container volumes on Hohenheim folders: a container template's volume rows go back into its settings.
         builder.data("give every container template its volume rows back as named volumes", "1",
             M014_ContainerVolumesOnHostFolders::toSettings);

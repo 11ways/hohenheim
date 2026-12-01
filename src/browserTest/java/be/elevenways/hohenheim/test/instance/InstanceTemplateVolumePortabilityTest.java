@@ -61,9 +61,10 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
     @Test
     void volumesRideTheDocumentAndAnUnhonourableDeclarationIsRefusedByName() {
 
-        // 1. A template declaring two volumes: one quota'd and exclusive, one plain.
+        // 1. A template declaring two volumes: one quota'd, exclusive and overwritten in place, one plain.
         int templateId = template(PREFIX + "source");
-        volume(templateId, "data", "/var/lib/app", 256L * 1024L * 1024L, true);
+        InstanceTemplates.declareVolume(templateId, new InstanceTemplates.VolumeDeclaration("data", "/var/lib/app",
+            256L * 1024L * 1024L, true, true));
         volume(templateId, "cache", "/var/cache/app", null, false);
         TemplatePortability portability = new TemplatePortability();
 
@@ -75,8 +76,8 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
             .contains("\"volumes\"").contains("/var/lib/app").contains("/var/cache/app");
 
         // 3. The import re-creates both, with every fact that decides what an instance
-        //    created from the imported template will mount: the container path, the quota
-        //    and the exclusivity.
+        //    created from the imported template will mount: the container path, the quota,
+        //    the exclusivity and whether its folder is overwritten in place.
         int importedId = portability.importDocument(
             resigned(document, body -> body.put("name", PREFIX + "imported")), "test");
         List<Row> imported = Models.get(InstanceTemplateVolumeModel.class)
@@ -89,11 +90,15 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
             .as("step 3: the quota round-trips").isEqualTo(256L * 1024L * 1024L);
         assertThat((Boolean) data.get(InstanceTemplateVolumeModel.EXCLUSIVE))
             .as("step 3: the exclusivity round-trips").isTrue();
+        assertThat((Boolean) data.get(InstanceTemplateVolumeModel.IN_PLACE))
+            .as("step 3: THE ASSERTION, overwritten in place round-trips").isTrue();
         Row cache = byName(imported, "cache");
         assertThat((Long) cache.get(InstanceTemplateVolumeModel.QUOTA_BYTES))
             .as("step 3: an unquota'd declaration stays unquota'd").isNull();
         assertThat((Boolean) cache.get(InstanceTemplateVolumeModel.EXCLUSIVE))
             .as("step 3: and a shared one stays shared").isFalse();
+        assertThat((Boolean) cache.get(InstanceTemplateVolumeModel.IN_PLACE))
+            .as("step 3: and a copy-on-write one stays so").isFalse();
 
         // 4. A name that is not a plain directory name is refused HERE, not at the first
         //    create -- and the refused import creates nothing at all.

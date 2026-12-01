@@ -90,6 +90,9 @@ public class InstanceTemplateVolumeModel extends Model {
             .help(HohenheimMicrocopy.HELP.of("exclusive_volume"))
             .build());
 
+    /** Whether each app's folder of it is overwritten in place ({@link InstanceVolumeModel#inPlaceField}). */
+    public static final BooleanField IN_PLACE = SCHEMA.addField(InstanceVolumeModel.inPlaceField());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(

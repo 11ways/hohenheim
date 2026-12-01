@@ -165,6 +165,12 @@ public class InstanceBackupModel extends Model {
     /** The summary key naming the host-directory volumes a backup carries, written by the manifest's summary. */
     public static final String SUMMARY_HOST_VOLUMES = "host_volumes";
 
+    /** The summary key naming how the app was held still for its folders' snapshot (SnapshotPause's token). */
+    public static final String SUMMARY_SNAPSHOT = "snapshot";
+
+    /** The summary key holding how long the app stood stopped for its backup, in milliseconds. */
+    public static final String SUMMARY_STOPPED_MS = "stopped_ms";
+
     /**
      * The data disks (device names) this backup carries, read off its stored summary: the one read every surface
      * naming them goes through.

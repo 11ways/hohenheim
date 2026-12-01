@@ -43,16 +43,17 @@ public final class VolumeOperations {
     public static final FormSpec FORM = FormSpec.builder()
         .add(RelationPick.of(InstanceVolumeModel.INSTANCE_ID, InstanceModel.MODEL_ID).build())
         .add(InstanceVolumeModel.NAME).add(InstanceVolumeModel.CONTAINER_PATH)
-        .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).build();
+        .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).add(InstanceVolumeModel.IN_PLACE).build();
 
+    /** @param in_place whether its files are overwritten in place; fixed once the volume is declared */
     public record Declaration(@Nullable Integer instance_id, @Nullable String name,
                               @Nullable String container_path, @Nullable Integer size_limit_mb,
-                              @Nullable Boolean exclusive) {}
+                              @Nullable Boolean exclusive, @Nullable Boolean in_place) {}
 
     private static final OperationInput<Declaration> INPUT = OperationInput.of(FORM, Declaration.class,
         values -> new Declaration(values.get(InstanceVolumeModel.INSTANCE_ID), values.get(InstanceVolumeModel.NAME),
             values.get(InstanceVolumeModel.CONTAINER_PATH), values.get(QUOTA_MB),
-            values.get(InstanceVolumeModel.EXCLUSIVE)));
+            values.get(InstanceVolumeModel.EXCLUSIVE), values.get(InstanceVolumeModel.IN_PLACE)));
     private static final SubjectType<Row> SUBJECT = SubjectType.record(InstanceVolumeModel.REF);
     public static final Operation<Void, Declaration, Integer> CREATE =
             Operation.declare(HohenheimIds.id("declare_volume"))

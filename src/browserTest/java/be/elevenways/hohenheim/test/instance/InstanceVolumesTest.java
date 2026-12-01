@@ -19,6 +19,7 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -35,6 +36,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The DECLARATION half of the volume mechanism: where a volume's host path comes from, what
@@ -257,6 +259,52 @@ class InstanceVolumesTest {
                     CmsPlacementSurface.ADMIN_ACTION).caller(operator).subjectKeys(List.of(key))
                 .expectedVersion(changed.get(InstanceVolumeModel.VERSION)).patch(Map.of("name", "renamed"))))
                 .as("step 5: the volume name is immutable").isInstanceOf(Violations.class);
+
+            // 6. A volume declared overwritten in place (no copy-on-write) on a btrfs host: its folder is made so
+            //    before its first file, and its read and row say it.
+            setBackend(VolumeBackend.BTRFS);
+            String local = HostModel.nameOf(HostModel.localHostId());
+            var database = OperationPipeline.invoke(OperationRequest.of(VolumeOperations.CREATE,
+                CmsPlacementSurface.ADMIN_ACTION).caller(operator).form(Map.of("instance_id", ownerId, "name",
+                "pgdata", "container_path", "/var/lib/postgresql/data", "in_place", true)));
+            Row inPlace = volumes.findById(database.value());
+            assertThat((Boolean) inPlace.get(InstanceVolumeModel.IN_PLACE)).as("step 6: the mark is stored").isTrue();
+            assertThat(FakeHostVolumes.madeInPlaceEmpty(local, InstanceVolumes.hostPathFor(ownerId, "pgdata")))
+                .as("step 6: THE ASSERTION, the host made its folder overwritten in place while it held nothing")
+                .isTrue();
+            assertThat(FakeHostVolumes.madeInPlaceEmpty(local, InstanceVolumes.hostPathFor(ownerId, "journey")))
+                .as("step 6: a volume not declared so is copied on write").isFalse();
+
+            // 7. Its mark cannot change on the volume: the words say to make a new volume and copy. Another edit of
+            //    it keeps the mark.
+            String inPlaceKey = String.valueOf(database.value());
+            Throwable fixed = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(VolumeOperations.UPDATE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(operator).subjectKeys(List.of(inPlaceKey))
+                .expectedVersion(inPlace.get(InstanceVolumeModel.VERSION)).patch(Map.of("in_place", false))));
+            assertThat(MicrocopyText.say(((Violations) fixed).all().getFirst().message()))
+                .as("step 7: refused in words saying what to do").contains("pgdata")
+                .contains("Make a new volume").contains("copy the files");
+            OperationPipeline.invoke(OperationRequest.of(VolumeOperations.UPDATE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(operator).subjectKeys(List.of(inPlaceKey))
+                .expectedVersion(inPlace.get(InstanceVolumeModel.VERSION)).patch(Map.of("size_limit_mb", 32)));
+            assertThat((Boolean) volumes.findById(database.value()).get(InstanceVolumeModel.IN_PLACE))
+                .as("step 7: a size edit keeps the mark").isTrue();
+
+            // 8. On a host whose volume root is ZFS, which copies every write, it is refused by name before any folder
+            //    is made, never silently made copy-on-write.
+            setBackend(VolumeBackend.ZFS);
+            Throwable zfs = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(VolumeOperations.CREATE,
+                CmsPlacementSurface.ADMIN_ACTION).caller(operator).form(Map.of("instance_id", ownerId, "name",
+                "zfsdata", "container_path", "/zfsdata", "in_place", true))));
+            assertThat(((Violations) zfs).all().getFirst().message().key())
+                .as("step 8: refused by name").isEqualTo("volume_in_place_unsupported");
+            assertThat(MicrocopyText.say(((Violations) zfs).all().getFirst().message()))
+                .as("step 8: naming the host and why").contains(local).contains("copies every write");
+            assertThat(InstanceVolumes.declaredPaths(ownerId)).as("step 8: nothing declared")
+                .doesNotContainKey("zfsdata");
+            assertThat(FakeHostVolumes.IN_PLACE).as("step 8: and nothing made").doesNotContainKey(local + ":"
+                + InstanceVolumes.hostPathFor(ownerId, "zfsdata"));
+            setBackend(VolumeBackend.NONE);
 
             volumes.find().where(InstanceVolumeModel.INSTANCE_ID.eq(ownerId)).delete();
             InstanceRowCleanup.delete(ownerId);

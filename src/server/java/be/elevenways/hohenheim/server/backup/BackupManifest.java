@@ -159,8 +159,20 @@ public record BackupManifest(int version,
                                    @NonNull PayloadEntry image,
                                    @NonNull List<VolumeDeclaration> declarations) {}
 
+    /**
+     * One volume as its owner declared it.
+     *
+     * @param inPlace whether its files are overwritten in place, absent (false) in a manifest written before the mark
+     */
     public record VolumeDeclaration(@NonNull String name, @NonNull String containerPath,
-                                    @Nullable Long quotaBytes, boolean exclusive) {}
+                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace) {
+
+        /** A declaration whose files are copied on write. */
+        public VolumeDeclaration(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
+                                 boolean exclusive) {
+            this(name, containerPath, quotaBytes, exclusive, false);
+        }
+    }
 
     /**
      * The template the source instance was created from, as the SOURCE controller knew
@@ -539,6 +551,7 @@ public record BackupManifest(int version,
         entry.put("path", volume.containerPath());
         entry.put("quota_bytes", volume.quotaBytes());
         entry.put("exclusive", volume.exclusive());
+        entry.put("in_place", volume.inPlace());
         return entry;
     }
 
@@ -550,7 +563,8 @@ public record BackupManifest(int version,
         String name = requireText(volume.get("name"), what + " name");
         requireSegment(name, what + " name");
         return new VolumeDeclaration(name, requireText(volume.get("path"), what + " path"),
-            volume.get("quota_bytes") instanceof Number quota ? quota.longValue() : null, exclusive);
+            volume.get("quota_bytes") instanceof Number quota ? quota.longValue() : null, exclusive,
+            Boolean.TRUE.equals(volume.get("in_place")));
     }
 
     /**

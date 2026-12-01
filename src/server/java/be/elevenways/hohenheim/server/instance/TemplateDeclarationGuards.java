@@ -73,6 +73,8 @@ public final class TemplateDeclarationGuards {
             row.get(InstanceTemplateVolumeModel.QUOTA_BYTES));
         if (row.has(InstanceTemplateVolumeModel.EXCLUSIVE.getName())) draft.set(InstanceTemplateVolumeModel.EXCLUSIVE,
             row.get(InstanceTemplateVolumeModel.EXCLUSIVE));
+        if (row.has(InstanceTemplateVolumeModel.IN_PLACE.getName())) draft.set(InstanceTemplateVolumeModel.IN_PLACE,
+            row.get(InstanceTemplateVolumeModel.IN_PLACE));
         Integer templateId = draft.get(InstanceTemplateVolumeModel.TEMPLATE_ID);
         if (templateId == null) throw Violations.ofField("template_id", null,
                 HohenheimMicrocopy.VIOLATIONS.of("template_required"));

@@ -33,6 +33,8 @@ import java.util.regex.Pattern;
  * @param files       the parts of the app's own config files that are Hohenheim's ({@code "files"}), in document
  *                    order; the proxy's file is not among them ({@link #ownedParts})
  * @param basis       what it builds on and what it declares over that, null for a package building on none
+ * @param snapshot    how its server is held still for a snapshot of its folders, null for a package that says
+ *                    nothing of it (the app is then stopped for the snapshot's instant)
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -41,7 +43,28 @@ public record GamePackage(@NonNull String text, @NonNull String name, @Nullable 
                           @NonNull Map<String, Action> actions, @NonNull List<Card> cards,
                           @NonNull Map<String, PlayerList> lists, @NonNull List<String> commands,
                           @Nullable ProxyConfigFile proxy, @NonNull List<SecretWay> proxySecret,
-                          @NonNull List<OwnedFilePart> files, @Nullable Basis basis) {
+                          @NonNull List<OwnedFilePart> files, @Nullable Basis basis, @Nullable Snapshot snapshot) {
+
+    /**
+     * How the server is held still for a snapshot of its folders: lines that pause its writing before the snapshot
+     * and resume it after, sent through the console's writer (an action's lane).
+     *
+     * AIDEV-NOTE: an empty {@code before} says the server needs no pause (it writes nothing that a snapshot could
+     * tear): the snapshot is taken as it runs. A package saying nothing at all is no such statement.
+     *
+     * @param before the lines sent before the snapshot, in order
+     * @param after  the lines sent after it, in order, also when the snapshot or the backup failed
+     * @param waitFor what the server says once the {@code before} lines took effect, null to wait for nothing
+     * @param within how long the {@code wait} may take before the snapshot is refused
+     */
+    public record Snapshot(@NonNull List<String> before, @NonNull List<String> after, @Nullable Pattern waitFor,
+                           @NonNull Duration within) {
+
+        /** @return whether the server's writing is paused for the snapshot, rather than read as it runs */
+        public boolean pauses() {
+            return !this.before.isEmpty();
+        }
+    }
 
     /** @return every part of the app's config files Hohenheim owns: the proxy's tables first, then {@link #files} */
     public @NonNull List<OwnedFilePart> ownedParts() {

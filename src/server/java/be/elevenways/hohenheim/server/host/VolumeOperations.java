@@ -52,6 +52,18 @@ public interface VolumeOperations {
      */
     void setQuota(@NonNull String hostPath, @Nullable Long bytes);
 
+    /**
+     * Make a fresh, empty volume's files be overwritten in place (no copy-on-write) from its first file on.
+     *
+     * AIDEV-NOTE: only ever on a folder that holds nothing: the filesystem applies it to files made after it, so a
+     * folder that already holds files would hold both kinds and say neither. The caller makes the folder just before.
+     *
+     * @throws Violations {@code volume_in_place_failed} naming why: a backend that copies every write (callers refuse
+     *                    that first, InstanceVolumes' {@code volume_in_place_unsupported}), a folder that is not empty
+     *                    or a host that refused
+     */
+    void overwriteInPlace(@NonNull String hostPath);
+
     /** @return bytes referenced by the volume, or -1 when the backend could not answer */
     long usage(@NonNull String hostPath);
 
@@ -85,13 +97,15 @@ public interface VolumeOperations {
     void own(@NonNull String hostPath, int uid);
 
     /**
-     * Capture the volume's contents as a tar at {@code target}, numeric owners kept, from a point-in-time copy so a
-     * running workload's writes cannot tear it.
+     * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners kept.
+     *
+     * AIDEV-NOTE: never the live volume: a snapshot is the one point in time the whole volume is read at, so the
+     * caller decides how its owner was held still for it (SnapshotPause) and reads it after the owner runs again.
      *
      * @param maxBytes cap on the tar, enforced while it is written
      * @return the tar's size in bytes
      */
-    long archive(@NonNull String hostPath, @NonNull Path target, long maxBytes);
+    long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes);
 
     /**
      * Unpack a tar {@link #archive} wrote into the (fresh) volume.
@@ -200,6 +214,8 @@ public interface VolumeOperations {
             throw refuse();
         }
 
+        @Override public void overwriteInPlace(@NonNull String hostPath) { throw refuse(); }
+
         @Override public long usage(@NonNull String hostPath) { throw refuse(); }
 
         @Override public @NonNull String snapshot(@NonNull String hostPath,
@@ -215,7 +231,7 @@ public interface VolumeOperations {
 
         @Override public void own(@NonNull String hostPath, int uid) { throw refuse(); }
 
-        @Override public long archive(@NonNull String hostPath, @NonNull Path target, long maxBytes) {
+        @Override public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
             throw refuse();
         }
 

@@ -206,6 +206,7 @@ public final class TemplatePortability {
             entry.put("quota_bytes", declared.get(InstanceTemplateVolumeModel.QUOTA_BYTES));
             entry.put("exclusive",
                 Boolean.TRUE.equals(declared.get(InstanceTemplateVolumeModel.EXCLUSIVE)));
+            entry.put("in_place", Boolean.TRUE.equals(declared.get(InstanceTemplateVolumeModel.IN_PLACE)));
             volumes.add(entry);
         }
         body.put("volumes", volumes);
@@ -585,8 +586,7 @@ public final class TemplatePortability {
         }
 
         for (VolumeDeclaration volume : volumes) {
-            InstanceTemplates.declareVolume(templateId, volume.name(), volume.containerPath(), volume.quotaBytes(),
-                volume.exclusive());
+            InstanceTemplates.declareVolume(templateId, volume);
         }
         return new Imported(templateId, leftOut);
     }
@@ -616,7 +616,7 @@ public final class TemplatePortability {
             declared.add(new VolumeDeclaration(trimmed(entry.get("name")),
                 trimmed(entry.get("container_path")),
                 quota == null ? null : ((Number) quota).longValue(),
-                Boolean.TRUE.equals(entry.get("exclusive"))));
+                Boolean.TRUE.equals(entry.get("exclusive")), Boolean.TRUE.equals(entry.get("in_place"))));
         }
         return declared;
     }

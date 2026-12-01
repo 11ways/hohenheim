@@ -14,8 +14,12 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -24,7 +28,7 @@ import java.util.zip.ZipOutputStream;
 /**
  * A directory-backed host volume storage per host record, installed on {@link VolumeOperations#HOSTS}: every host
  * keeps its volumes under its own directory, so a move between two host records crosses storage the way two
- * machines do.
+ * machines do. A snapshot is a real copy beside them, read by an archive and gone on its delete.
  *
  * AIDEV-NOTE: the payload format is a zip, not a tar; only this fake writes and reads it, which is all the backup
  * and migration lanes ask of a payload (opaque, checksummed bytes).
@@ -40,6 +44,20 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** The uid each restored volume (host path on a host) was last given, by {@code <server>:<path>}. */
     static final Map<String, Integer> RESTORED_OWNERS = new ConcurrentHashMap<>();
 
+    /**
+     * Each volume path made overwritten in place, by {@code <server>:<path>}, with how many entries its folder held
+     * when it was: what the host showed before the first file.
+     */
+    static final Map<String, Integer> IN_PLACE = new ConcurrentHashMap<>();
+
+    /** What the hosts did to volumes, in order: {@code snapshot <path>} and {@code archive <snapshot path>}. */
+    public static final List<String> SEEN = new CopyOnWriteArrayList<>();
+
+    /** Consumed by the next snapshot, run before it is taken: a test noting what holds then, or failing it. */
+    public static final AtomicReference<Runnable> DURING_SNAPSHOT = new AtomicReference<>();
+
+    private static final AtomicInteger SNAPSHOTS = new AtomicInteger();
+
     private final Path root;
 
     private FakeHostVolumes(@NonNull Path root) {
@@ -52,6 +70,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         VolumeOperations.HOSTS.install(fake);
         availableBytes = Long.MAX_VALUE / 4;
         RESTORED_OWNERS.clear();
+        IN_PLACE.clear();
+        SEEN.clear();
+        DURING_SNAPSHOT.set(null);
         return fake;
     }
 
@@ -59,9 +80,16 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         VolumeOperations.HOSTS.uninstall();
     }
 
-    /** Where one host keeps one volume path. */
+    /** Where one host keeps one volume path; a snapshot's copy in a tree of their own, never beside its volume. */
     @NonNull Path directoryOf(@NonNull String serverName, @NonNull String hostPath) {
-        return this.root.resolve(serverName).resolve(hostPath.replaceFirst("^/+", ""));
+        Path host = this.root.resolve(serverName);
+        return hostPath.contains("@") ? host.resolve(".snapshots").resolve(hostPath.replace('/', '_'))
+            : host.resolve(hostPath.replaceFirst("^/+", ""));
+    }
+
+    /** @return whether the host made the volume path overwritten in place while its folder held nothing */
+    public static boolean madeInPlaceEmpty(@NonNull String serverName, @NonNull String hostPath) {
+        return Integer.valueOf(0).equals(IN_PLACE.get(serverName + ":" + hostPath));
     }
 
     @Override
@@ -102,17 +130,48 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         }
 
         @Override
+        public void overwriteInPlace(@NonNull String hostPath) {
+            try (Stream<Path> entries = Files.list(dir(hostPath))) {
+                IN_PLACE.put(this.server + ":" + hostPath, (int) entries.count());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        @Override
         public long usage(@NonNull String hostPath) {
             return -1;
         }
 
         @Override
         public @NonNull String snapshot(@NonNull String hostPath, @NonNull String label) {
-            return hostPath + "@" + label;
+            Runnable during = DURING_SNAPSHOT.getAndSet(null);
+            if (during != null) {
+                during.run();
+            }
+            String target = hostPath + "@" + label + "-" + SNAPSHOTS.incrementAndGet();
+            Path from = dir(hostPath);
+            Path to = dir(target);
+            try (Stream<Path> walk = Files.exists(from) ? Files.walk(from) : Stream.empty()) {
+                Files.createDirectories(to);
+                for (Path path : walk.toList()) {
+                    Path copy = to.resolve(from.relativize(path).toString());
+                    if (Files.isDirectory(path)) {
+                        Files.createDirectories(copy);
+                    } else {
+                        Files.copy(path, copy);
+                    }
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            SEEN.add("snapshot " + hostPath);
+            return target;
         }
 
         @Override
         public void deleteSnapshot(@NonNull String snapshotPath) {
+            destroy(snapshotPath);
         }
 
         @Override
@@ -147,8 +206,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         }
 
         @Override
-        public long archive(@NonNull String hostPath, @NonNull Path target, long maxBytes) {
-            Path directory = dir(hostPath);
+        public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
+            SEEN.add("archive " + snapshotPath);
+            Path directory = dir(snapshotPath);
             try (OutputStream out = Files.newOutputStream(target); ZipOutputStream zip = new ZipOutputStream(out);
                  Stream<Path> walk = Files.walk(directory)) {
                 for (Path file : walk.filter(Files::isRegularFile).toList()) {

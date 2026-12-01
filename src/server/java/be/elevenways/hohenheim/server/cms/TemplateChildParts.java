@@ -105,7 +105,8 @@ public final class TemplateChildParts {
 
     /**
      * A template's volume, named by its template and name: apps made from the template after it get a folder of it;
-     * its mount, size limit (in megabytes, the Contents tab's own field) and exclusivity change on the same name.
+     * its mount, size limit (in megabytes, the Contents tab's own field), exclusivity and whether each app's folder is
+     * overwritten in place change on the same name (an app's folder already made keeps how it was made).
      */
     public static final PanelRecordWrites VOLUME_WRITES = PanelRecordWrites.of("template_volume",
             InstanceTemplateVolumeModel.MODEL_ID, SubjectType.record(InstanceTemplateVolumeModel.REF),
@@ -113,7 +114,7 @@ public final class TemplateChildParts {
         .keyedUnder(InstanceTemplateOperations.TEMPLATE, InstanceTemplateVolumeModel.TEMPLATE_ID,
             List.of(InstanceTemplateVolumeModel.NAME))
         .settings(List.of(InstanceTemplateVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
-            InstanceTemplateVolumeModel.EXCLUSIVE))
+            InstanceTemplateVolumeModel.EXCLUSIVE, InstanceTemplateVolumeModel.IN_PLACE))
         .removable(HohenheimMicrocopy.HELP.of("template_volume_remove"))
         .build();
 
@@ -202,13 +203,15 @@ public final class TemplateChildParts {
         FormSpec spec = FormSpec.builder()
             .add(RelationPick.of(InstanceTemplateVolumeModel.TEMPLATE_ID, InstanceTemplateModel.MODEL_ID).build())
             .add(InstanceTemplateVolumeModel.NAME).add(InstanceTemplateVolumeModel.CONTAINER_PATH)
-            .add(VolumeOperations.QUOTA_MB).add(InstanceTemplateVolumeModel.EXCLUSIVE).build();
+            .add(VolumeOperations.QUOTA_MB).add(InstanceTemplateVolumeModel.EXCLUSIVE)
+            .add(InstanceTemplateVolumeModel.IN_PLACE).build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(InstanceTemplateVolumeModel.NAME).copyable().build())
             .column(ColumnSpec.fromField(InstanceTemplateVolumeModel.CONTAINER_PATH).build())
             .column(ColumnSpec.fromField(InstanceTemplateVolumeModel.QUOTA_BYTES)
                 .absent(HohenheimMicrocopy.INSTANCE_VOLUME.of("no_quota")).build())
             .column(ColumnSpec.fromField(InstanceTemplateVolumeModel.EXCLUSIVE).build())
+            .column(ColumnSpec.fromField(InstanceTemplateVolumeModel.IN_PLACE).build())
             .column(ColumnSpec.fromField(InstanceTemplateVolumeModel.TEMPLATE_ID)
                 .relation(RelationPick.of(InstanceTemplateVolumeModel.TEMPLATE_ID, InstanceTemplateModel.MODEL_ID)
                         .build()).build())

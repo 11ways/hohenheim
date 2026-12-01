@@ -33,12 +33,15 @@ public final class AppPartWrites {
     /** The argument naming the app, template or stack service a part belongs to. */
     public static final String OWNER = "owner";
 
-    /** An app's volume: made under its app, its mount, size limit and exclusivity changing after. */
+    /**
+     * An app's volume: made under its app, whether its files are overwritten in place said then and fixed, its mount,
+     * size limit and exclusivity changing after.
+     */
     public static final PanelRecordWrites VOLUMES = PanelRecordWrites.of("volume", InstanceVolumeModel.MODEL_ID,
             SubjectType.record(InstanceVolumeModel.REF), InstanceVolumeModel.ID, HohenheimSlugs.INSTANCE_VOLUMES)
         .parent(OWNER, HohenheimMicrocopy.HELP.of("volume_owner"), InstanceVolumeModel.INSTANCE_ID,
             InstanceModel.MODEL_ID)
-        .createOnly(List.of(InstanceVolumeModel.NAME))
+        .createOnly(List.of(InstanceVolumeModel.NAME, InstanceVolumeModel.IN_PLACE))
         .settings(List.of(InstanceVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
             InstanceVolumeModel.EXCLUSIVE))
         .build();
