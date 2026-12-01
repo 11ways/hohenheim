@@ -263,13 +263,15 @@ class SitesManageAllTest extends HohenheimHttpTestBase {
             assertThat(instances.body())
                 .as("step 3: the instances list names no instance")
                 .doesNotContain("manageall-instance");
+            // The Databases row and list stand behind one gate (DatabaseParts.listOpens): a holder who reaches no
+            // database and may make none is not offered the list, so its address does not open either.
             HttpResponse<String> databases = holderGet("/manage/databases");
             assertThat(databases.statusCode())
-                .withFailMessage("step 3: the databases list must answer too (HTTP %s)",
+                .withFailMessage("step 3: the databases list must not open for a holder who reaches none (HTTP %s)",
                     databases.statusCode())
-                .isEqualTo(200);
+                .isEqualTo(404);
             assertThat(databases.body())
-                .as("step 3: nor the databases list a database")
+                .as("step 3: nor does its refusal name a database")
                 .doesNotContain("manageall-database");
 
             // 4. CONTAINMENT, and what it is NOT. A permission is a leaf: holding one
