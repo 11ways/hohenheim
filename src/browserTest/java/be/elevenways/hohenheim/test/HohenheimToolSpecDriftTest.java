@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSetContract;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -17,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The assistant tools against their specification: every tool the Hohenheim connection holds is specified, and every
  * specified tool is held or named, with its reason, among the ones not built yet, so their count is read here, never
- * argued from memory.
+ * argued from memory; and no former word or tool name answering still collides with a current one.
  *
  * AIDEV-NOTE: the specification itself is the ignored scratch/2026-11-24-hohenheim-tools/spec/*.yaml of the
  * workspace (designs are never committed); its check.py reads {@link #SPECIFIED} and {@link #NOT_BUILT} from this file
@@ -38,7 +39,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "app_network_read", "app_script_run", "app_static_site_set", "app_system_container_set", "app_vm_set",
         "app_webhook_set", "app_workspace_set", "back_up", "backup_restore", "backup_target_set", "ban_set",
         "build_hook_set", "certificate_order", "certificate_renew", "certificate_set", "certificate_sign",
-        "config_file_set", "database_dump_restore", "database_engine_set", "database_move_to_shared", "database_set",
+        "config_file_set", "database_dump_restore", "database_move_to_shared", "database_server_set", "database_set",
         "delete", "delivery_retry", "deploy", "describe", "dev_handle_change", "dev_name_release", "dev_names_read",
         "dev_namespace_ensure", "dns_peer_set", "dns_record_list", "dns_record_set",
         "dns_zone_import", "dns_zone_queries_read", "dns_zone_set", "dns_zone_take_over", "environment_set",
@@ -92,5 +93,11 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         assertThat(missing).as("step 2: specified tools neither held nor named not built").isEmpty();
         assertThat(held).as("step 2: a tool named not built is not held").doesNotContainAnyElementsOf(
             NOT_BUILT.keySet());
+
+        // 3. A renamed tool is held under its new name only, its former one answering for it; no former word or name
+        //    of the loaded registries collides with a current one.
+        assertThat(held).as("step 3: the former name is no tool of its own").doesNotContain("database_engine_set");
+        assertThat(server.tool("database_server_set")).as("step 3: the new name").isNotNull();
+        assertThat(McpToolSetContract.formerNameCollisions(server)).as("step 3: THE DRIFT").isEmpty();
     }
 }

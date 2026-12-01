@@ -464,9 +464,11 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         Map<?, ?> kind = (Map<?, ?>) ((Map<?, ?>) list.inputSchema(operator).get("properties")).get(McpListTool.KIND);
         List<String> kinds = ((List<?>) kind.get("enum")).stream().map(String::valueOf).toList();
         assertThat(kinds).as("the kinds an operator lists").contains("dns_zone", "dns_peer",
-            "backup", "snapshot", "stack", "database_engine", "database_dump",
+            "backup", "snapshot", "stack", "database_server", "database_dump",
             "template", "volume", "preview", "path_redirect", "host_account", "variable")
             .doesNotContain("app_template", "app_volume", "preview_deployment", "site_redirect", "system_user",
+                // A former word answers for its kind and is never offered beside it.
+                "database_engine",
                 // An app's deploys and builds are listed by its deploy list, both merged, newest first.
                 "deploy", "build");
     }

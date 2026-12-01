@@ -86,8 +86,9 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
-            // 1. A shared engine is created by name and kind; its ceiling changes, its name does not.
-            McpHttpSession.Answer engine = admin.call("database_engine_set", Map.of("name", PREFIX + "engine-" + tag,
+            // 1. A shared engine is created by name and kind; its ceiling changes, its name does not. The tool is
+            //    database_server_set now: its former name still changes the engine, and says once what it is called.
+            McpHttpSession.Answer engine = admin.call("database_server_set", Map.of("name", PREFIX + "engine-" + tag,
                 "engine", DatabaseModel.ENGINE_POSTGRES, "memory_limit_mb", 256));
             assertThat(engine.error()).as("step 1: " + engine.text()).isFalse();
             String engineCode = codeIn(engine.text(), "DE");
@@ -95,20 +96,26 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer resized = admin.call("database_engine_set",
                 Map.of("code", engineCode, "memory_limit_mb", 512));
             assertThat(resized.error()).as("step 1: " + resized.text()).isFalse();
-            assertThat(resized.text()).as("step 1: what changed").contains(engineCode).contains("memory_limit_mb");
+            assertThat(resized.text()).as("step 1: what changed, by the former name").contains(engineCode)
+                .contains("memory_limit_mb", "The tool database_engine_set is now called database_server_set.");
             assertThat((Integer) row(DatabaseEngineModel.MODEL_ID, engineId).get(DatabaseEngineModel.MEMORY_LIMIT_MB))
                 .as("step 1: the new ceiling").isEqualTo(512);
-            McpHttpSession.Answer renamed = admin.call("database_engine_set",
+            McpHttpSession.Answer renamed = admin.call("database_server_set",
                 Map.of("code", engineCode, "name", "elsewhere"));
             assertThat(renamed.error()).as("step 1: a name is fixed: " + renamed.text()).isTrue();
             assertThat(renamed.text()).as("step 1: the refusal names it").contains("name");
+            // 1a. The kind's former word lists the servers under the word they have now, said once.
+            McpHttpSession.Answer servers = admin.call("list", Map.of("kind", "database_engine"));
+            assertThat(servers.error()).as("step 1a: " + servers.text()).isFalse();
+            assertThat(servers.text()).as("step 1a: THE ASSERTION, listed by the former word")
+                .contains("The kind database_engine is now called database_server.", engineCode);
 
             // 1b. Made one project's own by tool, the engine's read names that project by code and name, each fact by
             //     the argument setting it; only_for without for_everyone false is refused by name, never dropped.
             String projectName = PREFIX + "project-" + tag;
             int projectId = ApiSupport.project(projectName);
             String projectCode = HohenheimMcpTest.code(ProjectModel.MODEL_ID, projectId, TenantConduits.operator());
-            McpHttpSession.Answer dropped = admin.call("database_engine_set", Map.of("name",
+            McpHttpSession.Answer dropped = admin.call("database_server_set", Map.of("name",
                 PREFIX + "dropped-" + tag, "engine", DatabaseModel.ENGINE_POSTGRES, "only_for", projectCode));
             assertThat(dropped.error()).as("step 1b: " + dropped.text()).isTrue();
             assertThat(dropped.text()).as("step 1b: the refusal says what it needs")
@@ -116,7 +123,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(Models.get(DatabaseEngineModel.class).find()
                 .where(DatabaseEngineModel.NAME.eq(PREFIX + "dropped-" + tag)).count()).as("step 1b: none made")
                 .isZero();
-            McpHttpSession.Answer reserved = admin.call("database_engine_set", Map.of("code", engineCode,
+            McpHttpSession.Answer reserved = admin.call("database_server_set", Map.of("code", engineCode,
                 "for_everyone", false, "only_for", projectCode));
             assertThat(reserved.error()).as("step 1b: " + reserved.text()).isFalse();
             String engineRead = admin.call("read", Map.of("codes", List.of(engineCode))).text();
@@ -227,7 +234,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             String farName = PREFIX + "far-project-" + tag;
             String farCode = HohenheimMcpTest.code(ProjectModel.MODEL_ID, ApiSupport.project(farName),
                 TenantConduits.operator());
-            McpHttpSession.Answer farEngine = admin.call("database_engine_set", Map.of("name",
+            McpHttpSession.Answer farEngine = admin.call("database_server_set", Map.of("name",
                 PREFIX + "far-engine-" + tag, "engine", DatabaseModel.ENGINE_POSTGRES, "host", farHostCode,
                 "for_everyone", false, "only_for", farCode));
             assertThat(farEngine.error()).as("step 2d: " + farEngine.text()).isFalse();
@@ -250,7 +257,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
 
             // 2e. The administrator's own database, for no project, on a server of another host, given no host, runs on
             //     that server's host, as a project's does; another host named beside it is refused alike.
-            McpHttpSession.Answer farShared = admin.call("database_engine_set", Map.of("name",
+            McpHttpSession.Answer farShared = admin.call("database_server_set", Map.of("name",
                 PREFIX + "far-shared-" + tag, "engine", DatabaseModel.ENGINE_POSTGRES, "host", farHostCode));
             assertThat(farShared.error()).as("step 2e: " + farShared.text()).isFalse();
             String farSharedCode = codeIn(farShared.text(), "DE");

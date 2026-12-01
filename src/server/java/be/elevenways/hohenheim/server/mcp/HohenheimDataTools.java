@@ -122,7 +122,7 @@ final class HohenheimDataTools {
                 DatabaseModel.ENGINE.getInputName()), HohenheimTools.words("database_thing"))
             .route(DatabaseRecordWrites.DATABASES.change(), HohenheimMcpAnswers::changed)
             .build();
-        McpHostTool engineSet = McpCodeTool.builder("database_engine_set",
+        McpHostTool engineSet = McpCodeTool.builder("database_server_set",
                 HohenheimTools.words("mcp_tool_database_engine_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_database_engine_set"))
             .creates(DatabaseRecordWrites.ENGINES.create(), null, List.of(DatabaseEngineModel.NAME.getInputName(),

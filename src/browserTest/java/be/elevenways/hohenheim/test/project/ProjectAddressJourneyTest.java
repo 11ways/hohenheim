@@ -1932,7 +1932,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         String newDatabase = "/manage/" + HohenheimSlugs.DATABASES + "/new";
 
         // 1. The operator makes one server Rival's own by tool; the servers list says who may use each.
-        McpHttpSession.Answer reserved = admin.call("database_engine_set", Map.of("code", serverCode(rivals),
+        McpHttpSession.Answer reserved = admin.call("database_server_set", Map.of("code", serverCode(rivals),
             "for_everyone", false, "only_for", codeOf(ProjectModel.MODEL_ID, rival.get(ProjectModel.ID)),
             "request", UUID.randomUUID().toString()));
         assertThat(reserved.error()).as("step 1: " + reserved.text()).isFalse();
@@ -2066,7 +2066,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .count()).as("step 4: nothing was made").isZero();
         // Its people learn by tool which servers Mine may use, by name and kind, and which takes new ones of its kind;
         // never Rival's, never the host any runs on. One of them named is where the database goes.
-        McpHttpSession.Answer listed = creatorTools.call("list", Map.of("kind", "database_engine"));
+        McpHttpSession.Answer listed = creatorTools.call("list", Map.of("kind", "database_server"));
         assertThat(listed.error()).as("step 4: " + listed.text()).isFalse();
         assertThat(listed.text()).as("step 4: THE ASSERTION -- the servers Mine may use, listed by tool")
             .contains(serverCode(general), serverCode(second), serverCode(postgres))
@@ -2148,7 +2148,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             serverCode(general), "request", UUID.randomUUID().toString())).error()).as("step 4: no default chosen")
             .isFalse();
         assertThat(ProjectAllowances.of(mine).databases().defaults()).as("step 4: none stored").isEmpty();
-        assertThat(admin.call("database_engine_set", Map.of("code", serverCode(second), "for_everyone", false,
+        assertThat(admin.call("database_server_set", Map.of("code", serverCode(second), "for_everyone", false,
             "only_for", mineCode, "request", UUID.randomUUID().toString())).error()).as("step 4: second is Mine's")
             .isFalse();
         assertThat(place(creatorDoor, mine, "mysql", null, false)).as("step 4: Mine's own is its default")
