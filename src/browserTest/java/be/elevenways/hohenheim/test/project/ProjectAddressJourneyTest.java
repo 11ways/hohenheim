@@ -669,7 +669,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             shown.navigate(url(null, "", lookTab));
             settled(shown);
             shot(shown, "f32-address-and-look");
-            String mark = width == 1440 ? "G" : "F";
+            String mark = switch (width) { case 1440 -> "G"; case 1280 -> "H"; default -> "F"; };
             shown.locator("pl-field[data-path='mark'] input:not([type='hidden'])").first().fill(mark);
             waitForReactiveIdle(shown, "step 15: the mark typed");
             shot(shown, "f32-address-and-look-unsaved");
@@ -2508,7 +2508,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             }
             // The page's Save stands in its heading beside the unsaved count while the tab is changed, and saves it.
             shown.locator("pl-field[data-path='max_disk_gb'] input:not([type='hidden'])").first()
-                .fill(width == 1440 ? "500" : "600");
+                .fill(switch (width) { case 1440 -> "500"; case 1280 -> "550"; default -> "600"; });
             waitForReactiveIdle(shown, "step 6: a disk quota typed");
             shot(shown, "f32-may-use-unsaved");
             Response saved = shown.waitForResponse(response -> response.url().contains("project_allowance_set")
