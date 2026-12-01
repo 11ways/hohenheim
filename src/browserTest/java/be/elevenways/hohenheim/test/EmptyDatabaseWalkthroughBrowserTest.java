@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.protoblast.common.http.HttpMethod;
@@ -57,6 +59,7 @@ import org.junit.jupiter.api.Tag;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -167,7 +170,7 @@ class EmptyDatabaseWalkthroughBrowserTest extends HawkeyeBrowserTestBase {
     }
 
     @Test
-    void freshBootAdminCanWalkEveryDeclaredSurface() {
+    void freshBootAdminCanWalkEveryDeclaredSurface() throws Exception {
         // 1a. The boot itself made this machine's host row (the seed), before any page or create asked for it.
         assertThat(Models.get(HostModel.class).findByName(HostModel.LOCAL_HOST_NAME))
             .as("step 1a: this machine's host row exists after the first boot").isNotNull();
@@ -277,13 +280,16 @@ class EmptyDatabaseWalkthroughBrowserTest extends HawkeyeBrowserTestBase {
         assertThat(visits).as("step 9: the crawl made actual HTTP page visits").isGreaterThan(panels.size());
         assertThat(reds).as("step 9: empty-database walkthrough reds:\n%s", String.join("\n\n", reds)).isEmpty();
 
-        // 10. The first database on the fresh install, once its operator admitted this machine: made by the operator's
-        //     form, as his panel creates it, and by tool, each giving no host and landing on this machine. The fake
-        //     daemon stands in for Docker, so the background provisioning touches no real one.
+        // 10. The first database on the fresh install, once its operator admitted this machine and gave it a volume
+        //     root for the engine's data folder: made by the operator's form, as his panel creates it, and by tool,
+        //     each giving no host and landing on this machine. The fake daemon stands in for Docker and the fake
+        //     storage for the volume root, so the background provisioning touches no real one.
         FakeDockerDaemon daemon = new FakeDockerDaemon();
         daemon.install();
         try {
             HostFixtures.makeLocalPlaceable(16L * 1024);
+            HostFixtures.giveLocalVolumeQuota();
+            FakeHostVolumes.install();
             Row administrator = Objects.requireNonNull(Models.get(UserModel.class).find()
                 .where(UserModel.EMAIL.eq(ADMIN_EMAIL)).first(), "step 10: the administrator of step 2");
             AccessContext operator = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(
@@ -308,7 +314,10 @@ class EmptyDatabaseWalkthroughBrowserTest extends HawkeyeBrowserTestBase {
             assertThat((Object) toolMade.get(DatabaseModel.HOST_ID)).as("step 10: and on this machine too")
                 .isEqualTo(HostModel.localHostId());
         } finally {
+            // The background provisioning settles on the fakes before they go, never on the real ones.
+            DatabaseService.awaitProvisioningIdle(Duration.ofSeconds(30));
             FakeDockerDaemon.restore();
+            FakeHostVolumes.uninstall();
         }
     }
 

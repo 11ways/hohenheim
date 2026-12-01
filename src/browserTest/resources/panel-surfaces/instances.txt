@@ -53,13 +53,12 @@ control CREATE%20crash_policy at=7 kind=zenitforms:form/select input=select requ
 control CREATE%20backup_target_id at=8 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.backup_target,rules:,siblings:,resolver:,clearable:true,creatable:false
 control CREATE%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.data_volume at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.ephemeral at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.shared at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.command at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.environment_variables at=6 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.memory_limit_mb at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.cpu_limit at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.command at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.environment_variables at=5 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.memory_limit_mb at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.cpu_limit at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.built_image_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.image_ref at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -119,14 +118,13 @@ control CREATE%20settings[hohenheim:docker_container]/settings.published_ports a
 control CREATE%20settings[hohenheim:docker_container]/settings.srv_service at=8 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.game_package at=9 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.environment_variables at=10 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.volumes at=11 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.memory_limit_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.memory_reserved_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.cpu_limit at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.console_mode at=15 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20settings[hohenheim:docker_container]/settings.play_page at=16 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.stop_command at=17 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.memory_limit_mb at=11 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.memory_reserved_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.cpu_limit at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.console_mode at=14 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:docker_container]/settings.play_page at=15 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.stop_command at=16 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -255,10 +253,11 @@ tab stats at=5 landing=false view=false
 tab network at=6 landing=false view=false
 tab backups at=7 landing=false view=false
 tab provisioning at=8 landing=false view=false
-tab databases at=9 landing=false view=false
-tab migrate at=10 landing=false view=false
-tab history at=11 landing=false view=false
-tab access at=12 landing=false view=false
+tab volumes at=9 landing=false view=false
+tab databases at=10 landing=false view=false
+tab migrate at=11 landing=false view=false
+tab history at=12 landing=false view=false
+tab access at=13 landing=false view=false
 control CREATE%20kind at=0 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:CARDS
 control CREATE%20name at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20description at=2 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
@@ -270,13 +269,12 @@ control CREATE%20crash_policy at=7 kind=zenitforms:form/select input=select requ
 control CREATE%20backup_target_id at=8 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.backup_target,rules:,siblings:,resolver:,clearable:true,creatable:false
 control CREATE%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.data_volume at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.ephemeral at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.shared at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.command at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.environment_variables at=6 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.memory_limit_mb at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:database_container]/settings.cpu_limit at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.command at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.environment_variables at=5 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.memory_limit_mb at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:database_container]/settings.cpu_limit at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.built_image_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:release]/settings.image_ref at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -336,14 +334,13 @@ control CREATE%20settings[hohenheim:docker_container]/settings.published_ports a
 control CREATE%20settings[hohenheim:docker_container]/settings.srv_service at=8 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.game_package at=9 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.environment_variables at=10 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.volumes at=11 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.memory_limit_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.memory_reserved_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.cpu_limit at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.console_mode at=15 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20settings[hohenheim:docker_container]/settings.play_page at=16 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.stop_command at=17 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.memory_limit_mb at=11 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.memory_reserved_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.cpu_limit at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.console_mode at=14 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:docker_container]/settings.play_page at=15 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.stop_command at=16 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -434,13 +431,12 @@ control EDIT%20crash_policy at=7 kind=zenitforms:form/select input=select requir
 control EDIT%20backup_target_id at=8 kind=zenitforms:form/relation-pick input=number required=false readonly=false options= binding=source:hohenheim.backup_target,rules:,siblings:,resolver:,clearable:true,creatable:false
 control EDIT%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:database_container]/settings.data_volume at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:database_container]/settings.ephemeral at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:database_container]/settings.shared at=4 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:database_container]/settings.command at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:database_container]/settings.environment_variables at=6 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:database_container]/settings.memory_limit_mb at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:database_container]/settings.cpu_limit at=8 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:database_container]/settings.shared at=3 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:database_container]/settings.command at=4 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:database_container]/settings.environment_variables at=5 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:database_container]/settings.memory_limit_mb at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:database_container]/settings.cpu_limit at=7 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:release]/settings.image at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:release]/settings.built_image_id at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:release]/settings.image_ref at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -500,14 +496,13 @@ control EDIT%20settings[hohenheim:docker_container]/settings.published_ports at=
 control EDIT%20settings[hohenheim:docker_container]/settings.srv_service at=8 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.game_package at=9 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.environment_variables at=10 kind=zenitforms:form/key-value input=secret required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:docker_container]/settings.volumes at=11 kind=zenitforms:form/key-value input=text required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:docker_container]/settings.memory_limit_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:docker_container]/settings.memory_reserved_mb at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:docker_container]/settings.cpu_limit at=14 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:docker_container]/settings.console_mode at=15 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
-control EDIT%20settings[hohenheim:docker_container]/settings.play_page at=16 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:docker_container]/settings.stop_command at=17 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=18 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.memory_limit_mb at=11 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.memory_reserved_mb at=12 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.cpu_limit at=13 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.console_mode at=14 kind=zenitforms:form/select input=select required=false readonly=false options=plain,tty binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings[hohenheim:docker_container]/settings.play_page at=15 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.stop_command at=16 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:docker_container]/settings.stop_grace_seconds at=17 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -641,8 +636,9 @@ tab stats at=2 landing=false view=false
 tab network at=3 landing=false view=false
 tab backups at=4 landing=false view=false
 tab provisioning at=5 landing=false view=false
-tab databases at=6 landing=false view=false
-tab access at=7 landing=false view=false
+tab volumes at=6 landing=false view=false
+tab databases at=7 landing=false view=false
+tab access at=8 landing=false view=false
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20description at=1 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
 control EDIT%20crash_policy at=2 kind=zenitforms:form/select input=select required=false readonly=false options=none,restart binding=searchable:false,clearable:true,presentation:DEFAULT

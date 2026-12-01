@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -78,6 +79,10 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource())) {
             HostFixtures.makeLocalPlaceable(16L * 1024);
+            // Its engines keep their data in Hohenheim folders: the host holds a quota for them, on a hermetic storage.
+            HostFixtures.giveLocalVolumeQuota();
+            FakeHostVolumes.install();
+            cleanUp.push(FakeHostVolumes::uninstall);
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
@@ -199,6 +204,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             // 2d. A project whose own engine lives on another host: the administrator's database for it, given no
             //     host, runs on that engine's host; a host named beside it that is not that one is refused.
             int farHost = HostFixtures.admittedDockerHost(PREFIX + "far-host-" + tag, 16384);
+            HostFixtures.giveVolumeQuota(farHost);
             cleanUp.push(() -> {
                 // The containers made on the host are workloads its records own, with their variables and volumes,
                 // which no host is removed under; each goes as its owner's own write.

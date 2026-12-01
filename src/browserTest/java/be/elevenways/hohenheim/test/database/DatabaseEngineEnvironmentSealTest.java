@@ -59,7 +59,11 @@ class DatabaseEngineEnvironmentSealTest {
     @Test
     void theEngineEnvironmentLivesInSecretVariablesAndLegacyRowsAreSealed() throws Exception {
         SqlDatasource datasource = APP.database();
-        Db.run(datasource, () -> HostFixtures.makeLocalPlaceable(16384));
+        Db.run(datasource, () -> {
+            HostFixtures.makeLocalPlaceable(16384);
+            // A new engine keeps its data in a Hohenheim folder, which the host's volume root holds.
+            HostFixtures.giveLocalVolumeQuota();
+        });
 
         // 1. A shared mongo record mints its engine and reserves the engine instance: the
         //    settings carry no environment at all.

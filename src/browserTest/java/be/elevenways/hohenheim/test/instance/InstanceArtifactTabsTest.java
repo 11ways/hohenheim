@@ -134,12 +134,13 @@ class InstanceArtifactTabsTest extends HohenheimTestBase {
             .withFailMessage("step 3: the backup restore operation is not relayed from the panel's backup entry")
             .contains("/admin/instance-backups/invoke/hohenheim.restore_backup?ids=" + backupId);
 
-        // 4. A container attaches no devices and mounts no declared volumes, so its backups section draws neither a
-        //    data disks nor a host volumes column; the data disks a backup carries are still named on its own page,
-        //    read off its stored summary.
+        // 4. A container attaches no devices, so its backups section draws no data disks column; it mounts Hohenheim
+        //    folders, so it draws the host volumes one. The data disks a backup carries are still named on its own
+        //    page, read off its stored summary.
         assertThat(backups.body()).as("step 4: THE ASSERTION -- no column for a fact the kind does not have")
             .doesNotContain("data-column=\"" + InstanceBackupParts.DATA_DISKS_COLUMN + "\"")
-            .doesNotContain("data-column=\"" + InstanceBackupParts.HOST_VOLUMES_COLUMN + "\"")
+            .as("step 4: and the one for the folders it does mount")
+            .contains("data-column=\"" + InstanceBackupParts.HOST_VOLUMES_COLUMN + "\"")
             .as("step 4: and the section leads with when it was taken and how it stands")
             .contains("data-column=\"created_at\"").contains("data-column=\"status\"");
         String page = httpGet(backupPage(HohenheimSlugs.ADMIN, backupId), sessionToken).body();

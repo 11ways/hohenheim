@@ -87,7 +87,10 @@ class SharedDatabaseEngineTest {
         // reason that has nothing to do with placement.
         Db.run(datasource, () -> {
             HostFixtures.makeLocalPlaceable(16384);
-            sshServer(REFUSAL_HOST);
+            int refusalHost = sshServer(REFUSAL_HOST);
+            // A new engine keeps its data in a Hohenheim folder, which its host's volume root holds.
+            HostFixtures.giveLocalVolumeQuota();
+            HostFixtures.giveVolumeQuota(refusalHost);
         });
     }
 

@@ -61,6 +61,7 @@ import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.FakeMinecraftServer;
 import be.elevenways.hohenheim.test.instance.GameServerPutOnlineJourneyTest;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
@@ -1869,12 +1870,17 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     @Test
     void aProjectsPeopleMakeDatabasesOnlyOnWhatItMayUse() throws Exception {
         // The databases made by tool provision in the background: the fake daemon stands in for Docker on every host
-        // reached through this machine's socket, so none touches a real one.
+        // reached through this machine's socket, and the fake storage for their hosts' volume roots, so none touches
+        // a real one.
         new FakeDockerDaemon().install();
+        FakeHostVolumes.install();
         try {
             makeDatabasesOnlyOnWhatItMayUse();
         } finally {
+            // The background provisioning settles on the fakes before they go, never on the real ones.
+            DatabaseService.awaitProvisioningIdle(Duration.ofSeconds(30));
             FakeDockerDaemon.restore();
+            FakeHostVolumes.uninstall();
         }
     }
 
@@ -1892,6 +1898,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         AccessContext creatorDoor = doorOf(creatorId, mine, through);
         String creatorSession = sessionFor(creatorId).token();
         int host = HostFixtures.admittedDockerHost(PREFIX + "mine-db-host", 16384);
+        // Its database servers and databases keep their data in Hohenheim folders: the host holds a volume quota.
+        HostFixtures.giveVolumeQuota(host);
         Row general = databaseServer(PREFIX + "mysql-general", "mysql", host);
         Row second = databaseServer(PREFIX + "mysql-second", "mysql", host);
         Row postgres = databaseServer(PREFIX + "postgres-general", "postgres", host);

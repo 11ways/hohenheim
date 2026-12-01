@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TestAccessContexts;
 import be.elevenways.zenit.auth.cms.SubjectTag;
@@ -103,7 +104,7 @@ class TenantDatabaseSurfaceTest extends HohenheimHttpTestBase {
     private static final Duration PROVISIONING_SETTLES = Duration.ofSeconds(30);
 
     @BeforeAll
-    static void seed() {
+    static void seed() throws Exception {
         // AIDEV-NOTE: the engine deploy is refused on EVERY host, never only where
         // security.nftables_enabled happens to be off. A host with enforcement on would deploy
         // the engine against the fake daemon and run real nft; this class proves record
@@ -112,6 +113,8 @@ class TenantDatabaseSurfaceTest extends HohenheimHttpTestBase {
             throw new IllegalStateException("a refused engine deploy never runs nft");
         }, () -> false));
         admittedHostId = admittedHost();
+        // The engine's data folder is made on a hermetic storage before its deploy is refused, never the machine's.
+        FakeHostVolumes.install();
     }
 
     @AfterAll
@@ -120,6 +123,7 @@ class TenantDatabaseSurfaceTest extends HohenheimHttpTestBase {
             removeFixtures();
         } finally {
             WorkloadNetworkPolicy.overrideForTest(null);
+            FakeHostVolumes.uninstall();
         }
     }
 
@@ -308,6 +312,8 @@ class TenantDatabaseSurfaceTest extends HohenheimHttpTestBase {
         HostPreflight.store(PREFIX + "host", new HostPreflight.Report(
             List.of(new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true, "ok")),
             Map.of("mem_total", 16L * 1024 * 1024 * 1024), true, Now.instant(), null));
+        // A database's engine keeps its data in a Hohenheim folder, which placement asks a volume quota for.
+        HostFixtures.giveVolumeQuota(row.get(HostModel.ID));
         return row.get(HostModel.ID);
     }
 

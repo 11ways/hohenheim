@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.PlaintextEnvironments;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -38,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -401,11 +403,21 @@ public final class DatabaseInstances {
             if (unmoved) {
                 settings.put(DatabaseContainerKind.LEGACY_DATA_VOLUME, kept);
             }
+            Integer stored = instance.get(InstanceModel.ID);
+            boolean declaresFolder = !host.ephemeral() && !unmoved && (stored == null
+                || !InstanceVolumes.declaredPaths(stored).containsKey(DatabaseContainerKind.DATA_FOLDER));
+            if (declaresFolder && stored == null) {
+                // AIDEV-NOTE: the kind's own placement verdict, asked before a NEW engine is stored: one whose data
+                // folder its host cannot hold would only fail on the pool thread and then keep its record, since its
+                // verified destroy cannot remove a folder on that host either.
+                Objects.requireNonNull(InstanceKinds.getHandler(DatabaseContainerKind.ID.toString()),
+                    "the database container kind is registered")
+                    .requirePlaceableOn(HostModel.nameOf(host.serverId()), settings, true);
+            }
             instance.set(InstanceModel.SETTINGS, settings);
             InstanceModel.saveConfiguration(instance);
             int instanceId = instance.get(InstanceModel.ID);
-            if (!host.ephemeral() && !unmoved
-                    && !InstanceVolumes.declaredPaths(instanceId).containsKey(DatabaseContainerKind.DATA_FOLDER)) {
+            if (declaresFolder) {
                 InstanceVolumes.declare(instanceId, DatabaseContainerKind.DATA_FOLDER, host.engine().dataPath, null,
                     false);
             }

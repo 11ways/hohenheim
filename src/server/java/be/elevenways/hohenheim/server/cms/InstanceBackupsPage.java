@@ -88,7 +88,7 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
             .hide(HohenheimSlugs.INSTANCE_BACKUPS, InstanceBackupModel.INSTANCE_ID.getName())
             .hide(HohenheimSlugs.INSTANCE_SNAPSHOTS, InstanceSnapshotModel.INSTANCE_ID.getName())
             .hide(HohenheimSlugs.INSTANCE_SCHEDULES, RecordScheduleModel.RECORD_ID.getName())
-            // A container's backups carry no data disks, a VM's no host volumes: each column follows the kind.
+            // A container's backups carry no data disks; a kind that mounts no folders draws no host volumes column.
             .hideWhen(HohenheimSlugs.INSTANCE_BACKUPS, (instance, access) -> !InstanceDevicesPage.attachesDevices(
                 instance), InstanceBackupParts.DATA_DISKS_COLUMN)
             .hideWhen(HohenheimSlugs.INSTANCE_BACKUPS, (instance, access) -> !VolumeParts.mountsVolumes(instance),

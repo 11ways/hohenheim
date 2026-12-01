@@ -188,7 +188,7 @@ class InstanceTemplateVolumeSurfaceTest extends HohenheimTestBase {
 
         // 5. And a template whose kind mounts no volumes at all offers no volume section to declare one in, and cannot
         //    be given one by hand either, rather than being given one that refuses every create it is used for.
-        int wrongKind = template(PREFIX + "wrong-kind", "hohenheim:system_container");
+        int wrongKind = template(PREFIX + "wrong-kind", "hohenheim:static_site");
         assertThat(adminGet("/admin/instance-templates/" + wrongKind + "/page/contents").body())
             .as("step 5: THE ASSERTION -- no volume section on a kind that mounts none")
             .doesNotContain("data-cms-child-list=\"" + HohenheimSlugs.INSTANCE_TEMPLATE_VOLUMES + "\"")

@@ -139,7 +139,7 @@ class InstanceTemplateVolumeCopyTest extends HohenheimHttpTestBase {
         // 1. A kind that mounts no volumes at all: the declaration would be dead data on
         //    every instance ever created from this template, so the create refuses by name
         //    rather than dropping it.
-        int wrongKind = template(PREFIX + "wrong-kind", "hohenheim:system_container");
+        int wrongKind = template(PREFIX + "wrong-kind", "hohenheim:static_site");
         assertThat(violationKeys(catchThrowable(() -> volume(wrongKind, "data", "/var/lib/app", null, false))))
             .as("step 1: authoring also refuses a volume beside an unsupported kind")
             .contains("template_volume_kind_unsupported");

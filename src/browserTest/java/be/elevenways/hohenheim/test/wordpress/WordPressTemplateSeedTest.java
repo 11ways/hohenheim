@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
@@ -50,8 +51,10 @@ class WordPressTemplateSeedTest extends HohenheimHttpTestBase {
     private static Integer hostId;
 
     @BeforeAll
-    static void seedHost() {
+    static void seedHost() throws Exception {
         hostId = admittedHost();
+        // Its apps' docroot folders are made on a hermetic storage, never the machine's own.
+        FakeHostVolumes.install();
     }
 
     @AfterAll
@@ -94,6 +97,7 @@ class WordPressTemplateSeedTest extends HohenheimHttpTestBase {
         for (Row row : templates.find().where(InstanceTemplateModel.NAME.startsWith(PREFIX)).all()) {
             templates.delete(row.get(InstanceTemplateModel.ID));
         }
+        FakeHostVolumes.uninstall();
     }
 
     @Test

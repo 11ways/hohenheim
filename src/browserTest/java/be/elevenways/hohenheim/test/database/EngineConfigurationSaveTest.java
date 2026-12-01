@@ -57,7 +57,11 @@ class EngineConfigurationSaveTest {
     void configurationWritersLeaveTheWinningOperationsStatusAndFenceJourney() throws Exception {
         APP.renewDatabase();
         SqlDatasource datasource = HohenheimDatabase.datasource();
-        Db.run(datasource, () -> HostFixtures.makeLocalPlaceable(16384));
+        Db.run(datasource, () -> {
+            HostFixtures.makeLocalPlaceable(16384);
+            // A new engine keeps its data in a Hohenheim folder, which the host's volume root holds.
+            HostFixtures.giveLocalVolumeQuota();
+        });
         new DatabaseService(datasource).insertRecord("cfgsave", ManagedDatabase.Engine.MONGO, null,
             "cfguser", "cfgpassword-01", "cfgdb", false, HostService.LOCAL_HOST_NAME,
             ResourceLimits.none(), DatabaseModel.STATUS_PROVISIONING);

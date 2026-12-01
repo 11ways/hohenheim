@@ -14,6 +14,8 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.WorkspaceBuilds;
+import be.elevenways.hohenheim.server.instance.WorkspaceKind;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -58,11 +61,15 @@ class WorkspaceBackupRestartTest {
         savedUidBase = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_UID_BASE);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_UID_BASE, 200000);
         daemon = FakeWorkspaceDaemon.install();
+        // The workspace's home folder is snapshotted for its backup, on a hermetic storage of a quota-capable host.
+        FakeHostVolumes.install();
+        HostFixtures.giveVolumeQuota(fixture.hostId);
     }
 
     @AfterAll
     static void tearDown() {
         FakeWorkspaceDaemon.uninstall();
+        FakeHostVolumes.uninstall();
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_UID_BASE, savedUidBase);
         BackupLaneFixture.uninstall();
     }
@@ -74,6 +81,9 @@ class WorkspaceBackupRestartTest {
             InstanceBackups backups = new InstanceBackups();
             int id = FakeWorkspaceDaemon.sourceWorkspace("backup-unbuildable", fixture.hostId, "npm run build");
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            // The real kind declares its home folder as it deploys; the fake kind does no host work, so it is declared
+            // here: a running workspace holding a folder is stopped for that folder's snapshot.
+            WorkspaceKind.ensureHomeDeclared(id, Map.of());
 
             // 1. The source builds once: the workspace runs what that build left.
             new WorkspaceBuilds(service).deploy(id, null, null, DeployTrigger.MANUAL);
@@ -94,7 +104,8 @@ class WorkspaceBackupRestartTest {
             int execsBefore = daemon.execs.size();
             long buildsBefore = buildOperations(id);
 
-            // 3. Back up now: stopped for the capture, then the SAME runtime comes back, no checkout and no build.
+            // 3. Back up now: stopped for its home's snapshot, then the SAME runtime comes back, no checkout and no
+            //    build.
             int backupId = backups.backupNow(id, fixture.targetId, fixture.target);
             Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
             assertThat((String) backup.get(InstanceBackupModel.STATUS))
