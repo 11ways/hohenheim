@@ -3,13 +3,14 @@ admission - verdict=admitted
 heading - copy=dashboard,scope%3Dadmin
 header hohenheim:dashboard_put_online at=0 verb=link band=inline style=PRIMARY disabled= confirm= target=/{panel}/put-online
 widget 0 type=zenit:section config=css_class%3Dhh-dashboard-band data= input=false
-widget 0/0 type=hohenheim:onboarding_checklist config= data=[OnboardingStep,OnboardingStep,OnboardingStep,OnboardingStep] input=false
+widget 0/0 type=zenit:columns config=column_count%3D5,split%3Deven data= input=false
+widget 0/0/0 type=hohenheim:stat config= data=DashboardStat input=false
+widget 0/0/1 type=hohenheim:stat config= data=DashboardStat input=false
+widget 0/0/2 type=hohenheim:stat config= data=DashboardStat input=false
+widget 0/0/3 type=hohenheim:stat config= data=DashboardStat input=false
+widget 0/0/4 type=hohenheim:stat config= data=DashboardStat input=false
 widget 1 type=zenit:section config=css_class%3Dhh-dashboard-band data= input=false
-widget 1/0 type=zenit:columns config=column_count%3D4,split%3Deven data= input=false
-widget 1/0/0 type=hohenheim:stat config= data=DashboardStat input=false
-widget 1/0/1 type=hohenheim:stat config= data=DashboardStat input=false
-widget 1/0/2 type=hohenheim:stat config= data=DashboardStat input=false
-widget 1/0/3 type=hohenheim:stat config= data=DashboardStat input=false
+widget 1/0 type=hohenheim:onboarding_checklist config= data=[OnboardingStep,OnboardingStep,OnboardingStep,OnboardingStep] input=false
 widget 2 type=zenit:section config=css_class%3Dhh-dashboard-band data= input=false
 widget 2/0 type=zenit:columns config=column_count%3D2,split%3Dlead data= input=false
 widget 2/0/0 type=hohenheim:apps config= data=AppsBand input=false

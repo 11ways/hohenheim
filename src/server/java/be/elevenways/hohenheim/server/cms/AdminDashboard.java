@@ -101,7 +101,9 @@ public final class AdminDashboard extends PanelDashboard {
             ? new WidgetInstance(HohenheimWidgets.ONBOARDING_CHECKLIST.id(), Map.of()).withData(onboarding)
             : null;
 
-        if (apps.isEmpty()) {
+        boolean fresh = apps.isEmpty()
+            && (admin == null || AppDirectory.listed(admin, HohenheimSlugs.SITES, accessContext).isEmpty());
+        if (fresh) {
             // A fresh install: the way onward beside the steps still to take, and nothing that
             // counts or lists what does not exist yet.
             // AIDEV-NOTE: the attention band still shows whenever it holds items, even on a fresh install: a failing
@@ -122,6 +124,20 @@ public final class AdminDashboard extends PanelDashboard {
             return new WidgetTree(widgets);
         }
 
+        // AIDEV-NOTE: ONE stat grid, whatever the role mix: roles decide WHICH tiles exist (DashboardStats offers a
+        // tile only where its list does), never how many grids there are. The five are Apps, Addresses, Databases,
+        // Servers and Backups (board FO137), above what needs attention as the board draws them; the Certificates
+        // tile went, its certificates needing a look are items of the band. An install with addresses but no app yet
+        // (a proxy, This panel) counts them here: only an install with neither is fresh.
+        List<WidgetInstance> tiles = new ArrayList<>(5);
+        if (admin != null) {
+            for (DashboardStat stat : DashboardStats.read(admin, apps, accessContext)) {
+                tiles.add(new WidgetInstance(HohenheimWidgets.STAT.id(), Map.of()).withData(stat));
+            }
+        }
+        if (!tiles.isEmpty()) {
+            widgets.add(section(columns(tiles)));
+        }
         if (checklist != null) {
             widgets.add(section(checklist));
         }
@@ -130,19 +146,6 @@ public final class AdminDashboard extends PanelDashboard {
         if (checklist == null || !attention.isEmpty()) {
             widgets.add(section(new WidgetInstance(HohenheimWidgets.ATTENTION.id(), Map.of())
                 .withData(attention)));
-        }
-        // AIDEV-NOTE: ONE stat grid, whatever the role mix: roles decide WHICH tiles exist (DashboardStats offers a
-        // tile only where its list does), never how many grids there are. The four are Apps, Hosts,
-        // Certificates and Backups; the Sites, Access lists and Active bans tiles were replaced by them, so the
-        // count of blocked addresses lives on the Blocked addresses list, as its trend always did.
-        List<WidgetInstance> tiles = new ArrayList<>(4);
-        if (admin != null) {
-            for (DashboardStat stat : DashboardStats.read(admin, apps, accessContext)) {
-                tiles.add(new WidgetInstance(HohenheimWidgets.STAT.id(), Map.of()).withData(stat));
-            }
-        }
-        if (!tiles.isEmpty()) {
-            widgets.add(section(columns(tiles)));
         }
         // The lower half: the apps, read from the one App directory, beside what happened lately.
         widgets.add(section(columns(List.of(
@@ -182,7 +185,7 @@ public final class AdminDashboard extends PanelDashboard {
 
     /** @param split how the columns share the width; the lower bands lead with the apps (3 to 2) */
     static @NonNull WidgetInstance columns(@NonNull List<WidgetInstance> children, @NonNull ColumnSplit split) {
-        return new WidgetInstance(ColumnsWidget.ID, Map.of("column_count", Math.min(children.size(), 4),
+        return new WidgetInstance(ColumnsWidget.ID, Map.of("column_count", Math.min(children.size(), 5),
             "split", split.token()), new WidgetTree(children));
     }
 

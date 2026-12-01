@@ -69,6 +69,15 @@ public final class InstanceKinds {
         return getHandler(instance.get(InstanceModel.KIND));
     }
 
+    /**
+     * @return whether the instance is an app ({@link InstanceKindHandler#isApp}): THE rule of what an app is, the Apps
+     *         list, its tile and the sidebar badge one answer; an unknown kind is none
+     */
+    public static boolean isApp(@NonNull Row instance) {
+        InstanceKindHandler handler = handlerOf(instance);
+        return handler != null && handler.isApp();
+    }
+
     /** @return how the instance is reached from outside, by its kind and its settings; NONE for an unknown kind */
     public static @NonNull PutOnlineReach reachOf(@NonNull Row instance) {
         InstanceKindHandler handler = handlerOf(instance);

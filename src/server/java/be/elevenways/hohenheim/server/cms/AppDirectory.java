@@ -54,32 +54,36 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * The apps a panel lists for one viewer: every workload with the sites serving it, every site serving no workload of
- * its own, and every stack, joined from the rows that panel's own Sites, Instances and Stacks entries list for that
- * viewer.
+ * The apps a panel lists for one viewer: every instance that is an app ({@link InstanceKinds#isApp}), with the sites
+ * serving it, read from the rows that panel's own Instances entry lists for that viewer; and, for the record pages and
+ * what this server tells its master, the facts of the sites and stacks those pages draw.
  *
  * AIDEV-NOTE: an app is a READING, never a record: the data model stays sites, instances and stacks, and each app row
- * opens the record page decision J1 picks (the workload's, else the site's, else the stack's). The rows are read
- * through each entry's own panel source ({@link CmsRecordSources#panelSource}) under the entry's admission, so this
- * list can never show a viewer a row the Sites or Instances list hides from them (the /manage twin reads the tenant
- * scopes the same way), and never a raw model find. A generated instance (a database container, a database engine) is
- * managed through its owning record and is never an app; a stack's services are its members, never apps of their own.
+ * opens its instance's record page. The rows are read through each entry's own panel source
+ * ({@link CmsRecordSources#panelSource}) under the entry's admission, so this list can never show a viewer a row the
+ * Instances list hides from them (the /manage twin reads the tenant scopes the same way), and never a raw model find.
+ * Since board FO137 an app is only what Hohenheim keeps running: a site of its own (static files, a proxy, a redirect,
+ * This panel) is an address, listed on the Sites list; each service of a stack is an app, the stack is what it is made
+ * from; a generated instance a database or a release owns is never one.
  *
  * @author Jelle De Loecker
  * @since  0.2.0
  */
 final class AppDirectory {
 
-    /** What an app row is read from: the closed set of records that make an app. */
+    /**
+     * What a record page's app facts are read from: the closed set of records whose pages lead with an app's facts and
+     * whose facts this server tells its master. Only a {@link #WORKLOAD} is an app of the Apps list.
+     */
     enum Source {
 
         /** A workload, together with the sites that serve it. */
         WORKLOAD(HohenheimSlugs.INSTANCES),
 
-        /** A site that serves no workload the viewer may open. */
+        /** A site that serves no workload the viewer may open: an address, never an app of the list. */
         WEBSITE(HohenheimSlugs.SITES),
 
-        /** A Docker stack; its services are its members. */
+        /** A Docker stack: what its services, each an app, are made from. */
         STACK(HohenheimSlugs.STACKS);
 
         private final @NonNull String entrySlug;
@@ -94,13 +98,9 @@ final class AppDirectory {
         }
     }
 
-    /** @return the slugs of the entries whose rows the apps are read from, one per {@link Source} */
+    /** @return the slug of the entry whose rows the apps are read from */
     static @NonNull String[] sourceEntrySlugs() {
-        String[] slugs = new String[Source.values().length];
-        for (Source source : Source.values()) {
-            slugs[source.ordinal()] = source.entrySlug;
-        }
-        return slugs;
+        return new String[] {Source.WORKLOAD.entrySlug};
     }
 
     /**
@@ -135,39 +135,45 @@ final class AppDirectory {
      * @param health      the verdict its own record page leads with; an app of this server's offers its fixes on the
      *                    record it speaks for, a told one carries none
      * @param started     when what runs last started, null while nothing runs
+     * @param madeFrom    what it is made from (board FO137's Made from), null where no fact says it
+     * @param madeFromNote the quiet word beside it ("Docker"), null for none
      */
     record Cells(@NonNull String key, @Nullable Source source, int id, @NonNull String name, @NonNull String kind,
                  @Nullable SiteHostnamesCell address, @Nullable String addressText, @Nullable String host,
-                 @Nullable StateLineCell https, @NonNull RecordHealth health, @Nullable Instant started) {
+                 @Nullable StateLineCell https, @NonNull RecordHealth health, @Nullable Instant started,
+                 @Nullable String madeFrom, @Nullable String madeFromNote) {
 
         private static @NonNull Cells of(@NonNull String key, @NonNull AppFacts facts, @Nullable StateLineCell https,
                                          @NonNull RecordHealth health, @NonNull Wording words) {
             return new Cells(key, facts.source(), facts.id(), facts.name(), words.say(facts.kind()), facts.address(),
                 facts.address() == null ? null : facts.address().primary(), facts.host(), https, health,
-                facts.started());
+                facts.started(), facts.madeFrom() == null ? null : words.say(facts.madeFrom()),
+                facts.madeFromNote() == null ? null : words.say(facts.madeFromNote()));
         }
     }
 
     /**
      * One app of this server.
      *
-     * @param target its record page's front door
+     * @param target  its record page's front door
+     * @param stopped whether someone stopped what runs and it stays stopped: the dashboard's "switched off"
      */
-    record App(@NonNull Cells cells, @NonNull RouteTarget target) implements Listed {
+    record App(@NonNull Cells cells, @NonNull RouteTarget target, boolean stopped) implements Listed {
 
         /** @return this server's app drawn from its facts, opening its record page */
-        static @NonNull App of(@NonNull AppFacts facts, @NonNull RouteTarget target, @NonNull Wording words) {
+        static @NonNull App of(@NonNull AppFacts facts, @NonNull RouteTarget target, boolean stopped,
+                               @NonNull Wording words) {
             // AIDEV-NOTE: an app is a reading, so its verdict's fixes are ROW actions of the record behind it (or of
             // the site a workload's verdict already speaks for), never of the Apps entry: ResourceHealth.fixColumn()
             // offers them on that record exactly as its band does ("Get a certificate").
             RecordHealth health = facts.health().fixesOn() == null
                 ? facts.health().on(facts.source().entrySlug, facts.id()) : facts.health();
-            return new App(Cells.of(facts.key(), facts, facts.https(), health, words), target);
+            return new App(Cells.of(facts.key(), facts, facts.https(), health, words), target, stopped);
         }
 
         /** @return how the dashboard and the sidebar count this app, by the verdict its record page leads with */
         @NonNull Count count() {
-            return Count.of(this.cells.health().tone());
+            return Count.of(this.cells.health().tone(), this.stopped);
         }
     }
 
@@ -202,27 +208,32 @@ final class AppDirectory {
             RecordHealth unread = new RecordHealth(HealthTone.UNKNOWN, HohenheimMicrocopy.APP_LIST.of("held_unreadable")
                 .withArg("server", held.name()), null, List.of(), null);
             Cells cells = new Cells(held.key() + "-" + recordKey, null, 0, title, "", null, null, null, null, unread,
-                null);
+                null, null, null);
             return new HeldApp(cells, held);
         }
     }
 
     /**
-     * How an app is counted: live, with a problem, neither (starting, deploying or not read yet; or off, not set up or
-     * switched off, a tone no app's verdict carries today but which would ask for no attention either), or retired (out
-     * of service on purpose, so never a problem and never waiting to be read).
+     * How an app is counted: live, with a problem, switched off (stopped by someone and staying so), neither
+     * (starting, deploying, not deployed yet or not read yet), or retired (out of service on purpose, so never a
+     * problem and never waiting to be read).
      */
     enum Count {
         LIVE,
         PROBLEM,
+        SWITCHED_OFF,
         NEITHER,
         RETIRED;
 
-        static @NonNull Count of(@NonNull HealthTone tone) {
+        /**
+         * @param stopped whether someone stopped what runs: switched off unless its verdict is a problem (a stopped
+         *                app whose visitors get an error page is broken whoever stopped it)
+         */
+        static @NonNull Count of(@NonNull HealthTone tone, boolean stopped) {
             return switch (tone) {
                 case OK -> LIVE;
                 case ATTENTION, BROKEN -> PROBLEM;
-                case UNKNOWN, OFF, SILENT -> NEITHER;
+                case UNKNOWN, OFF, SILENT -> stopped ? SWITCHED_OFF : NEITHER;
                 case RETIRED -> RETIRED;
             };
         }
@@ -232,13 +243,15 @@ final class AppDirectory {
     }
 
     /**
-     * The records the apps are made of, from the rows the Sites, Instances and Stacks entries hold: the instances that
-     * are no generated workload, the sites serving none of those, and the stacks. THE rule of what an app is, read by
-     * the Apps list and by the installation's own app count ({@link InstallationCounts}).
+     * The records the apps are made of, from the rows the Instances entry holds: the instances that are apps
+     * ({@link InstanceKinds#isApp}), THE rule of what an app is, read by the Apps list, its sidebar badge, the
+     * dashboard's Apps tile and the installation's own app count ({@link InstallationCounts}). Beside them, for the
+     * record pages and what this server tells its master, the sites serving none of those and the stacks, which are no
+     * apps.
      *
      * @param workloads the instances that are apps, in the order given
-     * @param websites  the sites that are apps of their own, in the order given
-     * @param stacks    the stacks, each one app
+     * @param websites  the sites serving none of them, in the order given: addresses, never apps
+     * @param stacks    the stacks: what their services are made from, never apps
      */
     record Members(@NonNull List<Row> workloads, @NonNull List<Row> websites, @NonNull List<Row> stacks) {
 
@@ -246,7 +259,7 @@ final class AppDirectory {
             List<Row> workloads = new ArrayList<>();
             Set<Integer> workloadIds = new HashSet<>();
             for (Row instance : instances) {
-                if (!InstanceParts.isGenerated(instance)) {
+                if (InstanceKinds.isApp(instance)) {
                     workloads.add(instance);
                     workloadIds.add(instance.get(InstanceModel.ID));
                 }
@@ -261,9 +274,9 @@ final class AppDirectory {
             return new Members(workloads, websites, stacks);
         }
 
-        /** @return how many apps these records make */
+        /** @return how many apps these records make: one per workload, never a site or a stack */
         int apps() {
-            return this.workloads.size() + this.websites.size() + this.stacks.size();
+            return this.workloads.size();
         }
     }
 
@@ -297,15 +310,32 @@ final class AppDirectory {
     private static @NonNull List<App> readUncached(@NonNull Panel panel, @NonNull AccessContext access) {
         boolean delegated = HohenheimSlugs.MANAGE.equals(panel.slug());
         Wording words = Wording.of(access);
-        Members records = Members.of(listed(panel, HohenheimSlugs.SITES, access),
-            listed(panel, HohenheimSlugs.INSTANCES, access), listed(panel, HohenheimSlugs.STACKS, access));
+        // Only the workloads are apps: the sites and stacks are not read for the list at all.
+        Members records = Members.of(List.of(), listed(panel, HohenheimSlugs.INSTANCES, access), List.of());
         List<App> apps = new ArrayList<>();
         for (Located located : located(records, delegated, access, panel.slug())) {
-            apps.add(App.of(located.facts(), located.target(), words));
+            apps.add(App.of(located.facts(), located.target(), located.stopped(), words));
         }
         apps.sort(Comparator.comparing((App app) -> app.cells().name().toLowerCase(Locale.ROOT))
             .thenComparing(app -> app.cells().key()));
         return List.copyOf(apps);
+    }
+
+    /**
+     * @return the sites of their own (serving no app of the viewer's) this panel lists for this viewer, read as their
+     *         record pages lead with them: addresses, never apps, whose verdicts the /manage dashboard's attention
+     *         band reads beside the apps' (the operator's band reads them through ProxyAttention)
+     */
+    static @NonNull List<App> websites(@NonNull Panel panel, @NonNull AccessContext access) {
+        Members records = Members.of(listed(panel, HohenheimSlugs.SITES, access),
+            listed(panel, HohenheimSlugs.INSTANCES, access), List.of());
+        Wording words = Wording.of(access);
+        List<App> websites = new ArrayList<>();
+        for (Located located : located(new Members(List.of(), records.websites(), List.of()),
+                HohenheimSlugs.MANAGE.equals(panel.slug()), access, panel.slug())) {
+            websites.add(App.of(located.facts(), located.target(), located.stopped(), words));
+        }
+        return websites;
     }
 
     /**
@@ -338,8 +368,12 @@ final class AppDirectory {
         return facts;
     }
 
-    /** One app's facts and its record page's front door on the panel they were read for. */
-    private record Located(@NonNull AppFacts facts, @NonNull RouteTarget target) {
+    /**
+     * One app's facts and its record page's front door on the panel they were read for.
+     *
+     * @param stopped whether someone stopped what runs ({@link App#stopped})
+     */
+    private record Located(@NonNull AppFacts facts, @NonNull RouteTarget target, boolean stopped) {
     }
 
     /** The facts of the apps these records make, read from this process for this reader. */
@@ -374,6 +408,8 @@ final class AppDirectory {
         Map<Integer, Row> servedBy = delegated ? Map.of() : servingInstancesOf(websites);
         // Where each app runs, every host named in one read of the servers, never one read per app.
         Map<Integer, String> hosts = delegated ? Map.of() : hostNames(instances, servedBy.values(), stacks);
+        // What each workload is made from: its template's name, its stack's, else what its kind says, read at once.
+        Function<Row, MadeFrom> madeFrom = madeFrom(instances);
         for (Row instance : instances) {
             int id = instance.get(InstanceModel.ID);
             List<Row> served = servingSites.getOrDefault(id, List.of());
@@ -381,17 +417,20 @@ final class AppDirectory {
             for (Row site : served) {
                 names.addAll(domains.getOrDefault(site.get(SiteModel.ID), List.of()));
             }
-            // A machine no site can serve has no web address to lack: with no port either, its cell stays empty
-            // rather than saying "No address yet" (its overview's Network card holds its addresses).
-            InstanceKindHandler kind = InstanceKinds.handlerOf(instance);
+            // With no address and no port, every app says "No address yet" (board FO137): a machine reached on its own
+            // network may still publish a port, and its overview's Network card holds the addresses it has there.
             SiteHostnamesCell address = !names.isEmpty() ? SiteParts.hostnamesCellOf(names)
-                : endpointAddress(endpoints.getOrDefault(id, List.of()), kind != null && kind.supportsSiteUpstream());
+                : endpointAddress(endpoints.getOrDefault(id, List.of()));
+            Row runtime = runtimes.getOrDefault(id, instance);
+            MadeFrom made = madeFrom.apply(instance);
             apps.add(new Located(new AppFacts(Source.WORKLOAD, id,
-                String.valueOf((Object) instance.get(InstanceModel.NAME)), kindOf(instance), address,
+                String.valueOf((Object) instance.get(InstanceModel.NAME)), kindOf(instance), made.what(), made.note(),
+                address,
                 delegated ? null : hosts.get(instance.get(InstanceModel.HOST_ID)),
                 mainHttps(names, served, working, certificates, access, panelSlug), workloadHealth.apply(instance),
-                started(runtimes.getOrDefault(id, instance))),
-                InstanceParts.recordRoute(panelSlug, instance, null)));
+                started(runtime)),
+                InstanceParts.recordRoute(panelSlug, instance, null),
+                InstanceModel.STATUS_STOPPED.equals(runtime.get(InstanceModel.STATUS))));
         }
 
         Function<Row, RecordHealth> websiteHealth = AppHealth.sites(delegated).read(websites, access);
@@ -400,9 +439,9 @@ final class AppDirectory {
             List<Row> names = domains.getOrDefault(id, List.of());
             SiteHostnamesCell address = SiteParts.addressCellOf(site, names);
             apps.add(new Located(new AppFacts(Source.WEBSITE, id, String.valueOf((Object) site.get(SiteModel.NAME)),
-                SiteParts.upstreamLabel(site), address, websiteHost(site, servedBy, hosts),
+                SiteParts.upstreamLabel(site), null, null, address, websiteHost(site, servedBy, hosts),
                 mainHttps(names, List.of(site), working, certificates, access, panelSlug),
-                websiteHealth.apply(site), null), SiteParts.recordRoute(panelSlug, id)));
+                websiteHealth.apply(site), null), SiteParts.recordRoute(panelSlug, id), false));
         }
 
         Function<Row, RecordHealth> stackHealth = AppHealth.stacks().read(stacks, access);
@@ -410,11 +449,11 @@ final class AppDirectory {
         for (Row stack : stacks) {
             int id = stack.get(StackModel.ID);
             apps.add(new Located(new AppFacts(Source.STACK, id, String.valueOf((Object) stack.get(StackModel.NAME)),
-                HohenheimMicrocopy.APP_LIST.of("stack_kind").withArg("count", members.getOrDefault(id, 0L)),
-                new SiteHostnamesCell(null, 0),
+                HohenheimMicrocopy.APP_LIST.of("stack_kind").withArg("count", members.getOrDefault(id, 0L)), null,
+                null, new SiteHostnamesCell(null, 0),
                 delegated ? null : hosts.get(stack.get(StackModel.HOST_ID)), null,
                 stackHealth.apply(stack), null),
-                CmsRoutes.subpage(panelSlug, HohenheimSlugs.STACKS, id, HohenheimSlugs.Tab.SERVICES)));
+                CmsRoutes.subpage(panelSlug, HohenheimSlugs.STACKS, id, HohenheimSlugs.Tab.SERVICES), false));
         }
         return apps;
     }
@@ -433,7 +472,7 @@ final class AppDirectory {
         };
         Located located = located(members, CmsSupport.isDelegatedPanel(conduit), access,
             CmsSupport.panelSlug(conduit)).getFirst();
-        return App.of(located.facts(), located.target(), Wording.of(access)).cells();
+        return App.of(located.facts(), located.target(), located.stopped(), Wording.of(access)).cells();
     }
 
     /** @return when what the runtime row speaks for last started, null while it does not run */
@@ -447,6 +486,58 @@ final class AppDirectory {
         String stored = String.valueOf((Object) instance.get(InstanceModel.KIND));
         EnumField.EnumValue value = InstanceModel.KIND.getValues().get(stored);
         return value == null ? Microcopy.literal(stored) : value.getLabel();
+    }
+
+    /**
+     * What a workload is made from (board FO137's Made from), and the quiet word beside it.
+     *
+     * @param note the kind's quiet word ("Docker"), said only beside what the kind itself says; null for none
+     */
+    private record MadeFrom(@NonNull Microcopy what, @Nullable Microcopy note) {
+    }
+
+    /**
+     * What each of these workloads is made from: the name of the template that made it, the stack a stack's service
+     * belongs to, else what its kind says of its settings ({@link InstanceKindHandler#madeFrom}) with the kind's quiet
+     * word. The templates, and the services with their stacks, are read once for all of them.
+     */
+    private static @NonNull Function<Row, MadeFrom> madeFrom(@NonNull List<Row> instances) {
+        List<Integer> templateIds = new ArrayList<>();
+        List<Integer> serviceIds = new ArrayList<>();
+        String serviceModel = StackServiceModel.MODEL_ID.toString();
+        for (Row instance : instances) {
+            Integer templateId = instance.get(InstanceModel.TEMPLATE_ID);
+            if (templateId != null) {
+                templateIds.add(templateId);
+            }
+            Integer serviceId = instance.get(InstanceModel.GENERATED_FOR_ID);
+            if (serviceId != null && serviceModel.equals(instance.get(InstanceModel.GENERATED_FOR_MODEL))) {
+                serviceIds.add(serviceId);
+            }
+        }
+        Map<Integer, String> templates = new HashMap<>();
+        KeyedRows.byAsked(Models.get(InstanceTemplateModel.class).find(), InstanceTemplateModel.ID, templateIds)
+            .forEach((id, rows) -> templates.put(id,
+                String.valueOf((Object) rows.get(0).get(InstanceTemplateModel.NAME))));
+        Map<Integer, Integer> stackOfService = new HashMap<>();
+        KeyedRows.byAsked(Models.get(StackServiceModel.class).find(), StackServiceModel.ID, serviceIds)
+            .forEach((id, rows) -> stackOfService.put(id, rows.get(0).get(StackServiceModel.STACK_ID)));
+        Map<Integer, String> stacks = new HashMap<>();
+        KeyedRows.byAsked(Models.get(StackModel.class).find(), StackModel.ID, new ArrayList<>(stackOfService.values()))
+            .forEach((id, rows) -> stacks.put(id, String.valueOf((Object) rows.get(0).get(StackModel.NAME))));
+        return instance -> {
+            String template = templates.get(instance.get(InstanceModel.TEMPLATE_ID));
+            if (template != null) {
+                return new MadeFrom(Microcopy.literal(template), null);
+            }
+            String stack = stacks.get(stackOfService.get(instance.get(InstanceModel.GENERATED_FOR_ID)));
+            if (stack != null && serviceModel.equals(instance.get(InstanceModel.GENERATED_FOR_MODEL))) {
+                return new MadeFrom(HohenheimMicrocopy.APP_LIST.of("made_from_stack").withArg("stack", stack), null);
+            }
+            InstanceKindHandler kind = InstanceKinds.handlerOf(instance);
+            return kind == null ? new MadeFrom(kindOf(instance), null)
+                : new MadeFrom(kind.madeFrom(InstanceModel.settingsOf(instance)), kind.madeFromNote());
+        };
     }
 
     /**
@@ -476,7 +567,7 @@ final class AppDirectory {
      * @param instance the site's workload, null for none or one the reader's Apps list does not hold
      */
     static @NonNull String nameOf(@NonNull Row site, @Nullable Row instance) {
-        if (instance != null && !InstanceParts.isGenerated(instance)
+        if (instance != null && InstanceKinds.isApp(instance)
                 && instance.get(InstanceModel.DELETED_AT) == null) {
             return String.valueOf((Object) instance.get(InstanceModel.NAME));
         }
@@ -624,14 +715,12 @@ final class AppDirectory {
 
     /**
      * Where a workload no site serves is reached: its first claimed port players may reach on its host's public
-     * address (the overview's own endpoint read, less the ports its host alone reaches), or no address at all: "No
-     * address yet" for a kind a site could serve, nothing for one no site can.
+     * address (the overview's own endpoint read, less the ports its host alone reaches), else "No address yet".
      */
-    private static @Nullable SiteHostnamesCell endpointAddress(@NonNull List<InstanceEndpointView> claimed,
-                                                               boolean siteServable) {
+    private static @NonNull SiteHostnamesCell endpointAddress(@NonNull List<InstanceEndpointView> claimed) {
         List<InstanceEndpointView> endpoints = InstanceOverview.forPlayers(claimed);
         if (endpoints.isEmpty()) {
-            return siteServable ? new SiteHostnamesCell(null, 0) : null;
+            return new SiteHostnamesCell(null, 0);
         }
         InstanceEndpointView first = endpoints.get(0);
         return new SiteHostnamesCell(first.address() + ":" + first.port(), endpoints.size() - 1);

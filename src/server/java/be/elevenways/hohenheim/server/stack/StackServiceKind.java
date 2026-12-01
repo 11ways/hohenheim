@@ -237,6 +237,10 @@ public final class StackServiceKind implements InstanceKindHandler {
     @Override
     public boolean generatedOnly() { return true; }
 
+    /** Each service of a stack is an app of its own (board FO137); what it is made from is its stack. */
+    @Override
+    public boolean isApp() { return true; }
+
     @Override
     public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) {
         return DockerInstanceRuntime.onHost(serverName, EGRESS);

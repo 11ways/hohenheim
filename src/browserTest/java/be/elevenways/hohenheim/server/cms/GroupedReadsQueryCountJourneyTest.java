@@ -693,28 +693,24 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
     void theCertificateAndEngineCellsReadOncePerPage() {
         List<Runnable> cleanup = new ArrayList<>();
         try {
-            // 1. The Apps list's HTTPS column over one website with an exact address no certificate covers, then
-            //    four, then a fifth whose main name a working certificate covers: the certificate rows are read once
-            //    for the whole list (its column and its verdicts share them), never once per main name.
-            List<Row> sites = new ArrayList<>(List.of(site(cleanup, "https0", null)));
-            address(cleanup, sites.get(0), "https0.example.test");
-            Apps oneApp = apps(sites, "certificates");
+            // 1. The Apps list's HTTPS column over one app served by a site with an exact address no certificate
+            //    covers, then four, then a fifth whose main name a working certificate covers: the certificate rows
+            //    are read once for the whole list (its column and its verdicts share them), never once per main name.
+            List<Row> served = new ArrayList<>(List.of(served(cleanup, "https0")));
+            Apps oneApp = apps(served, "certificates");
             assertThat(oneApp.https()).as("step 1: its main name has no certificate")
                 .extracting(StateLineCell::state).containsExactly(CertCoverage.NONE.token());
             for (int i = 1; i < 4; i++) {
-                Row site = site(cleanup, "https" + i, null);
-                address(cleanup, site, "https" + i + ".example.test");
-                sites.add(site);
+                served.add(served(cleanup, "https" + i));
             }
-            Row coveredSite = site(cleanup, "https-covered", null);
-            address(cleanup, coveredSite, "https-covered.example.test");
+            Row coveredApp = served(cleanup, "https-covered");
             Row covering = row(cleanup, Models.get(CertificateModel.class), Map.of(
                 CertificateModel.NICE_NAME.getName(), PREFIX + "https-covering",
                 CertificateModel.PROVIDER.getName(), CertificateModel.PROVIDER_CUSTOM,
                 CertificateModel.STATUS.getName(), CertificateModel.STATUS_ACTIVE,
                 CertificateModel.DOMAIN_NAMES_TEXT.getName(), PREFIX + "https-covered.example.test"));
-            sites.add(coveredSite);
-            Apps fiveApps = apps(sites, "certificates");
+            served.add(coveredApp);
+            Apps fiveApps = apps(served, "certificates");
             assertThat(fiveApps.statements()).as("step 1: four uncovered main names and a covered one, the same reads")
                 .isEqualTo(oneApp.statements());
             assertThat(fiveApps.https()).as("step 1: the uncovered names have no certificate, the covered one works")
@@ -729,24 +725,18 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             assertThat(fiveApps.candidateReads()).as("step 1: the certificate rows are read once for the list")
                 .isEqualTo(1);
 
-            // 1b. A running workload served by a site whose name no certificate covers joins the list: its HTTPS
-            //     cell, its own verdict and the websites' verdicts each ask the certificate rows, and they share the
-            //     request's one read (AppHealth.certificateRows).
-            Row workload = instance(cleanup, "https-workload");
-            Map<String, Object> served = new LinkedHashMap<>(Map.of(SiteModel.NAME.getName(),
-                PREFIX + "https-workload-site", SiteModel.SLUG.getName(), PREFIX + "https-workload-site",
-                SiteModel.UPSTREAM_KIND.getName(), "hohenheim:instance", SiteModel.SETTINGS.getName(), Map.of(),
-                SiteModel.ENABLED.getName(), true, SiteModel.INSTANCE_ID.getName(), workload.get(InstanceModel.ID)));
-            address(cleanup, row(cleanup, Models.get(SiteModel.class), served), "https-workload.example.test");
+            // 1b. A running workload among them: its HTTPS cell, its own verdict and the others' verdicts each ask
+            //     the certificate rows, and they share the request's one read (AppHealth.certificateRows).
+            Row workload = served.get(0);
             HostFixtures.LocalHostState local = HostFixtures.captureLocal();
             cleanup.add(local::restore);
             HostFixtures.makeLocalPlaceable(16L * 1024);
             workload.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
             Models.get(InstanceModel.class).save(workload);
-            Apps shared = apps(sites, "certificates");
+            Apps shared = apps(served, "certificates");
             assertThat(shared.candidateReads()).as("step 1b: the column and both kinds of verdict share one read")
                 .isEqualTo(1);
-            assertThat(shared.https()).as("step 1b: the websites' HTTPS cells are unchanged")
+            assertThat(shared.https()).as("step 1b: the apps' HTTPS cells are unchanged")
                 .extracting(StateLineCell::state)
                 .containsExactly(CertCoverage.NONE.token(), CertCoverage.NONE.token(), CertCoverage.NONE.token(),
                     CertCoverage.NONE.token(), CertCoverage.ACTIVE.token());
@@ -1018,7 +1008,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
     }
 
     /**
-     * The Apps list's HTTPS cells of some websites, in their order, the statements naming each table, and how many
+     * The Apps list's HTTPS cells of some apps, in their order, the statements naming each table, and how many
      * statements read the certificate rows a covering certificate is looked up in (CertificateCoverage.candidates,
      * the only certificates read filtering on the provider being null).
      */
@@ -1026,7 +1016,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
     }
 
     /** Reads the operator's Apps list as its page does, counting each table's reads. */
-    private static Apps apps(List<Row> sites, String... tables) {
+    private static Apps apps(List<Row> workloads, String... tables) {
         AccessContext operator = TenantConduits.operator();
         Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
         DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
@@ -1036,11 +1026,11 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             apps = AppDirectory.read(admin, operator);
         }
         List<StateLineCell> https = new ArrayList<>();
-        for (Row site : sites) {
+        for (Row workload : workloads) {
             AppDirectory.App app = apps.stream().filter(listed -> listed.cells().source()
-                    == AppDirectory.Source.WEBSITE
-                && listed.cells().id() == (int) site.get(SiteModel.ID)).findFirst().orElseThrow();
-            https.add(Objects.requireNonNull(app.cells().https(), "a named website has an HTTPS cell"));
+                    == AppDirectory.Source.WORKLOAD
+                && listed.cells().id() == (int) workload.get(InstanceModel.ID)).findFirst().orElseThrow();
+            https.add(Objects.requireNonNull(app.cells().https(), "a served app has an HTTPS cell"));
         }
         Pattern candidates = Pattern.compile("\\bcertificates\\b[\\s\\S]*\\bprovider\"? IS NULL");
         int candidateReads = (int) probe.preparedStatements().stream()
@@ -1159,6 +1149,17 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             SiteDomainModel.HOSTNAME.getName(), PREFIX + hostname,
             SiteDomainModel.MATCH_TYPE.getName(), SiteDomainModel.MATCH_EXACT,
             SiteDomainModel.FORCE_SSL.getName(), false));
+    }
+
+    /** @return a stopped workload app, served by a site of its own whose one exact address is named after it */
+    private static Row served(List<Runnable> cleanup, String name) {
+        Row workload = instance(cleanup, name);
+        Map<String, Object> site = new LinkedHashMap<>(Map.of(SiteModel.NAME.getName(), PREFIX + name + "-site",
+            SiteModel.SLUG.getName(), PREFIX + name + "-site", SiteModel.UPSTREAM_KIND.getName(), "hohenheim:instance",
+            SiteModel.SETTINGS.getName(), Map.of(), SiteModel.ENABLED.getName(), true,
+            SiteModel.INSTANCE_ID.getName(), workload.get(InstanceModel.ID)));
+        address(cleanup, row(cleanup, Models.get(SiteModel.class), site), name + ".example.test");
+        return workload;
     }
 
     private static Row instance(List<Runnable> cleanup, String name) {

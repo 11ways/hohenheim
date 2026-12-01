@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
@@ -186,6 +187,20 @@ public final class DockerContainerKind implements InstanceKindHandler {
     public Icon getIcon() { return Icon.of("box"); }
 
     @Override public PutOnlineGroup putOnlineGroup() { return PutOnlineGroup.OWN_CODE; }
+
+    /** An image's name and tag ("Image nginx:1.27"), Docker beside it. */
+    @Override
+    public @NonNull Microcopy madeFrom(@NonNull Map<String, Object> settings) {
+        String image = trimmed(settings.get(IMAGE.getName()));
+        String tag = trimmed(settings.get(TAG.getName()));
+        return HohenheimMicrocopy.APP_LIST.of("made_from_image")
+            .withArg("image", tag.isEmpty() ? image : image + ":" + tag);
+    }
+
+    @Override
+    public @NonNull Microcopy madeFromNote() {
+        return HohenheimMicrocopy.APP_LIST.of("made_from_docker");
+    }
 
     @Override
     public BadgeColor color() { return ColorHue.BLUE; }

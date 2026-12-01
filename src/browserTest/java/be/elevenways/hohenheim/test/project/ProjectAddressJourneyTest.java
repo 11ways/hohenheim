@@ -53,6 +53,7 @@ import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.ReleasedClaims;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
+import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -100,6 +101,7 @@ import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.panel.PanelNav;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.ZenitIds;
@@ -358,7 +360,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 assertThat(door(port, guessed, reader)).as("step 6: THE ASSERTION -- " + guessed + " for the "
                         + (reader.equals(member) ? "member" : "operator") + " is Feeny's not-found page in its own"
                         + " shell, one way home and never a bare Home beside it (S3.7, S4.3)")
-                    .startsWith("HTTP/1.1 404").contains(PREFIX + "Feeny").contains("Servers and sites")
+                    .startsWith("HTTP/1.1 404").contains(PREFIX + "Feeny").contains(">Apps<")
                     .doesNotContain("<title>404 Not Found").doesNotContain("<strong>Home</strong>")
                     .doesNotContain("href=\"/admin/apps\"");
             }
@@ -468,23 +470,36 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains("data-auth-brand-mark");
         screens(port, DOOR, "/manage/sites", stranger, "f32-not-part-of");
 
-        // 13. Through the address the rail holds the project's one home (servers and sites) and My account, and the
+        // 13. Through the address the rail holds the project's one home (its apps), its sites and My account, and the
         //     panel lands on that home; the main address's rail is as it was. My account opens at the address itself,
         //     its name and preferences there, its sign-in and security withheld; a refusal there speaks the door's words.
         Panel manage = PanelRegistry.getBySlug(HohenheimSlugs.MANAGE);
         AccessContext doorReader = doorOf(memberId, feeny, through);
         assertThat(railOf(manage, doorReader)).as("step 13: the rail at the address, People for its Manager")
-            .containsExactly(HohenheimSlugs.APPS, HohenheimSlugs.PROJECT_MEMBERS, "my-account");
-        // Its home is named as the project's people read it, in the rail, the heading and the title alike
-        // (PanelEntry.doorLabel), and its lead says the same; the main address keeps "Apps" and its own lead.
+            .containsExactly(HohenheimSlugs.APPS, HohenheimSlugs.SITES, HohenheimSlugs.PROJECT_MEMBERS, "my-account");
+        // A site of its own is no app since board FO137, so the rail offers the project's sites beside its apps: its
+        // Manager reaches its files-only site from the menu there, opens its page and may switch it, as before.
+        assertThat(door(port, "/manage/" + HohenheimSlugs.SITES, member)).as("step 13: the sites at the address")
+            .startsWith("HTTP/1.1 200").contains(PREFIX + "feeny-game-page");
+        assertThat(door(port, "/manage/" + HohenheimSlugs.SITES + "/" + feenySite + "/page/" + RecordOverview.SLUG,
+            member)).as("step 13: its page at the address").startsWith("HTTP/1.1 200")
+            .contains(PREFIX + "feeny-game-page");
+        Row gamePage = Models.get(SiteModel.class).findById(feenySite);
+        assertThat(Boolean.TRUE.equals(gamePage.get(SiteModel.ENABLED))
+            ? OperationPipeline.offer(SiteOperations.DISABLE, doorReader, gamePage)
+            : OperationPipeline.offer(SiteOperations.ENABLE, doorReader, gamePage))
+            .as("step 13: THE ASSERTION -- its switch is offered to the Manager at the address")
+            .isInstanceOf(OperationPipeline.Offer.Available.class);
+        // Its home is named "Apps" at the address too (board FO137: no word of its own there), in the rail, the
+        // heading and the title alike, and its lead speaks of the project's apps; the main address keeps its own lead.
         assertThat(door(port, "/manage/" + HohenheimSlugs.APPS, member))
-            .as("step 13: Servers and sites at the address").contains("<title>Servers and sites")
-            .contains(">Servers and sites<").doesNotContain("<title>Apps")
-            .contains("servers and sites, and whether they work.</pb-microcopy>");
+            .as("step 13: Apps at the address").contains("<title>Apps")
+            .contains(">Apps<").doesNotContain("Servers and sites")
+            .contains("apps, and whether they work.</pb-microcopy>");
         assertThat(httpGet("/manage/" + HohenheimSlugs.APPS, member).body()).as("step 13: Apps on the main address")
             .contains("<title>Apps").doesNotContain("Servers and sites")
             .contains("Your apps, with their addresses and whether they work.");
-        // The home draws Feeny's things in their bands (board FO135 Home): its stopped server, then its sites, each
+        // The home draws Feeny's apps in their bands (board FO135 Home): its stopped server, each row opening its
         // row opening its page; the main address keeps the table. It reads as often whatever the servers number,
         // asking no server anything (players and load are what this server already holds).
         Projects.adoptRecord(feeny, InstanceModel.MODEL_ID, ApiSupport.instance(PREFIX + "feeny-server"));
@@ -499,11 +514,14 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(banded).as("step 13: the home in bands").contains("data-cms-grouped-list")
             .contains("data-cms-row-opener").doesNotContain(">Running<");
         String bands = banded.substring(banded.indexOf("data-cms-grouped-list"));
-        assertThat(banded.indexOf(">Stopped<")).as("step 13: the stopped server first")
+        assertThat(banded.indexOf(">Stopped<")).as("step 13: the stopped server's band")
             .withFailMessage(() -> "step 13: no Stopped band in " + bands.substring(0, Math.min(4000, bands.length())))
-            .isPositive().isLessThan(banded.indexOf(">Sites<"));
+            .isPositive();
         assertThat(banded.indexOf(PREFIX + "feeny-server", banded.indexOf(">Stopped<"))).as("step 13: under Stopped")
-            .isPositive().isLessThan(banded.indexOf(">Sites<"));
+            .isPositive();
+        String inMain = bands.contains("</main") ? bands.substring(0, bands.indexOf("</main")) : bands;
+        assertThat(inMain).as("step 13: a site is an address, never a band of the apps (board FO137)")
+            .doesNotContain(">Sites<");
         assertThat(httpGet("/manage/" + HohenheimSlugs.APPS, member).body()).as("step 13: the main address's table")
             .doesNotContain("data-cms-grouped-list");
         int fewHome = probe.warmedRoundTrips(homeRead);
@@ -528,14 +546,14 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .extracting(PanelEntry::slug).isEqualTo(HohenheimSlugs.APPS);
         assertThat(railOf(manage, AccessContext.of(TenantConduits.stubFor(new UserPrincipal(memberId,
                 PREFIX + "Member"))))).as("step 13: the main address's rail")
-            .contains(HohenheimSlugs.APPS).doesNotContain("my-account");
+            .contains(HohenheimSlugs.APPS).doesNotContain("my-account").doesNotContain(HohenheimSlugs.SITES);
         String account = door(port, "/account", member);
         assertThat(account).as("step 13: THE ASSERTION -- My account opens at the address").startsWith("HTTP/1.1 200")
             .contains(PREFIX + "Member")
             .as("step 13: no key, browser or picture of the whole account is read there")
             .doesNotContain("data-account-api-keys-none").doesNotContain("data-account-password")
             .as("step 13: THE ASSERTION -- in the address's shell, its rail beside it, never a lone card")
-            .contains("cms-framed-page").contains("Servers and sites");
+            .contains("cms-framed-page").contains(">Apps<");
         // What the address does not serve is not shown there, not even locked: no Sign-in and security, API keys or
         // apps card, no section naming them; one quiet line under the title says where they are changed, linked.
         assertThat(account).as("step 13: THE ASSERTION -- the withheld cards and their sections are left out")
@@ -616,10 +634,11 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(refused).as("step 13: a page the member may not open is refused at the address")
             .startsWith("HTTP/1.1 403")
             .as("step 13: in the door's words: its home by its name there, never the main panel's")
-            .contains("Servers and sites").doesNotContain("Your services");
+            .contains(">Apps<").doesNotContain("Your services");
         screens(port, DOOR, "/account", member, "f2-account-at-address");
         screens(port, DOOR, "/manage/" + HohenheimSlugs.DATABASES + "/new", member, "f2-refused-at-address");
         screens(port, DOOR, "/manage", member, "f2-home-at-address");
+        screens(port, DOOR, "/manage/" + HohenheimSlugs.SITES, member, "v3-door-sites");
         screens(null, "", "/admin/projects/" + feeny.get(ProjectModel.ID), sessionToken, "f2-project-page");
 
         // 14. Live updates come through the address: the channel socket opens there for a member, as the project's
@@ -1255,8 +1274,8 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(door(port, "/manage/" + HohenheimSlugs.PUT_ONLINE, creatorSession))
             .as("step 27: the New server chooser offers the allowed template alone").startsWith("HTTP/1.1 200")
             .contains(PREFIX + "allowed-game").doesNotContain(PREFIX + "other-game")
-            .as("step 27: under the name of the button that opened it").contains("<title>New server")
-            .contains(">Servers and sites<")
+            .as("step 27: under the name of the button that opened it").contains("<title>New app")
+            .contains(">Apps<")
             .doesNotContain("Creates the app, its address and its certificate in one go.");
         assertThat(Projects.mayCreateAtDoor(creatorDoor)).as("step 27: New server for the Creator").isTrue();
         assertThat(Projects.mayCreateAtDoor(helperDoor)).as("step 27: never for a Helper").isFalse();

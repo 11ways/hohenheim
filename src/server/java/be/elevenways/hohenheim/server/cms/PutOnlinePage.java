@@ -358,6 +358,14 @@ public final class PutOnlinePage extends PanelPage {
             }
         }
         if (admin) {
+            // Apps put online together, each of them an app (board FO137): a stack is made on its own list, where a
+            // stack never deployed yet stands, its services owning no app until they run.
+            if (request.panel().entryBySlug(HohenheimSlugs.STACKS) != null) {
+                card(cards, targets, PutOnlineGroup.OWN_CODE, "stacks", "layer-group",
+                    resolve(HohenheimMicrocopy.PUT_ONLINE.of("stack_card"), request),
+                    resolve(HohenheimMicrocopy.PUT_ONLINE.of("stack_card_help"), request),
+                    CmsRoutes.list(request.panelSlug(), HohenheimSlugs.STACKS));
+            }
             for (UpstreamKindInfo info : UpstreamKinds.registry()) {
                 PutOnlineGroup group = info.putOnlineGroup();
                 if (group != null) {

@@ -70,17 +70,17 @@ import java.util.function.Predicate;
 /**
  * The Apps list of both panels: one row per app of the {@link AppDirectory}, each of this server's opening its record
  * page; on the operator's panel an administrator also sees every linked server's apps as they last told them, with a
- * Server column and filter that exist only while this server manages one.
+ * Hohenheim column and filter that exist only while this server manages one.
  *
  * AIDEV-NOTE: a typed store over the directory, fully loaded per request and paged in memory
  * ({@link StorePages#inMemory}): the directory already holds only what the viewer may list, and an installation's apps
  * are counted in hundreds. The health column is the verdict each row's own record page leads with ({@link AppHealth},
- * read by the directory, or told by its server); the kind and state filters are the directory's closed {@link Source}
- * set and the framework's {@link HealthTone}, each derived from its home.
- * AIDEV-NOTE: every row opens its app's record page, a linked server's too: a workload on the Instances page, a website
- * on the Sites page, under the key the master keeps it by (its server's key, then its own), where that page draws it
- * from what its server told and offers the operations that run where their subject lives (zenit-cms opensHeld,
- * RecordTab.servesHeld); a stack on the Stacks page's overview. A silent
+ * read by the directory, or told by its server); the state filter is the framework's {@link HealthTone}, derived from
+ * its home. Since board FO137 every row is an app (an instance AppDirectory.Members counts): a site of its own is an
+ * address, listed on the Sites list the toolbar links, with its actions; a stack on the Stacks list.
+ * AIDEV-NOTE: every row opens its app's record page, a linked server's too: on the Instances page, under the key the
+ * master keeps it by (its server's key, then its own), where that page draws it from what its server told and offers
+ * the operations that run where their subject lives (zenit-cms opensHeld, RecordTab.servesHeld). A silent
  * server's rows recede, draw no state glyph and say when it last answered, and the list's notice over its rows says it
  * does not answer.
  *
@@ -93,11 +93,14 @@ public final class AppParts {
         .build();
     private static final StringField ADDRESS_TEXT = StringField.builder("address_text")
         .label(HohenheimMicrocopy.APP_LIST.of("address")).build();
-    private static final StringField KIND = StringField.builder("kind").label(HohenheimMicrocopy.APP_LIST.of("kind"))
-        .build();
+    /** What an app is made from (board FO137), the kind's quiet word beside it ("Docker") as its subtext. */
+    private static final StringField MADE_FROM = StringField.builder("made_from")
+        .label(HohenheimMicrocopy.APP_LIST.of("made_from")).build();
+    private static final StringField MADE_FROM_NOTE = StringField.builder("made_from_note")
+        .label(HohenheimMicrocopy.APP_LIST.of("made_from")).build();
+    /** The server (the machine) an app runs on. */
     private static final StringField HOST = StringField.builder("host").label(HohenheimMicrocopy.APP_LIST.of("host"))
         .build();
-    private static final EnumField TYPE = typeField();
     private static final EnumField STATE = stateField();
 
     /** The two drawn columns no field carries: the address cell and the main address's HTTPS. */
@@ -111,36 +114,27 @@ public final class AppParts {
 
     /**
      * The groups a project's address draws its apps in (board FO135 Home): what runs, with who is on and its load, then
-     * what is stopped, then the sites; within one, the directory's own order.
+     * what is stopped; within one, the directory's own order.
      */
     enum Band {
-        RUNNING, STOPPED, SITES;
+        RUNNING, STOPPED;
 
-        /** @return the band of an app: a workload or a stack by whether it runs, a website among the sites */
+        /** @return the band of an app, by whether what it runs runs */
         static @NonNull Band of(@NonNull Cells cells) {
-            Source source = cells.source();
-            // A linked server's app this build cannot read is no app of a project's address; it stays quiet.
-            if (source == null) {
-                return STOPPED;
-            }
-            return switch (source) {
-                case WORKLOAD, STACK -> cells.started() != null ? RUNNING : STOPPED;
-                case WEBSITE -> SITES;
-            };
+            return cells.started() != null ? RUNNING : STOPPED;
         }
 
         @NonNull Microcopy words() {
             return switch (this) {
                 case RUNNING -> HohenheimMicrocopy.APP_LIST.of("band_running");
                 case STOPPED -> HohenheimMicrocopy.APP_LIST.of("band_stopped");
-                case SITES -> HohenheimMicrocopy.APP_LIST.of("band_sites");
             };
         }
     }
 
     /** The face a project's address draws: its apps by band, each with what it holds now, glyph first. */
     private static final GroupedListSpec DOOR_FACE = GroupedListSpec.of(BAND_COLUMN, ResourceHealth.COLUMN,
-            NAME.getName()).meta(KIND.getName(), ADDRESS_TEXT.getName())
+            NAME.getName()).meta(MADE_FROM.getName(), ADDRESS_TEXT.getName())
         .facts(ONLINE_COLUMN, MEMORY_COLUMN, CPU_COLUMN).glyphLeading().titleOpensRecord();
 
     private AppParts() {
@@ -165,13 +159,13 @@ public final class AppParts {
      * @param shown     the slugs of this node's /manage entries whose rows the list draws
      *                  ({@link AppDirectory#sourceEntrySlugs})
      * @param putOnline the entry that puts something online, null on a node that has none
-     * @return the /manage twin: the apps made of the sites and instances the caller may list there; no host column,
-     *         since the delegated panel names no host
+     * @return the /manage twin: the apps made of the instances the caller may list there; no server column, since
+     *         the delegated panel names no server
      */
     static @NonNull PanelResource<Listed> manage(@NonNull List<String> related, @NonNull List<String> shown,
                                               @Nullable String putOnline) {
         // A tenant granted nothing an app is made of sees no empty entry; the list stays scoped. Through a project's
-        // address it is the project's one home page (servers and sites), listed for everyone of the project whatever
+        // address it is the project's one home page (its apps), listed for everyone of the project whatever
         // he holds there, so the address always lands on it (board FO135 Home) and never on My account.
         return ManageTwin.listed(onward(entry(ManageTwin.id("app"), HohenheimSlugs.MANAGE, false), related, shown,
                     putOnline, InstanceTemplateParts::offersTenantCatalog),
@@ -221,8 +215,8 @@ public final class AppParts {
         StorePages<Listed> pages = new StorePages<>() {
             @Override
             public @NonNull List<Field<?, ?>> fields() {
-                return held != null ? List.of(NAME, ADDRESS_TEXT, KIND, HOST, held.field(), TYPE, STATE)
-                    : List.of(NAME, ADDRESS_TEXT, KIND, TYPE, STATE);
+                return held != null ? List.of(NAME, ADDRESS_TEXT, MADE_FROM, MADE_FROM_NOTE, HOST, held.field(), STATE)
+                    : List.of(NAME, ADDRESS_TEXT, MADE_FROM, MADE_FROM_NOTE, STATE);
             }
 
             @Override
@@ -263,11 +257,9 @@ public final class AppParts {
         }
         return PanelResource.builder(id, HohenheimSlugs.APPS, AppDirectory.APP)
             .label(HohenheimMicrocopy.APP_LIST.of("plural"))
-            // At a project's address its servers and sites are what it holds (board FO135).
-            .labelAtDoors(GroupDoors.KIND, HohenheimMicrocopy.APP_LIST.of("plural_at_door"))
+            // At a project's address too the list is its apps (board FO137): no word of its own there.
             .recordLabel(HohenheimMicrocopy.APP_LIST.of("singular"))
-            // The operator reads the data model it lists; a tenant reads their apps, never "sites, instances and
-            // stacks".
+            // The operator reads what an app is; a tenant reads their apps, never "sites, instances and stacks".
             .description(withHost ? HohenheimMicrocopy.APP.of("nav_hint")
                 : HohenheimMicrocopy.MANAGE_APP.of("nav_hint"))
             .icon(Icon.of("cubes"))
@@ -293,9 +285,9 @@ public final class AppParts {
     }
 
     /**
-     * @return a linked server's app's record page: a workload's, a website's or a stack's opens on this panel's
-     *         Instances, Sites or Stacks page under its server's key and its own; one this build cannot read opens
-     *         nothing
+     * @return a linked server's app's record page: a workload's opens on this panel's Instances page under its
+     *         server's key and its own (a website's or a stack's, told by a server of an older build, on the Sites or
+     *         Stacks page); one this build cannot read opens nothing
      */
     private static @Nullable RouteTarget heldTarget(@NonNull HeldApp app, @NonNull String panelSlug) {
         Source source = app.cells().source();
@@ -309,13 +301,18 @@ public final class AppParts {
 
     /**
      * The operator's Apps list's declaration of every linked server's apps: as they last told them, drawn by this
-     * server's own cells, in the list's own order by name; each opens its record's own page here (rowLink).
+     * server's own cells, in the list's own order by name; each opens its record's own page here (rowLink). Of what a
+     * server tells, only its workloads are apps (AppDirectory.Members), beside a state this build cannot read, listed
+     * saying so: its sites' and stacks' facts serve their own pages and lists here. Its column names the Hohenheim an
+     * app lives on, the Server column the server it runs on there.
      */
     private static @NonNull HeldRecords<Listed> held() {
         return ClusterLists.<Listed>declare(HohenheimIds.id("app"),
-                access -> List.copyOf(AppStates.held(Wording.of(access))),
+                access -> AppStates.held(Wording.of(access)).stream()
+                    .filter(app -> app.cells().source() == null || app.cells().source() == Source.WORKLOAD)
+                    .map(app -> (Listed) app).toList(),
                 app -> app instanceof HeldApp linked ? linked.held() : null, app -> app.cells().key(), "held_band",
-                "list_app_count")
+                "list_app_count", "hohenheim_column", "list_hohenheim_count")
             .cells((app, column) -> values(app).get(column.name()))
             .health(app -> app.cells().health())
             .order(Comparator.comparing((Listed app) -> app.cells().name().toLowerCase(Locale.ROOT))
@@ -325,8 +322,9 @@ public final class AppParts {
     }
 
     /**
-     * The table: state glyph, app, address, kind, host and server (operator only; the server while one is linked),
-     * HTTPS, fix; the filter columns stay hidden.
+     * The table as board FO137 draws it: state glyph, app, address, what it is made from, the server it runs on
+     * (operator only) and, while one is linked, the Hohenheim it lives on; then the framework's fix cell. The main
+     * address's HTTPS and the filter columns stay hidden, HTTPS in the column picker.
      *
      * @param held the operator's declaration of every linked server's apps, null on the /manage twin
      */
@@ -337,16 +335,17 @@ public final class AppParts {
             .column(ColumnSpec.virtual(ADDRESS_COLUMN, HohenheimMicrocopy.APP_LIST.of("address"))
                 .renderer(HohenheimTemplateIds.CELL_SITE_HOSTNAMES).build())
             .column(ColumnSpec.fromField(ADDRESS_TEXT).hidden().build())
-            .column(ColumnSpec.fromField(KIND).sortable().build());
+            .column(ColumnSpec.fromField(MADE_FROM).sortable().subtext(MADE_FROM_NOTE.getName()).build())
+            .column(ColumnSpec.fromField(MADE_FROM_NOTE).hidden().build());
         if (held != null) {
-            // A website no instance serves runs on no host: a dash, never the framework's "None".
+            // An app whose server is not named (a told one that named none): a dash, never the framework's "None".
             table.column(ColumnSpec.fromField(HOST).sortable().absent(HohenheimMicrocopy.APP_LIST.of("host_none"))
                 .build());
         }
-        // The main address's HTTPS in the Addresses list's words and cell, never the app's overall verdict; then the
-        // framework's fix cell ("Get a certificate"), offered as the app's record's band offers it.
+        // The main address's HTTPS in the Addresses list's words and cell, never the app's overall verdict, offered in
+        // the column picker; then the framework's fix cell ("Get a certificate"), as the app's record's band offers it.
         table.column(ColumnSpec.virtual(HTTPS_COLUMN, HohenheimMicrocopy.APP_LIST.of("https"))
-            .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+            .renderer(HohenheimTemplateIds.CELL_STATE_LINE).hidden().build())
             .column(ResourceHealth.fixColumn());
         if (held == null) {
             // The door face's band and figures, offered hidden in the column picker beside the table's own.
@@ -358,13 +357,14 @@ public final class AppParts {
                     .hidden().build())
                 .column(ColumnSpec.virtual(CPU_COLUMN, HohenheimMicrocopy.APP_LIST.of("app_cpu_column"))
                     .hidden().build())
-                // At a project's address its servers and sites stand in their bands (board FO135 Home).
+                // At a project's address its apps stand in their bands (board FO135 Home).
                 .groupedAtDoors(GroupDoors.KIND, DOOR_FACE);
         }
-        table
-            .column(ColumnSpec.fromField(TYPE).hidden().build())
-            .column(ColumnSpec.fromField(STATE).hidden().build())
-            .filter(FilterSpec.leaf(TYPE, CoreTypes.EQUALS).label(HohenheimMicrocopy.APP_LIST.of("kind")).build());
+        table.column(ColumnSpec.fromField(STATE).hidden().build());
+        // The board's filters (FO137): what an app is made from ("WordPress" finds every app that template made), then
+        // the server it runs on.
+        table.filter(FilterSpec.leaf(MADE_FROM, CoreTypes.CONTAINS).label(HohenheimMicrocopy.APP_LIST.of("made_from"))
+            .build());
         if (held != null) {
             table.filter(FilterSpec.leaf(HOST, CoreTypes.CONTAINS).label(HohenheimMicrocopy.APP_LIST.of("host"))
                 .build());
@@ -380,10 +380,10 @@ public final class AppParts {
         values.put(NAME.getName(), cells.name());
         values.put(ADDRESS_COLUMN, cells.address());
         values.put(ADDRESS_TEXT.getName(), cells.addressText());
-        values.put(KIND.getName(), cells.kind());
+        values.put(MADE_FROM.getName(), cells.madeFrom());
+        values.put(MADE_FROM_NOTE.getName(), cells.madeFromNote());
         values.put(HOST.getName(), cells.host());
         values.put(HTTPS_COLUMN, cells.https());
-        values.put(TYPE.getName(), cells.source() == null ? null : cells.source().token());
         values.put(STATE.getName(), cells.health().tone().token());
         values.put(BAND_COLUMN, Band.of(cells).words());
         if (cells.source() == Source.WORKLOAD && cells.started() != null) {
@@ -468,15 +468,6 @@ public final class AppParts {
             link.shownWhen((app, access) -> offered.test(access));
         }
         return link.build();
-    }
-
-    /** The kind filter's values: the directory's own closed set. */
-    private static @NonNull EnumField typeField() {
-        EnumField.Builder builder = EnumField.builder("type");
-        for (Source source : Source.values()) {
-            builder.value(source.token(), spec -> spec.label(HohenheimMicrocopy.APP_LIST.of("type_" + source.token())));
-        }
-        return builder.label(HohenheimMicrocopy.APP_LIST.of("kind")).build();
     }
 
     /** The state filter's values: the framework's verdict tones an app's verdict can carry, worded for an app. */

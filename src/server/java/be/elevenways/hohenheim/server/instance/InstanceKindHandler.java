@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
 import be.elevenways.hohenheim.instance.NamedVolumeSettings;
@@ -18,6 +20,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.source.GitSourceSchema;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -131,6 +134,50 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default boolean generatedOnly() {
         return false;
+    }
+
+    /**
+     * Whether a record of this kind is an app: something Hohenheim keeps running for the operator, listed and counted
+     * as one. THE fact the Apps list, the dashboard's Apps tile and the sidebar badge read
+     * ({@link InstanceKinds#isApp}).
+     *
+     * AIDEV-NOTE: a kind only another record makes is managed through that record and is no app (a managed
+     * database's container, an application's release), except where the record that makes it is a way of putting
+     * apps online together: each service of a stack is an app (board FO137, "Stack: each of them is an app").
+     * AIDEV-TODO: the assistant's {@code list kind=app} still lists every instance but releases: a kind narrowing the
+     * instance source by this fact loses the source's named base, so a linked server's held rows fail closed (zenit
+     * RowScope.NamedBase); it waits on a zenit core way to name a kind's base.
+     */
+    default boolean isApp() {
+        return !this.generatedOnly();
+    }
+
+    /**
+     * What an app of this kind is made from when no template made it, the quiet fact of the Apps list's Made from
+     * column (board FO137); the kind's own name unless the kind says more.
+     *
+     * @param settings the app's stored settings
+     */
+    default @NonNull Microcopy madeFrom(@NonNull Map<String, Object> settings) {
+        return this.getLabel();
+    }
+
+    /** @return the quiet word beside what an app of this kind is made from ("Docker"), null for none */
+    default @Nullable Microcopy madeFromNote() {
+        return null;
+    }
+
+    /**
+     * @return what an app that builds its own code is made from: its repository ("Code, ledger/api"), else "Your
+     *         code"
+     */
+    static @NonNull Microcopy madeFromCode(@NonNull Map<String, Object> settings) {
+        String repository = RawValues.trimmed(settings.get(GitSourceSchema.REPOSITORY));
+        if (repository.isEmpty()) {
+            repository = RawValues.trimmed(settings.get(GitSourceSchema.REPOSITORY_URL));
+        }
+        return repository.isEmpty() ? HohenheimMicrocopy.APP_LIST.of("made_from_own_code")
+            : HohenheimMicrocopy.APP_LIST.of("made_from_code").withArg("repository", repository);
     }
 
     /**

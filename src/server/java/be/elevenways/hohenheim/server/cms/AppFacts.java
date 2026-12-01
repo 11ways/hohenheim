@@ -25,8 +25,10 @@ import java.util.Objects;
  * AIDEV-NOTE: localized content: the kind and the verdict and HTTPS words are copy (Microcopy, carried in its DRY
  * form), resolved for the viewer that reads the list; the name, host and address are content, never localized.
  *
- * @param id      the record's id on its own server, in the source's model
- * @param kind    what it is, in the words its own record page uses
+ * @param id           the record's id on its own server, in the source's model
+ * @param kind         what it is, in the words its own record page uses
+ * @param madeFrom     what it is made from (board FO137's Made from), null for a record that is no app
+ * @param madeFromNote the quiet word beside it ("Docker"), null for none
  * @param address the address cell, null when the app has no address to show
  * @param host    the host it runs on, null without one
  * @param https   what HTTPS gives its main address, null without an exact address
@@ -38,6 +40,7 @@ import java.util.Objects;
  * @since  0.10.0
  */
 record AppFacts(@NonNull Source source, int id, @NonNull String name, @NonNull Microcopy kind,
+                @Nullable Microcopy madeFrom, @Nullable Microcopy madeFromNote,
                 @Nullable SiteHostnamesCell address, @Nullable String host, @Nullable StateLineCell https,
                 @NonNull RecordHealth health, @Nullable Instant started, @Nullable String open) {
 
@@ -50,15 +53,16 @@ record AppFacts(@NonNull Source source, int id, @NonNull String name, @NonNull M
 
     /** The facts without where Open site goes, the way the Apps list reads them. */
     AppFacts(@NonNull Source source, int id, @NonNull String name, @NonNull Microcopy kind,
+             @Nullable Microcopy madeFrom, @Nullable Microcopy madeFromNote,
              @Nullable SiteHostnamesCell address, @Nullable String host, @Nullable StateLineCell https,
              @NonNull RecordHealth health, @Nullable Instant started) {
-        this(source, id, name, kind, address, host, https, health, started, null);
+        this(source, id, name, kind, madeFrom, madeFromNote, address, host, https, health, started, null);
     }
 
     /** @return these facts with where Open site goes */
     @NonNull AppFacts opening(@Nullable String url) {
-        return new AppFacts(this.source, this.id, this.name, this.kind, this.address, this.host, this.https,
-            this.health, this.started, url);
+        return new AppFacts(this.source, this.id, this.name, this.kind, this.madeFrom, this.madeFromNote,
+            this.address, this.host, this.https, this.health, this.started, url);
     }
 
     /** @return the key unique over one server's Apps list: the source's token and the record's id */
@@ -76,6 +80,12 @@ record AppFacts(@NonNull Source source, int id, @NonNull String name, @NonNull M
         document.put("id", this.id);
         document.put("name", this.name);
         document.put("kind", ToldFacts.wired(this.kind));
+        if (this.madeFrom != null) {
+            document.put("made_from", ToldFacts.wired(this.madeFrom));
+        }
+        if (this.madeFromNote != null) {
+            document.put("made_from_note", ToldFacts.wired(this.madeFromNote));
+        }
         if (this.address != null) {
             document.put("address", ToldFacts.address(this.address));
         }
@@ -106,6 +116,11 @@ record AppFacts(@NonNull Source source, int id, @NonNull String name, @NonNull M
                 return null;
             }
             Microcopy kind = ToldFacts.readCopy(facts.get("kind"), "kind");
+            // What it is made from, told since board FO137: an older server tells none, and its cell stays empty.
+            Microcopy madeFrom = facts.get("made_from") == null ? null : ToldFacts.readCopy(facts.get("made_from"),
+                "made_from");
+            Microcopy madeFromNote = facts.get("made_from_note") == null ? null
+                : ToldFacts.readCopy(facts.get("made_from_note"), "made_from_note");
             RecordHealth health = ToldFacts.healthOf(facts.get("health"));
             StateLineCell https = ToldFacts.lineOf(facts.get("https"));
             Source source = sourceOf(sourceToken);
@@ -116,7 +131,8 @@ record AppFacts(@NonNull Source source, int id, @NonNull String name, @NonNull M
             // Where Open site goes is a web address or nothing: a link of another scheme is never drawn.
             String open = facts.get("open") instanceof String url
                 && (url.startsWith("https://") || url.startsWith("http://")) ? url : null;
-            return new AppFacts(source, id.intValue(), name, kind, ToldFacts.addressOf(facts.get("address")),
+            return new AppFacts(source, id.intValue(), name, kind, madeFrom, madeFromNote,
+                ToldFacts.addressOf(facts.get("address")),
                 facts.get("host") instanceof String host ? host : null, https, health, started, open);
         } catch (ToldFacts.Unreadable | DateTimeParseException unreadable) {
             return null;

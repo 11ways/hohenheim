@@ -22,11 +22,15 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * THE substrate every product tier that OWNS instances shares: the GeneratedRows
@@ -202,19 +206,53 @@ public final class OwnedInstances {
      * @return the manage subjects, or null when grants are unreadable (callers fail closed)
      */
     public static @Nullable Set<String> ownerSubjectsOf(@NonNull Row instance) {
+        Owner owner = ownerOf(instance);
+        return owner == null ? Set.of() : HohenheimAccess.manageSubjectsOf(owner.model(), owner.id());
+    }
+
+    /**
+     * {@link #ownerSubjectsOf} of many instances, the grants of each owning model read once for all of them.
+     *
+     * @return per instance (by identity), its owner's manage subjects, null where grants are unreadable
+     */
+    static @NonNull Map<Row, @Nullable Set<String>> ownerSubjectsOfAll(@NonNull Collection<Row> instances) {
+        Map<Row, Owner> owners = new IdentityHashMap<>();
+        Map<Identifier, Set<Object>> idsByModel = new LinkedHashMap<>();
+        for (Row instance : instances) {
+            Owner owner = ownerOf(instance);
+            if (owner != null) {
+                owners.put(instance, owner);
+                idsByModel.computeIfAbsent(owner.model(), model -> new LinkedHashSet<>()).add(owner.id());
+            }
+        }
+        Map<Identifier, @Nullable Map<String, Set<String>>> read = new HashMap<>();
+        idsByModel.forEach((model, ids) -> read.put(model, HohenheimAccess.manageSubjectsOfAll(model, ids)));
+        Map<Row, @Nullable Set<String>> subjects = new IdentityHashMap<>();
+        for (Row instance : instances) {
+            Owner owner = owners.get(instance);
+            Map<String, Set<String>> ofModel = owner == null ? null : read.get(owner.model());
+            subjects.put(instance, owner == null ? Set.of()
+                : ofModel == null ? null : ofModel.get(String.valueOf(owner.id())));
+        }
+        return subjects;
+    }
+
+    /** The record whose manage grants own a workload: the product record it was made for, else itself. */
+    private record Owner(@NonNull Identifier model, @NonNull Object id) {
+    }
+
+    /** @return the record owning this instance ({@link #ownerSubjectsOf}), null for an unsaved one of no owner */
+    private static @Nullable Owner ownerOf(@NonNull Row instance) {
         String ownerModel = instance.get(InstanceModel.GENERATED_FOR_MODEL);
         Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
         if (ownerModel != null && ownerId != null) {
             Identifier model = Identifier.tryParse(ownerModel);
             if (model != null) {
-                return HohenheimAccess.manageSubjectsOf(model, ownerId);
+                return new Owner(model, ownerId);
             }
         }
         Integer id = instance.get(InstanceModel.ID);
-        if (id == null) {
-            return Set.of();
-        }
-        return HohenheimAccess.manageSubjectsOf(InstanceModel.MODEL_ID, id);
+        return id == null ? null : new Owner(InstanceModel.MODEL_ID, id);
     }
 
     /**
@@ -235,7 +273,11 @@ public final class OwnedInstances {
      * runs the gate rather than skipping it.
      */
     public static boolean isTenantAttributed(@NonNull Row instance) {
-        Set<String> owner = ownerSubjectsOf(instance);
+        return attributed(ownerSubjectsOf(instance));
+    }
+
+    /** @return whether these owner subjects attribute a workload to a tenant: any, or unreadable (fail closed) */
+    private static boolean attributed(@Nullable Set<String> owner) {
         return owner == null || !owner.isEmpty();
     }
 
@@ -258,7 +300,13 @@ public final class OwnedInstances {
      */
     public static boolean isPlacementGated(@NonNull InstanceKindHandler handler,
                                            @NonNull Row instance) {
-        return handler.tenantAuthored() || isTenantAttributed(instance);
+        return placementGated(handler, () -> isTenantAttributed(instance));
+    }
+
+    /** {@link #isPlacementGated} asking the ownership only of a kind no tenant authors. */
+    private static boolean placementGated(@NonNull InstanceKindHandler handler,
+                                          @NonNull BooleanSupplier tenantAttributed) {
+        return handler.tenantAuthored() || tenantAttributed.getAsBoolean();
     }
 
     /**
@@ -287,6 +335,7 @@ public final class OwnedInstances {
         private @Nullable Map<Integer, Row> hosts;
         private @Nullable Map<Integer, List<Row>> residents;
         private @Nullable Set<Integer> residentsAsked;
+        private @Nullable Map<Row, @Nullable Set<String>> owners;
 
         private Placements(@NonNull List<Row> instances) {
             this.instances = instances;
@@ -302,7 +351,7 @@ public final class OwnedInstances {
             try {
                 InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
                 // An unknown kind is its own story, and resolving it would throw here.
-                if (handler == null || !isPlacementGated(handler, instance)) {
+                if (handler == null || !placementGated(handler, () -> this.tenantAttributed(instance))) {
                     return null;
                 }
                 String bucket = instance.get(InstanceModel.QUOTA_BUCKET);
@@ -316,6 +365,18 @@ public final class OwnedInstances {
             } catch (RuntimeException failed) {
                 return null;
             }
+        }
+
+        /**
+         * {@link #isTenantAttributed} of one of the page's instances, the owners of every one read on the first
+         * question; one beyond the page alone.
+         */
+        private boolean tenantAttributed(@NonNull Row instance) {
+            if (this.owners == null) {
+                this.owners = ownerSubjectsOfAll(this.instances);
+            }
+            return attributed(this.owners.containsKey(instance) ? this.owners.get(instance)
+                : ownerSubjectsOf(instance));
         }
 
         /**

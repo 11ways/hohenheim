@@ -28,6 +28,8 @@ import be.elevenways.hohenheim.server.task.VerifyWorkloadIsolation;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
+import be.elevenways.hohenheim.server.stack.StackInstances;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -110,6 +112,7 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
         List<Row> instances = new ArrayList<>();
         List<Row> sites = new ArrayList<>();
         List<Integer> hosts = new ArrayList<>();
+        List<Runnable> stacks = new ArrayList<>();
         int local = HostModel.localHostId();
         AttentionSubject localHost = AttentionSubject.host(local);
         try {
@@ -264,15 +267,24 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 .doesNotContain("data-onboarding-steps")
                 .as("step 7: and the host in the band").contains(HostModel.nameOf(local) + " takes no new apps");
 
-            // 8. The count tiles: Apps, Hosts, Certificates and Backups, each with the line saying what
-            //    its count holds, only where a fact backs it.
-            //    The two stopped apps are no problem: a stopped workload reads as stopped, not as needing attention.
-            assertThat(tile(dashboard, "apps")).as("step 8: the apps, live and with a problem, by their verdicts")
-                .contains("href=\"/admin/apps\"").contains(">3<").contains("1 live").doesNotContain("with a problem");
-            assertThat(tile(dashboard, "hosts")).as("step 8: the hosts, tallied by their standing")
-                .contains("href=\"/admin/hosts\"").contains(">1<").contains("1 refuses new apps");
-            assertThat(tile(dashboard, "certificates")).as("step 8: no certificate, so no line about one")
-                .contains("href=\"/admin/certificates\"").contains(">0<").doesNotContain("class=\"description\"");
+            // 8. The count tiles as board FO137 draws them, above what needs attention: Apps, Addresses, Databases,
+            //    Servers and Backups, each with the line saying what its count holds, only where a fact backs it;
+            //    the Certificates tile is gone. The website is an address, no app: the two stopped workloads are the
+            //    apps, switched off, which is no problem.
+            assertThat(tile(dashboard, "apps")).as("step 8: the apps, by their verdicts and whether stopped")
+                .contains("href=\"/admin/apps\"").contains(">2<").contains("2 switched off")
+                .doesNotContain("running").doesNotContain("with a problem");
+            assertThat(tile(dashboard, "addresses")).as("step 8: the addresses, counted as their list holds them")
+                .contains("href=\"/admin/domains\"").contains("Addresses");
+            assertThat(tile(dashboard, "databases")).as("step 8: the databases")
+                .contains("href=\"/admin/databases\"").contains("Databases");
+            assertThat(tile(dashboard, "servers")).as("step 8: the servers, saying only what takes no new apps")
+                .contains("href=\"/admin/hosts\"").contains(">1<").contains("Servers").contains("1 takes no new apps");
+            assertThat(dashboard).as("step 8: the Certificates tile is gone")
+                .doesNotContain("data-hh-stat=\"certificates\"").doesNotContain("data-hh-stat=\"hosts\"");
+            assertThat(dashboard.indexOf("data-hh-stat=\"apps\""))
+                .as("step 8: the tiles stand above what needs attention, as the board draws them")
+                .isLessThan(dashboard.indexOf(HostModel.nameOf(local) + " takes no new apps"));
             assertThat(tile(dashboard, "backups")).as("step 8: nothing backed up says so")
                 .contains("href=\"/admin/instance-backups\"").contains("No app or database is backed up yet");
             // The one count the sidebar carries: the apps with a problem, as the Apps tile says them;
@@ -300,10 +312,11 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 .containsExactly(root, orphan);
 
             // 10. The tiles and the apps they count read as many statements for few apps on one host as for many
-            //     apps on many hosts: every app's host is named, and every host's verdict asked, once for all of them
-            //     (the Apps tile once read the servers three times per app). Counted with no proxy running: a routed
-            //     site's live health reads its workload through the model cache, whose hits and misses vary from one
-            //     read to the next by timing alone, and no site is added here.
+            //     apps on many hosts and many stacks: every app's host is named, every host's verdict asked, every
+            //     stack's service and its stack read, once for all of them (the Apps tile once read the servers three
+            //     times per app). Counted with no proxy running: a routed site's live health reads its workload
+            //     through the model cache, whose hits and misses vary from one read to the next by timing alone, and
+            //     no site is added here. A stack's services are apps of their own, made from their stack.
             ServerMain.adoptProxyServer(previous);
             proxy.stop();
             proxy = null;
@@ -313,6 +326,7 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             };
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource());
+            stackService(stacks, stack(stacks, PREFIX + "stack-0", StackModel.STATUS_ACTIVE, local), "web", local);
             DatasourceProbe.Statements few = warmStatements(probe, tiles);
             for (int i = 1; i <= 2; i++) {
                 instances.add(instance(PREFIX + "more-" + i, local));
@@ -323,10 +337,23 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 instances.add(instance(PREFIX + "on-host-" + i, hosts.getLast()));
             }
             few.requireFlat(warmStatements(probe, tiles), "step 10: THE ASSERTION, and as hosts grow");
+            for (int i = 1; i <= 2; i++) {
+                Row grownStack = stack(stacks, PREFIX + "stack-" + i, StackModel.STATUS_ACTIVE, local);
+                stackService(stacks, grownStack, "web", local);
+                stackService(stacks, grownStack, "worker", local);
+            }
+            few.requireFlat(warmStatements(probe, tiles), "step 10: THE ASSERTION, and as stacks grow");
             String grown = adminGet("/admin/dashboard").body();
-            assertThat(tile(grown, "hosts")).as("step 10: each host counted by its own verdict")
-                .contains(">3<").contains("2 take new apps").contains("1 refuses new apps");
-            assertThat(tile(grown, "apps")).as("step 10: every app counted").contains(">7<");
+            assertThat(tile(grown, "servers")).as("step 10: each server counted by its own verdict")
+                .contains(">3<").contains("1 takes no new apps").doesNotContain("take new apps");
+            assertThat(tile(grown, "apps")).as("step 10: every app counted, each stack's service one")
+                .contains(">11<");
+            assertThat(AppDirectory.read(admin, TenantConduits.operator()).stream()
+                    .filter(app -> app.cells().name().startsWith(PREFIX + "stack-1-"))
+                    .map(app -> app.cells().name() + "@" + app.cells().madeFrom()).toList())
+                .as("step 10: a stack's services are apps, made from their stack")
+                .containsExactlyInAnyOrder(PREFIX + "stack-1-web@Stack " + PREFIX + "stack-1",
+                    PREFIX + "stack-1-worker@Stack " + PREFIX + "stack-1");
             assertThat(AppDirectory.read(admin, TenantConduits.operator()).stream()
                     .filter(app -> app.cells().name().startsWith(PREFIX + "on-host-"))
                     .map(app -> app.cells().name() + "@" + app.cells().host()).toList())
@@ -341,6 +368,9 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             for (Row site : sites) {
                 HardDeletes.row(Models.get(SiteModel.class), Models.get(SiteModel.class)
                         .findById(site.get(SiteModel.ID)));
+            }
+            for (int i = stacks.size() - 1; i >= 0; i--) {
+                stacks.get(i).run();
             }
             for (Row instance : instances) {
                 HardDeletes.row(Models.get(InstanceModel.class), instance);
@@ -1150,6 +1180,25 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
         return items.stream().filter(item -> say(item.title()).equals(title)).findFirst()
             .orElseThrow(() -> new AssertionError("an item is titled '" + title + "', among "
                 + items.stream().map(item -> say(item.title())).toList()));
+    }
+
+    /**
+     * One service of a stack and the instance it owns, generated inside its owner's scope as StackInstances writes it
+     * (outside that scope the row is read-only), named as a deployed service's instance is: the stack's name, then
+     * the service's.
+     */
+    private static void stackService(List<Runnable> cleanup, Row stack, String name, int serverId) {
+        StackServiceModel services = Models.get(StackServiceModel.class);
+        Row service = services.createEmptyRow();
+        service.set(StackServiceModel.STACK_ID, stack.get(StackModel.ID));
+        service.set(StackServiceModel.NAME, name);
+        service.set(StackServiceModel.IMAGE, "nginx");
+        service.set(StackServiceModel.ENABLED, false);
+        services.save(service);
+        cleanup.add(() -> HardDeletes.row(services, service));
+        cleanup.add(ApiSupport.ownedInstance(StackInstances.SOURCE, StackServiceModel.MODEL_ID,
+            service.get(StackServiceModel.ID), "hohenheim:stack_service", stack.get(StackModel.NAME) + "-" + name,
+            serverId));
     }
 
     private static Row certificate(List<Runnable> cleanup, String name, String provider, boolean autoRenew, int days,

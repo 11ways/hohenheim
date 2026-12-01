@@ -36,6 +36,7 @@ import be.elevenways.protoblast.common.typed.CoreTypes;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.panel.NavGroup;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.ChildList;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
@@ -225,14 +226,22 @@ public final class SiteParts {
      *         settings, the switches; no create, delete, clone, rollback, trash or history
      */
     public static @NonNull PanelResource<Row> manage() {
-        // Reached from the Apps list's toolbar (ManagePanel's sidebar note); its pages mark Apps in the sidebar. The
-        // operator tabs a delegate needs plus the CONTRIBUTED ones (the generic access matrix, so a manage holder can
-        // delegate from /manage).
+        // Reached from the Apps list's toolbar on the main address (ManagePanel's sidebar note); its pages mark Apps in
+        // the sidebar there. Through a project's address it is a row of the rail beside Apps (board FO137): a site of
+        // its own is an address, never an app, so the project's people reach theirs, with their actions, from the
+        // menu. The operator tabs a delegate needs plus the CONTRIBUTED ones (the generic access matrix, so a manage
+        // holder can delegate from /manage).
         return ManageTwin.reached(entry(ManageTwin.id("site")), TenantScopes.SITES,
                 ResourceTabs.<Row>of(List.of(AppOverview.siteTab(), DOMAINS, InstanceFilesPage.onSites(),
                     protectedPaths(ProtectedPathParts.manage()), redirects(SiteRedirectParts.manage()),
                     new SiteTrafficPage(), new SiteAccessLogPage())).withContributions())
             .standsUnder(HohenheimSlugs.APPS)
+            .shownOnlyAtDoors()
+            // Beside Apps, before People, in the rail through a project's address.
+            .navGroup(NavGroup.DEFAULT)
+            .navOrder(21)
+            // The rail row's nav-only probe: a person of the project managing no site is shown no empty row.
+            .hasInScopeRecords(HohenheimAccess::managesAnySite)
             // The tenant's words, where the toolbar, the heading and the command palette read them: never the
             // operator's "served from this host".
             .description(HohenheimMicrocopy.MANAGE_APP.of("website_apps_hint"))
@@ -352,14 +361,17 @@ public final class SiteParts {
      * keeps them, drawn by this list's own cells from those records, the same server's kept addresses and apps, and
      * the TLS line and verdict it told (SiteStates); a silent server's say when it last answered.
      *
-     * AIDEV-NOTE: a held site opens on this entry's own page (its overview and its Addresses tab, the parts that serve
-     * a held record) and offers no action; no cell reads this process under its id, which names another server's site.
+     * AIDEV-NOTE: a held site's row opens this entry's own page (its overview and its Addresses tab, the parts that
+     * serve a held record), where its switch runs on its server; the list offers no action on it. Since board FO137 a
+     * site is no app, so this list is where a linked server's sites are reached. No cell reads this process under its
+     * id, which names another server's site.
      */
     private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("site"),
             access -> List.copyOf(ClusterLists.rows(Models.get(SiteModel.class), SiteModel.MODEL_ID)),
             "held_band_sites", "list_site_count")
         .cells(SiteParts::heldCell)
         .health(SiteParts::heldHealth)
+        .opens(ClusterLists.opensOn(HohenheimSlugs.SITES))
         .build();
 
     /** @return a held site's cell, from its kept record and what its server told; null where nothing is known */

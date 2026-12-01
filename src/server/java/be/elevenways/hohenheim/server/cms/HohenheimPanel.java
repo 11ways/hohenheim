@@ -226,7 +226,8 @@ public final class HohenheimPanel extends Panel {
         // grant.
         peers.add(TaskAdmin.schedules(NavGroup.SYSTEM, 96));
         peers.add(TaskAdmin.runs(NavGroup.SYSTEM, 97));
-        // The Apps list draws the rows of this node's Sites, Instances and Stacks: their records trail "Apps / site".
+        // The Apps list draws the rows of this node's Instances that are apps (AppDirectory.Members); its toolbar links
+        // the Sites and Stacks lists, where a site of its own and a stack stand since board FO137.
         peers.add(AppParts.admin(present(peers, HohenheimSlugs.SITES, HohenheimSlugs.INSTANCES, HohenheimSlugs.STACKS,
                 HohenheimSlugs.PROJECTS), present(peers, AppDirectory.sourceEntrySlugs()),
             present(peers, HohenheimSlugs.PUT_ONLINE).isEmpty() ? null : HohenheimSlugs.PUT_ONLINE));

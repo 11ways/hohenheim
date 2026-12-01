@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.cms.AppKindWrites;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.ClusterAttention;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
+import be.elevenways.hohenheim.server.cms.InstallationCounts;
 import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.cms.PutOnline;
@@ -201,6 +202,9 @@ class LinkedServersJourneyTest {
     /** The master's own site in the journey of carried tool calls. */
     private static final String CARRIED_SITE = "cluster-carried-own-site";
 
+    /** The master's own app, so its dashboard counts one in the journey of carried tool calls. */
+    private static final String OWN_APP = "cluster-carried-own-app";
+
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app()
         .withSetting(HohenheimSettings.Cluster.NAME, "Robbedoes")
@@ -259,6 +263,7 @@ class LinkedServersJourneyTest {
         HardDeletes.where(Models.get(NotificationChannelModel.class),
             NotificationChannelModel.NAME.eq("cluster-alerts"));
         HardDeletes.where(Models.get(SiteModel.class), SiteModel.NAME.in(List.of(OWN_SITE, CARRIED_SITE)));
+        HardDeletes.where(Models.get(InstanceModel.class), InstanceModel.NAME.eq(OWN_APP));
         forgetLinks();
     }
 
@@ -335,26 +340,29 @@ class LinkedServersJourneyTest {
             PeerRecords.KeptRecord kept = PeerRecords.read(peer, SiteModel.MODEL_ID, made);
             assertThat(kept).as("step 2: the new site is kept").isNotNull();
             assertThat(kept.title()).as("step 2: under its name").isEqualTo("later-site");
-            //    Beside the record, the master holds the state Kuifje tells of each of its apps, told at once too: the
-            //    new site is an app of its own there, under its name, with the verdict Kuifje's own list leads with.
+            //    Beside the record, the master holds the state Kuifje tells of each of its apps and of each site of
+            //    its own, told at once too: the new site under its name, with the verdict Kuifje's own list leads with.
             Map<String, Object> told = toldState(peer, "website-" + made);
-            assertThat(told).as("step 2: the master holds the new app's state").isNotNull();
+            assertThat(told).as("step 2: the master holds the new site's state").isNotNull();
             assertThat(told.get("name")).as("step 2: under its name").isEqualTo("later-site");
             assertThat(told.get("source")).as("step 2: a website").isEqualTo("website");
             assertThat(((Map<?, ?>) told.get("health")).get("tone")).as("step 2: with Kuifje's verdict").isNotNull();
-            //    The master's Apps list draws it itself from that state, its copy revived from the state's typed
-            //    wire: a row under Kuifje's name in the Server column that exists now a server is linked, opening the
-            //    master's own page of it; the Server filter offers both servers.
-            String listed = masterApps("later-site");
-            assertThat(listed).as("step 2: the master's list names the server").contains("data-column=\"server\"")
-                .contains("\"filter.server\"");
+            //    A site of its own is an address, never an app (board FO137): the master's Apps list leaves it out,
+            //    and its Sites list draws it from that state, its copy revived from the state's typed wire: a row
+            //    under Kuifje's name in the Server column that exists now a server is linked, opening the master's
+            //    own page of it; the Server filter offers both servers.
+            assertThat(titled(masterApps("later-site"), "later-site")).as("step 2: no row of the Apps list").isNull();
+            String listed = masterList(HohenheimSlugs.SITES, "later-site");
+            assertThat(listed).as("step 2: the master's Sites list names the server")
+                .contains("data-column=\"server\"").contains("\"filter.server\"");
             String laterRow = rowOf(listed, "later-site");
             String heldPage = "/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made + "/page/"
                 + RecordOverview.SLUG;
             assertThat(laterRow).as("step 2: the row names Kuifje").contains("Kuifje");
             assertThat(laterRow).as("step 2: a linked server's row opens its site's own page here").contains(heldPage);
-            assertThat(titled(listed, OWN_SITE)).as("step 2: the search narrows the list to Kuifje's app").isNull();
-            assertThat(titled(masterApps(OWN_SITE), OWN_SITE)).as("step 2: the master's own app beside it").isNotNull();
+            assertThat(titled(listed, OWN_SITE)).as("step 2: the search narrows the list to Kuifje's site").isNull();
+            assertThat(titled(masterList(HohenheimSlugs.SITES, OWN_SITE), OWN_SITE))
+                .as("step 2: the master's own site beside it").isNotNull();
             //    That page, the page a website of the master's opens, is drawn from what Kuifje told: Kuifje's app
             //    under its name, its server named, never the master's own app of that number; the tabs that show what
             //    runs on Kuifje say they wait and are not offered (its Addresses tab is: step 2b), and its switch is
@@ -377,14 +385,15 @@ class LinkedServersJourneyTest {
 
             // 2b. The master's Sites, Addresses and Certificates lists draw Kuifje's beside its own, by the master's own
             //     cells from Kuifje's record and the state Kuifje told: each under Kuifje's name in the Server column,
-            //     opening nothing and offering no selection box; the master's own site stands beside them.
+            //     offering no selection box; a site's row opens its page here (step 2), an address or certificate
+            //     opens nothing; the master's own site stands beside them.
             String laterAddress = after("address ", kuifje.ask("address " + made + " later.kuifje.test"));
             String cert = after("certificate ", kuifje.ask("certificate later-cert later.kuifje.test"));
             settle(kuifje);
             String sites = masterList(HohenheimSlugs.SITES, "later-site");
             assertThat(rowOf(sites, "name", "later-site")).as("step 2b: Kuifje's site, its address from its record")
                 .contains("Kuifje").contains("later.kuifje.test").contains("data-column=\"tls\"")
-                .doesNotContain("pl-table-select-row").doesNotContainPattern("href=\"[^\"]");
+                .doesNotContain("pl-table-select-row").contains(heldPage);
             assertThat(sites).as("step 2b: the Sites list names the servers").contains("\"filter.server\"");
             assertThat(titled(masterList(HohenheimSlugs.SITES, OWN_SITE), "name", OWN_SITE))
                 .as("step 2b: the master's own site beside it").isNotNull();
@@ -455,25 +464,26 @@ class LinkedServersJourneyTest {
             assertThat(toldState(peer, "website-" + made)).as("step 3: its app's state went with it").isNull();
             assertThat(PeerRecords.read(peer, SiteDomainModel.MODEL_ID, laterAddress))
                 .as("step 3: and its address with it").isNull();
-            assertThat(titled(masterApps("later-site"), "later-site")).as("step 3: and its row left the list at once")
-                .isNull();
+            assertThat(titled(masterList(HohenheimSlugs.SITES, "later-site"), "later-site"))
+                .as("step 3: and its row left the Sites list at once").isNull();
             assertThat(kept(peer)).as("step 3: in step again").isEqualTo(kuifje.ask("counts"));
 
             //    The master's statements per sync stay flat as Kuifje's rows grow: one site or six, in one commit.
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
                 .getResolvedDatasource());
             ForkedHohenheim writer = kuifje;
-            DatasourceProbe.Statements one = probe.statementsOf(() -> grow(writer, 1));
-            DatasourceProbe.Statements six = probe.statementsOf(() -> grow(writer, 6));
+            DatasourceProbe.Statements one = probe.statementsOf(() -> grow(writer, "sites 1"));
+            DatasourceProbe.Statements six = probe.statementsOf(() -> grow(writer, "sites 6"));
             for (String table : List.of(PeerRecordModel.TABLE, PeerModelSyncModel.TABLE)) {
                 assertThat(six.executedNaming(table)).as("step 3: statements on %s for six sites as for one", table)
                     .isEqualTo(one.executedNaming(table)).isPositive();
             }
-            //    The master's list reads the same statements on the kept records and the links for a few of Kuifje's
-            //    apps as for forty more, and with one linked server as with three.
-            DatasourceProbe.Statements fewApps = quietStatements(probe, () -> masterApps("site"));
-            grow(writer, 33);
-            DatasourceProbe.Statements manyApps = quietStatements(probe, () -> masterApps("site"));
+            //    The master's Apps list reads the same statements on the kept records and the links for one of
+            //    Kuifje's apps as for thirty-four, and with one linked server as with three.
+            grow(writer, "apps 1");
+            DatasourceProbe.Statements fewApps = quietStatements(probe, () -> masterApps("app"));
+            grow(writer, "apps 33");
+            DatasourceProbe.Statements manyApps = quietStatements(probe, () -> masterApps("app"));
             //    Two more linked servers, one of them having told a state this build cannot read: that app stays
             //    listed, saying so, never left out.
             List<UUID> planted = new ArrayList<>();
@@ -484,7 +494,7 @@ class LinkedServersJourneyTest {
                 planted.add(plant("lagaffe", "https://lagaffe.cluster.test"));
                 keepState(String.valueOf(planted.getFirst()), "website-1", "gaston-site",
                     "{\"source\":\"from-a-newer-build\"}");
-                threeServers = quietStatements(probe, () -> masterApps("site"));
+                threeServers = quietStatements(probe, () -> masterApps("app"));
                 unreadable = rowOf(masterApps("gaston-site"), "gaston-site");
             } finally {
                 Models.get(PeerRecordModel.class).find().where(PeerRecordModel.PEER.in(
@@ -601,12 +611,13 @@ class LinkedServersJourneyTest {
                 .isEqualTo(sitesBefore);
             assertThat(toldState(peer, "website-" + early)).as("step 5: the state Kuifje last told stays")
                 .isNotNull();
-            //    The master's list keeps Kuifje's apps as Kuifje had them, receding: no state glyph, "Last seen" in
-            //    the HTTPS cell, and the notice saying Kuifje does not answer.
-            String silentList = masterApps("early-site");
-            String silentRow = rowOf(silentList, "early-site");
+            //    The master's list keeps Kuifje's apps as Kuifje had them, receding: no state glyph, and the notice
+            //    saying Kuifje does not answer and since when (the row's own HTTPS cell, which said when it was last
+            //    seen, is offered in the column picker since board FO137 draws no HTTPS column).
+            String silentList = masterApps("offline-app");
+            String silentRow = rowOf(silentList, "offline-app");
             assertThat(silentRow).as("step 5: the silent server's row recedes").contains(" inactive")
-                .contains("Last seen").doesNotContain("pl-state-glyph");
+                .doesNotContain("pl-state-glyph");
             assertThat(silentList).as("step 5: the notice says so").contains("Kuifje does not answer since")
                 .contains("Its apps are shown as it had them when it last answered.");
             //    The browser draws the Server filter from the page's data: Kuifje's choice carries the board's words
@@ -816,6 +827,20 @@ class LinkedServersJourneyTest {
                 assertThat(listThree.executedNaming(table)).as("step 3b: the list reads %s as often for three"
                     + " servers", table).isEqualTo(listOne.executedNaming(table)).isPositive();
             }
+            //     The places a person reads the master's apps in say one number by one rule (board FO137): its
+            //     dashboard's tile counts the master's own (and says whose), as its installation's own count does; its
+            //     Apps list's count line counts those and Kuifje's one app, on two Hohenheims.
+            ApiSupport.instance(OWN_APP);
+            String dashboard = asAdministrator("/admin/dashboard").body();
+            int tileAt = dashboard.indexOf("data-hh-stat=\"apps\"");
+            assertThat(tileAt).as("step 3b: the dashboard draws the Apps tile").isNotNegative();
+            int tile = number(dashboard.substring(tileAt, dashboard.indexOf("</pl-stat-card>", tileAt)),
+                ">\\s*(\\d+)\\s*<", "the dashboard's Apps tile");
+            int countLine = number(masterApps(""), "(\\d+) apps? on 2 Hohenheims", "the Apps list's count line");
+            assertThat(tile).as("step 3b: the tile counts the master's apps as its installation does")
+                .isEqualTo(InstallationCounts.read().apps()).isPositive();
+            assertThat(countLine).as("step 3b: the count line adds Kuifje's one app to the tile's")
+                .isEqualTo(tile + 1);
             //     A kind whose list hides some rows by a base of its own lists Kuifje's only as the master judges
             //     them against it: Kuifje's addresses, which it serves only while their site lives (the very base of
             //     the master's address list), are listed under Kuifje, and so is the site they serve.
@@ -1052,8 +1077,12 @@ class LinkedServersJourneyTest {
             awaitSyncs();
             String stackBase = "/admin/" + HohenheimSlugs.STACKS + "/" + peer + "-" + stackKey;
             String stackPage = stackBase + "/page/" + RecordOverview.SLUG;
-            assertThat(rowOf(masterApps("carried-stack"), "carried-stack")).as("step 11c: its row opens that page")
-                .contains(stackPage);
+            //      A stack is no app (board FO137: what its services are made from): the master's Stacks list holds
+            //      Kuifje's beside its own, its row opening that page; the Apps list has no row of it.
+            assertThat(rowOf(masterList(HohenheimSlugs.STACKS, "carried-stack"), "carried-stack"))
+                .as("step 11c: its row on the Stacks list opens that page").contains("Kuifje").contains(stackPage);
+            assertThat(titled(masterApps("carried-stack"), "carried-stack")).as("step 11c: no row of the Apps list")
+                .isNull();
             HttpResponse<String> stackShown = asAdministrator(stackPage);
             assertThat(stackShown.statusCode()).as("step 11c: the master's page of Kuifje's stack").isEqualTo(200);
             assertThat(stackShown.body()).as("step 11c: by Kuifje's facts, offering what Kuifje tells")
@@ -1865,10 +1894,10 @@ class LinkedServersJourneyTest {
         return String.valueOf((Object) site.get(SiteModel.ID));
     }
 
-    /** Makes {@code count} sites on Kuifje in one commit and waits until the master took them in. */
-    private static void grow(ForkedHohenheim kuifje, int count) {
+    /** Asks Kuifje to make things in one commit ("sites 6", "apps 33") and waits until the master took them in. */
+    private static void grow(ForkedHohenheim kuifje, String ask) {
         try {
-            assertThat(kuifje.ask("sites " + count)).isEqualTo("ok");
+            assertThat(kuifje.ask(ask)).isEqualTo("ok");
             settle(kuifje);
         } catch (Exception failed) {
             throw new IllegalStateException(failed);
@@ -1957,6 +1986,13 @@ class LinkedServersJourneyTest {
             }
         }
         return "0";
+    }
+
+    /** @return the number a text says where {@code pattern}'s one group stands, its first match */
+    private static int number(String text, String pattern, String where) {
+        Matcher found = Pattern.compile(pattern, Pattern.MULTILINE).matcher(text);
+        assertThat(found.find()).as("%s says a number", where).isTrue();
+        return Integer.parseInt(found.group(1));
     }
 
     /** @return what an answer says after its word */

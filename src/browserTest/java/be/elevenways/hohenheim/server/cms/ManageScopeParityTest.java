@@ -168,8 +168,9 @@ class ManageScopeParityTest extends HohenheimTestBase {
             }
         }
 
-        // 4. The /manage Apps list is read from those same two lists: the tenant's authored instance and its live
-        //    site, never the generated instance it was granted too, nor the soft-deleted site.
+        // 4. The /manage Apps list is read from the Instances list: the tenant's authored instance, never the
+        //    generated instance it was granted too; its live site is an address, read from the Sites list beside it
+        //    (its dashboard's attention reads its verdict), never the soft-deleted one.
         Panel manage = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.MANAGE));
         Set<String> apps = new LinkedHashSet<>();
         for (AppDirectory.App app : AppDirectory.read(manage, tenant)) {
@@ -179,8 +180,16 @@ class ManageScopeParityTest extends HohenheimTestBase {
         }
         Set<Object> liveSites = resourceIds(Projection.of(SiteParts.manage()), tenant);
         assertThat(apps)
-            .as("step 4: the tenant's apps are its authored instance and the live site it manages")
-            .containsExactlyInAnyOrder("workload-" + authoredInstanceId, "website-" + liveSites.iterator().next());
+            .as("step 4: the tenant's one app is its authored instance")
+            .containsExactly("workload-" + authoredInstanceId);
+        Set<String> websites = new LinkedHashSet<>();
+        for (AppDirectory.App site : AppDirectory.websites(manage, tenant)) {
+            if (site.cells().name().startsWith(PREFIX)) {
+                websites.add(site.cells().key());
+            }
+        }
+        assertThat(websites).as("step 4: its live site is an address of its own, read from its Sites list")
+            .containsExactly("website-" + liveSites.iterator().next());
         for (AppDirectory.App app : AppDirectory.read(manage, tenant)) {
             assertThat(app.cells().host()).as("step 4: the delegated panel names no host").isNull();
         }

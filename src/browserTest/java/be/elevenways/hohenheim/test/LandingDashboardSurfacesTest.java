@@ -63,10 +63,10 @@ import static org.junit.jupiter.api.Assertions.assertAll;
  * own journey (DashboardAttentionJourneyTest, OnboardingChecklistTest, DashboardRoleGatingTest, ManagePanelJourneyTest).
  *
  * AIDEV-NOTE: the fixture decides which widgets the operator's tree draws and how many items their data holds. Its
- * only site has no address and so serves nobody: "Put your first app online" stays TODO with its Open link and the
- * Apps tile reads "1 with a problem". Its never-checked host makes the Hosts tile "1 waiting". The open admission and
- * backups steps present the attention items stating their stage, so the attention band, holding nothing else, is not
- * drawn under the open checklist.
+ * only site has no address and so serves nobody: "Put your first app online" stays TODO with its Open link. A site is
+ * no app (board FO137), yet an install holding one is no fresh install: the five tiles stand above the checklist. The
+ * open admission and backups steps present the attention items stating their stage, so the attention band, holding
+ * nothing else, is not drawn under the open checklist.
  *
  * AIDEV-NOTE: the attention widget reads JVM-global inputs other classes of a lane change (so: pin
  * every input the test does not own, never compare host state). {@link #pinAttentionInputs} sets the settings and

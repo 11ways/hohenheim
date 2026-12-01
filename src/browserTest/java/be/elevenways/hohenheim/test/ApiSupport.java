@@ -5,8 +5,10 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
 import be.elevenways.hohenheim.server.cms.InstanceFromTemplatePage;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.text.HtmlEscape;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
@@ -104,6 +106,28 @@ public final class ApiSupport {
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
         Models.get(InstanceModel.class).save(row);
         return row.get(InstanceModel.ID);
+    }
+
+    /**
+     * An instance of a kind only another record makes (a stack's service, a managed database's container), stopped,
+     * written in its owner's scope as that owner writes it: outside that scope the row is read-only.
+     *
+     * @param source the owner's generated-rows source (StackInstances.SOURCE, DatabaseInstances.SOURCE)
+     * @return what deletes it again, in that same scope
+     */
+    public static Runnable ownedInstance(String source, Identifier owner, int ownerId, String kind, String name,
+                                         int hostId) {
+        InstanceModel instances = Models.get(InstanceModel.class);
+        Row row = instances.createEmptyRow();
+        OwnedInstances.inScopeUnchecked(source, owner, ownerId, () -> {
+            row.set(InstanceModel.NAME, name);
+            row.set(InstanceModel.KIND, kind);
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "nginx")));
+            row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+            row.set(InstanceModel.HOST_ID, hostId);
+            instances.save(row);
+        });
+        return () -> OwnedInstances.inScopeUnchecked(source, owner, ownerId, () -> HardDeletes.row(instances, row));
     }
 
     /**

@@ -70,9 +70,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The master's Apps list in the browser with linked servers, one answering and two silent: every server's apps in one
- * list under a Server column and a count line, the silent servers' receding with when they were last seen (the time
- * alone today, the day with it before) under the notice over the rows, and the Server filter offering every server,
- * this one first, uncounted, a silent one in the board's words.
+ * list under a Hohenheim column and a count line, the silent servers' receding under the notice over the rows, and the
+ * Hohenheim filter offering every server, this one first, uncounted, a silent one in the board's words. Their sites and
+ * stacks, no apps since board FO137, stand on the Sites and Stacks lists, opening their pages there.
  *
  * AIDEV-NOTE: it writes the list, the list with its Server filter open, a linked server's app page and a silent
  * server's, to build/apps-across-servers-screenshots:
@@ -96,58 +96,68 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         Row site = ownSite("robbedoes-blog");
         Row ownApp = ownWorkload("robbedoes-api");
         try {
-            // 1. Kuifje answers and told two apps; Gaston stopped answering a moment ago and told one; Haddock last
-            //    answered three days ago and told one.
+            // 1. Kuifje answers and told two apps, a site of its own and a stack; Gaston stopped answering a moment ago
+            //    and told an app and a site; Haddock last answered three days ago and told the same.
             UUID kuifje = server("Kuifje", Now.instant(), null);
             UUID gaston = server("Gaston", Now.instant().minusSeconds(60), LinkFailure.UNREACHABLE);
             UUID haddock = server("Haddock", Now.instant().minus(Duration.ofDays(3)), LinkFailure.UNREACHABLE);
             servers.add(kuifje);
             servers.add(gaston);
             servers.add(haddock);
-            AppFacts own = AppDirectory.operatorFacts().stream().filter(facts -> "robbedoes-blog".equals(facts.name()))
+            AppFacts ownSiteFacts = AppDirectory.operatorFacts().stream()
+                .filter(facts -> "robbedoes-blog".equals(facts.name())).findFirst().orElseThrow();
+            AppFacts own = AppDirectory.operatorFacts().stream().filter(facts -> "robbedoes-api".equals(facts.name()))
                 .findFirst().orElseThrow();
-            // kuifje-shop's main address is the one Kuifje's own page marks (the told primary), not the first kept.
-            keep(kuifje, new AppFacts(own.source(), 101, "kuifje-shop", own.kind(),
-                new SiteHostnamesCell("shop.kuifje.test", 1), own.host(), own.https(), own.health(), own.started(),
-                "https://shop.kuifje.test"));
+            // kuifje-shop's main address is the one Kuifje's own page marks (the told primary), not the first kept: a
+            // site of its own, whose page reads what Kuifje told of it, never an app of the Apps list (board FO137).
+            keep(kuifje, new AppFacts(ownSiteFacts.source(), 101, "kuifje-shop", ownSiteFacts.kind(), null, null,
+                new SiteHostnamesCell("shop.kuifje.test", 1), ownSiteFacts.host(), ownSiteFacts.https(),
+                ownSiteFacts.health(), ownSiteFacts.started(), "https://shop.kuifje.test"));
             told(kuifje, own, 102, "kuifje-wiki");
-            told(gaston, own, 201, "gaston-forum");
-            told(haddock, own, 301, "haddock-docs");
+            told(gaston, own, 202, "gaston-worker");
+            told(gaston, ownSiteFacts, 201, "gaston-forum");
+            told(haddock, own, 302, "haddock-wiki");
+            told(haddock, ownSiteFacts, 301, "haddock-docs");
             AppFacts workload = new AppFacts(AppDirectory.Source.WORKLOAD, 103, "kuifje-api",
-                InstanceModel.KIND.getValues().get("hohenheim:docker_container").getLabel(), own.address(), "kuifje",
-                own.https(), own.health(), Now.instant().minus(Duration.ofHours(2)));
+                InstanceModel.KIND.getValues().get("hohenheim:docker_container").getLabel(), own.madeFrom(),
+                own.madeFromNote(), own.address(), "kuifje", own.https(), own.health(),
+                Now.instant().minus(Duration.ofHours(2)));
             keep(kuifje, workload);
-            // The records the apps are made of, as the master keeps them: each app's page opens on them.
+            // The records the apps, sites and stacks are made of, as the master keeps them: each page opens on them.
             heldWorkload(kuifje, 103, "kuifje-api");
             heldEstate(kuifje, 101, "kuifje-shop", "shop.kuifje.test", "kuifje-shop.example");
             heldEstate(gaston, 201, "gaston-forum", "forum.gaston.test");
+            heldEstate(haddock, 301, "haddock-docs", "docs.haddock.test");
             heldStack(kuifje, 104, "kuifje-stack", own);
 
-            // 2. One list: the master's app and both servers' apps, each under its server's name.
+            // 2. One list of apps: the master's app and the servers' apps, each under its Hohenheim's name, what each
+            //    is made from in its own column; a site of its own and a stack are no apps and have no row.
             navigateToApp("/admin/" + HohenheimSlugs.APPS);
             waitForHydration();
             Locator rows = page.locator("pl-table-body pl-table-row");
-            for (String[] app : new String[][] {{"robbedoes-blog", "Robbedoes"}, {"kuifje-shop", "Kuifje"},
-                    {"kuifje-wiki", "Kuifje"}, {"gaston-forum", "Gaston"}}) {
+            for (String[] app : new String[][] {{"robbedoes-api", "Robbedoes"}, {"kuifje-api", "Kuifje"},
+                    {"kuifje-wiki", "Kuifje"}, {"gaston-worker", "Gaston"}}) {
                 Locator row = rows.filter(new Locator.FilterOptions().setHasText(app[0]));
                 BoundedAssertions.assertThat(row).isVisible();
                 assertThat(row.locator("pl-table-cell[data-column='server']").textContent().trim())
-                    .as("step 2: %s under its server", app[0]).isEqualTo(app[1]);
+                    .as("step 2: %s under its Hohenheim", app[0]).isEqualTo(app[1]);
+            }
+            assertThat(page.locator("pl-table-head[data-column='server']").textContent())
+                .as("step 2: the column names the Hohenheim").contains("Hohenheim");
+            assertThat(rows.filter(new Locator.FilterOptions().setHasText("robbedoes-api"))
+                .locator("pl-table-cell[data-column='made_from']").textContent())
+                .as("step 2: made from its image, Docker beside it").contains("Image alpine").contains("Docker");
+            for (String notAnApp : List.of("robbedoes-blog", "kuifje-shop", "gaston-forum", "kuifje-stack")) {
+                assertThat(rows.filter(new Locator.FilterOptions().setHasText(notAnApp)).count())
+                    .as("step 2: %s is no app", notAnApp).isZero();
             }
 
-            // 3. The silent servers' apps recede with when their server was last seen, as a plain line: the time alone
-            //    today, the day with it before; an answering server's do not.
-            Locator silent = rows.filter(new Locator.FilterOptions().setHasText("gaston-forum"));
+            // 3. The silent servers' apps recede, drawing no state glyph; an answering server's do not. When each
+            //    server was last seen is said by the notice (step 4) and by the Sites list's rows (step 8).
+            Locator silent = rows.filter(new Locator.FilterOptions().setHasText("gaston-worker"));
             assertThat(silent.getAttribute("inactive")).as("step 3: the silent server's row recedes").isNotNull();
-            Locator seen = silent.locator("pl-table-cell[data-column='https']");
-            assertThat(seen.textContent().trim()).as("step 3: seen today, the time alone")
-                .matches("Last seen \\d{1,2}:\\d{2}( [AP]M)?");
-            assertThat(seen.locator("pl-badge").count()).as("step 3: a plain line, no badge").isZero();
-            assertThat(rows.filter(new Locator.FilterOptions().setHasText("haddock-docs"))
-                .locator("pl-table-cell[data-column='https']").textContent().trim())
-                .as("step 3: seen before today, the day with the time").startsWith("Last seen ")
-                .doesNotMatch("Last seen \\d{1,2}:\\d{2}( [AP]M)?");
-            assertThat(rows.filter(new Locator.FilterOptions().setHasText("kuifje-shop")).getAttribute("inactive"))
+            assertThat(silent.locator("pl-state-glyph").count()).as("step 3: no state glyph").isZero();
+            assertThat(rows.filter(new Locator.FilterOptions().setHasText("kuifje-api")).getAttribute("inactive"))
                 .as("step 3: an answering server's row does not").isNull();
 
             // 4. The notice stands over the rows, not above the heading, and the count line says what the list holds.
@@ -157,9 +167,10 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             assertThat(page.locator("[data-cms-list-notice]").textContent().trim()).as("step 4: none above the heading")
                 .isEmpty();
             assertThat(page.locator("[data-cms-list-tool-note]").textContent().trim()).as("step 4: the count line")
-                .matches("\\d+ apps on 4 servers");
+                .matches("\\d+ apps on 4 Hohenheims");
             page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("apps-across-servers.png"))
                 .setFullPage(true));
+            shots("v3-apps-list");
             // 4b. The dashboard's Apps tile counts this server's apps, the list's own share of that count line, and
             //     says so in words while the list holds the linked servers' too: one fact, from the list's one home.
             int ownApps = AppDirectory.read(Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN)),
@@ -170,15 +181,16 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             BoundedAssertions.assertThat(tile).isVisible();
             assertThat(tile.innerText()).as("step 4b: THE ASSERTION -- this server's apps, said to be this server's")
                 .contains("Apps on Robbedoes").contains(String.valueOf(ownApps));
+            shots("v3-dashboard");
             navigateToApp("/admin/" + HohenheimSlugs.APPS);
             waitForHydration();
 
-            // 5. The Server filter, after the others, offers every server uncounted, this one first, a silent one as
-            //    the board words it.
+            // 5. The filters as board FO137 draws them, Made from first; the Hohenheim filter, after the others,
+            //    offers every server uncounted, this one first, a silent one as the board words it.
             click("[data-cms-filter-toggle]");
             assertThat(page.locator("[data-cms-filter-bar] .cms-filter-field[data-filter-name]").evaluateAll(
-                "fields => fields.map(field => field.dataset.filterName)")).as("step 5: Kind, Host, State, Server")
-                .isEqualTo(List.of("type", "host", "state", "server"));
+                "fields => fields.map(field => field.dataset.filterName)")).as("step 5: Made from, Server, State,"
+                + " Hohenheim").isEqualTo(List.of("made_from", "host", "state", "server"));
             Locator filter = page.locator("[data-cms-filter-bar] [data-filter-name='server'] pl-select");
             BoundedAssertions.assertThat(filter).isVisible();
             waitForReactiveIdle();
@@ -338,6 +350,21 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 if (HohenheimSlugs.SITES.equals(list[0])) {
                     BoundedAssertions.assertThat(listed.filter(new Locator.FilterOptions()
                         .setHasText("robbedoes-blog"))).isVisible();
+                    //    A site is no app since board FO137: this list is where a linked server's are reached, each
+                    //    opening its page here; a silent server's say when it was last seen as a plain line, the
+                    //    time alone today, the day with it before.
+                    assertThat(listed.filter(new Locator.FilterOptions().setHasText("kuifje-shop"))
+                        .locator("a[href*='/" + HohenheimSlugs.SITES + "/" + peerOf(kuifje) + "-101/']").count())
+                        .as("step 8: Kuifje's site opens its page here").isPositive();
+                    Locator seen = listed.filter(new Locator.FilterOptions().setHasText("gaston-forum"))
+                        .locator("pl-table-cell[data-column='tls']");
+                    assertThat(seen.textContent().trim()).as("step 8: seen today, the time alone")
+                        .matches("Last seen \\d{1,2}:\\d{2}( [AP]M)?");
+                    assertThat(seen.locator("pl-badge").count()).as("step 8: a plain line, no badge").isZero();
+                    assertThat(listed.filter(new Locator.FilterOptions().setHasText("haddock-docs"))
+                        .locator("pl-table-cell[data-column='tls']").textContent().trim())
+                        .as("step 8: seen before today, the day with the time").startsWith("Last seen ")
+                        .doesNotMatch("Last seen \\d{1,2}:\\d{2}( [AP]M)?");
                 }
                 Locator answering = listed.filter(new Locator.FilterOptions().setHasText(list[2]));
                 BoundedAssertions.assertThat(answering).isVisible();
@@ -355,6 +382,19 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve(list[0] + "-across-servers.png"))
                     .setFullPage(true));
             }
+            //    The Stacks list holds Kuifje's stack beside this server's, under Kuifje's name, its row opening the
+            //    page step 6 drew: a stack is what its services are made from, no app of the Apps list.
+            navigateToApp("/admin/" + HohenheimSlugs.STACKS);
+            waitForHydration();
+            Locator heldStackRow = page.locator("pl-table-body pl-table-row")
+                .filter(new Locator.FilterOptions().setHasText("kuifje-stack"));
+            BoundedAssertions.assertThat(heldStackRow).isVisible();
+            assertThat(heldStackRow.locator("pl-table-cell[data-column='server']").textContent().trim())
+                .as("step 8: Kuifje's stack under Kuifje").isEqualTo("Kuifje");
+            assertThat(heldStackRow.locator("a[href*='/" + HohenheimSlugs.STACKS + "/" + peerOf(kuifje) + "-104/']")
+                .count()).as("step 8: its row opens its page here").isPositive();
+            page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve(HohenheimSlugs.STACKS
+                + "-across-servers.png")).setFullPage(true));
 
             // 9. Each list stays open while Kuifje tells of a new site, its address and its certificate: the new
             //    thing joins the open list by itself, no reload.
@@ -534,8 +574,8 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
 
     /** {@link #told(UUID, AppFacts, int, String)}, telling where its Open site goes. */
     private static void told(UUID server, AppFacts own, int id, String name, String open) {
-        keep(server, new AppFacts(own.source(), id, name, own.kind(), own.address(), own.host(), own.https(),
-            own.health(), own.started(), open));
+        keep(server, new AppFacts(own.source(), id, name, own.kind(), own.madeFrom(), own.madeFromNote(),
+            own.address(), own.host(), own.https(), own.health(), own.started(), open));
     }
 
     /** @return the key the master keeps a linked server's records under */
@@ -575,7 +615,8 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         stack.set(StackModel.STATUS, StackModel.STATUS_INACTIVE);
         keep(server, StackModel.MODEL_ID, String.valueOf(id), name, portable(stacks, stack));
         keep(server, new AppFacts(AppDirectory.Source.STACK, id, name,
-            HohenheimMicrocopy.APP_LIST.of("stack_kind").withArg("count", 2), null, "kuifje", null, own.health(), null));
+            HohenheimMicrocopy.APP_LIST.of("stack_kind").withArg("count", 2), null, null, null, "kuifje", null,
+            own.health(), null));
         keep(server, CarriedOperations.OFFERS, CarriedOperations.offerKey(StackModel.MODEL_ID, String.valueOf(id)),
             String.valueOf(id), Zenit.DRY.toJson(Map.of(StackOperations.DEPLOY.id().toString(), Map.of())));
     }

@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.source.GitSourceSchema;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.orm.field.DoubleField;
@@ -258,6 +259,11 @@ public final class ApplicationKind implements InstanceKindHandler {
     @Override public Icon getIcon() { return Icon.of("rocket"); }
 
     @Override public PutOnlineGroup putOnlineGroup() { return PutOnlineGroup.OWN_CODE; }
+
+    @Override
+    public @NonNull Microcopy madeFrom(@NonNull Map<String, Object> settings) {
+        return InstanceKindHandler.madeFromCode(settings);
+    }
 
     @Override public BadgeColor color() { return ColorHue.INDIGO; }
 

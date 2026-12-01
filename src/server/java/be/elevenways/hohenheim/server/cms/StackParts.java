@@ -55,6 +55,7 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -140,10 +141,10 @@ public final class StackParts {
             .standsUnder(HohenheimSlugs.APPS)
             .reads(ResourceReads.rows())
             // Name and description are all a stack carries.
-            .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL).facets().ruleFilters()
+            .list(ClusterLists.listing(ResourceList.rows(table).chrome(ListChrome.MINIMAL).facets().ruleFilters()
                 .search(StackModel.NAME, StackModel.DESCRIPTION)
                 .computed(Objects.requireNonNull(table.column(LAST_FAILURE_COLUMN)),
-                    (stack, request) -> StackFailures.reasonOf(stack))
+                    (stack, request) -> StackFailures.reasonOf(stack)), HELD)
                 .build())
             .form(ResourceForm.<Row>of(form)
                 // The server pick defaults to the local daemon (ensuring its row exists for the picker).
@@ -185,13 +186,22 @@ public final class StackParts {
     }
 
     /**
-     * The stacks of the servers this one manages, as it keeps them, opened on this page for an administrator; a
-     * stack is an app, so the lists' words are the apps'.
+     * The stacks of the servers this one manages, as it keeps them, listed beside this server's own for an
+     * administrator and opened on this page (its overview drawn from what that server told). Since board FO137 a stack
+     * is what its services, each an app, are made from, never an app of the Apps list, so this list is where a linked
+     * server's stacks are reached.
+     *
+     * AIDEV-NOTE: a held stack's cells are its kept values, never a read of this server's under its id: its host is a
+     * relation the framework titles from the hosts kept of that server, its last failure is not told.
      */
     private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("stack"),
             access -> List.copyOf(ClusterLists.rows(Models.get(StackModel.class), StackModel.MODEL_ID)),
-            "held_band", "list_app_count")
+            "held_band_stacks", "list_stack_count")
+        .cells((row, column) -> row instanceof KeptRow kept && !kept.readable()
+            ? StackModel.NAME.getName().equals(column.name()) ? kept.title() : null
+            : column.source() == null ? null : row.get(column.source().getName()))
         .health(stack -> AppOverview.heldHealth(stack, AppDirectory.Source.STACK))
+        .opens(ClusterLists.opensOn(HohenheimSlugs.STACKS))
         .build();
 
     /** @return the services of the stacks, nav-hidden and reached through a stack's Services tab */

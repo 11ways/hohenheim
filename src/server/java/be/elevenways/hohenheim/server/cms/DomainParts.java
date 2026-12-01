@@ -86,6 +86,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -481,7 +482,18 @@ public final class DomainParts {
         if (conduit == null) {
             return (domain, column) -> null;
         }
-        String panelSlug = CmsSupport.panelSlug(conduit);
+        Function<Row, @Nullable StateLineCell> cells = certificateCells(domains, access, CmsSupport.panelSlug(conduit));
+        return (domain, column) -> CERTIFICATE_COLUMN.equals(column.name()) ? cells.apply(domain) : null;
+    }
+
+    /**
+     * The HTTPS cell of each of these addresses as the Addresses list draws it, its sites, the working names and the
+     * certificate rows each read once for all of them: the list's column and the dashboard's Addresses tile, one
+     * reading.
+     */
+    static @NonNull Function<Row, @Nullable StateLineCell> certificateCells(@NonNull List<Row> domains,
+                                                                          @NonNull AccessContext access,
+                                                                          @NonNull String panelSlug) {
         Set<Integer> siteIds = new LinkedHashSet<>();
         for (Row domain : domains) {
             siteIds.add(domain.get(SiteDomainModel.SITE_ID));
@@ -489,10 +501,7 @@ public final class DomainParts {
         Map<Integer, List<Row>> sites = KeyedRows.byAsked(Models.get(SiteModel.class).find(), SiteModel.ID, siteIds);
         Set<String> working = AppHealth.workingNames();
         Supplier<List<Row>> certificates = AppHealth.certificateRows(access);
-        return (domain, column) -> {
-            if (!CERTIFICATE_COLUMN.equals(column.name())) {
-                return null;
-            }
+        return domain -> {
             Integer siteId = domain.get(SiteDomainModel.SITE_ID);
             List<Row> site = siteId == null ? null : sites.get(siteId);
             return certificateCell(domain, SiteParts.tlsPassthrough(site == null || site.isEmpty() ? null

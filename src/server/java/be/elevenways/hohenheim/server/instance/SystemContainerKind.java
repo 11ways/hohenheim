@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.util.EnvVars;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
@@ -131,6 +132,18 @@ public final class SystemContainerKind implements InstanceKindHandler {
     public Icon getIcon() { return Icon.of("cubes"); }
 
     @Override public PutOnlineGroup putOnlineGroup() { return PutOnlineGroup.MACHINE; }
+
+    /** A whole Linux system from its image ("Linux system, images:debian/12"), LXC beside it. */
+    @Override
+    public @NonNull Microcopy madeFrom(@NonNull Map<String, Object> settings) {
+        return HohenheimMicrocopy.APP_LIST.of("made_from_system")
+            .withArg("image", RawValues.trimmed(settings.get(IMAGE.getName())));
+    }
+
+    @Override
+    public @NonNull Microcopy madeFromNote() {
+        return HohenheimMicrocopy.APP_LIST.of("made_from_lxc");
+    }
 
     @Override
     public BadgeColor color() { return ColorHue.GREEN; }

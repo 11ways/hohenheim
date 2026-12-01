@@ -79,8 +79,13 @@ public final class ManageDashboard extends PanelDashboard {
         Panel manage = PanelRegistry.getBySlug(HohenheimSlugs.MANAGE);
         List<AppDirectory.App> apps = manage == null ? List.of() : AppDirectory.read(manage, accessContext);
         List<WidgetInstance> widgets = new ArrayList<>();
+        // A tenant's own site that turns visitors away is no app, yet his band says so as its page leads with it.
+        List<AppDirectory.App> attended = new ArrayList<>(apps);
+        if (manage != null) {
+            attended.addAll(AppDirectory.websites(manage, accessContext));
+        }
         widgets.add(AdminDashboard.section(new WidgetInstance(HohenheimWidgets.ATTENTION.id(), Map.of())
-            .withData(attention(apps))));
+            .withData(attention(attended))));
         List<WidgetInstance> lead = new ArrayList<>(2);
         lead.add(new WidgetInstance(HohenheimWidgets.APPS.id(), Map.of()).withData(AdminDashboard.appsBand(
             HohenheimMicrocopy.MANAGE_DASHBOARD.of("apps"), apps, accessContext)));

@@ -8015,7 +8015,7 @@
       "scope": "instance_overview"
     },
     {
-      "text": "Host",
+      "text": "Server",
       "scope": "app_list"
     }
   ],
@@ -9634,6 +9634,8 @@
       "scope": "put_online"
     }
   ],
+  "stack_card": {"text": "Een stack", "scope": "put_online"},
+  "stack_card_help": {"text": "Apps die samen online gaan vanuit één compose-bestand; elk ervan is een app.", "scope": "put_online"},
   "catalog_import_action": {
     "text": "Importeer {$app}",
     "scope": "template_import"
@@ -12152,7 +12154,7 @@
       "scope": "database_engine"
     },
     {
-      "text": "Alles wat u online hebt gezet: websites, apps, virtuele machines en stacks.",
+      "text": "Alles wat Hohenheim voor u draaiende houdt, een rij per app.",
       "scope": "app"
     },
     {
@@ -16628,17 +16630,12 @@
       "scope": "onboarding"
     }
   ],
-  "new_server": {"text": "Nieuwe server", "scope": "app_list"},
-  "plural_at_door": [
-    {"text": "Servers en sites", "scope": "app_list"},
-    {"text": "servers en sites", "scope": "app_list", "case": "sentence"}
-  ],
-  "lead_at_door": {"text": "De servers en sites van het project, en of ze werken.", "scope": "app_list"},
+  "new_server": {"text": "Nieuwe app", "scope": "app_list"},
+  "lead_at_door": {"text": "De apps van het project, en of ze werken.", "scope": "app_list"},
   "empty_at_door": {"text": "Er staat nog niets van het project online.", "scope": "app_list"},
   "band": {"text": "Wat het doet", "scope": "app_list"},
   "band_running": {"text": "Draait", "scope": "app_list"},
   "band_stopped": {"text": "Gestopt", "scope": "app_list"},
-  "band_sites": {"text": "Sites", "scope": "app_list"},
   "online_column": {"text": "Online", "scope": "app_list"},
   "app_memory_column": {"text": "Geheugen", "scope": "app_list"},
   "app_cpu_column": {"text": "CPU", "scope": "app_list"},
@@ -16650,18 +16647,16 @@
     "text": ".match {$count :integer}\none {{Stack met 1 service}}\n* {{Stack met {$count :integer} services}}",
     "scope": "app_list"
   },
-  "type_workload": {
-    "text": "App",
-    "scope": "app_list"
-  },
-  "type_website": {
-    "text": "Website",
-    "scope": "app_list"
-  },
-  "type_stack": {
-    "text": "Stack",
-    "scope": "app_list"
-  },
+  "made_from": {"text": "Gemaakt van", "scope": "app_list"},
+  "made_from_image": {"text": "Image {$image}", "scope": "app_list"},
+  "made_from_system": {"text": "Linux-systeem, {$image}", "scope": "app_list"},
+  "made_from_code": {"text": "Code, {$repository}", "scope": "app_list"},
+  "made_from_own_code": {"text": "Uw code", "scope": "app_list"},
+  "made_from_stack": {"text": "Stack {$stack}", "scope": "app_list"},
+  "made_from_docker": {"text": "Docker", "scope": "app_list"},
+  "made_from_lxc": {"text": "LXC", "scope": "app_list"},
+  "hohenheim_column": {"text": "Hohenheim", "scope": "app_list"},
+  "list_hohenheim_count": {"text": ".match {$count :integer}\none {{1 Hohenheim}}\n* {{{$count :integer} Hohenheims}}", "scope": "app_list"},
   "state_ok": [
     {
       "text": "Werkt",
@@ -18678,19 +18673,31 @@
     "scope": "dashboard"
   },
   "stat_apps_live": {
-    "text": ".match {$count :integer}\none {{1 live}}\n* {{{$count :integer} live}}",
+    "text": ".match {$count :integer}\none {{1 draait}}\n* {{{$count :integer} draaien}}",
+    "scope": "dashboard"
+  },
+  "stat_apps_off": {
+    "text": ".match {$count :integer}\none {{1 uitgeschakeld}}\n* {{{$count :integer} uitgeschakeld}}",
     "scope": "dashboard"
   },
   "stat_apps_problem": {
     "text": ".match {$count :integer}\none {{1 met een probleem}}\n* {{{$count :integer} met een probleem}}",
     "scope": "dashboard"
   },
-  "stat_certs_attention": {
-    "text": ".match {$count :integer}\none {{1 vraagt aandacht}}\n* {{{$count :integer} vragen aandacht}}",
+  "stat_addresses_https": {
+    "text": ".match {$count :integer}\none {{1 zonder werkende HTTPS}}\n* {{{$count :integer} zonder werkende HTTPS}}",
     "scope": "dashboard"
   },
-  "stat_certs_next": {
-    "text": "De eerstvolgende {$expiry}",
+  "stat_databases_servers": {
+    "text": ".match {$count :integer}\none {{op 1 databaseserver}}\n* {{op {$count :integer} databaseservers}}",
+    "scope": "dashboard"
+  },
+  "stat_databases": {
+    "text": "Databases",
+    "scope": "dashboard"
+  },
+  "stat_servers": {
+    "text": "Servers",
     "scope": "dashboard"
   },
   "stat_backups_value": {
@@ -18714,7 +18721,7 @@
     "scope": "host_admission"
   },
   "tally_refusing": {
-    "text": ".match {$count :integer}\none {{1 weigert nieuwe apps}}\n* {{{$count :integer} weigeren nieuwe apps}}",
+    "text": ".match {$count :integer}\none {{1 neemt geen nieuwe apps aan}}\n* {{{$count :integer} nemen geen nieuwe apps aan}}",
     "scope": "host_admission"
   },
   "tally_paused": {
@@ -22186,6 +22193,8 @@
   "held_band_certificates": {"text": ".match {$day :string}\ntoday {{{$server} antwoordt niet sinds {$since :time}. Zijn certificaten staan er zoals hij ze had toen hij het laatst antwoordde.}}\n* {{{$server} antwoordt niet sinds {$since :datetime}. Zijn certificaten staan er zoals hij ze had toen hij het laatst antwoordde.}}", "scope": "app_list"},
   "list_template_count": {"text": ".match {$count :integer}\none {{1 sjabloon}}\n* {{{$count :integer} sjablonen}}", "scope": "app_list"},
   "held_band_templates": {"text": ".match {$day :string}\ntoday {{{$server} antwoordt niet sinds {$since :time}. Zijn sjablonen staan er zoals hij ze had toen hij het laatst antwoordde.}}\n* {{{$server} antwoordt niet sinds {$since :datetime}. Zijn sjablonen staan er zoals hij ze had toen hij het laatst antwoordde.}}", "scope": "app_list"},
+  "list_stack_count": {"text": ".match {$count :integer}\none {{1 stack}}\n* {{{$count :integer} stacks}}", "scope": "app_list"},
+  "held_band_stacks": {"text": ".match {$day :string}\ntoday {{{$server} antwoordt niet sinds {$since :time}. Zijn stacks staan er zoals hij ze had toen hij het laatst antwoordde.}}\n* {{{$server} antwoordt niet sinds {$since :datetime}. Zijn stacks staan er zoals hij ze had toen hij het laatst antwoordde.}}", "scope": "app_list"},
   "held_unreadable_told": {"text": "Deze server kan niet lezen wat {$server} vertelde; werk deze server bij", "scope": "app_list"},
   "list_app_count": {"text": ".match {$count :integer}\none {{1 app}}\n* {{{$count :integer} apps}}", "scope": "app_list"},
   "list_server_count": {"text": ".match {$count :integer}\none {{1 server}}\n* {{{$count :integer} servers}}", "scope": "app_list"},

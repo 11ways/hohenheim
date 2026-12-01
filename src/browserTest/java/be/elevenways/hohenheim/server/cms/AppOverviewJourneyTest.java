@@ -99,12 +99,11 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
                 .contains("href=\"http://healthy.app-journey.test")
                 .contains("Open site");
 
-            // 1d. The trail reads Apps / the site: the Apps list shows the site's row, so its own list is never a crumb
-            //     ("Apps / Sites / site" was a defect fixed on purpose).
-            InOrder.assertThat(trailOf(page)).as("step 1d: the trail leads to Apps, then names the site")
-                .contains("\"/admin/" + HohenheimSlugs.APPS + "\"", "app-journey-healthy");
-            assertThat(trailOf(page)).as("step 1d: and never through the Sites list")
-                .doesNotContain("\"/admin/" + HohenheimSlugs.SITES + "\"");
+            // 1d. The trail reads Apps / Sites / the site: a site of its own is an address, never an app (board FO137),
+            //     so its own list, which stands under Apps, is the crumb that holds its row.
+            InOrder.assertThat(trailOf(page)).as("step 1d: the trail leads to Apps, its Sites list, then the site")
+                .contains("\"/admin/" + HohenheimSlugs.APPS + "\"", "\"/admin/" + HohenheimSlugs.SITES + "\"",
+                    "app-journey-healthy");
 
             // 2. A name forced to HTTPS without a working certificate is the error page visitors get: said plainly,
             //    with the fix offered right there, and the address marked as not working.

@@ -11,11 +11,14 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.HeldRecords.Holder;
 import be.elevenways.zenit.cms.common.resource.PlacedCreates;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -23,6 +26,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.peer.PeerRecordModel;
 import be.elevenways.zenit.common.routing.RouteScope;
+import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.peer.HeldRows;
 import be.elevenways.zenit.server.peer.KeptRow;
@@ -36,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -78,18 +83,35 @@ final class ClusterLists {
                                                        @NonNull Function<T, @Nullable Holder> holder,
                                                        @NonNull Function<T, String> key, @NonNull String things,
                                                        @NonNull String count) {
+        return declare(id, records, holder, key, things, count, "server_column", "list_server_count");
+    }
+
+    /**
+     * {@link #declare} whose column and count line name the linked installations in words of the list's own (the
+     * Apps list's "Hohenheim", whose Server column names the machine an app runs on, board FO137).
+     *
+     * @param column  the column's and the filter's word, an APP_LIST key
+     * @param servers the count line's word for the installations ("on 2 Hohenheims"), an APP_LIST key taking
+     *                {@code count}
+     */
+    static <T> HeldRecords.@NonNull Builder<T> declare(@NonNull Identifier id,
+                                                       @NonNull Function<AccessContext, List<T>> records,
+                                                       @NonNull Function<T, @Nullable Holder> holder,
+                                                       @NonNull Function<T, String> key, @NonNull String things,
+                                                       @NonNull String count, @NonNull String column,
+                                                       @NonNull String servers) {
         return HeldRecords.of(id, ClusterLists::shows, records, holder, key)
             .ownName(LinkedServers::ownName)
             // What a linked server tells lands in its kept records and states and in its link's last seen.
             .heardFrom(PeerRecordModel.MODEL_ID, LinkedServerModel.MODEL_ID)
-            .words(new HeldRecords.Words(HohenheimMicrocopy.APP_LIST.of("server_column"),
+            .words(new HeldRecords.Words(HohenheimMicrocopy.APP_LIST.of(column),
                 HohenheimMicrocopy.APP_LIST.of("server_all"),
                 held -> HohenheimMicrocopy.APP_LIST.of("server_silent_option").withArg("server", held.name()),
                 (held, access) -> notice(held, things, access.getReader()),
-                (listed, servers) -> HohenheimMicrocopy.APP_LIST.of("list_on_servers")
+                (listed, linked) -> HohenheimMicrocopy.APP_LIST.of("list_on_servers")
                     .withArg("records", HohenheimMicrocopy.APP_LIST.of(count).withArg("count", listed))
-                    .withArg("servers", HohenheimMicrocopy.APP_LIST.of("list_server_count")
-                        .withArg("count", servers))));
+                    .withArg("servers", HohenheimMicrocopy.APP_LIST.of(servers)
+                        .withArg("count", linked))));
     }
 
     /** {@link #declare} of a row list whose held things are kept rows ({@link #rows}). */
@@ -99,6 +121,16 @@ final class ClusterLists {
         return declare(id, records, ClusterLists::holderOf,
             row -> row instanceof KeptRow kept ? kept.listKey() : String.valueOf((Object) row.get("id")), things,
             count);
+    }
+
+    /**
+     * @param slug the entry whose page serves a held record of the list (its opensHeld or held list)
+     * @return where a held kept row's title leads: its record's overview on that entry here, under its list key; a
+     *         thing that leaves a list (a site off the Apps list, board FO137) stays reached from its own list
+     */
+    static @NonNull BiFunction<Row, PanelRequest, @Nullable RouteTarget> opensOn(@NonNull String slug) {
+        return (row, request) -> row instanceof KeptRow kept
+            ? CmsRoutes.subpage(request.panelSlug(), slug, kept.listKey(), RecordOverview.SLUG) : null;
     }
 
     /**

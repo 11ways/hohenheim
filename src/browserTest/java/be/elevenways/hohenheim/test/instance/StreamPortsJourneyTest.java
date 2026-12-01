@@ -208,11 +208,14 @@ class StreamPortsJourneyTest extends HohenheimTestBase {
                 .isEqualTo("u5:moved");
         }
 
-        // 8. The Apps list shows the mail server as one row naming every port, the emptied stream nowhere.
+        // 8. A stream is an address, no app (board FO137): the Apps list holds none of them, and the Sites list
+        //    shows the mail server as one row naming every port, the emptied stream nowhere.
         String apps = adminGet("/admin/" + HohenheimSlugs.APPS + "?text=r5-mail").body();
-        assertThat(rows(apps, "website-" + mailId)).as("step 8: one row for the mail server").isEqualTo(1);
-        assertThat(rows(apps, "website-" + secondId)).as("step 8: none for the emptied stream").isZero();
-        assertThat(apps).as("step 8: THE ASSERTION, its ports summed up in the row")
+        assertThat(rows(apps, "website-" + mailId)).as("step 8: no app row for the mail server's address").isZero();
+        String sites = adminGet("/admin/" + HohenheimSlugs.SITES + "?text=r5-mail").body();
+        assertThat(rows(sites, String.valueOf(mailId))).as("step 8: one address row for the mail server").isEqualTo(1);
+        assertThat(rows(sites, String.valueOf(secondId))).as("step 8: none for the emptied stream").isZero();
+        assertThat(sites).as("step 8: THE ASSERTION, its ports summed up in the row")
             .contains(port.get(0) + ", " + port.get(1) + ", " + port.get(3) + ", " + port.get(4) + ", "
                 + port.get(5));
 
