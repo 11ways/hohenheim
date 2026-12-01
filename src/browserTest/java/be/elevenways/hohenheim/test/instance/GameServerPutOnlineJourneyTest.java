@@ -782,11 +782,20 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 Map.of("game", moved), PublishedPortProbe.local(), InstanceStatus.RUNNING, null);
             String container = daemon.seedRunning(appId, 25565, server.port());
             try {
-                InstanceFigures.Untold owed = InstanceFigures.read(movedTarget, null).untold().get("players");
+                InstanceFigures.Figure owedRead = InstanceFigures.read(movedTarget, null);
+                InstanceFigures.Untold owed = owedRead.untold().get("players");
                 assertThat(owed.why()).as("step 3c: THE ASSERTION, the owed deploy is the reason")
                     .isEqualTo(InstanceFigures.Why.DEPLOY_OWED);
                 assertThat(MicrocopyText.say(owed.words())).as("step 3c: in words naming the port and the deploy")
                     .contains("does not publish host port " + moved).contains("deploy it to put them in place");
+                //     Said once, on the state, never again on each fact it silences (R7's R5: game_state, players,
+                //     version and motd each said it).
+                assertThat(owedRead.untold().values()).as("step 3c: several facts silenced by it")
+                    .filteredOn(untold -> untold.why() == InstanceFigures.Why.DEPLOY_OWED).hasSizeGreaterThan(1);
+                assertThat(GameReads.linesOf(GamePackages.of(app), owedRead, TenantConduits.operator()).stream()
+                        .filter(line -> line.value().contains("deploy it to put them in place"))
+                        .map(RecordReadLines.Line::name).toList())
+                    .as("step 3c: THE ASSERTION, the owed deploy said once, on the state").containsExactly("game_state");
                 //     The read's state follows those facts: an answering figure (another of its asks answered, as
                 //     RCON did on R6's moved status port) whose fact owes the deploy says the deploy is owed, never
                 //     "answering" beside "nothing answered".

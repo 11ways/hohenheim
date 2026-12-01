@@ -31,7 +31,7 @@
     "scope": "violations"
   },
   "database_instance_server_mismatch": {
-    "text": "Databank '{$name}' loopt op {$server} terwijl de app op {$instance_server} loopt; een linknetwerk bestaat enkel op de daemon die ze delen",
+    "text": "Databank '{$name}' loopt op {$server} terwijl de app op {$instance_server} loopt; een databank kan enkel gekoppeld worden aan een app op dezelfde server",
     "scope": "violations"
   },
   "database_name_taken": {
@@ -4436,7 +4436,7 @@
   },
   "delete_confirm": [
     {
-      "text": "Database '{$database}' loskoppelen van app '{$instance}'? De bereikbaarheid wordt bij het bevestigen meteen ingetrokken bij de daemon, en de geinjecteerde {$prefix}-variabelen verdwijnen bij de volgende uitrol van de app. De database zelf en de gegevens blijven behouden.",
+      "text": "Database '{$database}' loskoppelen van app '{$instance}'? De app kan haar niet meer bereiken zodra u bevestigt, en de geinjecteerde {$prefix}-variabelen verdwijnen bij de volgende uitrol van de app. De database zelf en de gegevens blijven behouden.",
       "scope": "instance_database"
     },
     {
@@ -7026,12 +7026,12 @@
     "text": "De app kon na de opname niet opnieuw gestart worden: {$reason}",
     "scope": "violations"
   },
-  "instance_workload_absent": {
-    "text": "App {$name} heeft geen app bij de daemon; deploy ze eerst",
-    "scope": "violations"
-  },
+  "instance_workload_absent": [
+    {"text": "{$name} is niet gedeployed, dus er is er nog niets van om te back-uppen of te herstellen; deploy ze eerst", "scope": "violations"},
+    {"text": "{$name} is niet gedeployed, dus er is er nog niets van om te back-uppen of te herstellen; deploy ze eerst met deploy", "scope": "violations", "target": "tool"}
+  ],
   "instance_unreachable": {
-    "text": "De daemon voor app {$name} is onbereikbaar",
+    "text": "De host van {$name} antwoordt nu niet, dus er is niets gedaan; probeer het later opnieuw",
     "scope": "violations"
   },
   "instance_backup_target_none": [
@@ -7123,11 +7123,11 @@
     "scope": "violations"
   },
   "snapshot_missing": {
-    "text": "De daemon heeft snapshot {$snapshot} van {$name} niet meer; herstel geweigerd",
+    "text": "Snapshot {$snapshot} van {$name} staat niet meer op zijn host, dus er is niets hersteld",
     "scope": "violations"
   },
   "snapshot_delete_failed": {
-    "text": "Kon snapshot {$snapshot} niet verwijderen bij de daemon: {$reason}",
+    "text": "Kon snapshot {$snapshot} niet verwijderen, dus ze blijft bewaard: {$reason}",
     "scope": "violations"
   },
   "backup_payload_mismatch": {
@@ -15318,7 +15318,7 @@
     "scope": "violations"
   },
   "database_engine_host_mismatch": {
-    "text": "Databaseserver '{$name}' draait op {$server} terwijl de database op {$database_server} draait; een koppelnetwerk bestaat alleen op de daemon die ze delen",
+    "text": "Databaseserver '{$name}' draait op {$server} terwijl de database op {$database_server} draait; een database kan alleen een databaseserver op haar eigen server gebruiken",
     "scope": "violations"
   },
   "database_logical_name_taken": {
@@ -22469,12 +22469,12 @@
   "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
   "files_failed_volume_full": {"text": "Het volume van de app heeft geen ruimte meer: de schijf waarop het staat is vol. Verwijder bestanden die de app niet meer nodig heeft, of verplaats ze naar een host met meer ruimte.", "scope": "violations"},
   "files_failed_controller_full": {"text": "De tijdelijke map van Hohenheim ({$folder}) heeft geen ruimte meer voor deze bewerking. Een tar of .tar.gz wordt uitgepakt zonder erdoor te gaan; pak een grote .zip opnieuw in als .tar.gz, of maak daar ruimte vrij.", "scope": "violations"},
-  "files_failed_stalled": {"text": "De bestandsbewerking is gestopt: de containerdienst van de server antwoordde niet meer. Probeer het opnieuw; loopt het weer vast, dan moet de host nagekeken worden.", "scope": "violations"},
+  "files_failed_stalled": {"text": "De bestandsbewerking is gestopt: de host van de app antwoordde niet meer. Probeer het opnieuw; loopt het weer vast, dan moet de host nagekeken worden.", "scope": "violations"},
   "files_spool_no_room": {"text": "Dit archief wordt geweigerd, er is niets van geschreven: een .zip wordt eerst in de tijdelijke map van Hohenheim ({$folder}) gezet, die {$free :bytes} vrij heeft terwijl deze {$needed :bytes} nodig heeft. Pak het opnieuw in als .tar.gz, dat wordt uitgepakt waar het staat, of maak daar ruimte vrij.", "scope": "violations"},
-  "instance_backup_no_room": {"text": "{$name} wordt niet geback-upt en blijft draaien: de werkmap {$folder} heeft {$free :bytes} vrij, en een back-up houdt daar {$needed :bytes} vrij voor ze iets vastlegt. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
+  "instance_backup_no_room": {"text": "{$name} wordt niet geback-upt en blijft draaien: de werkmap {$folder} heeft {$free :bytes} vrij, en een back-up houdt daar {$needed :bytes} vrij voor ze iets vastlegt. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen)", "scope": "violations"},
   "instance_backup_past_room": {"text": "De gegevens van {$name} zijn groter dan de werkmap {$folder} kan houden terwijl een back-up gemaakt wordt (tweemaal de gegevens: wat vastgelegd wordt, en het versleutelde archief ernaast; nu {$free :bytes} vrij). Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
-  "instance_backup_no_room_for_data": {"text": "{$name} wordt niet geback-upt en blijft draaien: een back-up van zijn {$data :bytes} heeft {$needed :bytes} vrij nodig in de werkmap {$folder} (wat vastgelegd wordt, het versleutelde archief ernaast, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
-  "backup_restore_in_place_no_room": {"text": "{$name} wordt niet hersteld en blijft draaien: {$backup} ter plaatse herstellen heeft op zijn volst {$needed :bytes} vrij nodig in de werkmap {$folder} (eerst een verse back-up van zijn {$data :bytes}, dan het archief van {$archive :bytes} en de {$restored :bytes} die het uitpakt, elk opgeruimd voor het volgende, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij. Maak daar ruimte vrij, vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen), of herstel naar een nieuwe app.", "scope": "violations"},
+  "instance_backup_no_room_for_data": {"text": "{$name} wordt niet geback-upt en blijft draaien: een back-up van zijn {$data :bytes} heeft {$needed :bytes} vrij nodig in de werkmap {$folder} (wat vastgelegd wordt, het versleutelde archief ernaast, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij: {$short :bytes} te weinig. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen)", "scope": "violations"},
+  "backup_restore_in_place_no_room": {"text": "{$name} wordt niet hersteld en blijft draaien: {$backup} ter plaatse herstellen heeft op zijn volst {$needed :bytes} vrij nodig in de werkmap {$folder} (eerst een verse back-up van zijn {$data :bytes}, dan het archief van {$archive :bytes} en de {$restored :bytes} die het uitpakt, elk opgeruimd voor het volgende, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij: {$short :bytes} te weinig. Maak daar ruimte vrij, vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen), of herstel naar een nieuwe app", "scope": "violations"},
   "staging_kept": [{"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is op de lijsten Back-ups en Databaseback-ups.", "scope": "violations"}, {"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is met delete en zijn code.", "scope": "violations", "target": "tool"}],
   "staging_kept_nothing": {"text": "Hohenheim houdt geen back-up of dump op die schijf.", "scope": "violations"},
   "staging_kept_item": {"text": "{$code} ({$size :bytes})", "scope": "violations"},

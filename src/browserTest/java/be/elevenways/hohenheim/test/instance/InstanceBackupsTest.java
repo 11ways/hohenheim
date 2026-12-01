@@ -233,6 +233,16 @@ class InstanceBackupsTest {
             InstanceService service = new InstanceService();
             InstanceBackups backups = new InstanceBackups();
             int instanceId = instanceRecord("backup-gate-order", hostId);
+            // 0. Before its first deploy there is nothing to back up: refused in words an owner reads, never "the
+            //    daemon", naming the deploy, and to a tool's caller the tool that does it (R7's R1).
+            Violation absent = ((Violations) catchThrowable(() -> backups.backupNow(instanceId, targetId, target)))
+                .all().getFirst();
+            assertThat(absent.message().key()).as("step 0: refused by name").isEqualTo("instance_workload_absent");
+            assertThat(say(absent.message())).as("step 0: THE ASSERTION, in an owner's words")
+                .isEqualTo("backup-gate-order is not deployed, so there is nothing of it to back up or restore yet;"
+                    + " deploy it first");
+            assertThat(say(McpToolSurface.forTool(absent.message()))).as("step 0: and to a tool's caller, the tool")
+                .endsWith("deploy it first with deploy");
             service.deploy(instanceId);
             // A MISCONFIGURED target (no directory): resolving it throws a violation that
             // NAMES the target and its configuration problem, which is operator information.
@@ -295,14 +305,19 @@ class InstanceBackupsTest {
                 .isEqualTo(9 * GIB);
 
             // 4b. Data counted before the stop is judged whole there (2026-11-30: three backups stopped a 4.6 GB world
-            //     and wrote up to 3.8 GB before refusing): twice the data and the reserve, the figures in the words.
+            //     and wrote up to 3.8 GB before refusing): twice the data and the reserve, the figures in the words,
+            //     how much is short among them (R7's R2: the owner subtracted 5.5 from 10.6 himself), and no full stop
+            //     before the kept sentence a refusal joins it to (R7's R2: ".;").
             Throwable tooBig = catchThrowable(() -> InstanceBackups.captureCap(app, staging, 20 * GIB, 10 * GIB));
             assertThat(violationKeys(tooBig)).as("step 4b: refused by name")
                 .startsWith("instance_backup_no_room_for_data staging_kept");
-            assertThat(((Violations) tooBig).all().getFirst().message().args().asMap())
+            Microcopy tooBigWords = ((Violations) tooBig).all().getFirst().message();
+            assertThat(tooBigWords.args().asMap())
                 .as("step 4b: what the data is, what the backup needs and what is free")
                 .containsEntry("data", 10 * GIB).containsEntry("needed", 22 * GIB).containsEntry("free", 20 * GIB)
                 .containsEntry("reserve", 2 * GIB);
+            assertThat(say(tooBigWords)).as("step 4b: THE ASSERTION, the shortfall said, no full stop at its end")
+                .contains("20 GB is free there now: 2 GB short.").doesNotEndWith(".");
             assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, 9 * GIB)).as("step 4b: data that fits")
                 .isEqualTo(9 * GIB);
 
@@ -316,7 +331,8 @@ class InstanceBackupsTest {
 
             // 4d. The refusal names what this server keeps on that staging disk (the backups and dumps its records
             //     store in a folder there), largest first, each by its code and size, and how to delete them: the
-            //     lists on a screen, the delete tool and its code to a tool's caller (brief F27).
+            //     lists on a screen, the delete tool and its code to a tool's caller (brief F27). Six are all named,
+            //     the sixth never hidden as "1 more" (R7's R2); a seventh sums the last two.
             Row beside = Models.get(BackupTargetModel.class).createEmptyRow();
             beside.set(BackupTargetModel.NAME, "backup-kept-beside");
             beside.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
@@ -324,26 +340,26 @@ class InstanceBackupsTest {
                 targetRoot.toAbsolutePath().toString()));
             Models.get(BackupTargetModel.class).save(beside);
             List<String> keptCodes = new ArrayList<>();
-            for (long size : List.of(GIB, 3 * GIB)) {
-                Row kept = Models.get(InstanceBackupModel.class).createEmptyRow();
-                kept.set(InstanceBackupModel.INSTANCE_ID, instanceId);
-                kept.set(InstanceBackupModel.TARGET_ID, beside.get(BackupTargetModel.ID));
-                kept.set(InstanceBackupModel.REMOTE_KEY, "kept-beside-" + size);
-                kept.set(InstanceBackupModel.SIZE_BYTES, size);
-                Models.get(InstanceBackupModel.class).save(kept);
-                keptCodes.addFirst(RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
-                    String.valueOf((Object) kept.get(InstanceBackupModel.ID))));
+            for (long size : List.of(GIB, 2 * GIB, 3 * GIB, 4 * GIB, 5 * GIB, 6 * GIB)) {
+                keptCodes.addFirst(keptBackup(instanceId, beside, size));
             }
             Violation keptSaid = ((Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot, GIB,
                 null))).all().get(1);
             String onScreen = say(keptSaid.message());
             InOrder.assertThat(onScreen).as("step 4d: THE ASSERTION, the largest first, by code and size, and where to"
                     + " delete them on a screen")
-                .contains(keptCodes.get(0) + " (3 GB)", keptCodes.get(1) + " (1 GB)",
+                .contains(keptCodes.get(0) + " (6 GB)", keptCodes.get(4) + " (2 GB)", keptCodes.get(5) + " (1 GB)",
                     "delete what is no longer needed on the Backups and Database backups lists");
+            assertThat(onScreen).as("step 4d: THE ASSERTION, the sixth named, never \"1 more\"")
+                .doesNotContain("more");
             assertThat(say(McpToolSurface.forTool(keptSaid.message()))).as("step 4d: THE ASSERTION, and to a tool's "
                     + "caller the tool that deletes them")
-                .contains(keptCodes.get(0) + " (3 GB)").contains("with delete and its code");
+                .contains(keptCodes.get(0) + " (6 GB)").contains("with delete and its code");
+            keptBackup(instanceId, beside, GIB);
+            String seventh = say(((Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot, GIB,
+                null))).all().get(1).message());
+            InOrder.assertThat(seventh).as("step 4d: a seventh: five named, the last two summed")
+                .contains(keptCodes.get(4) + " (2 GB)", "2 more (2 GB)");
             Models.get(InstanceBackupModel.class).find()
                 .where(InstanceBackupModel.TARGET_ID.eq(beside.get(BackupTargetModel.ID))).delete();
             Models.get(BackupTargetModel.class).delete(beside);
@@ -1622,6 +1638,18 @@ class InstanceBackupsTest {
 
     private static String remoteKeyOf(int backupId) {
         return BackupLaneFixture.remoteKeyOf(backupId);
+    }
+
+    /** @return the code of a backup of the instance stored in the target's folder, of the given size */
+    private static String keptBackup(int instanceId, Row target, long size) {
+        Row kept = Models.get(InstanceBackupModel.class).createEmptyRow();
+        kept.set(InstanceBackupModel.INSTANCE_ID, instanceId);
+        kept.set(InstanceBackupModel.TARGET_ID, target.get(BackupTargetModel.ID));
+        kept.set(InstanceBackupModel.REMOTE_KEY, "kept-beside-" + Uuids.v7());
+        kept.set(InstanceBackupModel.SIZE_BYTES, size);
+        Models.get(InstanceBackupModel.class).save(kept);
+        return RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf((Object) kept.get(
+            InstanceBackupModel.ID)));
     }
 
     private static String violationKeys(Throwable thrown) {

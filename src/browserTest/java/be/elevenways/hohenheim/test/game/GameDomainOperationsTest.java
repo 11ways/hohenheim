@@ -764,14 +764,15 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: and written back")
                     .contains(survivalLine);
                 //     The same write once more comes out byte-identical to his file, Hohenheim's line put back: one
-                //     judgement for every lane, nothing written and no reload typed, said (R6: it rewrote the file and
-                //     reloaded the proxy).
+                //     judgement for every lane, nothing written and no reload typed, said, and never "done" beside it
+                //     (R6: it rewrote the file and reloaded the proxy; R7's R4: "done:" beside "Already the same").
                 int reloadsBefore = Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites().size();
                 String sameAgain = called(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
                     "content", motd.replace(survivalLine, "")), "step 9b");
                 answers.add(sameAgain);
                 assertThat(sameAgain).as("step 9b: THE ASSERTION, an identical result is no write")
-                    .contains("Already the same: " + HIS_CONFIG + ".").doesNotContain("Written into");
+                    .contains("Already the same: " + HIS_CONFIG + ".").doesNotContain("Written into")
+                    .doesNotContain("done:");
                 assertThat(Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites())
                     .as("step 9b: and no reload typed").hasSize(reloadsBefore);
                 answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",

@@ -345,12 +345,14 @@ public final class InstanceFileOperations {
                                @NonNull Function<Row, FileRoot> rootOf, @NonNull Predicate<Row> offered) {
         OperationHandlers.attach(read).applies(offered::test)
             .handle(call -> read(rootOf.apply(call.subject()), Objects.requireNonNull(call.input()).path()));
+        // A write that found the file already holding exactly its content answers no path: nothing was done, and the
+        // write said so itself (OwnedFileParts.landing), so no "done" stands beside "Already the same" (R4).
         OperationHandlers.attach(write).applies(offered::test).handle(call -> {
             WriteInput input = Objects.requireNonNull(call.input());
             String path = Objects.requireNonNull(input.path());
-            new FileVerbs().write(rootOf.apply(call.subject()), path,
+            boolean written = new FileVerbs().write(rootOf.apply(call.subject()), path,
                 Objects.requireNonNullElse(input.content(), "").getBytes(StandardCharsets.UTF_8));
-            return path;
+            return written ? path : null;
         });
         OperationHandlers.attach(makeFolder).applies(offered::test).handle(call -> {
             String path = Objects.requireNonNull(Objects.requireNonNull(call.input()).path());

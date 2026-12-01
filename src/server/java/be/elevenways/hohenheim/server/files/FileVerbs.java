@@ -64,10 +64,18 @@ public final class FileVerbs {
         record(FileRoot.app(instanceId), HohenheimActivityAction.FILES_UPLOAD, volumeRoot + "/" + relativePath);
     }
 
-    /** The automation API's or a tool's write replaced a file. */
-    public void write(@NonNull FileRoot root, @NonNull String path, byte @NonNull [] content) {
-        this.files.write(root, path, content);
+    /**
+     * The automation API's or a tool's write replaced a file; one that already held exactly the content is no write,
+     * and no history line.
+     *
+     * @return whether anything was written ({@link InstanceFiles#write})
+     */
+    public boolean write(@NonNull FileRoot root, @NonNull String path, byte @NonNull [] content) {
+        if (!this.files.write(root, path, content)) {
+            return false;
+        }
         record(root, HohenheimActivityAction.FILES_WRITE, path);
+        return true;
     }
 
     public void makeDirectory(@NonNull FileRoot root, @NonNull String path) {

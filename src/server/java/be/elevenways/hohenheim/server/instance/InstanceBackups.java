@@ -1930,6 +1930,7 @@ public final class InstanceBackups {
         if (dataBytes != null && backupRoom(dataBytes) > freeBytes) {
             throw noRoom(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_room_for_data")
                 .withArg("name", name).withArg("data", dataBytes).withArg("needed", backupRoom(dataBytes))
+                .withArg("short", backupRoom(dataBytes) - freeBytes)
                 .withArg("reserve", reserve).withArg("free", freeBytes).withArg("folder", folder), staging);
         }
         return cap;
@@ -1940,7 +1941,10 @@ public final class InstanceBackups {
         return Math.addExact(Math.multiplyExact(STAGED_COPIES, dataBytes), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
     }
 
-    /** How many of the largest backups and dumps a refusal for room names one by one; the rest are summed. */
+    /**
+     * How many of the largest backups and dumps a refusal for room names one by one; the rest are summed, unless the
+     * rest is one that may be named, which is then named: naming it takes the room "1 more" would.
+     */
     private static final int KEPT_NAMED = 5;
 
     /**
@@ -2002,22 +2006,36 @@ public final class InstanceBackups {
         List<Microcopy> named = new ArrayList<>();
         int others = 0;
         long othersBytes = 0;
+        Kept extra = null;
         for (Kept one : kept) {
-            String code = named.size() < KEPT_NAMED && ReadableRecords.readable(one.readModel(), one.readId())
+            String code = named.size() <= KEPT_NAMED && ReadableRecords.readable(one.readModel(), one.readId())
                 ? RecordCodes.codeUnjudged(one.model(), String.valueOf(one.id())) : null;
-            if (code == null) {
+            if (code != null && named.size() == KEPT_NAMED) {
+                // One past the bound: named only when nothing else is left to sum.
+                extra = one;
+                named.add(item(code, one));
+            } else if (code == null) {
                 others++;
                 othersBytes += one.bytes();
             } else {
-                named.add(HohenheimMicrocopy.VIOLATIONS.of("staging_kept_item").withArg("code", code)
-                    .withArg("size", one.bytes()));
+                named.add(item(code, one));
             }
+        }
+        if (extra != null && others > 0) {
+            named.removeLast();
+            others++;
+            othersBytes += extra.bytes();
         }
         if (others > 0) {
             named.add(HohenheimMicrocopy.VIOLATIONS.of("staging_kept_others").withArg("count", others)
                 .withArg("size", othersBytes));
         }
         return HohenheimMicrocopy.VIOLATIONS.of("staging_kept").withArg("kept", List.copyOf(named));
+    }
+
+    /** @return one kept backup or dump as a refusal for room names it: its code and size */
+    private static @NonNull Microcopy item(@NonNull String code, @NonNull Kept one) {
+        return HohenheimMicrocopy.VIOLATIONS.of("staging_kept_item").withArg("code", code).withArg("size", one.bytes());
     }
 
     /**
@@ -2069,6 +2087,7 @@ public final class InstanceBackups {
             throw noRoom(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_in_place_no_room")
                 .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
                 .withArg("backup", InstanceBackupModel.title(backup)).withArg("needed", needed)
+                .withArg("short", needed - free)
                 .withArg("data", dataBytes).withArg("archive", archive.longValue())
                 .withArg("restored", restoredBytes.longValue())
                 .withArg("reserve", DatabaseBackups.DUMP_FREE_RESERVE_BYTES).withArg("free", free)

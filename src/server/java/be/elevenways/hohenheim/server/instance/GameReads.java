@@ -66,7 +66,8 @@ public final class GameReads {
 
     /**
      * One app's read lines: each action its package declares, the state its server last told and each fact's value
-     * or why it is untold.
+     * or why it is untold; a reason the state line already says (an owed deploy) is said there once, never again on
+     * each fact it silences (R5: one sentence four times).
      *
      * @param figure what its server last told, null while nothing was asked
      */
@@ -75,7 +76,8 @@ public final class GameReads {
                                                               @NonNull AccessContext access) {
         List<RecordReadLines.Line> said = new ArrayList<>();
         for (GamePackage.Action action : declared.actions().values()) said.add(actionLine(action));
-        said.add(new RecordReadLines.Line(STATE_LINE, stateSaid(figure, access)));
+        String state = stateSaid(figure, access);
+        said.add(new RecordReadLines.Line(STATE_LINE, state));
         if (figure != null) {
             for (GamePackage.Fact fact : declared.facts().values()) {
                 Object value = figure.state() == LiveFigureState.ANSWERING ? figure.facts().get(fact.name()) : null;
@@ -83,7 +85,8 @@ public final class GameReads {
                 if (value != null) {
                     said.add(new RecordReadLines.Line(fact.name(), saidValue(fact, value, figure, access)));
                 } else if (untold != null) {
-                    said.add(new RecordReadLines.Line(fact.name(), access.text(untold.words())));
+                    String why = access.text(untold.words());
+                    if (!why.equals(state)) said.add(new RecordReadLines.Line(fact.name(), why));
                 }
             }
         }

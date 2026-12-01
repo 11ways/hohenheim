@@ -171,9 +171,12 @@ final class HohenheimDataTools {
         return McpResponse.create().line(code == null ? "done" : "snapshot: " + code);
     }
 
-    /** The path a file write, delete or move acted on; a path is what someone typed. */
+    /**
+     * The path a file write, delete or move acted on; a path is what someone typed. A write that wrote nothing says only
+     * what it told (OperationTold), never "done".
+     */
     private static @NonNull McpResponse fileDone(@NonNull McpToolContext context, @Nullable String path) {
-        return McpResponse.create().untrustedLine("done: ", "path", path);
+        return path == null ? McpResponse.create() : McpResponse.create().untrustedLine("done: ", "path", path);
     }
 
     /** A folder's entries, folders first, or a file's text; a binary file by its size alone. */
