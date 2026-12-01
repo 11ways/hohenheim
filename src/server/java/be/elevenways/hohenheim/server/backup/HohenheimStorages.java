@@ -23,7 +23,6 @@ import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
-import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.storage.DeclaredStorage;
 import be.elevenways.zenit.server.storage.DeclaredStorages;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
@@ -345,25 +344,6 @@ public final class HohenheimStorages implements DeclaredStorages {
     /** @return the kind the row names, a former spelling read through the storage kind registry */
     public static @NonNull Identifier kindOf(@NonNull Row row) {
         return StorageKindRegistry.current(trimmed(row.get(BackupTargetModel.KIND)));
-    }
-
-    /**
-     * The folder of this server a storage keeps its files in.
-     *
-     * AIDEV-NOTE: a relative folder resolves against the settings root, as {@code Storages.resolveLocal} (private to
-     * the storage layer) opens it; keep the two in step.
-     *
-     * @return the folder, null for a storage kept elsewhere
-     */
-    public static @Nullable Path localFolderOf(@NonNull Row row) {
-        Identifier kind = kindOf(row);
-        if (!LocalFolderStorageKind.ID.equals(kind)) {
-            return null;
-        }
-        Object folder = StorageKindRegistry.settingsOf(kind, RawValues.map(row.get(BackupTargetModel.SETTINGS)))
-            .get(LocalFolderStorageKind.FOLDER.getName());
-        return folder instanceof String text && !text.isBlank()
-            ? ServerZenitRuntime.SETTINGS_ROOT.resolve(text.trim()).toAbsolutePath().normalize() : null;
     }
 
     /**

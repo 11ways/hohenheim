@@ -77,11 +77,13 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.storage.StorageAdapter;
+import be.elevenways.zenit.server.storage.StorageKinds;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -1948,16 +1950,11 @@ public final class InstanceBackups {
     private static final int KEPT_NAMED = 5;
 
     /**
-     * A refusal for room on a staging disk, with what this server keeps on that disk said as its own second sentence.
-     *
-     * AIDEV-NOTE: two violations, never the kept sentence as an argument of the first: each is then worded for its
-     * surface on its own (a tool's caller reads "with delete and its code" where a screen says the lists, through the
-     * catalog's tool target), which an argument nested in a message is not.
+     * A refusal for room on a staging disk, ending in what this server keeps on that disk ({@link #keptBeside}), which
+     * a tool's caller reads in its own tool words (McpToolSurface.forTool words the sentences a message carries).
      */
     private static @NonNull Violations noRoom(@NonNull Microcopy words, @NonNull Path staging) {
-        Violations refused = Violations.ofForm(words);
-        refused.addAll(Violations.ofForm(keptBeside(staging)));
-        return refused;
+        return Violations.ofForm(words.withArg("kept", keptBeside(staging)));
     }
 
     /**
@@ -1973,7 +1970,9 @@ public final class InstanceBackups {
         List<Integer> folders = new ArrayList<>();
         if (disk != null) {
             for (Row target : Models.get(BackupTargetModel.class).find().all()) {
-                Path folder = HohenheimStorages.localFolderOf(target);
+                Identifier kind = HohenheimStorages.kindOf(target);
+                Path folder = StorageKinds.localFolder(kind, StorageKindRegistry.settingsOf(kind,
+                    RawValues.map(target.get(BackupTargetModel.SETTINGS))));
                 if (folder != null && disk.equals(DiskSpace.storeOf(folder))) {
                     folders.add(target.get(BackupTargetModel.ID));
                 }

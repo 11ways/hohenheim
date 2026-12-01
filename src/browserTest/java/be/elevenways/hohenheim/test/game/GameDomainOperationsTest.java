@@ -588,14 +588,25 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 "backend_app", netherCode), "step 7"));
             answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", otherProxyCode, "name", "spare",
                 "backend_app", gypsumCode), "step 7"));
-            answers.add(called(admin, "game_address_set", Map.of("address", extraAddress,
-                "backend_app", netherCode, "proxy_app", otherProxyCode, "fallbacks", List.of("spare")), "step 7"));
+            String extraRouted = called(admin, "game_address_set", Map.of("address", extraAddress,
+                "backend_app", netherCode, "proxy_app", otherProxyCode, "fallbacks", List.of("spare")), "step 7");
+            answers.add(extraRouted);
             probe.reset();
             called(admin, "list", Map.of("kind", "proxy_backend"), "step 7");
             assertThat(probe.roundTrips()).as("step 7: two more backends, the same reads").isEqualTo(backendReads);
             probe.reset();
             called(admin, "list", Map.of("kind", "game_address"), "step 7");
             assertThat(probe.roundTrips()).as("step 7: one more address, the same reads").isEqualTo(addressReads);
+
+            // 7b. A proxy's own backends and addresses, by its code: `of` reads the field naming the proxy app, though
+            //     the backend app is an app too (rehearsal R7 answered "Unknown parameter 'of'").
+            assertThat(called(admin, "list", Map.of("kind", "proxy_backend", "of", otherProxyCode), "step 7b"))
+                .as("step 7b: THE ASSERTION, the other proxy's backends alone").contains("nether").contains("spare")
+                .doesNotContain("heliodor").doesNotContain("creative");
+            String extraMapping = HohenheimAppPartToolsTest.codeIn(extraRouted, "GD");
+            assertThat(called(admin, "list", Map.of("kind", "game_address", "of", otherProxyCode), "step 7b"))
+                .as("step 7b: its address alone").containsPattern(extraMapping + "(?![0-9])")
+                .doesNotContainPattern(creativeMapping + "(?![0-9])");
 
             // 8. A trashed or removed app (destroy's cleanup) leaves nothing behind: its address and its backend go,
             //    and no fallback names it any more.

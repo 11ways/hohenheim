@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.model;
 
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
@@ -16,6 +17,7 @@ import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -69,10 +71,13 @@ public class GameDomainModel extends Model {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("game_backend"))
             .help(HohenheimMicrocopy.HELP.of("game_backend")).build());
 
+    /** The proxy app, which an assistant names by its code ({@code list kind=game_address of=AP12}). */
     public static final IntegerField PROXY_INSTANCE_ID = SCHEMA.addField(
         IntegerField.builder().name("proxy_instance_id").required()
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("game_proxy"))
-            .help(HohenheimMicrocopy.HELP.of("game_proxy")).build());
+            .help(HohenheimMicrocopy.HELP.of("game_proxy"))
+            .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(InstanceModel.MODEL_ID)))
+            .build());
 
     /**
      * The names of the proxy's backends players fall back to, in order, when the address's own backend is down: the

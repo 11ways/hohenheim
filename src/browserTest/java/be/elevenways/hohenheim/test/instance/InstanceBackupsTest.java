@@ -295,8 +295,8 @@ class InstanceBackupsTest {
             Row app = Models.get(InstanceModel.class).findById(instanceId);
             Path staging = Path.of("/srv/staging");
             Throwable noRoom = catchThrowable(() -> InstanceBackups.captureCap(app, staging, GIB, null));
-            assertThat(violationKeys(noRoom)).as("step 4: refused by name, what is kept on that disk said beside it")
-                .startsWith("instance_backup_no_room staging_kept");
+            assertThat(violationKeys(noRoom)).as("step 4: refused by name, what is kept on that disk said in it")
+                .isEqualTo("instance_backup_no_room ");
             assertThat(((Violations) noRoom).all().getFirst().message().args().asMap())
                 .as("step 4: the folder, what is free and the reserve")
                 .containsEntry("folder", staging.toAbsolutePath().toString()).containsEntry("free", GIB)
@@ -306,18 +306,20 @@ class InstanceBackupsTest {
 
             // 4b. Data counted before the stop is judged whole there (2026-11-30: three backups stopped a 4.6 GB world
             //     and wrote up to 3.8 GB before refusing): twice the data and the reserve, the figures in the words,
-            //     how much is short among them (R7's R2: the owner subtracted 5.5 from 10.6 himself), and no full stop
-            //     before the kept sentence a refusal joins it to (R7's R2: ".;").
+            //     how much is short among them (R7's R2: the owner subtracted 5.5 from 10.6 himself), and one full stop
+            //     between them and the kept sentence the refusal carries, never ".;" (R7's R2).
             Throwable tooBig = catchThrowable(() -> InstanceBackups.captureCap(app, staging, 20 * GIB, 10 * GIB));
-            assertThat(violationKeys(tooBig)).as("step 4b: refused by name")
-                .startsWith("instance_backup_no_room_for_data staging_kept");
+            assertThat(violationKeys(tooBig)).as("step 4b: refused by name, in one refusal")
+                .isEqualTo("instance_backup_no_room_for_data ");
             Microcopy tooBigWords = ((Violations) tooBig).all().getFirst().message();
             assertThat(tooBigWords.args().asMap())
                 .as("step 4b: what the data is, what the backup needs and what is free")
                 .containsEntry("data", 10 * GIB).containsEntry("needed", 22 * GIB).containsEntry("free", 20 * GIB)
                 .containsEntry("reserve", 2 * GIB);
-            assertThat(say(tooBigWords)).as("step 4b: THE ASSERTION, the shortfall said, no full stop at its end")
-                .contains("20 GB is free there now: 2 GB short.").doesNotEndWith(".");
+            assertThat(say(tooBigWords)).as("step 4b: THE ASSERTION, the shortfall said, one full stop before the kept"
+                    + " sentence")
+                .contains("20 GB is free there now: 2 GB short.", "(only they can change it). ")
+                .doesNotContain(".;", "..");
             assertThat(InstanceBackups.captureCap(app, staging, 20 * GIB, 9 * GIB)).as("step 4b: data that fits")
                 .isEqualTo(9 * GIB);
 
@@ -331,8 +333,9 @@ class InstanceBackupsTest {
 
             // 4d. The refusal names what this server keeps on that staging disk (the backups and dumps its records
             //     store in a folder there), largest first, each by its code and size, and how to delete them: the
-            //     lists on a screen, the delete tool and its code to a tool's caller (brief F27). Six are all named,
-            //     the sixth never hidden as "1 more" (R7's R2); a seventh sums the last two.
+            //     lists on a screen, the delete tool and its code to a tool's caller, in ONE refusal (brief F27, F31: the
+            //     tool's words reach the sentence the refusal carries). Six are all named, the sixth never hidden as
+            //     "1 more" (R7's R2); a seventh sums the last two.
             Row beside = Models.get(BackupTargetModel.class).createEmptyRow();
             beside.set(BackupTargetModel.NAME, "backup-kept-beside");
             beside.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
@@ -343,22 +346,28 @@ class InstanceBackupsTest {
             for (long size : List.of(GIB, 2 * GIB, 3 * GIB, 4 * GIB, 5 * GIB, 6 * GIB)) {
                 keptCodes.addFirst(keptBackup(instanceId, beside, size));
             }
-            Violation keptSaid = ((Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot, GIB,
-                null))).all().get(1);
+            Violations roomless = (Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot, GIB,
+                null));
+            assertThat(roomless.all()).as("step 4d: one refusal").hasSize(1);
+            Violation keptSaid = roomless.all().getFirst();
             String onScreen = say(keptSaid.message());
             InOrder.assertThat(onScreen).as("step 4d: THE ASSERTION, the largest first, by code and size, and where to"
                     + " delete them on a screen")
-                .contains(keptCodes.get(0) + " (6 GB)", keptCodes.get(4) + " (2 GB)", keptCodes.get(5) + " (1 GB)",
+                .contains("Free room there", keptCodes.get(0) + " (6 GB)", keptCodes.get(4) + " (2 GB)",
+                    keptCodes.get(5) + " (1 GB)",
                     "delete what is no longer needed on the Backups and Database backups lists");
             assertThat(onScreen).as("step 4d: THE ASSERTION, the sixth named, never \"1 more\"")
                 .doesNotContain("more");
             assertThat(say(McpToolSurface.forTool(keptSaid.message()))).as("step 4d: THE ASSERTION, and to a tool's "
                     + "caller the tool that deletes them")
-                .contains(keptCodes.get(0) + " (6 GB)").contains("with delete and its code");
+                .contains(keptCodes.get(0) + " (6 GB)").contains("with delete and its code")
+                .doesNotContain("Database backups lists");
             keptBackup(instanceId, beside, GIB);
-            String seventh = say(((Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot, GIB,
-                null))).all().get(1).message());
-            InOrder.assertThat(seventh).as("step 4d: a seventh: five named, the last two summed")
+            Violations seventhRefused = (Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot,
+                GIB, null));
+            assertThat(seventhRefused.all()).as("step 4d: a seventh, still one refusal").hasSize(1);
+            InOrder.assertThat(say(seventhRefused.all().getFirst().message()))
+                .as("step 4d: a seventh: five named, the last two summed")
                 .contains(keptCodes.get(4) + " (2 GB)", "2 more (2 GB)");
             Models.get(InstanceBackupModel.class).find()
                 .where(InstanceBackupModel.TARGET_ID.eq(beside.get(BackupTargetModel.ID))).delete();
@@ -532,7 +541,7 @@ class InstanceBackupsTest {
                         .extracting(Microcopy::key).isEqualTo("backup_restore_in_place_no_room");
                     Throwable plain = catchThrowable(() -> backups.backupNow(instanceId, targetId, target));
                     assertThat(violationKeys(plain)).as("step 2b: a plain backup too")
-                        .startsWith("instance_backup_no_room_for_data staging_kept");
+                        .isEqualTo("instance_backup_no_room_for_data ");
                     assertThat(((Violations) plain).all().getFirst().message().args().asMap())
                         .as("step 2b: with what it needs").containsEntry("data", 1L << 50)
                         .containsEntry("needed", (1L << 51) + 2 * GIB);
