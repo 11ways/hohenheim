@@ -707,7 +707,8 @@ class InstanceBackupsTest {
     /**
      * A plain backup carries the instance's declared host-directory volumes with their contents, and a restore
      * declares them on the new record and lands them on the target host's volume storage, counted in the capacity
-     * check before anything is created.
+     * check before anything is created. An instance whose data is its host volumes alone is backed up and snapshotted
+     * LIVE (each volume read from a snapshot taken for the read), and both restore in place as a replace.
      */
     @Test
     void aPlainBackupCarriesHostVolumesAndARestoreLandsThemOnTheTargetHost() throws Exception {
@@ -762,6 +763,44 @@ class InstanceBackupsTest {
                         .hasContent("kept in home");
                     assertThat(sourceHome.resolve("notes.txt"))
                         .as("step 3: the source keeps its own copy").hasContent("kept in home");
+
+                    // 4. An instance whose data is its host volumes alone is backed up without its workload stopping,
+                    //    and the backup restored in place replaces the volume: a file written since is gone.
+                    int liveId = volumeInstanceRecord("backup-host-live", hostId, Map.of("image", "fake/image"));
+                    restored.add(liveId);
+                    service.deploy(liveId);
+                    Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(liveId))
+                        .assign(InstanceModel.BACKUP_TARGET_ID, targetId).updateAll();
+                    InstanceVolumes.declare(liveId, "data", "/data", null, false);
+                    InstanceVolumes.mountsFor(liveId, hostName, null);
+                    Path world = storage.directoryOf(hostName, InstanceVolumes.hostPathFor(liveId, "data"))
+                        .resolve("world.dat");
+                    Path later = world.resolveSibling("later.dat");
+                    String handle = FakeNativeDaemons.handleOf(liveId);
+                    write(world, "first");
+                    FakeNativeDaemons.STOP_GRACES.remove(handle);
+                    int liveBackup = backups.backupNow(liveId, targetId, target);
+                    assertThat(FakeNativeDaemons.STOP_GRACES).as("step 4: the backup never stopped the workload")
+                        .doesNotContainKey(handle);
+                    assertThat((Object) Models.get(InstanceModel.class).findById(liveId).get(InstanceModel.STATUS))
+                        .as("step 4: it is running as before").isEqualTo(InstanceModel.STATUS_RUNNING);
+                    write(world, "second");
+                    write(later, "written later");
+                    backups.restoreInPlace(liveBackup, () -> { });
+                    assertThat(world).as("step 4: the restore brought the backup's contents back").hasContent("first");
+                    assertThat(later).as("step 4: replaced, not merged").doesNotExist();
+
+                    // 5. A snapshot of it is taken live too, and its restore replaces the volume the same way.
+                    FakeNativeDaemons.STOP_GRACES.remove(handle);
+                    InstanceSnapshots snapshots = new InstanceSnapshots();
+                    int snapshotId = snapshots.create(liveId, null);
+                    assertThat(FakeNativeDaemons.STOP_GRACES).as("step 5: the snapshot never stopped the workload")
+                        .doesNotContainKey(handle);
+                    write(world, "third");
+                    write(later, "written later");
+                    snapshots.restore(snapshotId);
+                    assertThat(world).as("step 5: the snapshot's contents are back").hasContent("first");
+                    assertThat(later).as("step 5: replaced, not merged").doesNotExist();
                 } finally {
                     FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
@@ -1156,12 +1195,26 @@ class InstanceBackupsTest {
             .count();
     }
 
+    /** Write a file of a fake host volume, as its workload would. */
+    private static void write(Path file, String content) {
+        try {
+            Files.writeString(file, content);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /** An instance of the VOLUME-lane fake kind, with one logical volume declared. */
     private static int volumeInstanceRecord(String name, int serverId) {
+        return volumeInstanceRecord(name, serverId, Map.of("image", "fake/image", "volumes", Map.of("data", "/var/data")));
+    }
+
+    /** An instance of the VOLUME-lane fake kind with these settings. */
+    private static int volumeInstanceRecord(String name, int serverId, Map<String, Object> settings) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, FakeNativeDaemons.FakeVolumeSnapshotKind.ID.toString());
-        row.set(InstanceModel.SETTINGS, Map.of("image", "fake/image", "volumes", Map.of("data", "/var/data")));
+        row.set(InstanceModel.SETTINGS, settings);
         row.set(InstanceModel.HOST_ID, serverId);
         Models.get(InstanceModel.class).save(row);
         return row.get(InstanceModel.ID);

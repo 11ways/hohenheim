@@ -397,24 +397,30 @@ public final class InstanceBackups {
                 throw failed;
             }
         } else {
-            // -- capture phase (volume lane: COLD) ------------------------------
+            // -- capture phase (volume lane: COLD for the daemon's volumes) -------
             // AIDEV-NOTE: the stop and the restart stay HERE rather than in the window's
             // plan: an application's serving release that cannot be started again is
             // stamped error on the APPLICATION record, a policy only this lane has. The
             // window still owns the protected status, so it can never outlive a failure.
+            //
+            // AIDEV-NOTE: only the daemon's archive of a container's volumes needs the stop: it is no point in time.
+            // A plain instance whose data is its declared host volumes alone is captured LIVE, each read from a
+            // snapshot taken for it (VolumeOperations.archive), crash consistent like the native lane's export.
             payload = BackupManifest.PAYLOAD_VOLUME_TARS;
+            boolean cold = application || !volumes.isEmpty();
+            String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
             boolean stopped = false;
             Exception captureFailure = null;
             this.instances.leases().requireFence(resolved.serverId());
             ImageIdentity knownImage = applicationImage;
             try {
-                if (wasRunning) {
+                if (wasRunning && cold) {
                     TenantWrites.inAuthorizedOperation(() -> this.instances.stop(runtimeId));
                     stopped = true;
                 }
                 InstanceMaintenanceWindow.run(this.instances, resolved,
                     new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_CAPTURING, false,
-                        InstanceModel.STATUS_STOPPED, false,
+                        cold ? InstanceModel.STATUS_STOPPED : prior, false,
                         InstanceMaintenanceWindow.Failure.HAND_BACK),
                     () -> {
                         Files.createDirectories(staging);
@@ -430,8 +436,9 @@ public final class InstanceBackups {
                         }
                         capturedHolder.add(volumeTars);
                         if (!application) {
-                            hostVolumes.addAll(InstanceVolumes.archiveAll(instanceId, serverName, staging,
-                                cap));
+                            // In a folder of their own: a container volume's tar is named by its settings key.
+                            hostVolumes.addAll(InstanceVolumes.archiveAll(instanceId, serverName,
+                                Files.createDirectories(staging.resolve("host-volumes")), cap));
                         }
                     });
             } catch (IOException | RuntimeException error) {
@@ -1155,15 +1162,14 @@ public final class InstanceBackups {
 
     /**
      * Whether a backup can be restored in place, read from its non-sensitive summary as the offer asks it: a
-     * volume-lane payload of a kind that is no application, carrying no host volumes. {@link #restoreInPlace} asks
-     * the same of the opened archive.
+     * volume-lane payload of a kind that is no application. {@link #restoreInPlace} asks the same of the opened
+     * archive; the host volumes it carries are replaced where their declarations still mount them.
      */
     public static boolean restorableInPlace(@NonNull Row backup) {
         Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
         String kindId = Texts.stringOrNull(summary.get("kind"));
         return kindId != null && InstanceKinds.getHandler(kindId) != null && !InstanceKinds.isReleaseManaged(kindId)
-            && !BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(summary.get("payload"))
-            && InstanceBackupModel.hostVolumesOf(backup).isEmpty();
+            && !BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(summary.get("payload"));
     }
 
     /** {@link #restoreInPlace}'s body; the caller holds the instance's operation lock. */
@@ -1198,9 +1204,6 @@ public final class InstanceBackups {
                     .withArg("payload", manifest.payload())
                     .withArg("kind", kind));
             }
-            if (!manifest.hostVolumes().isEmpty()) {
-                throw unsupportedInPlace(backupId, "it carries host volumes");
-            }
             resolved.requireImage();
             Set<String> carried = new LinkedHashSet<>();
             manifest.volumes().forEach(volume -> carried.add(volume.name()));
@@ -1209,16 +1212,29 @@ public final class InstanceBackups {
                     "backup " + backupId + " carries volumes " + carried + ", instance " + instanceId
                         + " declares " + volumes.keySet());
             }
+            // A host volume lands where its declaration still mounts it, or the restore refuses before anything stops.
+            Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
+            for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
+                if (!volume.declaration().containerPath().equals(declared.get(volume.declaration().name()))) {
+                    throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
+                        "backup " + backupId + " carries host volume " + volume.declaration().name() + " at "
+                            + volume.declaration().containerPath() + ", instance " + instanceId + " declares "
+                            + declared);
+                }
+            }
             RestoreCapacity.require(resolved.serverId(), manifest.totalVolumeBytes());
+            RestoreCapacity.requireVolumeStorage(resolved.serverId(), manifest.totalHostVolumeBytes());
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
             checked.run();
 
             // -- the fresh backup FIRST: its capture and archive are gone before the restore stages its own --------
             int before = backupNow(instanceId);
             Map<String, Path> tars;
+            Map<String, Path> hostTars;
             BackupArchive.Opened opened = openVerified(backup, target, staging);
             try {
                 tars = BackupArchive.extractVolumes(opened, staging.resolve("volumes"));
+                hostTars = BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes"));
             } finally {
                 try {
                     Files.deleteIfExists(opened.zip());
@@ -1233,7 +1249,7 @@ public final class InstanceBackups {
             Resolved current = this.instances.resolve(instanceId);
             InstanceStatus live = current.liveStatus();
             InstanceSnapshots.requirePresent(live, current);
-            InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, credentials,
+            InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, hostTars, credentials,
                 live.running());
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));

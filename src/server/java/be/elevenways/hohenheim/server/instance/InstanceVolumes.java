@@ -482,6 +482,50 @@ public final class InstanceVolumes {
         }
     }
 
+    /**
+     * Replace the contents of the named declared volumes with captured ones: each directory is destroyed and made
+     * again with its quota and the kind's volume owner, then unpacked; a volume not named keeps what it holds.
+     *
+     * AIDEV-NOTE: the REPLACE of an in-place restore (a snapshot's, a backup's), never a merge: what was written since
+     * the capture is gone afterwards, as the named-volume lane's restore removes the volume first. Every name is
+     * checked BEFORE the first directory goes, so a payload naming a volume the owner no longer declares changes
+     * nothing.
+     *
+     * @param contents volume name to the tar {@link #archiveAll} wrote
+     * @throws Violations {@code volume_unknown} naming an undeclared volume, or naming the backend when the host
+     *                    could not remove, create or write one
+     */
+    public static void replaceAll(int ownerInstanceId, @NonNull String serverName,
+                                  @NonNull Map<String, Path> contents, @Nullable Integer ownerUid) {
+        if (contents.isEmpty()) {
+            return;
+        }
+        Map<String, String> declared = declaredPaths(ownerInstanceId);
+        for (String name : contents.keySet()) {
+            if (!declared.containsKey(name)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", name));
+            }
+        }
+        VolumeOperations operations = operationsFor(requireHost(serverName));
+        for (String name : contents.keySet()) {
+            operations.destroy(hostPathFor(ownerInstanceId, name));
+        }
+        restoreAll(ownerInstanceId, serverName, contents, ownerUid);
+    }
+
+    /** @return each declared volume's name to the container path it mounts at, in declaration order */
+    public static @NonNull Map<String, String> declaredPaths(int ownerInstanceId) {
+        Map<String, String> paths = new LinkedHashMap<>();
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            String name = volume.get(InstanceVolumeModel.NAME);
+            String containerPath = volume.get(InstanceVolumeModel.CONTAINER_PATH);
+            if (name != null && containerPath != null && !containerPath.isBlank()) {
+                paths.put(name, containerPath);
+            }
+        }
+        return paths;
+    }
+
     /** @return bytes free on the volume storage of {@code serverName} */
     public static long availableBytesOn(@NonNull String serverName) {
         return operationsFor(requireHost(serverName)).availableBytes(VolumeBackends.volumeRoot());

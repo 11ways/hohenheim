@@ -11,7 +11,6 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstallSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
-import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -139,7 +138,7 @@ public final class InstanceInstalls {
             // A driver with named volumes must be able to wipe them owner-verified; a
             // rootfs-stateful driver (incus) has none -- destroying the workload IS the
             // wipe there, and the install re-creates the rootfs from the image.
-            Map<String, String> logical = logicalVolumes(resolved);
+            Map<String, String> logical = InstanceSnapshots.logicalVolumes(resolved);
             if (!logical.isEmpty()
                     && !(resolved.runtime() instanceof VolumeSnapshotSupport)) {
                 throw HohenheimViolations.instanceRefusal("snapshots_unsupported", resolved.row(), null);
@@ -254,19 +253,6 @@ public final class InstanceInstalls {
         if (live.state() == ContainerState.UNREACHABLE) {
             throw HohenheimViolations.instanceRefusal("instance_unreachable", resolved.row(), null);
         }
-    }
-
-    /** The instance's LOGICAL volumes (settings keys), the vocabulary the driver speaks. */
-    private static @NonNull Map<String, String> logicalVolumes(@NonNull Resolved resolved) {
-        Object volumes = resolved.row().get(InstanceModel.SETTINGS) instanceof Map<?, ?> settings
-            ? settings.get("volumes") : null;
-        Map<String, String> logical = new LinkedHashMap<>();
-        EnvVars.toMap(volumes).forEach((name, path) -> {
-            if (path != null && !path.isBlank()) {
-                logical.put(name, path);
-            }
-        });
-        return logical;
     }
 
     private static @NonNull String describe(@NonNull IOException error) {
