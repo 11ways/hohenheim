@@ -174,14 +174,9 @@ public final class InstanceBackups {
      */
     public static @Nullable Target targetOf(@NonNull Row row) {
         Integer own = row.get(InstanceModel.BACKUP_TARGET_ID);
-        if (own != null) {
-            Row chosen = Models.get(BackupTargetModel.class).findById(own);
-            return chosen == null ? null
-                : new Target(own, String.valueOf((Object) chosen.get(BackupTargetModel.NAME)), false);
-        }
-        String name = DatabaseBackups.configuredTargetName();
-        Row fallback = name == null ? null : DatabaseBackups.targetRow(name);
-        return fallback == null ? null : new Target(fallback.get(BackupTargetModel.ID), name, true);
+        Row target = DatabaseBackups.targetRowFor(own);
+        return target == null ? null : new Target(target.get(BackupTargetModel.ID),
+            String.valueOf((Object) target.get(BackupTargetModel.NAME)), own == null);
     }
 
     /**

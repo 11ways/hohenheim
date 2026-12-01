@@ -131,8 +131,23 @@ public final class DatabaseBackups {
         if (own == null) {
             return configuredTargetName();
         }
-        Row row = Models.get(BackupTargetModel.class).findById(own);
+        Row row = targetRowFor(own);
         return row == null ? null : String.valueOf((Object) row.get(BackupTargetModel.NAME));
+    }
+
+    /**
+     * The one resolution of where a record's backups go, for databases and apps alike.
+     *
+     * @param own the storage the record chose, null when it chose none
+     * @return that storage, else the server's default storage; null when the chosen one is gone, or none is chosen
+     *         and no default exists
+     */
+    public static @Nullable Row targetRowFor(@Nullable Integer own) {
+        if (own != null) {
+            return Models.get(BackupTargetModel.class).findById(own);
+        }
+        String name = configuredTargetName();
+        return name == null ? null : targetRow(name);
     }
 
     /** @return why no dump of the database can be stored now (no storage chosen or set, or it is gone), else null */
