@@ -427,21 +427,18 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(List.of(play, overview)).as("step 5: the state stands beside the title, with how long it runs")
             .allSatisfy(page -> assertThat(page).contains("data-cms-record-state").contains("Running for 2h 46m"));
         assertThat(overview).as("step 5: the Details card says no second state word").doesNotContain(">Working<");
-        Matcher lead = Pattern.compile("data-cms-record-lead[^>]*>([^<]*)<").matcher(play);
-        assertThat(lead.find() ? lead.group(1) : "").as("step 5: the lead describes it, never its kind and host")
+        String lead = leadOf(play);
+        assertThat(lead).as("step 5: the lead describes it, never its kind and host")
             .isNotBlank().doesNotContain("Docker container");
         PanelResourceCalls.patch("admin", HohenheimSlugs.INSTANCES, appId,
             Map.of(InstanceModel.DESCRIPTION.getName(), "Blackblock Season 8 on Minecraft 1.21.10"), operator);
-        Matcher own = Pattern.compile("data-cms-record-lead[^>]*>([^<]*)<")
-            .matcher(adminGet("/admin/instances/" + appId + "/page/play").body());
-        assertThat(own.find() ? own.group(1).strip() : "").as("step 5: its own description, written where its name is")
+        assertThat(leadOf(adminGet("/admin/instances/" + appId + "/page/play").body()))
+            .as("step 5: its own description, written where its name is")
             .isEqualTo("Blackblock Season 8 on Minecraft 1.21.10");
         PanelResourceCalls.patch("admin", HohenheimSlugs.INSTANCES, appId,
             Map.of(InstanceModel.DESCRIPTION.getName(), ""), operator);
-        Matcher back = Pattern.compile("data-cms-record-lead[^>]*>([^<]*)<")
-            .matcher(adminGet("/admin/instances/" + appId + "/page/play").body());
-        assertThat(back.find() ? back.group(1).strip() : "").as("step 5: emptied, the template's again")
-            .isEqualTo(lead.group(1).strip());
+        assertThat(leadOf(adminGet("/admin/instances/" + appId + "/page/play").body()))
+            .as("step 5: emptied, the template's again").isEqualTo(lead);
 
         // 6. The command line is in view without scrolling at 1280x800, and in view at a phone's 390.
         page.setViewportSize(1280, 800);
@@ -1370,6 +1367,18 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 HardDeletes.row(Models.get(InstanceTemplateModel.class), row);
             }
         }
+    }
+
+    /**
+     * @return the words of a record page's lead, "" when it has none
+     *
+     * AIDEV-NOTE: pl-page-header-lead draws its content inside a region it can trim (plumage 70a1b366), so the words
+     * stand after hydration markers: read the element's text, never the first run of characters after its tag.
+     */
+    private static String leadOf(String page) {
+        Matcher lead = Pattern.compile("data-cms-record-lead[^>]*>(.*?)</pl-page-header-lead>", Pattern.DOTALL)
+            .matcher(page);
+        return lead.find() ? lead.group(1).replaceAll("<[^>]*>", " ").replaceAll("\\s+", " ").strip() : "";
     }
 
     /** @return an app of the backend starter as it was made before its ports followed its questions */
