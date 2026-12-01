@@ -44,17 +44,15 @@ class EngineFootprintShapeTest {
         datasource = APP.database();
     }
 
-    private static Map<String, Object> settings(String engine, boolean ephemeral,
-                                                String dataVolume) {
+    private static Map<String, Object> settings(String engine, boolean ephemeral) {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("engine", engine);
         settings.put("ephemeral", ephemeral);
-        settings.put("data_volume", dataVolume);
         return settings;
     }
 
     private static Map<String, Object> sharedSettings(String engine) {
-        Map<String, Object> settings = settings(engine, false, "dbengine-data");
+        Map<String, Object> settings = settings(engine, false);
         settings.put("shared", true);
         return settings;
     }
@@ -90,35 +88,32 @@ class EngineFootprintShapeTest {
         // 3. The kind reads the shape rather than assuming one, and an UNRECOGNISED engine
         //    still books the largest number declared in either shape -- over-booking costs
         //    budget, under-booking hands a workload a ceiling below its own startup peak.
-        assertThat(kind.defaultFootprintMb(settings("mongo", false, "db-data")))
-            .as("step 3: a volume-backed mongo defaults to the persistent footprint")
+        assertThat(kind.defaultFootprintMb(settings("mongo", false)))
+            .as("step 3: a folder-backed mongo defaults to the persistent footprint")
             .isEqualTo(512);
-        assertThat(kind.defaultFootprintMb(settings("mongo", true, "db-data")))
+        assertThat(kind.defaultFootprintMb(settings("mongo", true)))
             .as("step 3: the ephemeral flag books the tmpfs shape").isEqualTo(1280);
-        assertThat(kind.defaultFootprintMb(settings("mongo", false, "")))
-            .as("step 3: and a database with NO volume is ephemeral whatever the flag says,"
-                + " because there is nothing to mount").isEqualTo(1280);
-        assertThat(kind.defaultFootprintMb(settings("nosuchengine", false, "db-data")))
+        assertThat(kind.defaultFootprintMb(settings("nosuchengine", false)))
             .as("step 3: an unknown engine books the largest declared footprint")
             .isEqualTo(ManagedDatabase.Engine.maxFootprintMb());
 
         // 4. FALSIFICATION: the number booked and the directory mounted come from one
-        //    predicate. A persistent spec mounts a volume and no tmpfs; an ephemeral one
-        //    the reverse -- and each is asserted beside the footprint claimed for it.
+        //    predicate. A persistent spec mounts no tmpfs and no named volume (its data is
+        //    its declared folder, bound as the engine's journey proves); an ephemeral one
+        //    mounts the tmpfs -- each asserted beside the footprint claimed for it.
         Db.run(datasource, () -> {
-            InstanceSpec persistent = kind.specFor(41, settings("mongo", false, "db-data"));
-            assertThat(persistent.volumes())
-                .as("step 4: the shape that books 512 really mounts its data volume")
-                .containsEntry("db-data", "/data/db");
+            InstanceSpec persistent = kind.specFor(41, settings("mongo", false));
             assertThat(persistent.tmpfs())
-                .as("step 4: and carries no tmpfs to charge for").isEmpty();
+                .as("step 4: the shape that books 512 carries no tmpfs to charge for").isEmpty();
+            assertThat(persistent.volumes())
+                .as("step 4: and no named volume: its data is a Hohenheim folder").isEmpty();
 
-            InstanceSpec ephemeral = kind.specFor(42, settings("mongo", true, "db-data"));
+            InstanceSpec ephemeral = kind.specFor(42, settings("mongo", true));
             assertThat(ephemeral.tmpfs())
                 .as("step 4: the shape that books 1280 really mounts a tmpfs")
                 .containsKey("/data/db");
-            assertThat(ephemeral.volumes())
-                .as("step 4: and mounts no volume").isEmpty();
+            assertThat(ephemeral.binds())
+                .as("step 4: and binds no folder").isEmpty();
         });
     }
 
@@ -152,10 +147,10 @@ class EngineFootprintShapeTest {
 
         // 2. Without the flag the SAME settings book one database's own footprint, so the
         //    flag is what moves the number and nothing else is.
-        assertThat(kind.defaultFootprintMb(settings("mongo", false, "dbengine-data")))
+        assertThat(kind.defaultFootprintMb(settings("mongo", false)))
             .as("step 2: an unflagged mongo container books the dedicated persistent shape")
             .isEqualTo(ManagedDatabase.Engine.MONGO.footprintMb(false));
-        assertThat(kind.defaultFootprintMb(settings("postgres", false, "dbengine-data")))
+        assertThat(kind.defaultFootprintMb(settings("postgres", false)))
             .as("step 2: and so does postgres")
             .isEqualTo(ManagedDatabase.Engine.POSTGRES.footprintMb(false));
 
@@ -169,15 +164,12 @@ class EngineFootprintShapeTest {
             .isInstanceOf(UnsupportedOperationException.class)
             .hasMessageContaining("no shared shape");
 
-        // 4. The shared container is volume-backed like any persistent one: the number
+        // 4. The shared container is folder-backed like any persistent one: the number
         //    booked and the directory mounted still come from the one predicate.
         Db.run(datasource, () -> {
             InstanceSpec shared = kind.specFor(43, sharedSettings("mongo"));
-            assertThat(shared.volumes())
-                .as("step 4: the shared engine mounts its own data volume")
-                .containsEntry("dbengine-data", "/data/db");
             assertThat(shared.tmpfs())
-                .as("step 4: and carries no tmpfs to charge for").isEmpty();
+                .as("step 4: the shared engine carries no tmpfs to charge for").isEmpty();
         });
     }
 }

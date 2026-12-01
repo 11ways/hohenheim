@@ -14,7 +14,6 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
-import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -115,8 +114,8 @@ public final class InstanceSnapshots {
         // Cold for the daemon lane: its archive of a named volume is no point in time, so the workload stops for the
         // copy. The host volumes are held still for their snapshot's instant alone, the way the kind says, and read
         // from the snapshots once the workload runs again; the capturing stamp still gates rival power actions.
-        SnapshotPause pause = !wasRunning ? null : !volumes.isEmpty() ? SnapshotPause.STOPPED
-            : resolved.handler().snapshotPause(resolved.row(), GamePackages.of(resolved.row()));
+        SnapshotPause pause = SnapshotInstant.pauseFor(resolved.handler(), resolved.row(), wasRunning,
+            !volumes.isEmpty(), holds);
         boolean stops = pause == SnapshotPause.STOPPED;
         String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
 
@@ -750,16 +749,21 @@ public final class InstanceSnapshots {
      */
     static @NonNull Map<String, String> logicalVolumes(@NonNull Resolved resolved) {
         if (resolved.handler().supportsVolumes()) {
-            ContainerVolumeMoves.requireMoved(resolved.row().get(InstanceModel.ID),
+            ContainerVolumeMoves.requireMoved(resolved.handler(), resolved.row().get(InstanceModel.ID),
                 InstanceModel.settingsOf(resolved.row()));
             return Map.of();
         }
         return logicalVolumes(resolved.row());
     }
 
-    /** The declared named volumes of a record that may already be soft-deleted. */
+    /**
+     * The named volumes of a record that may already be soft-deleted: a folder-mounting kind's that no move carried
+     * yet, any other kind's declared ones.
+     */
     static @NonNull Map<String, String> logicalVolumes(@NonNull Row row) {
-        return NamedVolumeSettings.of(InstanceModel.settingsOf(row));
+        InstanceKindHandler handler = InstanceKinds.handlerOf(row);
+        return handler != null && handler.supportsVolumes() ? ContainerVolumeMoves.logicalOf(row)
+            : NamedVolumeSettings.of(InstanceModel.settingsOf(row));
     }
 
     /**

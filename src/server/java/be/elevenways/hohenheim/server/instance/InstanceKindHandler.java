@@ -2,20 +2,24 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
+import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -309,6 +313,73 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default boolean volumesOverwrittenInPlace() {
         return false;
+    }
+
+    /**
+     * One Docker named volume an older deploy of a folder-mounting kind made, that its move has not carried onto its
+     * Hohenheim folder yet.
+     *
+     * @param daemonName    the volume's name on the daemon
+     * @param containerPath where the workload mounts it
+     */
+    record NamedVolume(@NonNull String daemonName, @NonNull String containerPath) {
+    }
+
+    /**
+     * The named volumes an older deploy of this folder-mounting kind made that no move has carried yet
+     * ({@code ContainerVolumeMoves}): what the move reads, a deploy is refused for and a delete with data removes.
+     *
+     * AIDEV-NOTE: the default reads the settings' {@code volumes} key, named {@code <handle>-vol-<name>} on the daemon:
+     * the plain container's old shape. A kind that kept its named volume elsewhere (a database container's
+     * {@code data_volume}) says it here, the one derivation of its old names.
+     *
+     * @return volume name to its named volume, in declaration order; empty for a kind that mounts no folders
+     */
+    default @NonNull Map<String, NamedVolume> namedVolumesToMove(int instanceId, @NonNull Map<String, ?> settings) {
+        Map<String, NamedVolume> named = new LinkedHashMap<>();
+        if (!this.supportsVolumes()) {
+            return named;
+        }
+        String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);
+        NamedVolumeSettings.of(settings).forEach((name, path) ->
+            named.put(name, new NamedVolume(handle + "-vol-" + name, path)));
+        return named;
+    }
+
+    /** @return a copy of the settings without what {@link #namedVolumesToMove} reads, the given map unchanged */
+    default @NonNull Map<String, Object> withoutNamedVolumes(@NonNull Map<String, ?> settings) {
+        return NamedVolumeSettings.without(settings);
+    }
+
+    /**
+     * Why a record of this kind can be given no Hohenheim folder, said before one is offered (a virtual machine whose
+     * guest runs no agent never mounts one).
+     *
+     * @return the refusal in the reader's words, null when it can be given folders
+     */
+    default @Nullable Microcopy foldersRefusal(@NonNull Row instance) {
+        return null;
+    }
+
+    /**
+     * Whether a record of this kind keeps a disk of its own beside its folders (an Incus machine's root disk in the
+     * daemon's pool), which its Volumes tab names as one line: no folder, kept and removed with the machine.
+     */
+    default boolean keepsOwnDisk() {
+        return false;
+    }
+
+    /**
+     * Refuses a host without a quota-capable volume root for a record that declares a folder: the placement rule of a
+     * kind whose records mount folders only when they declare one.
+     *
+     * @param declaresVolumes whether the workload, or the template it is made from, declares a host volume
+     */
+    static void requireFolderStorageWhenDeclared(@NonNull String serverName, @NonNull Microcopy kind,
+                                                 boolean declaresVolumes) {
+        if (declaresVolumes) {
+            VolumeBackends.requireQuotaCapableHost(serverName, kind);
+        }
     }
 
     /**

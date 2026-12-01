@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
@@ -53,6 +54,8 @@ class DatabaseEnvInjectionTest {
     void cleanRows() {
         // Generated rows are read-only outside a system scope, fixtures included -- the
         // sweeping scope is the lane that exists for "the declaring record is going away".
+        // A shared engine keeps its data folder declared on its instance: the declarations go first.
+        Models.get(InstanceVolumeModel.class).find().delete();
         GeneratedRows.sweeping(
             () -> HardDeletes.where(Models.get(InstanceModel.class), InstanceModel.ID.isNotNull()));
         Models.get(InstanceDatabaseModel.class).find().delete();

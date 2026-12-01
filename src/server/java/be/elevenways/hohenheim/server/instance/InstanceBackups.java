@@ -47,7 +47,6 @@ import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.files.FileFailure;
-import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
@@ -419,8 +418,7 @@ public final class InstanceBackups {
             payload = BackupManifest.PAYLOAD_VOLUME_TARS;
             boolean cold = application || !volumes.isEmpty();
             boolean holds = !application && InstanceVolumes.declaresAny(instanceId);
-            SnapshotPause pause = !wasRunning ? null : cold ? SnapshotPause.STOPPED
-                : holds ? resolved.handler().snapshotPause(owner, GamePackages.of(owner)) : null;
+            SnapshotPause pause = SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning, cold, holds);
             boolean stops = pause == SnapshotPause.STOPPED;
             String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
             boolean stopped = false;
@@ -1944,7 +1942,7 @@ public final class InstanceBackups {
             return InstanceVolumes.hold(instanceId, serverName);
         }
         int runtimeId = resolved.row().get(InstanceModel.ID);
-        SnapshotPause pause = wasRunning ? resolved.handler().snapshotPause(owner, GamePackages.of(owner)) : null;
+        SnapshotPause pause = SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning, false, true);
         Instant stoppedAt = pause == SnapshotPause.STOPPED ? Now.instant() : null;
         InstanceVolumes.Held held = null;
         Exception failure = null;

@@ -6,12 +6,15 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.UsageCell;
 import be.elevenways.hohenheim.instance.VolumeOperations;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.VolumeDeclarationOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -46,6 +49,7 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.widget.common.WidgetInstance;
 import be.elevenways.zenit.widget.common.WidgetTree;
 import be.elevenways.zenit.widget.common.builtin.CardWidget;
+import be.elevenways.zenit.widget.common.builtin.TextBlockWidget;
 import be.elevenways.zenit.widget.common.data.UsageData;
 import be.elevenways.zenit.widget.common.data.WidgetFact;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -118,6 +122,7 @@ public final class VolumeParts {
             .secondary()
             .lead(HohenheimMicrocopy.INSTANCE_VOLUME.of("lead"))
             .visibleWhen((instance, access) -> mountsVolumes(instance))
+            .widgets((instance, access) -> band(instance))
             .hide(HohenheimSlugs.INSTANCE_VOLUMES, InstanceVolumeModel.INSTANCE_ID.getName())
             .servingHeld();
     }
@@ -139,6 +144,49 @@ public final class VolumeParts {
     static boolean mountsVolumes(@NonNull Row instance) {
         InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
         return handler != null && handler.supportsVolumes();
+    }
+
+    /**
+     * What the Volumes tab says above its folders, the same for a container app, a system container and a virtual
+     * machine: why the instance can be given none (before one is offered), how its kind's folders are written on its
+     * host, and a machine's own disk as one line beside them, no folder.
+     *
+     * @return the band's lines, null when it has none
+     */
+    static @Nullable WidgetTree band(@NonNull Row instance) {
+        InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
+        if (handler == null) {
+            return null;
+        }
+        List<WidgetInstance> lines = new ArrayList<>();
+        Microcopy refused = handler.foldersRefusal(instance);
+        if (refused != null) {
+            lines.add(TextBlockWidget.of(refused));
+        }
+        if (handler.volumesOverwrittenInPlace()) {
+            Row host = Models.get(HostModel.class).findById(HostModel.canonicalHostId(instance.get(
+                InstanceModel.HOST_ID)));
+            Microcopy how = InstanceVolumes.inPlaceWords(false, true,
+                host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host));
+            lines.add(TextBlockWidget.of(HohenheimMicrocopy.INSTANCE_VOLUME.of("kind_prefers_in_place")
+                .withArg("how", Objects.requireNonNull(how))));
+        }
+        if (handler.keepsOwnDisk()) {
+            lines.add(TextBlockWidget.of(ownDisk(instance)));
+        }
+        return lines.isEmpty() ? null : new WidgetTree(lines);
+    }
+
+    /** @return a machine's own disk as its runtime last measured it: used of its size, kept with the machine */
+    public static @NonNull Microcopy ownDisk(@NonNull Row instance) {
+        Long used = instance.get(InstanceModel.DISK_USED_BYTES);
+        Long size = instance.get(InstanceModel.DISK_LIMIT_BYTES);
+        if (used == null || instance.get(InstanceModel.DISK_OBSERVED_AT) == null) {
+            return HohenheimMicrocopy.INSTANCE_VOLUME.of("own_disk_unmeasured");
+        }
+        return size == null || size <= 0
+            ? HohenheimMicrocopy.INSTANCE_VOLUME.of("own_disk_unlimited").withArg("used", used)
+            : HohenheimMicrocopy.INSTANCE_VOLUME.of("own_disk").withArg("used", used).withArg("size", size);
     }
 
     /**

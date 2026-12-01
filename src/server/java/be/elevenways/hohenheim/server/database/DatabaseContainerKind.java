@@ -7,13 +7,18 @@ import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
+import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SnapshotPause;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -25,6 +30,7 @@ import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,12 +53,12 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  * hardening profile comes from the ENGINE's own measured declaration
  * ({@link ManagedDatabase.Engine#hardening()}) rather than a tier constant.
  *
- * AIDEV-NOTE: the persistent data volume is keyed to the DATABASE RECORD'S NAME
- * ({@code hohenheim-{token}-db-{name}-data}), not to the instance id, and that is
- * deliberate: the instance row is the RUNTIME and the volume is the DATA, which outlives
- * any particular runtime row. It is also what makes the lowering non-destructive -- a
- * pre-lowering database's existing volume is the one this kind mounts, so the engine
- * comes back up on the same bytes and no migration of tenant data exists to get wrong.
+ * AIDEV-NOTE: the engine's data directory is a Hohenheim FOLDER of the one volume mechanism (InstanceVolumes), the
+ * declared volume {@link #DATA_FOLDER} that DatabaseInstances declares on the engine instance; the kind prefers its
+ * folders overwritten in place ({@link #volumesOverwrittenInPlace}), so a new one is marked before the engine's first
+ * file. An engine an older Hohenheim deployed keeps its data in a Docker named volume, named in the settings'
+ * {@link #LEGACY_DATA_VOLUME} key: its deploy is refused until the move carries it ({@code ContainerVolumeMoves},
+ * {@code volume_move}), exactly as a container app's.
  */
 public final class DatabaseContainerKind implements InstanceKindHandler {
 
@@ -66,11 +72,13 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     public static final StringField IMAGE = SETTINGS_SCHEMA.addField(InstanceKindFields.image());
 
     /**
-     * The named volume the engine's data directory mounts, or blank for an EPHEMERAL
-     * database whose data directory is a RAM-backed tmpfs instead (tests, CI, previews).
+     * The settings key an older Hohenheim kept the engine's Docker named volume in: read only to move it onto the
+     * engine's folder ({@link #namedVolumesToMove}), never written for a new engine.
      */
-    public static final StringField DATA_VOLUME = SETTINGS_SCHEMA.addField(
-        StringField.builder().name("data_volume").filterable(false).build());
+    public static final String LEGACY_DATA_VOLUME = "data_volume";
+
+    /** The name of the engine's data folder, the one volume a persistent engine declares. */
+    public static final String DATA_FOLDER = "data";
 
     public static final BooleanField EPHEMERAL = SETTINGS_SCHEMA.addField(
         BooleanField.builder("ephemeral").defaultValue(false)
@@ -109,7 +117,7 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
             HohenheimFormSections.limitsNote(),
-            List.of(DATA_VOLUME.getName(), SHARED.getName(), COMMAND.getName(),
+            List.of(SHARED.getName(), COMMAND.getName(),
                 ENVIRONMENT_VARIABLES.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
     }
 
@@ -140,6 +148,10 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         return DockerInstanceRuntime.onHost(serverName, Egress.NONE);
     }
 
+    /**
+     * Its data directory is its declared folder ({@link InstanceVolumes}), bound into the container, or a tmpfs for an
+     * ephemeral engine.
+     */
     @Override
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
         ManagedDatabase.Engine engine = engineOf(settings);
@@ -149,12 +161,12 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
             image = engine.defaultImage;
         }
 
-        Map<String, String> volumes = new LinkedHashMap<>();
         Map<String, Long> tmpfs = new LinkedHashMap<>();
+        Map<String, String> binds = Map.of();
         if (isEphemeral(settings)) {
             tmpfs.put(engine.dataPath, EPHEMERAL_DATA_SIZE_BYTES);
         } else {
-            volumes.put(trimmed(settings.get("data_volume")), engine.dataPath);
+            binds = InstanceVolumes.declaredMounts(instanceId);
         }
 
         // Loopback/tcp/no-fixed-port: the record-after shape. Host processes dial the
@@ -164,7 +176,7 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
 
         InstanceSpec.Builder spec = ContainerSettings.spec(instanceId, image, settings, defaultFootprintMb(settings),
                 engine.hardening())
-            .volumes(volumes)
+            .binds(binds)
             .publication(publication)
             .tmpfs(tmpfs);
         // The engine's own command wins over a "command" an older controller stored in the settings (redis's used to
@@ -174,6 +186,75 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
             spec.command(command);
         }
         return spec.build();
+    }
+
+    /** A persistent engine's data directory is a declared folder. */
+    @Override
+    public boolean supportsVolumes() {
+        return true;
+    }
+
+    /**
+     * A database rewrites its files in place, which copy-on-write fragments: its folders are made overwritten in place
+     * where the host's storage can, and said to copy on write where it cannot (ZFS), never refused for it.
+     */
+    @Override
+    public boolean volumesOverwrittenInPlace() {
+        return true;
+    }
+
+    /** A persistent engine needs a host whose volume root can quota and snapshot; an ephemeral one places anywhere. */
+    @Override
+    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                   boolean declaresVolumes) {
+        InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(),
+            declaresVolumes || !isEphemeral(settings));
+    }
+
+    /**
+     * Materialize the data folder before the engine binds it, after refusing an engine whose named volume is not moved
+     * yet. The engine makes its own files: no image file is laid in.
+     */
+    @Override
+    public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                         @NonNull Map<String, Object> settings) {
+        ContainerVolumeMoves.requireMoved(this, instanceId, settings);
+        InstanceVolumes.materializeAll(instanceId, serverName, null);
+        return Map.of();
+    }
+
+    /**
+     * AIDEV-NOTE: a running engine is STOPPED for its folder's snapshot instant, every engine alike. What a snapshot of
+     * a running engine's folder would hold: PostgreSQL's and MySQL/InnoDB's files as after a power cut, which their
+     * write-ahead logs recover (the one folder is snapshotted atomically); MongoDB's WiredTiger files the same through
+     * its journal; Redis's last RDB/AOF write, which may lose what came after it. None states a pause Hohenheim can ask
+     * without holding a session open across the instant (FLUSH TABLES WITH READ LOCK, pg_backup_start, fsyncLock), so
+     * none is snapshotted running: never weaker than a stopped engine. A database's backup of its own is its dump
+     * (DatabaseBackups), not this.
+     */
+    @Override
+    public @NonNull SnapshotPause snapshotPause(@NonNull Row instance, @Nullable GamePackage declared) {
+        return SnapshotPause.STOPPED;
+    }
+
+    /** The named volume an older Hohenheim deployed the engine on, under its data folder's name. */
+    @Override
+    public @NonNull Map<String, NamedVolume> namedVolumesToMove(int instanceId, @NonNull Map<String, ?> settings) {
+        String daemonName = trimmed(settings.get(LEGACY_DATA_VOLUME));
+        if (daemonName.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> typed = new LinkedHashMap<>();
+        settings.forEach(typed::put);
+        return Map.of(DATA_FOLDER, new NamedVolume(daemonName, engineOf(typed).dataPath));
+    }
+
+    @Override
+    public @NonNull Map<String, Object> withoutNamedVolumes(@NonNull Map<String, ?> settings) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        settings.forEach(copy::put);
+        copy.remove(LEGACY_DATA_VOLUME);
+        return copy;
     }
 
     /**
@@ -208,14 +289,10 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
 
     /**
      * THE persistence decision for a database container: its data directory is a tmpfs
-     * (charged to the container's own cgroup) rather than a named volume.
-     *
-     * A record declaring no {@code data_volume} is ephemeral whatever the flag says --
-     * there is nothing to mount -- which is why this is one predicate and not two reads.
+     * (charged to the container's own cgroup) rather than its folder.
      */
     static boolean isEphemeral(@NonNull Map<String, Object> settings) {
-        return RawValues.isOn(settings, EPHEMERAL)
-            || trimmed(settings.get(DATA_VOLUME.getName())).isEmpty();
+        return RawValues.isOn(settings, EPHEMERAL);
     }
 
     /**

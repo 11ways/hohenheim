@@ -631,8 +631,10 @@ case "$verb" in
         btrfs qgroup limit "$2" "./$leaf"
         ;;
     volume-in-place)
-        # The no-copy-on-write attribute on an EMPTY subvolume, which every file made in it inherits; btrfs leaves
-        # files already there copy-on-write, so a folder holding anything is refused. ZFS copies every write.
+        # The no-copy-on-write attribute on the subvolume's directory, which every file made in it inherits: a
+        # directory carrying it is left as it is (a deploy asks again after a crash between making and marking it),
+        # an empty one is marked, and one holding files without it is refused, as btrfs leaves files already there
+        # copy-on-write. ZFS copies every write.
         [ $# -eq 1 ] || usage
         volume "$1"
         rel="$BELOW"
@@ -640,6 +642,9 @@ case "$verb" in
             refuse "ZFS copies every write; '$1' cannot be overwritten in place"
         fi
         enter "$VOLUME_ROOT" "$rel"
+        if lsattr -d . | cut -d' ' -f1 | grep -q C; then
+            exit 0
+        fi
         [ -z "$(ls -A .)" ] || refuse "'$1' already holds files"
         chattr +C .
         ;;

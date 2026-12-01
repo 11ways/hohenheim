@@ -4,10 +4,8 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
-import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
@@ -19,6 +17,7 @@ import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -68,12 +67,14 @@ public final class ContainerVolumeMoves {
      *
      * @throws Violations {@code container_volumes_not_moved} naming the app, its volumes and the move
      */
-    public static void requireMoved(@Nullable Integer instanceId, @NonNull Map<String, ?> settings) {
-        Map<String, String> named = NamedVolumeSettings.of(settings);
+    public static void requireMoved(@NonNull InstanceKindHandler handler, @Nullable Integer instanceId,
+                                    @NonNull Map<String, ?> settings) {
+        Map<String, InstanceKindHandler.NamedVolume> named = instanceId == null ? Map.of()
+            : handler.namedVolumesToMove(instanceId, settings);
         if (named.isEmpty()) {
             return;
         }
-        Row app = instanceId == null ? null : Models.get(InstanceModel.class).findById(instanceId);
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
         throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("container_volumes_not_moved")
             .withArg("name", app == null ? String.valueOf(instanceId) : String.valueOf((Object) app.get(
                 InstanceModel.NAME)))
@@ -83,21 +84,37 @@ public final class ContainerVolumeMoves {
 
     /** @return whether the app is of a kind that mounts host folders and still keeps named volumes to move */
     public static boolean unmoved(@NonNull Row instance) {
+        return !namedOf(instance).isEmpty();
+    }
+
+    /** @return the named volumes the app's kind says it still keeps to move, by volume name; empty for none */
+    private static @NonNull Map<String, InstanceKindHandler.NamedVolume> namedOf(@NonNull Row instance) {
         InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
-        return handler != null && handler.supportsVolumes()
-            && !NamedVolumeSettings.of(InstanceModel.settingsOf(instance)).isEmpty();
+        Integer id = instance.get(InstanceModel.ID);
+        return handler == null || id == null ? Map.of()
+            : handler.namedVolumesToMove(id, InstanceModel.settingsOf(instance));
     }
 
     /**
-     * The named volumes an app's deploy made before its kind mounted host folders, under their daemon names: the one
-     * derivation of those names now that no spec makes them.
+     * The volumes of an app still on named volumes, as the daemon-volume lanes read them.
+     *
+     * @return volume name to container path; empty when it keeps none
+     */
+    static @NonNull Map<String, String> logicalOf(@NonNull Row instance) {
+        Map<String, String> logical = new LinkedHashMap<>();
+        namedOf(instance).forEach((name, volume) -> logical.put(name, volume.containerPath()));
+        return logical;
+    }
+
+    /**
+     * The named volumes an app's deploy made before its kind mounted host folders, under their daemon names: what a
+     * spec mounts to reach them.
      *
      * @return daemon volume name to container path
      */
-    static @NonNull Map<String, String> namedVolumesOf(int instanceId, @NonNull Map<String, ?> settings) {
-        String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);
+    private static @NonNull Map<String, String> namedVolumesOf(@NonNull Row instance) {
         Map<String, String> named = new LinkedHashMap<>();
-        NamedVolumeSettings.of(settings).forEach((name, path) -> named.put(handle + "-vol-" + name, path));
+        namedOf(instance).values().forEach(volume -> named.put(volume.daemonName(), volume.containerPath()));
         return named;
     }
 
@@ -106,9 +123,7 @@ public final class ContainerVolumeMoves {
      * verified. An app of any other kind keeps the spec its kind makes.
      */
     static @NonNull InstanceSpec namedVolumeSpec(@NonNull Row instance, @NonNull InstanceSpec spec) {
-        Integer id = instance.get(InstanceModel.ID);
-        return id != null && unmoved(instance)
-            ? spec.withVolumes(namedVolumesOf(id, InstanceModel.settingsOf(instance))) : spec;
+        return unmoved(instance) ? spec.withVolumes(namedVolumesOf(instance)) : spec;
     }
 
     /**
@@ -120,13 +135,13 @@ public final class ContainerVolumeMoves {
         if (id == null || !unmoved(record)) {
             return;
         }
-        Map<String, Object> settings = InstanceModel.settingsOf(record);
-        NamedVolumeSettings.of(settings).forEach((name, path) -> InstanceVolumes.declare(id, name, path, null, false));
+        logicalOf(record).forEach((name, path) -> InstanceVolumes.declare(id, name, path, null, false));
         dropNamed(id);
     }
 
     /**
-     * Moves the app's named volumes onto its folders; refused on a host without a quota-capable volume root.
+     * Moves the app's named volumes onto its folders; refused on a host without a quota-capable volume root. An engine
+     * instance a database owns moves inside its owner's scope, the one its writes take ({@link OwnedInstances}).
      *
      * @return what moved
      * @throws Violations naming why nothing moved, or {@code container_volumes_move_failed} with the reason, the app
@@ -135,8 +150,23 @@ public final class ContainerVolumeMoves {
     public InstanceOperations.@NonNull VolumesMoved move(int instanceId) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.CONFIG);
-        return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
-            () -> this.moveLocked(instanceId));
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        String source = app == null ? null : app.get(InstanceModel.GENERATED_BY);
+        Identifier ownerModel = app == null ? null : Identifier.tryParse(app.get(InstanceModel.GENERATED_FOR_MODEL));
+        Integer ownerId = app == null ? null : app.get(InstanceModel.GENERATED_FOR_ID);
+        if (source == null || ownerModel == null || ownerId == null) {
+            return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
+                () -> this.moveLocked(instanceId));
+        }
+        try {
+            return OwnedInstances.inScope(source, ownerModel, ownerId,
+                () -> this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
+                    () -> this.moveLocked(instanceId)));
+        } catch (RuntimeException | Error unchecked) {
+            throw unchecked;
+        } catch (Exception checked) {
+            throw new IllegalStateException(checked);
+        }
     }
 
     private InstanceOperations.@NonNull VolumesMoved moveLocked(int instanceId) {
@@ -148,7 +178,7 @@ public final class ContainerVolumeMoves {
             throw HohenheimViolations.instanceRefusal("container_volumes_nothing_to_move", stored, null);
         }
         InstanceOperationGuard.requireOperable(stored);
-        Map<String, String> logical = NamedVolumeSettings.of(InstanceModel.settingsOf(stored));
+        Map<String, String> logical = logicalOf(stored);
         Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
         for (Map.Entry<String, String> volume : logical.entrySet()) {
             String held = declared.get(volume.getKey());
@@ -164,7 +194,7 @@ public final class ContainerVolumeMoves {
         // A host whose volume root cannot quota and snapshot takes no folder; the refusal says how to get one.
         VolumeBackends.requireQuotaCapableHost(serverName, resolved.handler().getLabel());
         VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
-        InstanceSpec named = resolved.spec().withVolumes(namedVolumesOf(instanceId, InstanceModel.settingsOf(stored)));
+        InstanceSpec named = resolved.spec().withVolumes(namedVolumesOf(stored));
         InstanceStatus live = resolved.liveStatus();
         if (live.state() == ContainerState.UNREACHABLE) {
             throw HohenheimViolations.instanceRefusal("instance_unreachable", stored, null);
@@ -331,16 +361,17 @@ public final class ContainerVolumeMoves {
         return entries;
     }
 
-    /** Takes the named volumes out of the app's stored settings, nothing else of them. */
+    /** Takes the named volumes out of the app's stored settings, as its kind keeps them, nothing else of them. */
     private static void dropNamed(int instanceId) {
         InstanceModel model = Models.get(InstanceModel.class);
         Row row = model.findById(instanceId);
-        if (row == null) {
+        InstanceKindHandler handler = row == null ? null : InstanceKinds.handlerOf(row);
+        if (handler == null) {
             return;
         }
         Row written = model.createEmptyRow();
         written.set(InstanceModel.ID, instanceId);
-        written.set(InstanceModel.SETTINGS, NamedVolumeSettings.without(InstanceModel.settingsOf(row)));
+        written.set(InstanceModel.SETTINGS, handler.withoutNamedVolumes(InstanceModel.settingsOf(row)));
         model.updateExisting(written);
     }
 }

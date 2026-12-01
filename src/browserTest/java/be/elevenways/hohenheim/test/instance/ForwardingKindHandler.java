@@ -4,8 +4,10 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
+import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.instance.GitSourceLane;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.SnapshotPause;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -122,4 +124,28 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     public void requireImageOn(@NonNull String serverName, @NonNull Map<String, Object> settings) {
         this.real.requireImageOn(serverName, settings);
     }
+
+    @Override
+    public @NonNull SnapshotPause snapshotPause(@NonNull Row instance, @Nullable GamePackage declared) {
+        return this.real.snapshotPause(instance, declared);
+    }
+
+    @Override public boolean volumesOverwrittenInPlace() { return this.real.volumesOverwrittenInPlace(); }
+
+    @Override
+    public @NonNull Map<String, NamedVolume> namedVolumesToMove(int instanceId, @NonNull Map<String, ?> settings) {
+        return this.real.namedVolumesToMove(instanceId, settings);
+    }
+
+    @Override
+    public @NonNull Map<String, Object> withoutNamedVolumes(@NonNull Map<String, ?> settings) {
+        return this.real.withoutNamedVolumes(settings);
+    }
+
+    @Override
+    public @Nullable Microcopy foldersRefusal(@NonNull Row instance) {
+        return this.real.foldersRefusal(instance);
+    }
+
+    @Override public boolean keepsOwnDisk() { return this.real.keepsOwnDisk(); }
 }

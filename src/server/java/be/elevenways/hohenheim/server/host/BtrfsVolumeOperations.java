@@ -63,15 +63,17 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
     }
 
     /**
-     * AIDEV-NOTE: the no-copy-on-write attribute ({@code chattr +C}) on the new subvolume's own directory, which every
-     * file made in it inherits; refused unless the directory holds nothing, since btrfs leaves files already there
-     * copy-on-write. A snapshot still works: each block is copied once, the first time it changes after one.
+     * AIDEV-NOTE: the no-copy-on-write attribute ({@code chattr +C}) on the subvolume's own directory, which every
+     * file made in it inherits. The mark is read first: a directory that carries it is left as it is, an empty one is
+     * marked, and one that holds files without it is refused, since btrfs leaves files already there copy-on-write. A
+     * snapshot still works: each block is copied once, the first time it changes after one.
      */
     @Override
     public void overwriteInPlace(@NonNull String hostPath) {
         String quoted = HostShell.quote(hostPath);
         run(privileged(PrivilegedHelper.Verb.VOLUME_IN_PLACE,
-            "if [ -n \"$(" + this.sudo + "ls -A " + quoted + ")\" ]; then echo " + HostShell.quote(hostPath
+            "if " + this.sudo + "lsattr -d " + quoted + " | cut -d' ' -f1 | grep -q C; then :; elif [ -n \"$("
+                + this.sudo + "ls -A " + quoted + ")\" ]; then echo " + HostShell.quote(hostPath
                 + " already holds files") + " >&2; false; else " + this.sudo + "chattr +C " + quoted + "; fi",
             hostPath), "volume_in_place_failed", hostPath);
     }

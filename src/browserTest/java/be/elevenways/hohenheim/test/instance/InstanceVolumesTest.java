@@ -5,9 +5,15 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.database.EngineHost;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.instance.VolumeOperations;
@@ -20,6 +26,7 @@ import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.MicrocopyText;
+import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -31,8 +38,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -196,15 +208,15 @@ class InstanceVolumesTest {
             assertThat(InstanceVolumes.declaredFor(unplacedId)).as("step 0: nothing declared").isEmpty();
             InstanceRowCleanup.delete(unplacedId);
         });
-        FakeHostVolumes.install();
+        FakeHostVolumes storage = FakeHostVolumes.install();
         try {
-            declarationEdits();
+            declarationEdits(storage);
         } finally {
             FakeHostVolumes.uninstall();
         }
     }
 
-    private void declarationEdits() {
+    private void declarationEdits(FakeHostVolumes storage) {
         Db.run(datasource, () -> {
             Row owner = Models.get(InstanceModel.class).createEmptyRow();
             owner.set(InstanceModel.NAME, "volume-edit-owner");
@@ -304,6 +316,51 @@ class InstanceVolumesTest {
                 .doesNotContainKey("zfsdata");
             assertThat(FakeHostVolumes.IN_PLACE).as("step 8: and nothing made").doesNotContainKey(local + ":"
                 + InstanceVolumes.hostPathFor(ownerId, "zfsdata"));
+
+            // 9. A crash between making a folder and marking it left it copy-on-write: its next materialise asks the
+            //    host again, and the EMPTY folder gets its mark then.
+            setBackend(VolumeBackend.BTRFS);
+            String pgdata = InstanceVolumes.hostPathFor(ownerId, "pgdata");
+            FakeHostVolumes.IN_PLACE.remove(local + ":" + pgdata);
+            InstanceVolumes.materializeAll(ownerId, local, null);
+            assertThat(FakeHostVolumes.madeInPlaceEmpty(local, pgdata))
+                .as("step 9: THE ASSERTION, the empty folder is marked at the next materialise").isTrue();
+
+            // 10. One that already holds files without the mark cannot get it: refused in words naming the volume and
+            //     what to do, its files left as they are.
+            writeFile(storage.directoryOf(local, pgdata).resolve("PG_VERSION"));
+            FakeHostVolumes.IN_PLACE.remove(local + ":" + pgdata);
+            Throwable lost = catchThrowable(() -> InstanceVolumes.materializeAll(ownerId, local, null));
+            assertThat(((Violations) lost).all().getFirst().message().key())
+                .as("step 10: refused by name").isEqualTo("volume_in_place_lost");
+            assertThat(MicrocopyText.say(((Violations) lost).all().getFirst().message()))
+                .as("step 10: naming the volume and what to do").contains("pgdata")
+                .contains("make a new volume and copy its files into it");
+            assertThat(storage.directoryOf(local, pgdata).resolve("PG_VERSION"))
+                .as("step 10: its files kept").exists();
+            volumes.find().where(InstanceVolumeModel.ID.eq(database.value())).delete();
+
+            // 11. A KIND's statement is a preference: a database engine's folder on ZFS is made the backend's way, never
+            //     refused, and said to copy on write; on btrfs it is marked before the engine's first file.
+            int engineId = engineInstance();
+            String engineData = InstanceVolumes.hostPathFor(engineId, DatabaseContainerKind.DATA_FOLDER);
+            setBackend(VolumeBackend.ZFS);
+            assertThat(InstanceVolumes.materializeAll(engineId, local, null).made())
+                .as("step 11: made on ZFS, not refused").containsKey(DatabaseContainerKind.DATA_FOLDER);
+            assertThat(FakeHostVolumes.IN_PLACE).as("step 11: and not marked there")
+                .doesNotContainKey(local + ":" + engineData);
+            assertThat(MicrocopyText.say(Objects.requireNonNull(InstanceVolumes.inPlaceWords(false,
+                    new DatabaseContainerKind().volumesOverwrittenInPlace(), VolumeBackend.ZFS))))
+                .as("step 11: its read says the host's storage always copies on write")
+                .contains("always copies on write");
+            storage.forHost(Models.get(HostModel.class).findById(HostModel.localHostId())).destroy(engineData);
+            setBackend(VolumeBackend.BTRFS);
+            InstanceVolumes.materializeAll(engineId, local, null);
+            assertThat(FakeHostVolumes.madeInPlaceEmpty(local, engineData))
+                .as("step 11: THE ASSERTION, on btrfs the engine's folder is marked while it holds nothing").isTrue();
+            assertThat((Boolean) InstanceVolumes.declaredFor(engineId).getFirst().get(InstanceVolumeModel.IN_PLACE))
+                .as("step 11: the preference is the kind's, never written as the declaration's own mark").isFalse();
+            volumes.find().where(InstanceVolumeModel.INSTANCE_ID.eq(engineId)).delete();
             setBackend(VolumeBackend.NONE);
 
             volumes.find().where(InstanceVolumeModel.INSTANCE_ID.eq(ownerId)).delete();
@@ -324,5 +381,28 @@ class InstanceVolumesTest {
         Row server = Models.get(HostModel.class).findById(HostModel.localHostId());
         server.set(HostModel.VOLUME_BACKEND, backend.token());
         Models.get(HostModel.class).save(server);
+    }
+
+    private static void writeFile(Path file) {
+        try {
+            Files.writeString(file, "17\n");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** @return a shared database engine's instance, as its tier plants it: its data a declared folder */
+    private static int engineInstance() {
+        Row engine = Models.get(DatabaseEngineModel.class).createEmptyRow();
+        engine.set(DatabaseEngineModel.NAME, "volume-engine");
+        engine.set(DatabaseEngineModel.ENGINE, ManagedDatabase.Engine.POSTGRES.token());
+        engine.set(DatabaseEngineModel.ROOT_USER, "root");
+        engine.set(DatabaseEngineModel.ROOT_PASSWORD, "volume-engine-root-1");
+        engine.set(DatabaseEngineModel.HOST_ID, HostModel.localHostId());
+        engine.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        Models.get(DatabaseEngineModel.class).save(engine);
+        EngineHandles.plantEngine(engine.get(DatabaseEngineModel.ID), "volume-engine", "postgres",
+            InstanceModel.STATUS_STOPPED);
+        return DatabaseInstances.ownedBy(EngineHost.ofEngine(engine)).get(InstanceModel.ID);
     }
 }

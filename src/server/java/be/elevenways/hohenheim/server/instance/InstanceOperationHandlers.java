@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations.ConsoleCommandInput;
 import be.elevenways.hohenheim.instance.InstanceOperations.ExecInput;
@@ -17,6 +18,7 @@ import be.elevenways.hohenheim.instance.InstanceVariableOperations;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
@@ -77,6 +79,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -241,7 +244,7 @@ public final class InstanceOperationHandlers {
                 return null;
             });
         OperationHandlers.attach(InstanceOperations.MOVE_VOLUMES).source(SUBJECTS)
-            .applies(instance -> authored(instance) && ContainerVolumeMoves.unmoved(instance))
+            .applies(instance -> ContainerVolumeMoves.unmoved(instance))
             .handle(call -> new ContainerVolumeMoves().move(instanceId(call)));
         OperationHandlers.attach(InstanceOperations.CAPTURE_TEMPLATE).source(SUBJECTS)
             .applies(instance -> authored(instance)
@@ -400,38 +403,49 @@ public final class InstanceOperationHandlers {
 
     /**
      * What each app that keeps Hohenheim folders says of them: how its backups and snapshots hold it still for the
-     * snapshot's instant (its kind's say, its game package's in it), and which of its folders are overwritten in
-     * place.
+     * snapshot's instant (its kind's say, its game package's in it), which of its folders are overwritten in place,
+     * and which its kind would have so but its host's storage copies on every write.
      *
-     * @return per key of such an app, its lines in the reader's words; two reads whatever the number of apps
+     * @return per key of such an app, its lines in the reader's words; three reads whatever the number of apps
      */
     private static @NonNull Map<String, List<RecordReadLines.Line>> volumeLines(@NonNull List<Row> apps,
                                                                                @NonNull AccessContext access) {
         Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
         if (apps.isEmpty()) return lines;
-        Map<Integer, List<String>> inPlace = new HashMap<>();
-        Set<Integer> keeping = new HashSet<>();
+        Map<Integer, List<Row>> volumes = new HashMap<>();
         for (Row volume : Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.in(
                 apps.stream().map(app -> (Integer) app.get(InstanceModel.ID)).toList())).all()) {
-            Integer owner = volume.get(InstanceVolumeModel.INSTANCE_ID);
-            keeping.add(owner);
-            if (Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE))) {
-                inPlace.computeIfAbsent(owner, nothing -> new ArrayList<>()).add(volume.get(InstanceVolumeModel.NAME));
-            }
+            volumes.computeIfAbsent(volume.get(InstanceVolumeModel.INSTANCE_ID), nothing -> new ArrayList<>())
+                .add(volume);
         }
-        Map<Integer, GamePackage> packages = keeping.isEmpty() ? Map.of() : GamePackages.of(apps);
+        if (volumes.isEmpty()) return lines;
+        Map<Integer, GamePackage> packages = GamePackages.of(apps);
+        Map<Integer, Row> hosts = HostModel.hostsByStoredId(apps.stream()
+            .map(app -> (Integer) app.get(InstanceModel.HOST_ID)).toList());
         for (Row app : apps) {
             Integer id = app.get(InstanceModel.ID);
             InstanceKindHandler handler = InstanceKinds.handlerOf(app);
-            if (!keeping.contains(id) || handler == null) continue;
+            if (!volumes.containsKey(id) || handler == null) continue;
             List<RecordReadLines.Line> said = new ArrayList<>();
             GamePackage declared = packages.get(id);
             said.add(new RecordReadLines.Line("backups taken", access.text(handler.snapshotPause(app, declared)
                 .how(declared == null ? null : declared.snapshot()))));
-            if (inPlace.containsKey(id)) {
-                said.add(new RecordReadLines.Line("overwritten in place", access.text(HohenheimMicrocopy.INSTANCE_VOLUME
-                    .of("in_place_volumes").withArg("volumes", String.join(", ", inPlace.get(id))))));
+            Row host = hosts.get((Integer) app.get(InstanceModel.HOST_ID));
+            VolumeBackend backend = host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host);
+            Map<String, List<String>> byWords = new LinkedHashMap<>();
+            Map<String, Microcopy> wordsOf = new HashMap<>();
+            for (Row volume : volumes.get(id)) {
+                Microcopy words = InstanceVolumes.inPlaceWords(Boolean.TRUE.equals(volume.get(
+                    InstanceVolumeModel.IN_PLACE)), handler.volumesOverwrittenInPlace(), backend);
+                if (words != null) {
+                    wordsOf.putIfAbsent(words.key(), words);
+                    byWords.computeIfAbsent(words.key(), nothing -> new ArrayList<>())
+                        .add(volume.get(InstanceVolumeModel.NAME));
+                }
             }
+            byWords.forEach((key, names) -> said.add(new RecordReadLines.Line("overwritten in place",
+                access.text(HohenheimMicrocopy.INSTANCE_VOLUME.of("written_volumes")
+                    .withArg("how", wordsOf.get(key)).withArg("volumes", String.join(", ", names))))));
             lines.put(String.valueOf(id), said);
         }
         return lines;

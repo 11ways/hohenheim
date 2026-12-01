@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -187,10 +188,11 @@ class SharedDatabaseEngineTest {
                 .containsEntry("engine", "mongo")
                 .containsEntry("image", MONGO_DEFAULT_IMAGE)
                 .containsEntry("ephemeral", false);
-            assertThat(String.valueOf(settings.get("data_volume")))
-                .as("step 3: on a data volume keyed to the ENGINE, not to a database")
-                .isEqualTo(EngineHost.ofEngine(engine).dataVolume())
-                .contains("dbengine");
+            assertThat(settings).as("step 3: no named volume: a new engine keeps its data in a folder")
+                .doesNotContainKey(DatabaseContainerKind.LEGACY_DATA_VOLUME);
+            assertThat(InstanceVolumes.declaredPaths(instance.get(InstanceModel.ID)))
+                .as("step 3: its data folder, declared on the ENGINE's instance, not a database's")
+                .containsExactly(Map.entry(DatabaseContainerKind.DATA_FOLDER, "/data/db"));
             assertThat(InstanceCapacity.footprintMbOf(instance))
                 .as("step 3: booked once at the declared shared footprint")
                 .isEqualTo(ManagedDatabase.Engine.MONGO.sharedFootprintMb())

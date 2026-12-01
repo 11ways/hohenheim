@@ -1327,7 +1327,6 @@ public final class InstanceService {
         if (row == null) {
             throw InstanceOperationLock.notFound(instanceId);
         }
-        String serverName = HostModel.canonicalNameOf(row.get(InstanceModel.HOST_ID));
         // AIDEV-NOTE: an ALREADY destroyed record still has its data, and that is the whole
         // reason an ordinary destroy keeps it. "I deleted the workspace last week, now
         // remove its files" has to work, so the container teardown is conditional and the
@@ -1338,14 +1337,28 @@ public final class InstanceService {
         }
         // A checkout outlives no delete; this also clears one a record trashed by an older controller left behind.
         GitCheckout.discard(InstanceModel.MODEL_ID, instanceId);
-        List<String> removed = new ArrayList<>(removeNamedVolumes(row, serverName));
-        removed.addAll(InstanceVolumes.destroyAll(instanceId, serverName));
+        List<String> removed = removeData(row);
         // Its variables are its data too: a record deleted with its data keeps none a list could still name.
         InstanceVariables.removeAllOwn(instanceId);
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.DELETED_DATA,
             Map.of(HohenheimActivityAction.REMOVED_KEY, List.copyOf(removed))));
         Blast.log("INSTANCE: deleted data of", row.get(InstanceModel.NAME), "-",
             removed.isEmpty() ? "nothing to remove" : String.join(", ", removed));
+        return removed;
+    }
+
+    /**
+     * Removes what an instance whose workload is verifiably gone kept on its host: every declared folder, and the named
+     * volumes no move carried yet (owner-verified by the daemon); its rows of them go too.
+     *
+     * @return the folders and named volumes removed or observed absent
+     * @throws Violations {@code instance_data_destroy_failed} when the daemon refused
+     */
+    public static @NonNull List<String> removeData(@NonNull Row row) {
+        int instanceId = row.get(InstanceModel.ID);
+        String serverName = HostModel.canonicalNameOf(row.get(InstanceModel.HOST_ID));
+        List<String> removed = new ArrayList<>(removeNamedVolumes(row, serverName));
+        removed.addAll(InstanceVolumes.destroyAll(instanceId, serverName));
         return removed;
     }
 

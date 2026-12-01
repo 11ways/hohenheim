@@ -882,8 +882,8 @@ class InstanceOperationSerializationTest {
                 .isEqualTo("trashed " + InstanceModel.STATUS_STOPPED);
             assertThat(docker.callCount(execOn(engine)))
                 .as("step 4: no logical drop or user removal ran on the shared engine").isZero();
-            assertThat(docker.callCount(volumeRemovalOf(engine)))
-                .as("step 4: the shared engine's data volume stays").isZero();
+            assertThat(DatabaseInstances.ownedBy(EngineHost.ofEngine(engine)))
+                .as("step 4: the shared engine, and the data it keeps, stay").isNotNull();
             Row survivor = Models.get(DatabaseModel.class).findById(databaseId);
             assertThat(survivor).as("step 4: the database survives").isNotNull();
             assertThat((String) survivor.get(DatabaseModel.STATUS)).as("step 4: still active")
@@ -936,8 +936,8 @@ class InstanceOperationSerializationTest {
                 .isEqualTo("trashed " + InstanceModel.STATUS_STOPPED);
             assertThat(docker.callCount(execOn(engine))).as("step 3: the drop reached the shared engine once")
                 .isEqualTo(1);
-            assertThat(docker.callCount(volumeRemovalOf(engine))).as("step 3: the shared data volume stays")
-                .isZero();
+            assertThat(DatabaseInstances.ownedBy(EngineHost.ofEngine(engine)))
+                .as("step 3: the shared engine, and the data it keeps, stay").isNotNull();
             assertThat(Models.get(DatabaseModel.class).findById(databaseId)).as("step 3: the record is kept")
                 .isNotNull();
             Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId)).delete();
@@ -1095,11 +1095,6 @@ class InstanceOperationSerializationTest {
     /** The exec a logical-database command (a drop, a user removal) asks of the engine's container. */
     private static String execOn(Row engine) {
         return "api:POST /containers/" + EngineHandles.ofEngine(engine) + "/exec";
-    }
-
-    /** The removal of the shared engine's data volume. */
-    private static String volumeRemovalOf(Row engine) {
-        return "api:DELETE /volumes/" + EngineHost.ofEngine(engine).dataVolume();
     }
 
     /** Attributes an instance record to an owning tier's record, as that tier's generated rows carry it. */

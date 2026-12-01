@@ -22578,5 +22578,14 @@
   "volume_in_place_unsupported": {"text": "Volume {$name} cannot be overwritten in place on host '{$host}': its volume storage is {$backend}, which copies every write. Leave it off there, or use a host whose volume root is btrfs.", "scope": "violations"},
   "volume_in_place_failed": {"text": "The volume directory '{$path}' could not be made overwritten in place on the {$backend} backend: {$reason}", "scope": "violations"},
   "volume_in_place": [{"text": "Overwritten in place (no copy-on-write)", "scope": "hohenheim_field"}, {"text": "Its files are overwritten in place instead of copied on every write, as a database's files want. Said when the volume is made and fixed after: its folder is made so before its first file. Snapshots still work: each block is copied once, the first time it changes after one. Not on a host whose volume root is ZFS, which copies every write.", "scope": "help"}],
-  "in_place_volumes": {"text": "Overwritten in place (no copy-on-write): {$volumes}", "scope": "instance_volume"}
+  "snapshot_pause_not_sent": {"text": "No snapshot was taken of {$name}: the wait of {$within :duration style=hours precision=second} ran out before its pause lines ({$lines}) could be sent, so it was never asked to pause.", "scope": "violations"},
+  "volume_in_place_lost": {"text": "Volume {$name} on host '{$host}' should be overwritten in place, but its folder does not carry that mark and could not be given it now ({$reason}). A folder that already holds files stays copy-on-write: make a new volume and copy its files into it.", "scope": "violations"},
+  "vm_folders_need_agent": {"text": "Virtual machine {$name} runs no guest agent, and the agent is what mounts a Hohenheim folder inside the guest: a folder given to it would never appear. Install the incus agent in the guest and turn its guest agent setting on to give it folders.", "scope": "violations"},
+  "volume_overwritten_in_place": {"text": "Overwritten in place (no copy-on-write)", "scope": "instance_volume"},
+  "volume_always_copies": {"text": "Copy-on-write: this host's storage ({$backend}) always copies on write", "scope": "instance_volume"},
+  "written_volumes": {"text": "{$how}: {$volumes}", "scope": "instance_volume"},
+  "kind_prefers_in_place": {"text": "{$how}: every folder of this kind", "scope": "instance_volume"},
+  "own_disk": {"text": "The machine's own disk: {$used :bytes} used of {$size :bytes}, kept with the machine; it is no Hohenheim folder.", "scope": "instance_volume"},
+  "own_disk_unlimited": {"text": "The machine's own disk: {$used :bytes} used, no size limit, kept with the machine; it is no Hohenheim folder.", "scope": "instance_volume"},
+  "own_disk_unmeasured": {"text": "The machine's own disk: not measured yet, kept with the machine; it is no Hohenheim folder.", "scope": "instance_volume"}
 }

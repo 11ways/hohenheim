@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.EngineHost;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -91,7 +93,8 @@ public final class EngineHandles {
 
     /**
      * The {@link #plant} sibling for a SHARED engine: the owned instance of a
-     * {@link DatabaseEngineModel} row, planted with no daemon.
+     * {@link DatabaseEngineModel} row, planted with no daemon, its data in its declared folder as a new engine keeps
+     * it.
      *
      * The attribution is the ENGINE's ({@link DatabaseEngines#SOURCE} +
      * {@code DatabaseEngineModel.MODEL_ID}), which is what makes every shared record
@@ -109,7 +112,6 @@ public final class EngineHandles {
                     settings.put("engine", engineToken);
                     settings.put("shared", true);
                     settings.put("ephemeral", false);
-                    settings.put("data_volume", "hohenheim-test-dbengine-" + name + "-data");
                     Row row = Models.get(InstanceModel.class).createEmptyRow();
                     row.set(InstanceModel.NAME, "dbengine-" + name);
                     row.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
@@ -117,8 +119,10 @@ public final class EngineHandles {
                     row.set(InstanceModel.STATUS, status);
                     row.set(InstanceModel.SETTINGS, settings);
                     Models.get(InstanceModel.class).save(row);
-                    return ControllerScope.handle(ControllerScope.KIND_INSTANCE,
-                        row.get(InstanceModel.ID));
+                    int id = row.get(InstanceModel.ID);
+                    InstanceVolumes.declare(id, DatabaseContainerKind.DATA_FOLDER,
+                        ManagedDatabase.Engine.forToken(engineToken).dataPath(), null, false);
+                    return ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
                 });
         } catch (Exception e) {
             throw new RuntimeException(e);

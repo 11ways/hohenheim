@@ -90,6 +90,28 @@ final class SnapshotInstant {
     }
 
     /**
+     * THE decision how a running app is held still for its folders' snapshot instant, for a backup and a snapshot
+     * alike.
+     *
+     * @param wasRunning whether the app ran when the capture began
+     * @param cold       whether a lane of the same capture reads the daemon's named volumes, which is no point in time
+     *                   and so needs the app stopped throughout
+     * @param holds      whether the app declares folders, which the instant holds still
+     * @return null when nothing is held still (it was not running, or nothing of it is snapshotted), STOPPED for a cold
+     *         capture, else its kind's say ({@link InstanceKindHandler#snapshotPause})
+     */
+    static @Nullable SnapshotPause pauseFor(@NonNull InstanceKindHandler handler, @NonNull Row owner,
+                                            boolean wasRunning, boolean cold, boolean holds) {
+        if (!wasRunning) {
+            return null;
+        }
+        if (cold) {
+            return SnapshotPause.STOPPED;
+        }
+        return holds ? handler.snapshotPause(owner, GamePackages.of(owner)) : null;
+    }
+
+    /**
      * Takes the snapshot as {@code pause} holds the app still: inside its game package's pause, or as it stands (a
      * stop for it is the caller's, already done; null: it was not running).
      *
@@ -117,10 +139,11 @@ final class SnapshotInstant {
      * Takes the snapshot inside the app's package's pause: its "before" lines, the wait for what the server says once
      * they took effect, the snapshot, then its "after" lines whatever the snapshot did.
      *
-     * @throws Violations {@code snapshot_pause_unanswered} when the server did not say it paused within the wait
-     *                    (nothing is snapshotted, the "after" lines still go), {@code snapshot_resume_failed} naming
-     *                    the lines to send by hand when they could not be sent after a snapshot was taken, which is
-     *                    then let go
+     * @throws Violations {@code snapshot_pause_not_sent} when the wait ran out before any line was sent, and
+     *                    {@code snapshot_pause_unanswered} when the server did not say it paused within the wait
+     *                    (nothing is snapshotted either way, the "after" lines still go), {@code snapshot_resume_failed}
+     *                    naming the lines to send by hand when they could not be sent after a snapshot was taken, which
+     *                    is then let go
      */
     private static InstanceVolumes.@NonNull Held pausingSaving(@NonNull Row instance,
                                                                GamePackage.@NonNull Snapshot declared,
@@ -158,11 +181,15 @@ final class SnapshotInstant {
                 return GameAsks.heard(instanceId, waits, declared.within(), () -> written(instance, declared.before()));
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
-                return null;
+                throw new IllegalStateException("interrupted while pausing " + instance.get(InstanceModel.NAME)
+                    + " for a snapshot", stopped);
             }
         });
-        if (heard == null || waitFor != null && !GamePatterns.finds(waitFor, heard)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("snapshot_pause_unanswered")
+        // Null: the wait ran out reaching the console, so no line went and the server was never asked to pause.
+        String refusal = heard == null ? "snapshot_pause_not_sent"
+            : waitFor != null && !GamePatterns.finds(waitFor, heard) ? "snapshot_pause_unanswered" : null;
+        if (refusal != null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(refusal)
                 .withArg("name", instance.get(InstanceModel.NAME))
                 .withArg("lines", String.join(", ", declared.before()))
                 .withArg("within", declared.within()));

@@ -16,7 +16,6 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
-import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
@@ -241,9 +240,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                    boolean declaresVolumes) {
-        if (declaresVolumes) {
-            VolumeBackends.requireQuotaCapableHost(serverName, this.getLabel());
-        }
+        InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
     }
 
     /**
@@ -255,7 +252,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
     @Override
     public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
                                                          @NonNull Map<String, Object> settings) {
-        ContainerVolumeMoves.requireMoved(instanceId, settings);
+        ContainerVolumeMoves.requireMoved(this, instanceId, settings);
         return InstanceVolumes.materializeAll(instanceId, serverName, null).made();
     }
 

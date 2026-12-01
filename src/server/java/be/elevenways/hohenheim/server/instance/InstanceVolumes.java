@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -197,7 +199,7 @@ public final class InstanceVolumes {
 
     /**
      * Declare a volume on an instance, or update the declaration that is already there, its overwritten-in-place
-     * mark kept (a new one takes its kind's).
+     * mark kept (a new one is copy-on-write unless its kind prefers otherwise, {@link #overwrittenInPlace}).
      *
      * @return the stored row
      */
@@ -235,7 +237,7 @@ public final class InstanceVolumes {
         volume.set(InstanceVolumeModel.CONTAINER_PATH, containerPath);
         volume.set(InstanceVolumeModel.QUOTA_BYTES, quotaBytes);
         volume.set(InstanceVolumeModel.EXCLUSIVE, exclusive);
-        volume.set(InstanceVolumeModel.IN_PLACE, inPlaceOf(instanceId, name, volume, inPlace));
+        volume.set(InstanceVolumeModel.IN_PLACE, inPlaceOf(name, volume, inPlace));
         volume.set(InstanceVolumeModel.HOST_PATH, hostPathFor(instanceId, name));
         if (reviewedVersion != null) {
             volume.set(InstanceVolumeModel.VERSION, Math.toIntExact(reviewedVersion));
@@ -249,15 +251,16 @@ public final class InstanceVolumes {
 
     /**
      * {@link #declare}, the volume's host directory created on the owner's host first with its quota, its
-     * overwritten-in-place mark and its kind's volume owner, so files can be put into it before the owner's first
-     * deploy.
+     * overwritten-in-place mark (its own, or its kind's preference where the host can) and its kind's volume owner, so
+     * files can be put into it before the owner's first deploy.
      *
      * AIDEV-NOTE: the directory comes BEFORE the row, so a host that cannot deliver a volume refuses the declaration
      * by name instead of leaving one no deploy can mount; a declaration refused after it (a stale review) leaves an
      * empty directory that the next deploy creates anyway.
      *
-     * @param inPlace whether its files are overwritten in place; null keeps the stored mark (a new volume: its kind's)
-     * @throws Violations naming the backend when the owner's host cannot deliver a volume, or one overwritten in place
+     * @param inPlace whether its files are overwritten in place; null keeps the stored mark (a new volume: none)
+     * @throws Violations naming the backend when the owner's host cannot deliver a volume, or one overwritten in place;
+     *                    the kind's refusal ({@link InstanceKindHandler#foldersRefusal}) for an owner given no folders
      */
     public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
                                              @Nullable Long quotaBytes, boolean exclusive,
@@ -266,15 +269,21 @@ public final class InstanceVolumes {
         Row owner = Models.get(InstanceModel.class).findById(instanceId);
         String serverName = HostModel.canonicalNameOf(owner == null ? null : owner.get(InstanceModel.HOST_ID));
         InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
+        Microcopy refused = handler == null ? null : handler.foldersRefusal(owner);
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
         Integer ownerUid = handler == null ? null : handler.volumeOwnerUid(instanceId, serverName);
         Row stored = declaredNamed(instanceId, name);
-        boolean overwrittenInPlace = inPlaceOf(instanceId, name, stored, inPlace);
+        boolean marked = inPlaceOf(name, stored, inPlace);
         Row server = requireHost(serverName);
-        if (overwrittenInPlace) {
+        if (marked) {
             requireInPlaceOn(server, name);
         }
-        materialize(operationsFor(server), hostPath, quotaBytes, ownerUid, overwrittenInPlace);
-        return declare(instanceId, name, containerPath, quotaBytes, exclusive, overwrittenInPlace, null);
+        boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
+        materialize(operationsFor(server), hostPath, quotaBytes, ownerUid,
+            overwrittenInPlace(marked, prefers, HostModel.volumeBackendOf(server)), name, server);
+        return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null);
     }
 
     /** @return the owner's declaration of that name, null for none */
@@ -287,22 +296,47 @@ public final class InstanceVolumes {
 
     /**
      * @param asked the mark a declaration asks, null to keep the stored one
-     * @return whether the volume's files are overwritten in place: its kind's statement, else the stored mark, else
-     *         the one asked
+     * @return whether the declaration marks the volume's files overwritten in place: the stored mark, else the one
+     *         asked; its kind's preference is no mark ({@link #overwrittenInPlace})
      * @throws Violations {@code volume_in_place_fixed} for a declared volume asked to change its mark
      */
-    private static boolean inPlaceOf(int instanceId, @NonNull String name, @Nullable Row stored,
-                                     @Nullable Boolean asked) {
-        Row owner = Models.get(InstanceModel.class).findById(instanceId);
-        InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
-        boolean kindStates = handler != null && handler.volumesOverwrittenInPlace();
+    private static boolean inPlaceOf(@NonNull String name, @Nullable Row stored, @Nullable Boolean asked) {
         Boolean held = stored == null || stored.get(InstanceVolumeModel.ID) == null ? null
             : Boolean.TRUE.equals(stored.get(InstanceVolumeModel.IN_PLACE));
-        if (held != null && asked != null && held != (asked || kindStates)) {
+        if (held != null && asked != null && held != asked) {
             throw Violations.ofField(InstanceVolumeModel.IN_PLACE.getName(), asked,
                 HohenheimMicrocopy.VIOLATIONS.of("volume_in_place_fixed").withArg("name", name));
         }
-        return kindStates || (held != null ? held : Boolean.TRUE.equals(asked));
+        return held != null ? held : Boolean.TRUE.equals(asked);
+    }
+
+    /**
+     * THE answer whether a volume's folder is overwritten in place: its declaration's mark, or its kind's preference
+     * where the host's storage can.
+     *
+     * AIDEV-NOTE: a kind's statement (a database's) is a preference, never a refusal: on storage that copies every
+     * write (ZFS) its folder is made the backend's way and the reads say so ({@link #inPlaceWords}). A declaration's
+     * own mark is an operator's or a template's demand, refused on such storage ({@link #requireInPlaceOn}).
+     *
+     * @param marked  the declaration's own mark
+     * @param prefers whether the owner's kind prefers its folders overwritten in place
+     */
+    public static boolean overwrittenInPlace(boolean marked, boolean prefers, @NonNull VolumeBackend backend) {
+        return marked || prefers && backend.supportsOverwriteInPlace();
+    }
+
+    /**
+     * How a volume's files are written, as an app's read and its Volumes tab say it.
+     *
+     * @return "overwritten in place", "this host's storage always copies on write" for a kind's preference the host
+     *         cannot have, or null for a plain copy-on-write folder
+     */
+    public static @Nullable Microcopy inPlaceWords(boolean marked, boolean prefers, @NonNull VolumeBackend backend) {
+        if (overwrittenInPlace(marked, prefers, backend)) {
+            return HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_overwritten_in_place");
+        }
+        return prefers ? HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_always_copies").withArg("backend",
+            backend.label()) : null;
     }
 
     /**
@@ -432,13 +466,18 @@ public final class InstanceVolumes {
                 requireInPlaceOn(server, volume.get(InstanceVolumeModel.NAME));
             }
         }
+        Row owner = Models.get(InstanceModel.class).findById(ownerInstanceId);
+        InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
+        boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
+        VolumeBackend backend = HostModel.volumeBackendOf(server);
 
         try {
             for (Map.Entry<String, Row> mounted : rows.entrySet()) {
                 String hostPath = mounted.getKey();
                 Row volume = mounted.getValue();
                 if (materialize(operations, hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES), ownerUid,
-                        Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)))) {
+                        overwrittenInPlace(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), prefers,
+                            backend), volume.get(InstanceVolumeModel.NAME), server)) {
                     made.put(volume.get(InstanceVolumeModel.NAME), mounts.get(hostPath));
                 }
                 // The stored host path is EVIDENCE (see InstanceVolumeModel): re-stamp it so a
@@ -906,21 +945,34 @@ public final class InstanceVolumes {
 
 
     /**
-     * Create one volume's host directory, mark a new one overwritten in place before any file is in it, apply its
-     * quota and hand it to the workload's uid when one is named.
+     * Create one volume's host directory, mark it overwritten in place when it should be before any file is in it,
+     * apply its quota and hand it to the workload's uid when one is named.
      *
-     * AIDEV-NOTE: a folder made here whose in-place mark the host refused goes again, so the next attempt makes it
-     * anew instead of finding a copy-on-write folder and keeping it.
+     * AIDEV-NOTE: the in-place mark is asked of the host at EVERY materialise, not only when the folder is made: a crash
+     * between making the folder and marking it left a copy-on-write folder behind. The host's verb reads the mark first
+     * (a marked folder is left as it is), marks an empty one, and refuses one that already holds files, which btrfs
+     * would leave copy-on-write: that refusal names the volume and what to do. A folder made here whose mark the host
+     * refused goes again, so the next attempt makes it anew instead of finding a copy-on-write folder and keeping it.
      *
      * @return whether the directory was made just now
+     * @throws Violations {@code volume_in_place_lost} for a folder found holding files without its mark
      */
     private static boolean materialize(@NonNull VolumeOperations operations, @NonNull String hostPath,
-                                       @Nullable Long quotaBytes, @Nullable Integer ownerUid, boolean inPlace) {
+                                       @Nullable Long quotaBytes, @Nullable Integer ownerUid, boolean inPlace,
+                                       @NonNull String name, @NonNull Row server) {
         boolean made = operations.create(hostPath);
-        if (made && inPlace) {
+        if (inPlace) {
             try {
                 operations.overwriteInPlace(hostPath);
             } catch (RuntimeException refused) {
+                if (!made) {
+                    Violations lost = Violations.ofField(InstanceVolumeModel.IN_PLACE.getName(), true,
+                        HohenheimMicrocopy.VIOLATIONS.of("volume_in_place_lost").withArg("name", name)
+                            .withArg("host", String.valueOf((Object) server.get(HostModel.NAME)))
+                            .withArg("reason", HohenheimViolations.reasonOf(refused)));
+                    lost.initCause(refused);
+                    throw lost;
+                }
                 try {
                     operations.destroy(hostPath);
                 } catch (RuntimeException kept) {

@@ -22578,5 +22578,14 @@
   "volume_in_place_unsupported": {"text": "Volume {$name} kan niet ter plaatse overschreven worden op host '{$host}': zijn volumeopslag is {$backend}, dat elke schrijfactie kopieert. Laat het daar uit, of gebruik een host met een btrfs-volumemap.", "scope": "violations"},
   "volume_in_place_failed": {"text": "De volumemap '{$path}' kon niet ter plaatse overschrijfbaar gemaakt worden op de {$backend}-backend: {$reason}", "scope": "violations"},
   "volume_in_place": [{"text": "Ter plaatse overschreven (geen copy-on-write)", "scope": "hohenheim_field"}, {"text": "Zijn bestanden worden ter plaatse overschreven in plaats van bij elke schrijfactie gekopieerd, zoals de bestanden van een database dat willen. Gezegd wanneer het volume gemaakt wordt en daarna vast: zijn map wordt zo gemaakt voor zijn eerste bestand. Snapshots werken nog: elk blok wordt een keer gekopieerd, de eerste keer dat het na een snapshot verandert. Niet op een host met een ZFS-volumemap, dat elke schrijfactie kopieert.", "scope": "help"}],
-  "in_place_volumes": {"text": "Ter plaatse overschreven (geen copy-on-write): {$volumes}", "scope": "instance_volume"}
+  "snapshot_pause_not_sent": {"text": "Er werd geen snapshot van {$name} gemaakt: de wachttijd van {$within :duration style=hours precision=second} liep af voordat de pauzeregels ({$lines}) verstuurd konden worden, dus werd hem nooit gevraagd te pauzeren.", "scope": "violations"},
+  "volume_in_place_lost": {"text": "Volume {$name} op host '{$host}' hoort ter plaatse overschreven te worden, maar de map draagt die markering niet en kon ze nu niet krijgen ({$reason}). Een map die al bestanden bevat blijft copy-on-write: maak een nieuw volume en kopieer de bestanden erin.", "scope": "violations"},
+  "vm_folders_need_agent": {"text": "Virtuele machine {$name} draait geen guest agent, en die agent koppelt een Hohenheim-map in de guest: een map die u eraan geeft zou nooit verschijnen. Installeer de incus-agent in de guest en zet de guest agent-instelling aan om hem mappen te geven.", "scope": "violations"},
+  "volume_overwritten_in_place": {"text": "Ter plaatse overschreven (geen copy-on-write)", "scope": "instance_volume"},
+  "volume_always_copies": {"text": "Copy-on-write: de opslag van deze host ({$backend}) kopieert altijd bij het schrijven", "scope": "instance_volume"},
+  "written_volumes": {"text": "{$how}: {$volumes}", "scope": "instance_volume"},
+  "kind_prefers_in_place": {"text": "{$how}: elke map van deze soort", "scope": "instance_volume"},
+  "own_disk": {"text": "De eigen schijf van de machine: {$used :bytes} gebruikt van {$size :bytes}, bewaard bij de machine; het is geen Hohenheim-map.", "scope": "instance_volume"},
+  "own_disk_unlimited": {"text": "De eigen schijf van de machine: {$used :bytes} gebruikt, geen limiet, bewaard bij de machine; het is geen Hohenheim-map.", "scope": "instance_volume"},
+  "own_disk_unmeasured": {"text": "De eigen schijf van de machine: nog niet gemeten, bewaard bij de machine; het is geen Hohenheim-map.", "scope": "instance_volume"}
 }

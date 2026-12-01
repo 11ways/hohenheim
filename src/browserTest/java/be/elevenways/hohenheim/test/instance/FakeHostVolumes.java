@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -129,10 +131,21 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         public void setQuota(@NonNull String hostPath, @Nullable Long bytes) {
         }
 
+        /** As btrfs's verb: a marked folder is left, an empty one marked, one holding files without it refused. */
         @Override
         public void overwriteInPlace(@NonNull String hostPath) {
+            String key = this.server + ":" + hostPath;
+            if (IN_PLACE.containsKey(key)) {
+                return;
+            }
             try (Stream<Path> entries = Files.list(dir(hostPath))) {
-                IN_PLACE.put(this.server + ":" + hostPath, (int) entries.count());
+                int held = (int) entries.count();
+                if (held > 0) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_in_place_failed")
+                        .withArg("path", hostPath).withArg("backend", "btrfs")
+                        .withArg("reason", hostPath + " already holds files"));
+                }
+                IN_PLACE.put(key, held);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
@@ -176,6 +189,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public void destroy(@NonNull String hostPath) {
+            IN_PLACE.remove(this.server + ":" + hostPath);
             Path directory = dir(hostPath);
             if (!Files.exists(directory)) {
                 return;

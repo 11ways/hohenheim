@@ -9,6 +9,10 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.cms.PutOnline;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.database.EngineHost;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
@@ -32,6 +36,7 @@ import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.PublishedPortNumbers;
 import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -152,6 +157,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         daemon = new FakeDockerDaemon();
         daemon.install();
         daemon.installContainerKind();
+        daemon.installDatabaseKind();
 
         hostId = HostFixtures.admittedDockerHost(PREFIX + "host", 8192);
         Row host = Models.get(HostModel.class).findById(hostId);
@@ -178,15 +184,26 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
     }
 
     @AfterAll
-    static void cleanUp() {
+    static void cleanUp() throws Exception {
         try {
             for (Row instance : Models.get(InstanceModel.class).find()
                     .where(InstanceModel.HOST_ID.eq(hostId)).all()) {
                 int id = instance.get(InstanceModel.ID);
-                GameAddresses.set(id, null);
                 PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, id);
-                InstanceRowCleanup.delete(id);
+                String source = instance.get(InstanceModel.GENERATED_BY);
+                if (source == null) {
+                    GameAddresses.set(id, null);
+                    InstanceRowCleanup.delete(id);
+                } else {
+                    // An engine instance its database owns: removed inside that owner's scope, as the guard demands.
+                    OwnedInstances.inScope(source, DatabaseModel.MODEL_ID, instance.get(InstanceModel.GENERATED_FOR_ID),
+                        () -> {
+                            InstanceRowCleanup.delete(id);
+                            return null;
+                        });
+                }
             }
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.HOST_ID.eq(hostId)).delete();
             HardDeletes.byId(Models.get(HostModel.class), hostId);
         } finally {
             FakeDockerDaemon.restore();
@@ -490,6 +507,53 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             String otherNamed = FakeDockerDaemon.handleOf(other) + "-vol-data";
             new InstanceService().destroyWithData(other);
             assertThat(daemon.hasVolume(otherNamed)).as("step 6: THE ASSERTION, its named volume is gone").isFalse();
+
+            // 7. A database engine made new keeps its data in a Hohenheim folder, marked overwritten in place while it
+            //    held nothing: before the engine's first file. No named volume is made for it.
+            int fresh = engineOf(databaseRecord(PREFIX + "fresh-db"));
+            String freshHandle = FakeDockerDaemon.handleOf(fresh);
+            String freshData = InstanceVolumes.hostPathFor(fresh, DatabaseContainerKind.DATA_FOLDER);
+            assertThat(InstanceVolumes.declaredPaths(fresh)).as("step 7: its data folder is declared")
+                .containsExactly(Map.entry(DatabaseContainerKind.DATA_FOLDER, POSTGRES_DATA));
+            asEngineOwner(fresh, () -> new InstanceService().deploy(fresh));
+            assertThat(FakeHostVolumes.madeInPlaceEmpty(PREFIX + "host", freshData))
+                .as("step 7: THE ASSERTION, its folder was marked in place while it held nothing").isTrue();
+            assertThat(daemon.callCount("first-use:" + POSTGRES_DATA + ":" + freshHandle))
+                .as("step 7: nothing of the image is laid in; the engine makes its own files").isZero();
+            assertThat(daemon.hasVolume(DatabaseInstances.dataVolumeOf(PREFIX + "fresh-db")))
+                .as("step 7: no named volume").isFalse();
+
+            // 8. An engine an older Hohenheim deployed on a named volume: its deploy is refused naming the move, which
+            //    carries every file with its owner and mode onto its folder, marked in place, and leaves no named
+            //    volume, as an app's move does.
+            int kept = legacyEngine(databaseRecord(PREFIX + "kept-db"));
+            String keptHandle = FakeDockerDaemon.handleOf(kept);
+            daemon.filesOf(keptHandle).directory("/var", "0:0").directory("/var/lib", "0:0")
+                .directory("/var/lib/postgresql", "0:0").directory(POSTGRES_DATA, "70:70")
+                .file(POSTGRES_DATA + "/PG_VERSION", "17\n").owned(POSTGRES_DATA + "/PG_VERSION", "70:70", 0600);
+            Throwable unmoved = catchThrowable(() -> asEngineOwner(kept, () -> new InstanceService().deploy(kept)));
+            assertThat(MicrocopyText.say(((Violations) unmoved).all().getFirst().message()))
+                .as("step 8: its deploy names the move").contains("volume_move");
+            Object engineMoved = OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_VOLUMES,
+                    CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TestAccessContexts.allAllowed())
+                .subjects(List.of(Models.get(InstanceModel.class).findById(kept)))).value();
+            assertThat(((InstanceOperations.VolumesMoved) engineMoved).volumes())
+                .as("step 8: its data folder moved").containsExactly(DatabaseContainerKind.DATA_FOLDER);
+            FakeContainerFiles engineFiles = daemon.filesOf(keptHandle);
+            assertThat(List.of(String.valueOf(engineFiles.text(POSTGRES_DATA + "/PG_VERSION")),
+                    String.valueOf(engineFiles.ownerOf(POSTGRES_DATA + "/PG_VERSION")),
+                    Integer.toOctalString(engineFiles.modeOf(POSTGRES_DATA + "/PG_VERSION")),
+                    String.valueOf(engineFiles.ownerOf(POSTGRES_DATA))))
+                .as("step 8: THE ASSERTION, every file, owner and mode as it was")
+                .containsExactly("17\n", "70:70", "600", "70:70");
+            assertThat(FakeHostVolumes.madeInPlaceEmpty(PREFIX + "host",
+                    InstanceVolumes.hostPathFor(kept, DatabaseContainerKind.DATA_FOLDER)))
+                .as("step 8: its folder was marked in place before the files came in").isTrue();
+            assertThat(daemon.hasVolume(LEGACY_ENGINE_VOLUME)).as("step 8: no named volume is left").isFalse();
+            assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(kept)))
+                .as("step 8: its settings name no named volume")
+                .doesNotContainKey(DatabaseContainerKind.LEGACY_DATA_VOLUME);
         } finally {
             HardDeletes.byId(Models.get(BackupTargetModel.class), targetId);
             HardDeletes.byId(Models.get(HostModel.class), otherHost);
@@ -509,6 +573,75 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         int id = row.get(InstanceModel.ID);
         daemon.seedVolume(FakeDockerDaemon.handleOf(id) + "-vol-data", OwnerLabels.of(InstanceModel.MODEL_ID, id));
         return id;
+    }
+
+    /** Where the postgres engine keeps its data inside its container. */
+    private static final String POSTGRES_DATA = ManagedDatabase.Engine.POSTGRES.dataPath();
+
+    /** The named volume an older Hohenheim deployed {@link #legacyEngine}'s engine on. */
+    private static final String LEGACY_ENGINE_VOLUME = PREFIX + "legacy-engine-data";
+
+    /** @return a dedicated postgres database record on the host, as its tier stores one */
+    private static Row databaseRecord(String name) {
+        Row row = Models.get(DatabaseModel.class).createEmptyRow();
+        String identifier = name.replace('-', '_');
+        row.set(DatabaseModel.NAME, name);
+        row.set(DatabaseModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+        row.set(DatabaseModel.DB_NAME, identifier);
+        row.set(DatabaseModel.DB_USER, identifier);
+        row.set(DatabaseModel.DB_PASSWORD, "database-pw-1");
+        row.set(DatabaseModel.HOST_ID, hostId);
+        row.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED);
+        row.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        Models.get(DatabaseModel.class).save(row);
+        return row;
+    }
+
+    /** @return the engine instance its tier reserves for a new database */
+    private static int engineOf(Row database) {
+        try {
+            return DatabaseInstances.reserveEngineRow(EngineHost.dedicated(database));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** @return an engine instance as an older Hohenheim left it: stopped, its data on a named volume of its own */
+    private static int legacyEngine(Row database) {
+        int databaseId = database.get(DatabaseModel.ID);
+        try {
+            return OwnedInstances.inScope(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID, databaseId, () -> {
+                Row row = Models.get(InstanceModel.class).createEmptyRow();
+                row.set(InstanceModel.NAME, "db-" + database.get(DatabaseModel.NAME));
+                row.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
+                row.set(InstanceModel.HOST_ID, hostId);
+                row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
+                row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("engine", "postgres", "ephemeral", false,
+                    DatabaseContainerKind.LEGACY_DATA_VOLUME, LEGACY_ENGINE_VOLUME)));
+                Models.get(InstanceModel.class).save(row);
+                int id = row.get(InstanceModel.ID);
+                daemon.seedVolume(LEGACY_ENGINE_VOLUME, OwnerLabels.of(InstanceModel.MODEL_ID, id));
+                return id;
+            });
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Runs work on an engine instance inside its database's scope, the one its writes take. */
+    private static void asEngineOwner(int engineInstance, Runnable work) {
+        Row engine = Models.get(InstanceModel.class).findById(engineInstance);
+        try {
+            OwnedInstances.inScope(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID,
+                engine.get(InstanceModel.GENERATED_FOR_ID), () -> {
+                    work.run();
+                    return null;
+                });
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**

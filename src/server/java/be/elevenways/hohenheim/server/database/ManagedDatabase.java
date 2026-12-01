@@ -100,6 +100,11 @@ public class ManagedDatabase {
             this.persistentFootprintMb = persistentFootprintMb;
         }
 
+        /** @return where the engine keeps its data inside its container: what its data folder mounts at */
+        public @NonNull String dataPath() {
+            return this.dataPath;
+        }
+
         /**
          * THE token-to-engine lookup.
          *

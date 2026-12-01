@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler.Verdict;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -64,6 +65,8 @@ class DatabaseLinkRejoinTest {
         daemon.install();
         daemon.installContainerKind();
         daemon.installDatabaseKind();
+        // The shared engine keeps its data in a Hohenheim folder: the host's volumes can quota, on hermetic storage.
+        FakeHostVolumes.install();
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
             HostFixtures.makeLocalPlaceable(16L * 1024);
@@ -74,6 +77,7 @@ class DatabaseLinkRejoinTest {
     @AfterAll
     static void tearDown() {
         FakeDockerDaemon.restore();
+        FakeHostVolumes.uninstall();
         if (daemon != null) {
             daemon.close();
             daemon = null;

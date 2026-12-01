@@ -53,14 +53,16 @@ public interface VolumeOperations {
     void setQuota(@NonNull String hostPath, @Nullable Long bytes);
 
     /**
-     * Make a fresh, empty volume's files be overwritten in place (no copy-on-write) from its first file on.
+     * Make a volume's files be overwritten in place (no copy-on-write) from its first file on; a volume already marked
+     * is left as it is.
      *
-     * AIDEV-NOTE: only ever on a folder that holds nothing: the filesystem applies it to files made after it, so a
-     * folder that already holds files would hold both kinds and say neither. The caller makes the folder just before.
+     * AIDEV-NOTE: never on a folder that holds files without the mark: the filesystem applies it to files made after
+     * it, so such a folder would hold both kinds and say neither. The caller makes the folder just before, or asks
+     * again at a later materialise (a crash between making and marking it), where an empty folder is marked then.
      *
      * @throws Violations {@code volume_in_place_failed} naming why: a backend that copies every write (callers refuse
-     *                    that first, InstanceVolumes' {@code volume_in_place_unsupported}), a folder that is not empty
-     *                    or a host that refused
+     *                    that first, InstanceVolumes' {@code volume_in_place_unsupported}), a folder that holds files
+     *                    without the mark or a host that refused
      */
     void overwriteInPlace(@NonNull String hostPath);
 

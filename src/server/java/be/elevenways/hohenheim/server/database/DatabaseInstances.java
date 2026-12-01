@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
@@ -17,6 +18,7 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.PlaintextEnvironments;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
@@ -296,9 +298,17 @@ public final class DatabaseInstances {
      *         the engine never reports ready; the caller flips the record to failed
      */
     public static int deploy(@NonNull EngineHost host) throws IOException {
+        return deploy(host, false);
+    }
+
+    /**
+     * {@link #deploy(EngineHost)}; {@code carriesNamedVolume} for a pre-lowering database adopted onto a new engine
+     * instance, whose data is still the named volume an older Hohenheim made ({@link EngineHost#dataVolume}).
+     */
+    private static int deploy(@NonNull EngineHost host, boolean carriesNamedVolume) throws IOException {
         String serverName = HostModel.nameOf(host.serverId());
         try {
-            int instanceId = reserveEngineRow(host);
+            int instanceId = reserveEngineRow(host, carriesNamedVolume);
 
             // Secrets AFTER the row exists (they key on its id) and BEFORE the deploy
             // reads them: applyToSettings merges them into the container environment.
@@ -359,10 +369,25 @@ public final class DatabaseInstances {
      *         funnel can render them on the field they belong to
      */
     public static int reserveEngineRow(@NonNull EngineHost host) throws Exception {
+        return reserveEngineRow(host, false);
+    }
+
+    /**
+     * {@link #reserveEngineRow(EngineHost)}, a persistent engine's data folder declared on its instance: a new
+     * engine's at once, while one an older Hohenheim deployed keeps its named volume in its settings until the move
+     * carries it ({@link DatabaseContainerKind#namedVolumesToMove}).
+     *
+     * @param carriesNamedVolume whether a NEW instance takes over the host's named volume (a pre-lowering database)
+     */
+    private static int reserveEngineRow(@NonNull EngineHost host, boolean carriesNamedVolume) throws Exception {
         return OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(), () -> {
             Row instance = ownedBy(host);
+            Object kept = null;
             if (instance == null) {
                 instance = Models.get(InstanceModel.class).createEmptyRow();
+                kept = carriesNamedVolume && !host.ephemeral() ? host.dataVolume() : null;
+            } else {
+                kept = InstanceModel.settingsOf(instance).get(DatabaseContainerKind.LEGACY_DATA_VOLUME);
             }
             instance.set(InstanceModel.NAME, host.instanceName());
             instance.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
@@ -371,9 +396,20 @@ public final class DatabaseInstances {
             // attached to it are down until it does, and there is no operator "stop"
             // story where keeping a crashed engine down is the wanted outcome.
             instance.set(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART);
-            instance.set(InstanceModel.SETTINGS, desiredSettings(host));
+            Map<String, Object> settings = desiredSettings(host);
+            boolean unmoved = kept instanceof String name && !name.isBlank();
+            if (unmoved) {
+                settings.put(DatabaseContainerKind.LEGACY_DATA_VOLUME, kept);
+            }
+            instance.set(InstanceModel.SETTINGS, settings);
             InstanceModel.saveConfiguration(instance);
-            return (int) (Integer) instance.get(InstanceModel.ID);
+            int instanceId = instance.get(InstanceModel.ID);
+            if (!host.ephemeral() && !unmoved
+                    && !InstanceVolumes.declaredPaths(instanceId).containsKey(DatabaseContainerKind.DATA_FOLDER)) {
+                InstanceVolumes.declare(instanceId, DatabaseContainerKind.DATA_FOLDER, host.engine().dataPath, null,
+                    false);
+            }
+            return instanceId;
         });
     }
 
@@ -457,19 +493,24 @@ public final class DatabaseInstances {
                 throw new IOException(e);
             }
         }
-
-        DockerClient docker = new HostService().clientFor(serverName);
         if (!host.shared()) {
             // The pre-lowering container, if this database never re-deployed after the
             // lowering: removed only when the daemon still attributes it to this record.
-            retireLegacyContainer(docker, host.name(), host.ownerId());
+            retireLegacyContainer(new HostService().clientFor(serverName), host.name(), host.ownerId());
         }
-        if (removeData && !host.ephemeral()) {
-            try {
-                docker.removeVolume(host.dataVolume(), true);
-            } catch (DockerClient.ApiException e) {
-                if (!e.isNotFound()) {
-                    throw e;   // refused: the data is NOT gone, so neither is the record
+        if (removeData && instance != null) {
+            // Its data folder, and a named volume no move carried yet, once the engine is verifiably gone.
+            Row stored = StoredRows.byId(Models.get(InstanceModel.class), instance.get(InstanceModel.ID));
+            if (stored != null) {
+                try {
+                    OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(),
+                        () -> InstanceService.removeData(stored));
+                } catch (Violations refused) {
+                    throw new IOException(refused.getMessage(), refused);   // the data is NOT gone, nor the record
+                } catch (RuntimeException | Error unchecked) {
+                    throw unchecked;
+                } catch (Exception e) {
+                    throw new IOException(e);
                 }
             }
         }
@@ -580,8 +621,8 @@ public final class DatabaseInstances {
                 continue;
             }
             try {
-                deploy(database, ResourceLimits.of(database.get(DatabaseModel.MEMORY_LIMIT_MB),
-                    database.get(DatabaseModel.CPU_LIMIT)));
+                deploy(dedicatedWith(database, ResourceLimits.of(database.get(DatabaseModel.MEMORY_LIMIT_MB),
+                    database.get(DatabaseModel.CPU_LIMIT))), true);
                 adopted++;
                 Blast.log("DB-RUNTIME: adopted database", name,
                     "onto the instance runtime contract");
@@ -597,9 +638,9 @@ public final class DatabaseInstances {
     // -- settings --------------------------------------------------------------
 
     /**
-     * THE data volume of a DEDICATED managed database: keyed to the record's NAME, so it
-     * survives any particular instance row and so a pre-lowering database's existing
-     * volume is the one the lowered instance mounts.
+     * The Docker named volume a DEDICATED managed database's engine kept its data in before engines kept it in a
+     * Hohenheim folder: keyed to the record's NAME. Only a pre-lowering database adopted onto a new engine instance
+     * names it now, so its move carries it.
      */
     public static @NonNull String dataVolumeOf(@NonNull String databaseName) {
         return ControllerScope.handle(ControllerScope.KIND_DB, databaseName) + "-data";
@@ -619,7 +660,6 @@ public final class DatabaseInstances {
         settings.put(InstanceKindFields.IMAGE, host.resolvedImage());
         settings.put("ephemeral", host.ephemeral());
         settings.put("shared", host.shared());
-        settings.put("data_volume", host.ephemeral() ? "" : host.dataVolume());
         // No environment_variables: the engine's WHOLE environment (the root user and the
         // init database as well as the passwords) rides the secret lane, see
         // writeEngineEnvironment. No command either: the kind takes the engine's own
