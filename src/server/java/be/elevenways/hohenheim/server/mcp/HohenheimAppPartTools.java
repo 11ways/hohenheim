@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceScheduleOperations;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.cms.AppPartWrites;
+import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.cms.InstanceScheduleParts;
 import be.elevenways.hohenheim.server.cms.ScheduleWrites;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
@@ -49,6 +50,10 @@ final class HohenheimAppPartTools {
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_volume_move"))
             .route(InstanceOperations.MOVE_VOLUMES, HohenheimAppPartTools::moved)
+            // A database server's or a dedicated database's engine moves by that record's code: the engine's own app
+            // code is no record its reader sees.
+            .route(DatabaseParts.MOVE_ENGINE_VOLUMES, HohenheimAppPartTools::moved)
+            .route(DatabaseParts.MOVE_DATABASE_VOLUMES, HohenheimAppPartTools::moved)
             .build();
         // A config file has no code: its owner's code (an app, a template or a stack service) and its path name it.
         McpHostTool configFileSet = McpCodeTool.builder("config_file_set",

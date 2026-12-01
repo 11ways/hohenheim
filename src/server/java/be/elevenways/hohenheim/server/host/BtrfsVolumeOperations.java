@@ -121,6 +121,19 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
         return target;
     }
 
+    @Override
+    public void revert(@NonNull String hostPath, @NonNull String snapshotPath) {
+        String volume = HostShell.quote(hostPath);
+        String snapshot = HostShell.quote(snapshotPath);
+        run(privileged(PrivilegedHelper.Verb.VOLUME_REVERT,
+            "{ " + this.sudo + "btrfs subvolume show " + snapshot + " >/dev/null 2>&1 || { echo "
+                + HostShell.quote(snapshotPath + " is gone") + " >&2; false; }; } && { if " + this.sudo
+                + "btrfs subvolume show " + volume + " >/dev/null 2>&1; then " + this.sudo + "btrfs subvolume delete "
+                + volume + "; else " + this.sudo + "rm -rf " + volume + "; fi; } && " + this.sudo
+                + "btrfs subvolume snapshot " + snapshot + " " + volume, hostPath, snapshotPath),
+            "volume_revert_failed", hostPath);
+    }
+
     /**
      * Destroys a snapshot, then its instance's folder of the snapshot tree once that holds nothing: a backup's
      * snapshot is its folder's only content, so its delete otherwise left an empty {@code .snapshots/<id>} behind.

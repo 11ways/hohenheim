@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
  * The available-capacity half of "restore verifies checksums AND available capacity
@@ -32,7 +33,7 @@ import java.util.Map;
 public final class RestoreCapacity {
 
     /** Restored bytes must fit with this much slack (extraction working space). */
-    private static final double HEADROOM_FACTOR = 1.2;
+    static final double HEADROOM_FACTOR = 1.2;
 
     private static final long REMOTE_DF_TIMEOUT_MILLIS = 30_000;
 
@@ -120,6 +121,22 @@ public final class RestoreCapacity {
                 .withArg("server", HostModel.labelOf(serverId))
                 .withArg("needed", needed)
                 .withArg("available", availableBytes));
+        }
+    }
+
+    /**
+     * What the filesystem holding {@code directory} (or its nearest existing parent) has free on this controller: the
+     * bound of an archive streamed there, so an app's data is read whatever its size while it fits.
+     *
+     * @throws Violations {@code restore_capacity_unknown} when the filesystem does not say
+     */
+    static long roomIn(@NonNull Path directory) {
+        try {
+            return Files.getFileStore(existingAncestor(directory.toAbsolutePath())).getUsableSpace();
+        } catch (IOException unanswerable) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_capacity_unknown")
+                .withArg("server", String.valueOf(directory))
+                .withArg("reason", HohenheimViolations.reasonOf(unanswerable)));
         }
     }
 

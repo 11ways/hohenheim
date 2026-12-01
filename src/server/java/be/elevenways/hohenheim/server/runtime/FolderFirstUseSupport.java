@@ -15,10 +15,12 @@ import java.util.Collection;
 public interface FolderFirstUseSupport {
 
     /**
-     * Fills folders the spec binds that were made just now; every other folder is never looked at.
+     * Fills folders the spec binds that were never filled; a folder that holds anything is never written into, and
+     * every other folder is never looked at.
      *
-     * @param containerPaths the container paths of the folders made just now
-     * @throws IOException when the image's files could not be laid in
+     * @param containerPaths the container paths of the folders never filled
+     * @throws IOException when the image's files could not be laid in; a folder this call began writing into is
+     *                     emptied again first, so the next first use finds it empty
      */
     void fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths) throws IOException;
 }

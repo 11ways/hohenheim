@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.database;
 
+import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
@@ -155,7 +156,12 @@ public final class DatabaseWrites {
         }
         DatabaseService service = new DatabaseService();
         ProvisionedRecords.resize(Models.get(DatabaseModel.class), existing, merged, DATABASE_CEILINGS,
-            DatabaseInstances::reserveEngineRow, service::provisionInBackground);
+            (row, limits) -> {
+                // A change recreates its engine, which no deploy does while its data sits on a named volume: refused
+                // in words, naming the move, before anything of it is written.
+                ContainerVolumeMoves.requireOwnedMoved(DatabaseModel.MODEL_ID, row.get(DatabaseModel.ID));
+                DatabaseInstances.reserveEngineRow(row, limits);
+            }, service::provisionInBackground);
     }
 
     /**
@@ -302,10 +308,16 @@ public final class DatabaseWrites {
         return engineId;
     }
 
-    /** An engine's resize: the two ceilings, off the merged record, through the lane shared with the databases. */
+    /**
+     * An engine's resize: the two ceilings, off the merged record, through the lane shared with the databases; refused
+     * in words, naming the move, before anything is written while its engine keeps its data on a named volume.
+     */
     public static void resizeEngine(@NonNull Row existing, OperationInput.@NonNull Values merged) {
         ProvisionedRecords.resize(Models.get(DatabaseEngineModel.class), existing, merged, ENGINE_CEILINGS,
-            DatabaseEngines::reserveRow, DatabaseEngines::redeployInBackground);
+            (row, limits) -> {
+                ContainerVolumeMoves.requireOwnedMoved(DatabaseEngineModel.MODEL_ID, row.get(DatabaseEngineModel.ID));
+                DatabaseEngines.reserveRow(row, limits);
+            }, DatabaseEngines::redeployInBackground);
     }
 
     /**

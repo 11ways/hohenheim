@@ -747,6 +747,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             if (owner == null) {
                 throw new IOException("spec without owner labels");
             }
+            // The real driver's own rule: a publication that needs a claimed host port and carries none is refused
+            // before anything is made, so a lane that skips the claim is red here as it is on a real daemon.
+            DockerInstanceRuntime.requirePublishable(spec);
             Workload existing = FakeDockerDaemon.this.workloads.get(spec.handle());
             if (existing != null) {
                 OwnerLabels.Owner held = OwnerLabels.parse(existing.labels);
@@ -973,6 +976,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         @Override
         public @Nullable Long volumeBytes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes) {
             return null;
+        }
+
+        @Override
+        public <T> T readVolume(@NonNull InstanceSpec spec, @NonNull String containerPath,
+                                @NonNull StreamRead<T> reading) throws IOException {
+            return this.filesDriver(spec.handle()).readVolume(spec, containerPath, reading);
         }
 
         @Override

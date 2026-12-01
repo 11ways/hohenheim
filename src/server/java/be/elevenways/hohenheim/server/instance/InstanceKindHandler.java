@@ -315,8 +315,8 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      * and rejected: specFor runs on every status read, so a subvolume create and a quota
      * call would ride every page render.
      *
-     * @return volume name to container path of each folder this call made just now, which the deploy funnel gives its
-     *     first use ({@code InstanceService.prepareHost}); empty for a kind whose folders take no image files
+     * @return volume name to container path of each folder never filled from the image, which the deploy funnel gives
+     *     its first use once ({@code InstanceService.prepareHost}); empty for a kind whose folders take no image files
      * @throws Violations naming what the host could not deliver
      */
     default @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,

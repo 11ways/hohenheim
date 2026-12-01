@@ -413,6 +413,19 @@ public final class PortLedger {
             .delete();
     }
 
+    /**
+     * The verified release of one host: delete every claim of one owner on {@code serverId}, pre-allocated
+     * reservations included. Only a path that OBSERVED the owner's workload gone from that host for good may call this
+     * (a move that removed the source's copy, or rolled the destination's back).
+     */
+    public static void releaseOwnerOnHost(@NonNull Identifier ownerModel, int ownerId, int serverId) {
+        Models.get(PortAllocationModel.class).find()
+            .where(PortAllocationModel.OWNER_MODEL.eq(ownerModel.toString()))
+            .and(PortAllocationModel.OWNER_ID.eq(ownerId))
+            .and(PortAllocationModel.HOST_ID.eq(serverId))
+            .delete();
+    }
+
     /** Whether a claim row was written by the declared pre-allocation strategy. */
     public static boolean isPreallocated(@NonNull Row claim) {
         return PortAllocationModel.MODE_PREALLOCATED.equals(

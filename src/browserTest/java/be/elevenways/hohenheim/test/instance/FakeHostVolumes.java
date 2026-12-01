@@ -187,6 +187,37 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             destroy(snapshotPath);
         }
 
+        /** As btrfs's verb: refused while the snapshot is not there, else the volume a copy of it. */
+        @Override
+        public void revert(@NonNull String hostPath, @NonNull String snapshotPath) {
+            Path from = dir(snapshotPath);
+            if (!Files.isDirectory(from)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_revert_failed")
+                    .withArg("path", hostPath).withArg("backend", "btrfs")
+                    .withArg("reason", snapshotPath + " is gone"));
+            }
+            boolean inPlace = IN_PLACE.containsKey(this.server + ":" + hostPath);
+            destroy(hostPath);
+            Path to = dir(hostPath);
+            try (Stream<Path> walk = Files.walk(from)) {
+                for (Path path : walk.toList()) {
+                    Path copy = to.resolve(from.relativize(path).toString());
+                    if (Files.isDirectory(path)) {
+                        Files.createDirectories(copy);
+                    } else {
+                        Files.copy(path, copy);
+                    }
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            if (inPlace) {
+                // A snapshot keeps the folder's own attributes, its in-place mark among them.
+                IN_PLACE.put(this.server + ":" + hostPath, 0);
+            }
+            SEEN.add("revert " + hostPath);
+        }
+
         @Override
         public void destroy(@NonNull String hostPath) {
             IN_PLACE.remove(this.server + ":" + hostPath);

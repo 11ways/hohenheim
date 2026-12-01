@@ -474,6 +474,7 @@ usage() {
     printf '       hohenheim-helper volume-prune <instance folder>\n' >&2
     printf '       hohenheim-helper volume-quota <path> <bytes|none>\n' >&2
     printf '       hohenheim-helper volume-snapshot <path> <target>\n' >&2
+    printf '       hohenheim-helper volume-revert <path> <snapshot>\n' >&2
     printf '       hohenheim-helper volume-own <path> <uid>\n' >&2
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
     printf '       hohenheim-helper volume-write <path> <uid|keep>\n' >&2
@@ -686,6 +687,39 @@ case "$verb" in
         leaf="${rel##*/}"
         [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
         btrfs subvolume snapshot -r "./$leaf" "$target_dir/${target##*/}"
+        ;;
+    volume-revert)
+        # The volume made again as one of its snapshots holds it: a writable copy of the snapshot where the volume
+        # stood, the volume's own contents gone. Refused before anything goes when the snapshot is not there.
+        [ $# -eq 2 ] || usage
+        volume "$1"
+        rel="$BELOW"
+        if on_zfs; then
+            zfs_snapshot_path "$2"
+            [ "$SNAP_VOLUME" = "$1" ] || refuse "'$2' is not a snapshot of '$1'"
+            zfs_dataset "$rel"
+            zfs list -H -t snapshot -o name "$DS@$SNAP_NAME" >/dev/null 2>&1 || refuse "'$2' is gone"
+            zfs rollback -r "$DS@$SNAP_NAME"
+            exit 0
+        fi
+        below "$VOLUME_ROOT/.snapshots" "$2" 2 2
+        from=".snapshots/$BELOW"
+        enter "$VOLUME_ROOT" "${from%/*}"
+        from_dir="$(pwd -P)"
+        [ ! -L "${from##*/}" ] || refuse "'$2' is a symlink"
+        btrfs subvolume show "./${from##*/}" >/dev/null 2>&1 || refuse "'$2' is gone"
+        enter "$VOLUME_ROOT" ""
+        ensure_dir "${rel%/*}"
+        enter "$VOLUME_ROOT" "${rel%/*}"
+        leaf="${rel##*/}"
+        if [ -L "$leaf" ]; then
+            refuse "'$leaf' is a symlink"
+        elif btrfs subvolume show "./$leaf" >/dev/null 2>&1; then
+            btrfs subvolume delete "./$leaf"
+        elif [ -e "$leaf" ]; then
+            rm -rf -- "./$leaf"
+        fi
+        btrfs subvolume snapshot "$from_dir/${from##*/}" "./$leaf"
         ;;
     volume-destroy)
         [ $# -eq 1 ] || usage

@@ -62,28 +62,52 @@ public final class PortPublications {
      */
     static @NonNull InstanceSpec ensureClaimed(InstanceService.@NonNull Resolved resolved,
                                                int instanceId) {
-        InstanceSpec spec = resolved.spec();
-        // The reusable-claim scan below matches ONE publication against the owner's
-        // existing reservations, so a multi-publication spec resolves them in declaration
-        // order and each claim is consumed at most once (two publications of the same
-        // shape must never both resolve to the same reserved number).
-        List<PortPublication> claimed = new ArrayList<>();
-        Set<Integer> consumed = new HashSet<>();
         List<Row> existing = PortLedger.preallocatedClaimsOf(InstanceModel.MODEL_ID, instanceId);
-        List<Row> observed = new ArrayList<>(PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId));
-        observed.removeIf(PortLedger::isPreallocated);
-        Set<Integer> remembered = new HashSet<>();
-        for (PortPublication publication : spec.publications()) {
-            claimed.add(publication.requiresPreallocation()
-                ? claimOne(resolved.serverId(), instanceId, publication, existing, consumed)
-                : remembered(resolved, publication, observed, remembered));
-        }
+        Set<Integer> consumed = new HashSet<>();
+        InstanceSpec claimed = claimAll(resolved, instanceId, existing, consumed, true);
         // Reservations no publication resolved to end OBSERVED, never silently deleted.
         for (Row claim : existing) {
             Integer id = claim.get(PortAllocationModel.ID);
             if (id != null && !consumed.contains(id)) {
                 PortLedger.parkClaim(claim);
             }
+        }
+        return claimed;
+    }
+
+    /**
+     * Claims every pre-allocation-shaped publication of a workload on the host {@code there} names, which is not the
+     * host its record is on yet (a move's destination), through the deploy's own claim; the record's claims on its own
+     * host are left as they are, and a record-after publication asks the destination's kernel for a port.
+     *
+     * @return the spec to create the destination's container from
+     * @throws Violations naming the conflict or the exhausted window, before anything stopped
+     */
+    static @NonNull InstanceSpec claimedOn(InstanceService.@NonNull Resolved there, int instanceId) {
+        return claimAll(there, instanceId, PortLedger.preallocatedClaimsOf(InstanceModel.MODEL_ID, instanceId),
+            new HashSet<>(), false);
+    }
+
+    /**
+     * The publications of {@code resolved}'s spec in declaration order, each pre-allocation-shaped one claimed on its
+     * host (reusing a matching reservation of the owner there, each at most once) and, when {@code remember}, each
+     * record-after one asking for the number it was last observed on.
+     */
+    private static @NonNull InstanceSpec claimAll(InstanceService.@NonNull Resolved resolved, int instanceId,
+                                                  @NonNull List<Row> existing, @NonNull Set<Integer> consumed,
+                                                  boolean remember) {
+        InstanceSpec spec = resolved.spec();
+        // The reusable-claim scan matches ONE publication against the owner's existing reservations, so a
+        // multi-publication spec resolves them in declaration order and each claim is consumed at most once (two
+        // publications of the same shape must never both resolve to the same reserved number).
+        List<PortPublication> claimed = new ArrayList<>();
+        List<Row> observed = new ArrayList<>(PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId));
+        observed.removeIf(PortLedger::isPreallocated);
+        Set<Integer> remembered = new HashSet<>();
+        for (PortPublication publication : spec.publications()) {
+            claimed.add(publication.requiresPreallocation()
+                ? claimOne(resolved.serverId(), instanceId, publication, existing, consumed)
+                : remember ? remembered(resolved, publication, observed, remembered) : publication);
         }
         return spec.withPreallocatedPorts(claimed);
     }

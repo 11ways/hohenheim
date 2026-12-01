@@ -25,8 +25,9 @@ import java.util.Set;
  * The schema and data changes of the round after M013, which is published, so every later need of the round goes into
  * this one file.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane of the round adds its own block to up() and down(), kept
- * separable; down() undoes the blocks in the reverse order. Personal dev namespaces (lane bundle-split): a person's dev
+ * AIDEV-NOTE: PUBLISHED: daystrom applied it on 2026-12-01 (pinned in migration-pins.txt), so it is frozen; a schema
+ * change goes into the open M015. down() undoes its blocks in the reverse order. Personal dev namespaces (lane
+ * bundle-split): a person's dev
  * handle and the dev-namespace site it names (dev_handles, one row per account, each handle taken once); down drops
  * it, and the namespace sites it made stay as ordinary dev-namespace sites. Container volumes on Hohenheim folders
  * (lane hh-k, 2026-12-01): a plain container template declares its volumes as instance_template_volumes rows, as a

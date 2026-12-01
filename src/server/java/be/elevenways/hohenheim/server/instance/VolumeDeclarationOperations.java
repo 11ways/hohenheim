@@ -67,7 +67,9 @@ public final class VolumeDeclarationOperations {
                     throw Violations.ofField("instance_id", input.instance_id(),
                         HohenheimMicrocopy.VIOLATIONS.of("volume_rehome_unsupported"));
                 }
-                InstanceVolumes.declare(owner, name, Objects.requireNonNull(input.container_path()),
+                // Its folder made or kept with the new size limit at once: a limit is a quota on the folder, which
+                // takes no deploy to reach it (R9 P6), and a host that cannot apply it refuses before the row changes.
+                InstanceVolumes.declareOnHost(owner, name, Objects.requireNonNull(input.container_path()),
                     VolumeOperations.quotaBytes(input.size_limit_mb()), Boolean.TRUE.equals(input.exclusive()),
                     input.in_place(), call.expectedVersion());
                 History.event(Models.get(InstanceModel.class), owner, Change.fact(

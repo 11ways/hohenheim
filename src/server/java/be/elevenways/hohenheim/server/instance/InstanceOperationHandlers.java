@@ -563,6 +563,15 @@ public final class InstanceOperationHandlers {
         for (Integer deploying : ApplicationReleases.deployingAmong(instanceIds)) {
             reasons.putIfAbsent(deploying, HohenheimMicrocopy.DEPLOYMENTS.of("deploy_in_progress"));
         }
+        // An app whose named volumes are not moved is refused in the call's own answer, before a run exists.
+        if (!instanceIds.isEmpty()) {
+            for (Row instance : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(instanceIds)).all()) {
+                Microcopy unmoved = ContainerVolumeMoves.deployRefusal(instance);
+                if (unmoved != null) {
+                    reasons.putIfAbsent(instance.get(InstanceModel.ID), unmoved);
+                }
+            }
+        }
         return reasons;
     }
 

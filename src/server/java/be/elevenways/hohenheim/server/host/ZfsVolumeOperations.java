@@ -120,6 +120,21 @@ public final class ZfsVolumeOperations extends ShellVolumeOperations {
             "volume_destroy_failed", snapshotPath);
     }
 
+    /** {@code zfs rollback -r} to the snapshot: the dataset as it held then, later snapshots of it gone. */
+    @Override
+    public void revert(@NonNull String hostPath, @NonNull String snapshotPath) {
+        Snapshot snapshot = Snapshot.of(snapshotPath);
+        if (snapshot == null || !snapshot.volume().equals(hostPath)) {
+            throw failure("volume_revert_failed", hostPath, snapshotPath + " is not a ZFS snapshot of it");
+        }
+        String named = "\"$ds\"@" + HostShell.quote(snapshot.name());
+        run(privileged(PrivilegedHelper.Verb.VOLUME_REVERT, dataset(hostPath)
+                + " && { " + this.sudo + "zfs list -H -t snapshot -o name " + named + " >/dev/null 2>&1 || { echo "
+                + HostShell.quote(snapshotPath + " is gone") + " >&2; false; }; } && " + this.sudo
+                + "zfs rollback -r " + named, hostPath, snapshotPath),
+            "volume_revert_failed", hostPath);
+    }
+
     @Override
     public void destroy(@NonNull String hostPath) {
         run(privileged(PrivilegedHelper.Verb.VOLUME_DESTROY, dataset(hostPath)

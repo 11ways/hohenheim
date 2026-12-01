@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
@@ -41,6 +42,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -324,7 +326,7 @@ public final class InstanceMigrations {
         // answers instance_host_unreachable, never a raw HostTrustException 500.
         InstanceRuntime targetRuntime = InstanceService.runtimeFor(resolved.handler(),
             targetName);
-        Transport transport = transportFor(resolved, targetRuntime);
+        Transport transport = transportFor(resolved, targetRuntime, targetServerId);
         if (transport == null) {
             throw HohenheimViolations.instanceRefusal("migrate_unsupported", resolved.row(), null);
         }
@@ -393,7 +395,22 @@ public final class InstanceMigrations {
         // workload fits there (the chooser does it for the drain lane, RestoreCapacity
         // answers for DISK only). The booking is held for the whole window and settled by
         // the fenced write that ends it -- see InstanceCapacity.openMigrationWindow.
-        long reservedMb = InstanceCapacity.openMigrationWindow(instanceId, targetServerId);
+        // The destination's host ports, claimed as a deploy claims them BEFORE anything stops: a number another owner
+        // holds there refuses the move while the app runs on.
+        try {
+            transport.claimOnTarget();
+        } catch (RuntimeException refused) {
+            // A later publication refused after an earlier one was claimed: what this call claimed there goes.
+            releaseClaimsOn(instanceId, targetServerId);
+            throw refused;
+        }
+        long reservedMb;
+        try {
+            reservedMb = InstanceCapacity.openMigrationWindow(instanceId, targetServerId);
+        } catch (RuntimeException refused) {
+            releaseClaimsOn(instanceId, targetServerId);
+            throw refused;
+        }
         try {
             InstanceOperationGuard.stampMigrating(this.instances.leases(), instanceId,
                 resolved.serverId(), targetServerId, reservedMb,
@@ -402,6 +419,7 @@ public final class InstanceMigrations {
             // The window never opened, so no settle will ever close it. The EXACT
             // reservation comes back, never a recompute of the row's current booking.
             InstanceCapacity.release(targetServerId, reservedMb);
+            releaseClaimsOn(instanceId, targetServerId);
             throw notOurs;
         }
         Path staging = InstanceBackups.stagingRoot().resolve("migrate-" + instanceId + "-"
@@ -421,7 +439,7 @@ public final class InstanceMigrations {
             boolean carryHostVolumes = !InstanceVolumes.sameStorage(sourceName, targetName);
             List<InstanceVolumes.Archived> hostVolumes = carryHostVolumes
                 ? InstanceVolumes.archiveAll(instanceId, sourceName,
-                    Files.createDirectories(staging.resolve("host-volumes")), InstanceSnapshots.maxArchiveBytes())
+                    Files.createDirectories(staging.resolve("host-volumes")), RestoreCapacity.roomIn(staging))
                 : List.of();
             this.checkpoint.accept("exported");
 
@@ -449,13 +467,15 @@ public final class InstanceMigrations {
                     + "' was accepted but the destination daemon holds no such workload");
             }
 
-            PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, instanceId);
             resolved.runtime().destroy(handle);
             if (resolved.liveStatus().state() != ContainerState.ABSENT) {
                 throw new IOException("Source copy of '" + handle + "' still exists on '"
                     + HostModel.nameOf(resolved.serverId())
                     + "' after its removal was accepted");
             }
+            // The source's claims end with its copy, once it is seen gone; the destination's, made for this move,
+            // stay with the app.
+            releaseClaimsOn(instanceId, resolved.serverId());
             this.checkpoint.accept("source_destroyed");
             // What the source host holds BESIDE the container (data disks, named volumes, host-directory
             // volumes) goes with it: tenant data left on the old host, and a later
@@ -689,6 +709,7 @@ public final class InstanceMigrations {
                     + " destination copy on", targetName, ":", undeletable.getMessage());
                 return false;
             }
+            releaseClaimsOn(instanceId, targetId);
             InstanceOperationGuard.clearMigration(this.instances.leases(), instanceId,
                 resolved.serverId(), targetId,
                 InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row), null);
@@ -708,7 +729,7 @@ public final class InstanceMigrations {
                     HostModel.nameOf(resolved.serverId()), ":", undeletable.getMessage());
                 return false;
             }
-            PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, instanceId);
+            releaseClaimsOn(instanceId, resolved.serverId());
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetId,
                 InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row));
@@ -718,6 +739,7 @@ public final class InstanceMigrations {
         }
         // Neither daemon holds an attributable copy: loud, never silent. The record stays
         // where it is, so the window's destination booking goes back like a rollback's.
+        releaseClaimsOn(instanceId, targetId);
         InstanceOperationGuard.clearMigration(this.instances.leases(), instanceId,
             resolved.serverId(), targetId,
             InstanceModel.STATUS_ERROR, InstanceModel.nameOf(row), HohenheimActivityAction.WORKLOAD_COPY_LOST);
@@ -760,11 +782,20 @@ public final class InstanceMigrations {
      */
     private interface Transport {
 
+        /** Claim what the workload holds of the destination host before anything stops; nothing by default. */
+        default void claimOnTarget() {
+        }
+
         /** Stage the whole payload into {@code staging}; returns the total bytes staged. */
         long exportFromSource(@NonNull Path staging) throws IOException;
 
         /** Materialize the staged payload on the destination as a STOPPED workload. */
         void importOnTarget() throws IOException;
+    }
+
+    /** Deletes every port claim the app holds on one host: what a move leaves behind on the host it is not on. */
+    private static void releaseClaimsOn(int instanceId, int serverId) {
+        PortLedger.releaseOwnerOnHost(InstanceModel.MODEL_ID, instanceId, serverId);
     }
 
     /** Whether a runtime can carry a cold transfer at all (either transport shape). */
@@ -784,7 +815,7 @@ public final class InstanceMigrations {
      * answer the ownership question does not get to move data.
      */
     private @Nullable Transport transportFor(@NonNull Resolved resolved,
-                                             @NonNull InstanceRuntime targetRuntime) {
+                                             @NonNull InstanceRuntime targetRuntime, int targetServerId) {
         if (resolved.runtime() instanceof NativeSnapshotSupport sourceNative
                 && targetRuntime instanceof NativeSnapshotSupport targetNative) {
             return new NativeTransport(resolved, sourceNative, targetNative);
@@ -793,7 +824,8 @@ public final class InstanceMigrations {
                 && resolved.runtime() instanceof WorkloadAttribution
                 && targetRuntime instanceof VolumeSnapshotSupport targetVolumes
                 && targetRuntime instanceof WorkloadAttribution) {
-            return new VolumeTransport(resolved, sourceVolumes, targetVolumes, targetRuntime);
+            return new VolumeTransport(this.instances, resolved, sourceVolumes, targetVolumes, targetRuntime,
+                targetServerId);
         }
         return null;
     }
@@ -845,36 +877,46 @@ public final class InstanceMigrations {
     }
 
     /**
-     * The volume transport: cold capture of the DECLARED logical volumes, recreate the
-     * workload from its spec on the destination, restore the payloads into the freshly
-     * minted volumes. What travels is exactly what a backup of this kind captures --
-     * the declared volumes plus the record's own configuration (the deploy funnel
-     * re-stages config files and re-attaches links on the destination).
+     * The volume transport: cold capture of the DECLARED logical volumes, recreate the workload from its spec on the
+     * destination through the deploy's own container path, its host ports claimed there, and restore the payloads into
+     * the freshly minted volumes. What travels is exactly what a backup of this kind captures -- the declared volumes
+     * plus the record's own configuration (the deploy funnel re-stages config files and re-attaches links on the
+     * destination).
      */
     private static final class VolumeTransport implements Transport {
 
+        private final @NonNull InstanceService instances;
         private final @NonNull Resolved resolved;
         private final @NonNull VolumeSnapshotSupport source;
         private final @NonNull VolumeSnapshotSupport target;
-        private final @NonNull InstanceRuntime targetRuntime;
+        private final @NonNull Resolved there;
         private final @NonNull Map<String, String> volumes;
         private final @NonNull Map<String, Path> tars = new LinkedHashMap<>();
+        private @Nullable InstanceSpec claimed;
 
-        VolumeTransport(@NonNull Resolved resolved, @NonNull VolumeSnapshotSupport source,
-                        @NonNull VolumeSnapshotSupport target,
-                        @NonNull InstanceRuntime targetRuntime) {
+        VolumeTransport(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                        @NonNull VolumeSnapshotSupport source, @NonNull VolumeSnapshotSupport target,
+                        @NonNull InstanceRuntime targetRuntime, int targetServerId) {
+            this.instances = instances;
             this.resolved = resolved;
             this.source = source;
             this.target = target;
-            this.targetRuntime = targetRuntime;
+            // The record as the destination makes it: its runtime and host, the same spec and settings.
+            this.there = new Resolved(resolved.row(), resolved.handler(), targetRuntime, resolved.spec(),
+                targetServerId, resolved.variables(), resolved.settings(), resolved.imageRefusal());
             this.volumes = InstanceSnapshots.logicalVolumes(resolved);
+        }
+
+        @Override
+        public void claimOnTarget() {
+            this.claimed = PortPublications.claimedOn(this.there, this.resolved.row().get(InstanceModel.ID));
         }
 
         @Override
         public long exportFromSource(@NonNull Path staging) throws IOException {
             long total = 0;
             for (var captured : this.source.captureVolumes(this.resolved.spec(),
-                    this.volumes, staging, InstanceSnapshots.maxArchiveBytes())) {
+                    this.volumes, staging, RestoreCapacity.roomIn(staging))) {
                 this.tars.put(captured.name(), captured.file());
                 total += captured.size();
             }
@@ -883,15 +925,15 @@ public final class InstanceMigrations {
 
         @Override
         public void importOnTarget() throws IOException {
+            InstanceSpec spec = Objects.requireNonNull(this.claimed, "importOnTarget before claimOnTarget");
             // Leftover same-named volumes on the destination (an earlier attempt's
             // debris the container-claim pre-flight cannot see) would make the
             // extraction a MERGE over stale data -- the lie shaped like a success.
             // removeVolumesForRestore removes OURS, no-ops on absent and REFUSES a
             // foreign same-named volume, which is exactly the collision gate needed.
-            this.target.removeVolumesForRestore(this.resolved.spec(), this.volumes,
-                this.volumes.keySet());
-            this.targetRuntime.create(this.resolved.spec());
-            this.target.restoreVolumes(this.resolved.spec(), this.volumes, this.tars);
+            this.target.removeVolumesForRestore(spec, this.volumes, this.volumes.keySet());
+            this.instances.createPrepared(this.there, this.resolved.row().get(InstanceModel.ID), spec);
+            this.target.restoreVolumes(spec, this.volumes, this.tars);
         }
     }
 

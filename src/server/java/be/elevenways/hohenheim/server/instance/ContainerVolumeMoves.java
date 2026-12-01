@@ -4,9 +4,12 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
@@ -17,16 +20,19 @@ import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -65,7 +71,8 @@ public final class ContainerVolumeMoves {
     /**
      * Refuses an app of a kind that mounts host folders while its settings still keep named volumes.
      *
-     * @throws Violations {@code container_volumes_not_moved} naming the app, its volumes and the move
+     * @throws Violations {@code container_volumes_not_moved} naming the app, its volumes and the move; for a database
+     *                    server's or a database's engine, naming that record by its code instead
      */
     public static void requireMoved(@NonNull InstanceKindHandler handler, @Nullable Integer instanceId,
                                     @NonNull Map<String, ?> settings) {
@@ -75,11 +82,88 @@ public final class ContainerVolumeMoves {
             return;
         }
         Row app = Models.get(InstanceModel.class).findById(instanceId);
-        throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("container_volumes_not_moved")
-            .withArg("name", app == null ? String.valueOf(instanceId) : String.valueOf((Object) app.get(
-                InstanceModel.NAME)))
-            .withArg("volumes", String.join(", ", named.keySet()))
-            .withArg("operation", InstanceOperations.MOVE_VOLUMES.label()));
+        throw notMoved(app, String.valueOf(instanceId), named.keySet());
+    }
+
+    /**
+     * Refuses a change to the database server or database whose engine still keeps its data on a named volume, BEFORE
+     * anything of it is written: the change would recreate the engine, which no deploy does until it moved.
+     *
+     * @param ownerModel {@code DatabaseEngineModel} or {@code DatabaseModel}
+     * @throws Violations naming the record by its code and the move
+     */
+    public static void requireOwnedMoved(@NonNull Identifier ownerModel, int ownerId) {
+        Row engine = OwnedInstances.soleOwnedBy(ownerModel, ownerId);
+        if (engine != null && unmoved(engine)) {
+            throw notMoved(engine, String.valueOf(ownerId), namedOf(engine).keySet());
+        }
+    }
+
+    /**
+     * The refusal of a lane over unmoved named volumes, in the words of the record its reader knows: the app, or the
+     * database server or database whose engine it is, by code (the engine's own app code is no record they can read).
+     */
+    private static @NonNull Violations notMoved(@Nullable Row app, @NonNull String fallbackName,
+                                                @NonNull Set<String> volumes) {
+        return Violations.ofForm(notMovedText(app, fallbackName, volumes));
+    }
+
+    /**
+     * Why a deploy of the app is refused before it runs: its named volumes are not moved; the words
+     * {@link #requireMoved} answers.
+     *
+     * @return the refusal's words, null when the app has nothing to move
+     */
+    public static @Nullable Microcopy deployRefusal(@NonNull Row instance) {
+        Map<String, InstanceKindHandler.NamedVolume> named = namedOf(instance);
+        return named.isEmpty() ? null
+            : notMovedText(instance, String.valueOf((Object) instance.get(InstanceModel.ID)), named.keySet());
+    }
+
+    private static @NonNull Microcopy notMovedText(@Nullable Row app, @NonNull String fallbackName,
+                                                   @NonNull Set<String> volumes) {
+        var operation = InstanceOperations.MOVE_VOLUMES.label();
+        Identifier ownerModel = app == null ? null : Identifier.tryParse(app.get(InstanceModel.GENERATED_FOR_MODEL));
+        Integer ownerId = app == null ? null : app.get(InstanceModel.GENERATED_FOR_ID);
+        if (ownerId != null && (DatabaseEngineModel.MODEL_ID.equals(ownerModel)
+                || DatabaseModel.MODEL_ID.equals(ownerModel))) {
+            boolean server = DatabaseEngineModel.MODEL_ID.equals(ownerModel);
+            Row owner = server ? Models.get(DatabaseEngineModel.class).findById(ownerId)
+                : Models.get(DatabaseModel.class).findById(ownerId);
+            Object name = owner == null ? null
+                : owner.get(server ? DatabaseEngineModel.NAME : DatabaseModel.NAME);
+            return HohenheimMicrocopy.VIOLATIONS.of(server ? "database_server_volumes_not_moved"
+                    : "database_volumes_not_moved")
+                .withArg("name", String.valueOf(name == null ? ownerId : name))
+                .withArg("code", String.valueOf(RecordCodes.codeUnjudged(ownerModel, String.valueOf(ownerId))))
+                .withArg("operation", operation);
+        }
+        return HohenheimMicrocopy.VIOLATIONS.of("container_volumes_not_moved")
+            .withArg("name", app == null ? fallbackName : String.valueOf((Object) app.get(InstanceModel.NAME)))
+            .withArg("volumes", String.join(", ", volumes))
+            .withArg("operation", operation);
+    }
+
+    /**
+     * Moves the named volumes of the engine a database server or a dedicated database owns: the volume move of its
+     * engine, which its reader knows by the record's code.
+     *
+     * @return what moved
+     * @throws Violations {@code unknown_instance} when it owns no engine
+     */
+    public InstanceOperations.@NonNull VolumesMoved moveOwned(@NonNull Identifier ownerModel, int ownerId) {
+        Row engine = OwnedInstances.soleOwnedBy(ownerModel, ownerId);
+        Integer engineId = engine == null ? null : engine.get(InstanceModel.ID);
+        if (engineId == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("unknown_instance"));
+        }
+        return this.move(engineId);
+    }
+
+    /** @return whether the database server or database owns an engine still keeping named volumes */
+    public static boolean ownedUnmoved(@NonNull Identifier ownerModel, int ownerId) {
+        Row engine = OwnedInstances.soleOwnedBy(ownerModel, ownerId);
+        return engine != null && unmoved(engine);
     }
 
     /** @return whether the app is of a kind that mounts host folders and still keeps named volumes to move */
@@ -136,6 +220,8 @@ public final class ContainerVolumeMoves {
             return;
         }
         logicalOf(record).forEach((name, path) -> InstanceVolumes.declare(id, name, path, null, false));
+        // Their folders take the backup's files, never the image's under them.
+        InstanceVolumes.markFilled(id, logicalOf(record).keySet());
         dropNamed(id);
     }
 
@@ -194,81 +280,166 @@ public final class ContainerVolumeMoves {
         // A host whose volume root cannot quota and snapshot takes no folder; the refusal says how to get one.
         VolumeBackends.requireQuotaCapableHost(serverName, resolved.handler().getLabel());
         VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
-        InstanceSpec named = resolved.spec().withVolumes(namedVolumesOf(stored));
+        // The host ports claimed as a deploy claims them, BEFORE anything stops: every container this move makes
+        // publishes what the app published, and a claim that cannot be had is refused while the app runs on.
+        InstanceSpec named = PortPublications.ensureClaimed(resolved, instanceId).withVolumes(namedVolumesOf(stored));
         InstanceStatus live = resolved.liveStatus();
         if (live.state() == ContainerState.UNREACHABLE) {
             throw HohenheimViolations.instanceRefusal("instance_unreachable", stored, null);
         }
         boolean wasRunning = live.running();
-        Path staging = InstanceBackups.stagingRoot().resolve("volume-move-" + instanceId + "-" + UtcStamp.now());
+        // The status word a failed move leaves: the one it found (a never deployed app stays created), running when it
+        // ran and was brought back.
+        String before = String.valueOf((Object) stored.get(InstanceModel.STATUS));
+        String settled = wasRunning ? InstanceModel.STATUS_STOPPED : before;
+        Path stagingRoot = InstanceBackups.stagingRoot();
+        // The room the copy takes, judged before anything stops: the named volumes' size, in the staging folder once
+        // (their archive, which rests there between the container over the named volumes and the one over the folders:
+        // both carry the app's one name, so the daemon never holds the two at once) and on the volume storage once. The
+        // folders are checked against the archive as they stream back, so nothing of them is written twice.
+        if (live.state() == ContainerState.ABSENT) {
+            // A stopped app whose container is gone: made over its named volumes as the capture makes it (never
+            // started), so their size can be read before anything else happens.
+            try {
+                resolved.runtime().create(named);
+            } catch (IOException refused) {
+                throw HohenheimViolations.instanceRefusal("container_volumes_move_failed", stored, refused);
+            }
+        }
+        long size = volumeSize(support, named, logical, stored);
+        requireRoom(stored, "container_volumes_move_room_staging", size, RestoreCapacity.roomIn(stagingRoot));
+        requireRoom(stored, "container_volumes_move_room_folders", size, InstanceVolumes.availableBytesOn(serverName));
+        Path staging = stagingRoot.resolve("volume-move-" + instanceId + "-" + UtcStamp.now());
         List<VolumeSnapshotSupport.CapturedVolume> captured = new ArrayList<>();
         Set<String> declaredHere = new LinkedHashSet<>();
         Set<String> madeHere = new LinkedHashSet<>();
         boolean[] committed = new boolean[1];
+        // Whether a window's work began: a window that failed before it (its stop, or a fence a rival controller now
+        // holds) left the app as it was or as that rival's to settle, so nothing is handed back over it.
+        boolean[] worked = new boolean[1];
         try {
             try {
                 // The capture changes nothing. Its container is made again over its named volumes first, as its last
                 // deploy made it, so the archive reads them whatever stood there.
                 InstanceMaintenanceWindow.run(this.instances, resolved,
-                    new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_CAPTURING, wasRunning,
-                        InstanceModel.STATUS_STOPPED, false, InstanceMaintenanceWindow.Failure.HAND_BACK),
+                    new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_CAPTURING, wasRunning, settled, false,
+                        InstanceMaintenanceWindow.Failure.HAND_BACK),
                     () -> {
+                        worked[0] = true;
                         resolved.runtime().create(named);
-                        captured.addAll(support.captureVolumes(named, logical,
-                            Files.createDirectories(staging.resolve("named")), InstanceSnapshots.maxArchiveBytes()));
+                        Path into = Files.createDirectories(staging.resolve("named"));
+                        // Bounded by the room the staging folder has, never by a fixed archive size: an app's data
+                        // moves whatever its size, streamed to disk as it arrives.
+                        captured.addAll(support.captureVolumes(named, logical, into, RestoreCapacity.roomIn(into)));
                     });
             } catch (IOException | RuntimeException failed) {
-                if (wasRunning) {
-                    this.handBack(resolved, named, stored, failed);
+                if (worked[0]) {
+                    this.handBack(resolved, named, stored, wasRunning, failed);
                 }
                 throw failed;
             }
             long[] totals = new long[2];
-            InstanceMaintenanceWindow.run(this.instances, resolved,
-                new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_RESTORING, false,
-                    InstanceModel.STATUS_STOPPED, wasRunning, InstanceMaintenanceWindow.Failure.HOLD_ERROR),
-                () -> {
-                    logical.forEach((name, path) -> {
-                        InstanceVolumes.declare(instanceId, name, path, null, false);
-                        declaredHere.add(name);
+            worked[0] = false;
+            // What ended a committed move's window, when only its end failed: reported once the app is up again.
+            Throwable ended = null;
+            try {
+                InstanceMaintenanceWindow.run(this.instances, resolved,
+                    new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_RESTORING, false, settled, false,
+                        InstanceMaintenanceWindow.Failure.HAND_BACK),
+                    () -> {
+                        worked[0] = true;
+                        logical.forEach((name, path) -> {
+                            InstanceVolumes.declare(instanceId, name, path, null, false);
+                            declaredHere.add(name);
+                        });
+                        madeHere.addAll(InstanceVolumes.materializeAll(instanceId, serverName, null).made().keySet());
+                        Set<String> found = new LinkedHashSet<>(logical.keySet());
+                        found.removeAll(madeHere);
+                        if (!found.isEmpty()) {
+                            // Files nothing declared would mix with the moved ones: the move never writes into them.
+                            throw new IOException("A folder for " + String.join(", ", found) + " is already on host "
+                                + serverName + " though nothing declared it; remove it before the move");
+                        }
+                        InstanceSpec spec = PortPublications.ensureClaimed(this.instances.resolve(instanceId),
+                            instanceId);
+                        // Replaces the container over the named volumes, which keep every file until the commit below.
+                        resolved.runtime().create(spec);
+                        InstanceDatabaseLinks.stampDeployed(credentials);
+                        Map<String, Path> tars = new LinkedHashMap<>();
+                        captured.forEach(volume -> tars.put(volume.name(), volume.file()));
+                        support.restoreVolumes(spec, logical, tars);
+                        // Read back as it streams through the container, nothing of it written: every entry the
+                        // archive held is in its folder as it was, and nothing beside them.
+                        for (Map.Entry<String, String> volume : logical.entrySet()) {
+                            Map<String, Tar.Entry> landed = support.readVolume(spec, volume.getValue(),
+                                ContainerVolumeMoves::entriesOf);
+                            long[] checkedTotals = requireSame(stored, volume.getKey(), tars.get(volume.getKey()),
+                                landed);
+                            totals[0] += checkedTotals[0];
+                            totals[1] += checkedTotals[1];
+                        }
+                        // Committed: the app keeps its folders from here, filled by what they carried (its image
+                        // lays nothing under them); only then do the named volumes go.
+                        InstanceVolumes.markFilled(instanceId, logical.keySet());
+                        dropNamed(instanceId);
+                        committed[0] = true;
                     });
-                    madeHere.addAll(InstanceVolumes.materializeAll(instanceId, serverName, null).made().keySet());
-                    Set<String> found = new LinkedHashSet<>(logical.keySet());
-                    found.removeAll(madeHere);
-                    if (!found.isEmpty()) {
-                        // Files nothing declared would mix with the moved ones: the move never writes into them.
-                        throw new IOException("A folder for " + String.join(", ", found) + " is already on host "
-                            + serverName + " though nothing declared it; remove it before the move");
+            } catch (IOException | RuntimeException failed) {
+                if (!committed[0]) {
+                    // The named volumes still hold everything: what this run declared and made goes again, so the
+                    // move can run anew and nothing but the named volumes claims the files; the app runs on them as
+                    // it did.
+                    forget(instanceId, serverName, declaredHere, madeHere);
+                    if (worked[0]) {
+                        this.handBack(resolved, named, stored, wasRunning, failed);
                     }
-                    resolved.runtime().destroy(named.handle());
-                    InstanceSpec spec = this.instances.resolve(instanceId).spec();
-                    resolved.runtime().create(spec);
-                    InstanceDatabaseLinks.stampDeployed(credentials);
-                    Map<String, Path> tars = new LinkedHashMap<>();
-                    captured.forEach(volume -> tars.put(volume.name(), volume.file()));
-                    support.restoreVolumes(spec, logical, tars);
-                    Path checked = Files.createDirectories(staging.resolve("moved"));
-                    for (VolumeSnapshotSupport.CapturedVolume back : support.captureVolumes(spec, logical, checked,
-                            InstanceSnapshots.maxArchiveBytes())) {
-                        long[] checkedTotals = requireSame(stored, back.name(), tars.get(back.name()), back.file());
-                        totals[0] += checkedTotals[0];
-                        totals[1] += checkedTotals[1];
+                    throw failed;
+                }
+                // Committed, and only the window's end failed (its last status stamp): the app's data is on its
+                // folders, so its status is settled once more (a fence a rival holds refuses that, the app then the
+                // rival's) and it is started on them below as every committed move starts it, never left down.
+                ended = failed;
+                try {
+                    InstanceOperationGuard.stamp(this.instances.leases(), instanceId, resolved.serverId(), settled,
+                        stored.get(InstanceModel.NAME));
+                } catch (RuntimeException fenced) {
+                    failed.addSuppressed(fenced);
+                }
+            }
+            Violations unfinished = ended == null ? null
+                : HohenheimViolations.instanceRefusal("container_volumes_move_settle_failed", stored, ended);
+            try {
+                support.removeVolumesForRestore(named, logical, logical.keySet());
+            } catch (IOException | RuntimeException kept) {
+                if (unfinished == null) {
+                    unfinished = HohenheimViolations.instanceRefusal("container_volumes_move_unfinished", stored,
+                        kept);
+                } else {
+                    unfinished.addSuppressed(kept);
+                }
+            }
+            if (wasRunning) {
+                // Started as every start is: its deploy, which now mounts the folders.
+                try {
+                    TenantWrites.inAuthorizedOperation(() -> this.instances.deploy(instanceId));
+                } catch (RuntimeException notStarted) {
+                    if (unfinished == null) {
+                        throw notStarted;
                     }
-                    // Committed: the app keeps its folders from here; only then do the named volumes go.
-                    dropNamed(instanceId);
-                    committed[0] = true;
-                    support.removeVolumesForRestore(named, logical, logical.keySet());
-                });
+                    unfinished.addSuppressed(notStarted);
+                }
+            }
+            if (unfinished != null) {
+                throw unfinished;
+            }
             Blast.log("VOLUMES: moved the named volumes of instance", instanceId, "onto its folders:",
                 String.join(", ", logical.keySet()));
             return new InstanceOperations.VolumesMoved(List.copyOf(logical.keySet()), totals[0], totals[1]);
         } catch (IOException | RuntimeException error) {
             if (committed[0]) {
-                throw HohenheimViolations.instanceRefusal("container_volumes_move_unfinished", stored, error);
+                throw error instanceof Violations refused ? refused
+                    : HohenheimViolations.instanceRefusal("container_volumes_move_unfinished", stored, error);
             }
-            // The named volumes still hold everything: what this run declared and made goes again, so the move can
-            // run anew and nothing but the named volumes claims the files.
-            forget(instanceId, serverName, declaredHere, madeHere);
             throw error instanceof Violations refused && declaredHere.isEmpty() ? refused
                 : HohenheimViolations.instanceRefusal("container_volumes_move_failed", stored, error);
         } finally {
@@ -276,16 +447,61 @@ public final class ContainerVolumeMoves {
         }
     }
 
-    /** Starts the container the failed capture made again over the named volumes: the app runs as it did. */
-    private void handBack(@NonNull Resolved resolved, @NonNull InstanceSpec named, @NonNull Row app,
-                          @NonNull Throwable failed) {
+    /**
+     * The named volumes' size: as the daemon counts it, else read off their archives as they stream (nothing written),
+     * before anything stops.
+     *
+     * @throws Violations {@code container_volumes_move_failed} naming why they could not be measured; nothing stopped
+     */
+    private static long volumeSize(@NonNull VolumeSnapshotSupport support, @NonNull InstanceSpec named,
+                                   @NonNull Map<String, String> logical, @NonNull Row app) {
         try {
-            resolved.runtime().start(named.handle());
-            InstanceOperationGuard.stamp(this.instances.leases(), app.get(InstanceModel.ID), resolved.serverId(),
+            Long counted = support.volumeBytes(named, logical);
+            if (counted != null) {
+                return counted;
+            }
+            long read = 0;
+            for (String path : logical.values()) {
+                read = Math.addExact(read, support.readVolume(named, path,
+                    in -> in.transferTo(OutputStream.nullOutputStream())));
+            }
+            return read;
+        } catch (IOException unmeasured) {
+            throw HohenheimViolations.instanceRefusal("container_volumes_move_failed", app, unmeasured);
+        }
+    }
+
+    /**
+     * Refuses a move whose copy would not fit, naming what is short, before anything stopped.
+     *
+     * @throws Violations {@code key} naming the app, the bytes needed (headroom included) and the bytes free
+     */
+    private static void requireRoom(@NonNull Row app, @NonNull String key, long bytes, long available) {
+        long needed = (long) (bytes * RestoreCapacity.HEADROOM_FACTOR);
+        if (available < needed) {
+            throw Violations.ofForm(HohenheimViolations.instanceRefusalText(key, app, null)
+                .withArg("needed", needed).withArg("available", Math.max(0, available)));
+        }
+    }
+
+    /**
+     * Brings the app back as it ran before a failed move: its container made again over the named volumes by the
+     * deploy's own path and started, its status word running again. An app that was not running is left as it was:
+     * the window already put its status word back.
+     */
+    private void handBack(@NonNull Resolved resolved, @NonNull InstanceSpec named, @NonNull Row app,
+                          boolean wasRunning, @NonNull Throwable failed) {
+        if (!wasRunning) {
+            return;
+        }
+        Integer instanceId = app.get(InstanceModel.ID);
+        try {
+            this.instances.bringBack(resolved, instanceId, named);
+            InstanceOperationGuard.stamp(this.instances.leases(), instanceId, resolved.serverId(),
                 InstanceModel.STATUS_RUNNING, app.get(InstanceModel.NAME));
         } catch (IOException | RuntimeException notStarted) {
             failed.addSuppressed(notStarted);
-            Blast.log("VOLUMES: a failed move could not start instance", app.get(InstanceModel.ID), "again -",
+            Blast.log("VOLUMES: a failed move could not start instance", instanceId, "again -",
                 notStarted.getMessage());
         }
     }
@@ -315,11 +531,10 @@ public final class ContainerVolumeMoves {
      * @throws IOException naming the first entry that differs, is missing or is extra
      */
     private static long[] requireSame(@NonNull Row app, @NonNull String volume, @Nullable Path captured,
-                                      @NonNull Path readBack) throws IOException {
+                                      @NonNull Map<String, Tar.Entry> moved) throws IOException {
         if (captured == null) {
             throw new IOException("Volume '" + volume + "' was read back but never captured");
         }
-        Map<String, Tar.Entry> moved = entriesOf(readBack);
         long entries = 0;
         long bytes = 0;
         Map<String, Tar.Entry> held = entriesOf(captured);
@@ -351,12 +566,17 @@ public final class ContainerVolumeMoves {
 
     /** @return a tar's entries by their names, a directory's trailing slash dropped */
     private static @NonNull Map<String, Tar.Entry> entriesOf(@NonNull Path tar) throws IOException {
-        Map<String, Tar.Entry> entries = new LinkedHashMap<>();
         try (InputStream in = Files.newInputStream(tar)) {
-            Tar.Reader reader = new Tar.Reader(in);
-            for (Tar.Entry entry = reader.next(); entry != null; entry = reader.next()) {
-                entries.put(entry.name().replaceAll("/+$", ""), entry);
-            }
+            return entriesOf(in);
+        }
+    }
+
+    /** @return the entries of a tar as it streams, by their names, a directory's trailing slash dropped */
+    private static @NonNull Map<String, Tar.Entry> entriesOf(@NonNull InputStream in) throws IOException {
+        Map<String, Tar.Entry> entries = new LinkedHashMap<>();
+        Tar.Reader reader = new Tar.Reader(in);
+        for (Tar.Entry entry = reader.next(); entry != null; entry = reader.next()) {
+            entries.put(entry.name().replaceAll("/+$", ""), entry);
         }
         return entries;
     }

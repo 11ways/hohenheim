@@ -1297,8 +1297,8 @@ public final class InstanceBackups {
             Resolved current = this.instances.resolve(instanceId);
             InstanceStatus live = current.liveStatus();
             InstanceSnapshots.requirePresent(live, current);
-            InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, hostTars, credentials,
-                live.running());
+            InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, hostTars, Map.of(),
+                credentials, live.running());
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
@@ -1374,11 +1374,14 @@ public final class InstanceBackups {
         } else {
             VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
             Map<String, String> volumes = InstanceSnapshots.daemonRestoreTargets(resolved);
-            resolved.runtime().create(resolved.spec());
+            // Its host ports claimed as a deploy claims them: the container it lands in publishes what it declares,
+            // and the deploy that starts it reuses these claims.
+            InstanceSpec spec = PortPublications.ensureClaimed(resolved, newId);
+            resolved.runtime().create(spec);
             InstanceDatabaseLinks.stampDeployed(credentials);
             Map<String, Path> tars = BackupArchive.extractVolumes(opened,
                 staging.resolve("volumes"));
-            support.restoreVolumes(resolved.spec(), volumes, tars);
+            support.restoreVolumes(spec, volumes, tars);
         }
     }
 

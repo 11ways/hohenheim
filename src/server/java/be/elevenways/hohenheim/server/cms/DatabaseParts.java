@@ -30,6 +30,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.database.DatabaseService;
@@ -37,6 +38,7 @@ import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -392,6 +394,37 @@ public final class DatabaseParts {
             .command(CmsCommands.EXTERNAL)
             .register();
 
+    /**
+     * Moves the engine a database server runs on off its Docker named volume onto its Hohenheim folder: the volume move
+     * of that engine (ContainerVolumeMoves), named by the server its reader knows; applicable while it has not moved.
+     */
+    public static final Operation<Row, Void, InstanceOperations.VolumesMoved> MOVE_ENGINE_VOLUMES =
+        Operation.declare(HohenheimIds.id("move_database_engine_volumes"))
+            .happened(OperationSentences.of("move_database_engine_volumes"))
+            .label(HohenheimMicrocopy.INSTANCE.of("move_volumes"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("move_database_engine_volumes_description"))
+            .icon(Icon.of("folder-tree"))
+            .one(ENGINE)
+            .verb(HohenheimVerbs.MOVE_VOLUMES)
+            .gate(HohenheimSources.OPERATOR)
+            .result(InstanceOperations.VolumesMoved.class)
+            .command(CmsCommands.EXTERNAL)
+            .register();
+
+    /** {@link #MOVE_ENGINE_VOLUMES} for the engine a dedicated database runs on. */
+    public static final Operation<Row, Void, InstanceOperations.VolumesMoved> MOVE_DATABASE_VOLUMES =
+        Operation.declare(HohenheimIds.id("move_database_volumes"))
+            .happened(OperationSentences.of("move_database_volumes"))
+            .label(HohenheimMicrocopy.INSTANCE.of("move_volumes"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("move_database_volumes_description"))
+            .icon(Icon.of("folder-tree"))
+            .one(DATABASE)
+            .verb(HohenheimVerbs.MOVE_VOLUMES)
+            .gate(HohenheimSources.OPERATOR)
+            .result(InstanceOperations.VolumesMoved.class)
+            .command(CmsCommands.EXTERNAL)
+            .register();
+
     /** The password change's one input: blank generates a password, as a create does. */
     public static final StringField NEW_PASSWORD = StringField.builder(DatabaseModel.DB_PASSWORD.getInputName())
         .secret()
@@ -491,6 +524,16 @@ public final class DatabaseParts {
                 DatabaseWrites.forceDestroyEngine(call.subject());
                 return null;
             });
+        OperationHandlers.attach(MOVE_ENGINE_VOLUMES)
+            .applies(engine -> ContainerVolumeMoves.ownedUnmoved(DatabaseEngineModel.MODEL_ID,
+                engine.get(DatabaseEngineModel.ID)))
+            .handle(call -> new ContainerVolumeMoves().moveOwned(DatabaseEngineModel.MODEL_ID,
+                call.subject().get(DatabaseEngineModel.ID)));
+        OperationHandlers.attach(MOVE_DATABASE_VOLUMES)
+            .applies(database -> ContainerVolumeMoves.ownedUnmoved(DatabaseModel.MODEL_ID,
+                database.get(DatabaseModel.ID)))
+            .handle(call -> new ContainerVolumeMoves().moveOwned(DatabaseModel.MODEL_ID,
+                call.subject().get(DatabaseModel.ID)));
         OperationHandlers.attach(CHANGE_PASSWORD)
             .availability(Availability.batch((databases, access) -> passwordUnavailable(databases)))
             .handle(call -> {

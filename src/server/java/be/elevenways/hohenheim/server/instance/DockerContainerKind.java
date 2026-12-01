@@ -262,13 +262,15 @@ public final class DockerContainerKind implements InstanceKindHandler {
      * Materialize every declared volume on the host before the container binds it, after refusing an app whose named
      * volumes are not moved yet ({@link ContainerVolumeMoves}).
      *
-     * @return the folders made just now: they take what the image ships at their paths, once
+     * @return the folders never filled from the image, whoever made them (a template, volume_set, the Volumes tab):
+     *     their first use is this deploy's, once (the volume's recorded fill)
      */
     @Override
     public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
                                                          @NonNull Map<String, Object> settings) {
         ContainerVolumeMoves.requireMoved(this, instanceId, settings);
-        return InstanceVolumes.materializeAll(instanceId, serverName, null).made();
+        InstanceVolumes.materializeAll(instanceId, serverName, null);
+        return InstanceVolumes.unfilled(instanceId);
     }
 
     /**

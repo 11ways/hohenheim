@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
@@ -28,6 +29,7 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -36,23 +38,29 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Driver-level snapshots of one instance's volumes: a container's own volumes captured cold (the EXPLICIT
  * consistency model -- the workload is stopped for the copy, then started again so port claims stay honest), its
  * declared host volumes snapshotted at one instant while it is held still the way its kind says (SnapshotPause) and
- * read once it runs again, and verified in-place
- * restore. Snapshots live on the CONTROLLER host and die with it; they are not
- * backups and the model split enforces that distinction.
+ * KEPT as those read-only snapshots on the host's volume storage, and verified in-place restore. Snapshots live on the
+ * CONTROLLER host and die with it; they are not backups and the model split enforces that distinction.
  *
- * AIDEV-NOTE: restore REFUSES before changing ANY live state: payload checksums,
- * the settings/inventory mapping and daemon capacity are all verified while the
- * workload still runs untouched. After the point of no return (volume removal) a
- * failure stamps ERROR and names itself -- it never reports success.
+ * AIDEV-NOTE: a folder's snapshot is the volume backend's own snapshot, never a tar of it on the main disk (R9 P7: a
+ * 223 MB tar per snapshot on /, 4.3 GB for a world): instant, and costing no room until files change. Its restore puts
+ * the folder back from it ({@link InstanceVolumes#revertAll}); a snapshot taken before (its inventory naming a tar)
+ * still restores from its tar.
+ *
+ * AIDEV-NOTE: restore REFUSES before changing ANY live state: payload checksums, the settings/inventory mapping and
+ * daemon capacity are all verified while the workload still runs untouched. Then the replace keeps a way back
+ * ({@link #replaceVolumes}): the app is back as it was, running if it ran, whenever the restore cannot finish.
  */
 public final class InstanceSnapshots {
 
@@ -64,8 +72,11 @@ public final class InstanceSnapshots {
     /** The inventory key marking a declared host volume's entry ({@link InstanceVolumes}). */
     private static final String HOST_ENTRY = "host";
 
-    /** The folder of a snapshot's directory its host volumes' tars land in, apart from its container volumes' tars. */
-    private static final String HOST_FOLDER = "host-volumes";
+    /** The inventory key of a host volume kept as the volume backend's snapshot: its host path. */
+    private static final String HOST_SNAPSHOT = "snapshot";
+
+    /** The inventory key naming the server whose volume storage holds a kept host volume snapshot. */
+    private static final String HOST_SERVER = "server";
 
     private final @NonNull InstanceService instances;
 
@@ -188,8 +199,8 @@ public final class InstanceSnapshots {
      * still to be read.
      */
     private record Captured(@NonNull Row snapshot, @NonNull Path directory, int instanceId,
-                            @NonNull Map<String, Map<String, Object>> inventory, long total,
-                            InstanceVolumes.@NonNull Held held) {
+                            @NonNull String serverName, @NonNull Map<String, Map<String, Object>> inventory,
+                            long total, InstanceVolumes.@NonNull Held held) {
     }
 
     /**
@@ -207,7 +218,7 @@ public final class InstanceSnapshots {
         try {
             Files.createDirectories(directory);
             var captured = support.captureVolumes(resolved.spec(), volumes, directory,
-                maxArchiveBytes());
+                RestoreCapacity.roomIn(directory));
             Map<String, Map<String, Object>> inventory = new LinkedHashMap<>();
             long total = 0;
             for (VolumeSnapshotSupport.CapturedVolume volume : captured) {
@@ -215,9 +226,10 @@ public final class InstanceSnapshots {
                     volume.size(), false));
                 total += volume.size();
             }
+            String serverName = HostModel.nameOf(resolved.serverId());
             InstanceVolumes.Held held = SnapshotInstant.take(resolved.row(), pause,
-                () -> InstanceVolumes.hold(instanceId, HostModel.nameOf(resolved.serverId())));
-            return new Captured(snapshot, directory, instanceId, inventory, total, held);
+                () -> InstanceVolumes.hold(instanceId, serverName, "snapshot"));
+            return new Captured(snapshot, directory, instanceId, serverName, inventory, total, held);
         } catch (IOException | RuntimeException error) {
             FileTrees.deleteQuietly(directory);
             failed(snapshot, error);
@@ -227,42 +239,72 @@ public final class InstanceSnapshots {
     }
 
     /**
-     * The rest of a capture once the workload runs again: read every held host volume into {@code directory} and
-     * complete the row once the instance's claim is let go (a client restoring the snapshot it saw complete is never
-     * refused by this capture); the held snapshots go whatever the read did, a failure is the caller's to settle.
+     * The rest of a capture once the workload runs again: keep every held host volume's snapshot as the snapshot's
+     * payload (recorded on the row at once, so a controller killed before the end leaves them findable), and complete
+     * the row once the instance's claim is let go (a client restoring the snapshot it saw complete is never refused by
+     * this capture); a failure removes the kept snapshots and is the caller's to settle.
      */
     private static void finish(@NonNull Captured captured, @NonNull InstanceOperationLock operations)
             throws IOException {
         Map<String, Map<String, Object>> inventory = new LinkedHashMap<>(captured.inventory());
         long total = captured.total();
-        try (InstanceVolumes.Held held = captured.held()) {
-            // In a folder of their own: a container volume's tar is named by its settings key, which could be any
-            // host volume tar's name.
-            for (InstanceVolumes.Archived volume : held.archive(
-                    Files.createDirectories(captured.directory().resolve(HOST_FOLDER)), maxArchiveBytes())) {
+        List<InstanceVolumes.Held.Kept> kept = captured.held().keep();
+        Row snapshot = captured.snapshot();
+        try {
+            for (InstanceVolumes.Held.Kept volume : kept) {
                 // One name, one volume: a logical volume and a declared one under the same name could not be told
                 // apart by the restore, so the capture refuses rather than keep one of them.
                 if (inventory.containsKey(volume.name())) {
                     throw new IOException("Volume '" + volume.name() + "' is declared twice: as a container volume"
                         + " and as a host volume");
                 }
-                inventory.put(volume.name(), inventoryEntry(captured.directory(), volume.containerPath(),
-                    volume.file(), volume.size(), true));
-                total += volume.size();
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("path", volume.containerPath());
+                entry.put(HOST_SNAPSHOT, volume.snapshotPath());
+                entry.put(HOST_SERVER, captured.serverName());
+                entry.put("size", volume.usedBytes());
+                entry.put(HOST_ENTRY, true);
+                inventory.put(volume.name(), entry);
+                total += volume.usedBytes();
             }
+            // AIDEV-NOTE: a NARROW write, never Models.save of the row held here. The row was created before the
+            // capture, and the note is operator-editable through InstanceSnapshotResource for that whole window -- a
+            // whole-row save rewinds the edit while reporting the capture complete.
+            snapshot.set(InstanceSnapshotModel.VOLUMES, inventory);
+            publish(snapshot);
+        } catch (IOException | RuntimeException failed) {
+            removeKept(captured.serverName(), kept.stream().map(InstanceVolumes.Held.Kept::snapshotPath).toList(),
+                failed);
+            throw failed;
         }
-        // AIDEV-NOTE: a NARROW write, never Models.save of the row held here. The row
-        // was created before the capture, which takes minutes, and the note is
-        // operator-editable through InstanceSnapshotResource for that whole window --
-        // a whole-row save rewinds the edit while reporting the capture complete.
-        Row snapshot = captured.snapshot();
         long capturedTotal = total;
         operations.afterRelease(captured.instanceId(), () -> {
             snapshot.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_COMPLETE);
-            snapshot.set(InstanceSnapshotModel.VOLUMES, inventory);
             snapshot.set(InstanceSnapshotModel.TOTAL_BYTES, capturedTotal);
             publish(snapshot);
         });
+    }
+
+    /** Removes kept host volume snapshots after a failure, which stays the one reported. */
+    private static void removeKept(@NonNull String serverName, @NonNull List<String> snapshotPaths,
+                                   @NonNull Throwable failure) {
+        try {
+            InstanceVolumes.deleteSnapshots(serverName, snapshotPaths);
+        } catch (RuntimeException kept) {
+            failure.addSuppressed(kept);
+            Blast.log("SNAPSHOT: could not remove the kept snapshots", snapshotPaths, "-", kept.getMessage());
+        }
+    }
+
+    /** @return each kept host volume snapshot of a row's inventory, by the server whose storage holds it */
+    private static @NonNull Map<String, List<String>> keptSnapshotsOf(@NonNull Row snapshot) {
+        Map<String, List<String>> kept = new LinkedHashMap<>();
+        for (Map<String, Object> entry : inventoryOf(snapshot).values()) {
+            if (entry.get(HOST_SNAPSHOT) instanceof String path && entry.get(HOST_SERVER) instanceof String server) {
+                kept.computeIfAbsent(server, ignored -> new ArrayList<>()).add(path);
+            }
+        }
+        return kept;
     }
 
     /** Removes a capture's payload and held snapshots and fails its row, once the instance's claim is let go. */
@@ -399,6 +441,8 @@ public final class InstanceSnapshots {
         Map<String, Map<String, Object>> inventory = inventoryOf(snapshot);
         Map<String, Path> tars = new LinkedHashMap<>();
         Map<String, Path> hostTars = new LinkedHashMap<>();
+        Map<String, String> hostSnapshots = new LinkedHashMap<>();
+        String serverName = HostModel.nameOf(resolved.serverId());
         long total = 0;
         long hostTotal = 0;
         for (Map.Entry<String, Map<String, Object>> entry : inventory.entrySet()) {
@@ -409,6 +453,16 @@ public final class InstanceSnapshots {
                 throw Violations.ofForm(HohenheimViolations.instanceRefusalText("snapshot_mismatch",
                         resolved.row(), null)
                     .withArg("volume", entry.getKey()));
+            }
+            if (host && entry.getValue().get(HOST_SNAPSHOT) instanceof String kept) {
+                // A folder kept as its backend's snapshot: put back from it on the host that holds it, which is this
+                // app's host still, or the snapshot stayed behind on the one it left.
+                if (!serverName.equals(entry.getValue().get(HOST_SERVER))) {
+                    throw Violations.ofForm(HohenheimViolations.instanceRefusalText("snapshot_missing",
+                        resolved.row(), null).withArg("snapshot", kept));
+                }
+                hostSnapshots.put(entry.getKey(), kept);
+                continue;
             }
             Path file = directory.resolve(String.valueOf(entry.getValue().get("file")));
             String expectedSha = String.valueOf(entry.getValue().get("sha256"));
@@ -443,39 +497,158 @@ public final class InstanceSnapshots {
 
         InstanceStatus live = resolved.liveStatus();
         requirePresent(live, resolved);
-        replaceVolumes(this.instances, resolved, support, volumes, tars, hostTars, credentials, live.running());
+        replaceVolumes(this.instances, resolved, support, volumes, tars, hostTars, hostSnapshots, credentials,
+            live.running());
         recordRestore(instanceId, Map.of(HohenheimActivityAction.SNAPSHOT_KEY, snapshotId));
         Blast.log("SNAPSHOT: restored snapshot", snapshotId, "onto instance", instanceId);
     }
 
     /**
-     * Replace the instance's volumes named in {@code tars} and its host volumes named in {@code hostTars} with their
-     * contents, the workload recreated around them: the in-place restore of a snapshot and of a backup. Everything is
-     * verified by then; this is the point of no return.
+     * Replace the instance's volumes named in {@code tars} and its host volumes named in {@code hostTars} or
+     * {@code hostSnapshots} with their contents: the in-place restore of a snapshot and of a backup. Everything is
+     * verified by then, the host ports claimed before anything stops.
      *
-     * @param credentials the attachments' credential generations, read before {@code resolved} derived its environment
-     * @throws Violations {@code instance_restore_failed}, the record held in error
+     * AIDEV-NOTE: never a point of no return (R9 N1: a restore that could not start the app left it destroyed, in
+     * error, until a hand-made deploy). The data replaced keeps its way back until the app is proven: the folders a
+     * rollback point of their backend's snapshots, the daemon's named volumes a cold copy in staging. The container is
+     * made again only where named volumes must go (the daemon removes none in use), through the deploy's own path; a
+     * restore of folders keeps the container it has. Then the app is started as every start is, its deploy, when it
+     * ran; when anything fails the data is put back and the app started again on it, so it is as it was, running if it
+     * ran, and the answer is a sentence.
+     *
+     * @param hostSnapshots volume name to the host path of the backend snapshot it is put back from
+     * @param credentials   the attachments' credential generations, read before {@code resolved} derived its environment
+     * @throws Violations {@code instance_restore_failed} naming why, the app as it was
      */
     static void replaceVolumes(@NonNull InstanceService instances, @NonNull Resolved resolved,
                                @NonNull VolumeSnapshotSupport support, @NonNull Map<String, String> volumes,
                                @NonNull Map<String, Path> tars, @NonNull Map<String, Path> hostTars,
+                               @NonNull Map<String, String> hostSnapshots,
                                @NonNull Map<Integer, Integer> credentials, boolean wasRunning) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         String serverName = HostModel.nameOf(resolved.serverId());
+        String before = String.valueOf((Object) resolved.row().get(InstanceModel.STATUS));
+        Set<String> folders = new LinkedHashSet<>(hostTars.keySet());
+        folders.addAll(hostSnapshots.keySet());
+        Map<String, String> named = new LinkedHashMap<>();
+        tars.keySet().forEach(name -> named.put(name, volumes.get(name)));
+        Path staging = InstanceBackups.stagingRoot().resolve("restore-way-back-" + instanceId + "-" + UtcStamp.now());
+        InstanceVolumes.RollbackPoint[] point = new InstanceVolumes.RollbackPoint[1];
+        Map<String, Path> kept = new LinkedHashMap<>();
+        boolean[] replacing = new boolean[1];
         try {
-            InstanceMaintenanceWindow.run(instances, resolved, restoreWindow(wasRunning),
-                () -> {
-                    resolved.runtime().destroy(resolved.spec().handle());
-                    support.removeVolumesForRestore(resolved.spec(), volumes, tars.keySet());
-                    // Before the create: the container binds the host directories this makes again.
-                    InstanceVolumes.replaceAll(instanceId, serverName, hostTars,
-                        resolved.handler().volumeOwnerUid(instanceId, serverName));
-                    resolved.runtime().create(resolved.spec());
-                    InstanceDatabaseLinks.stampDeployed(credentials);
-                    support.restoreVolumes(resolved.spec(), volumes, tars);
-                });
-        } catch (IOException error) {
-            throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), error);
+            // The host ports claimed as a deploy claims them, BEFORE the window stops anything: the container made
+            // again publishes what the app published, and a claim that cannot be had is refused while it runs on.
+            InstanceSpec spec = PortPublications.ensureClaimed(resolved, instanceId);
+            try {
+                InstanceMaintenanceWindow.run(instances, resolved,
+                    new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_RESTORING, wasRunning,
+                        wasRunning ? InstanceModel.STATUS_STOPPED : before, false,
+                        InstanceMaintenanceWindow.Failure.HAND_BACK),
+                    () -> {
+                        point[0] = InstanceVolumes.RollbackPoint.take(instanceId, serverName, folders);
+                        if (!named.isEmpty()) {
+                            // The named volumes as they are, read cold from the stopped container: their way back.
+                            Path into = Files.createDirectories(staging);
+                            for (VolumeSnapshotSupport.CapturedVolume volume : support.captureVolumes(spec, named,
+                                    into, RestoreCapacity.roomIn(into))) {
+                                kept.put(volume.name(), volume.file());
+                            }
+                        }
+                        replacing[0] = true;
+                        if (!named.isEmpty()) {
+                            replaceNamed(instances, resolved, support, spec, volumes, tars, credentials);
+                        }
+                        InstanceVolumes.revertAll(instanceId, serverName, hostSnapshots);
+                        InstanceVolumes.replaceAll(instanceId, serverName, hostTars,
+                            resolved.handler().volumeOwnerUid(instanceId, serverName));
+                    });
+            } catch (IOException | RuntimeException failed) {
+                if (replacing[0]) {
+                    putBack(instances, resolved, support, spec, volumes, point[0], kept, credentials, failed);
+                }
+                if (wasRunning) {
+                    // The window's end may be what failed (its settled stamp): settled once more, so the start below
+                    // finds no protected status; a fence a rival holds refuses it, the app then the rival's.
+                    try {
+                        InstanceOperationGuard.stamp(instances.leases(), instanceId, resolved.serverId(),
+                            InstanceModel.STATUS_STOPPED, resolved.row().get(InstanceModel.NAME));
+                    } catch (RuntimeException fenced) {
+                        failed.addSuppressed(fenced);
+                    }
+                    startAgain(instances, instanceId, failed);
+                }
+                if (replacing[0] || !(failed instanceof Violations)) {
+                    throw HohenheimViolations.instanceRefusal("instance_restore_undone", resolved.row(), failed);
+                }
+                throw failed;
+            }
+            if (wasRunning) {
+                try {
+                    // Proven as every start is: its deploy, on the data it was given.
+                    TenantWrites.inAuthorizedOperation(() -> instances.deploy(instanceId));
+                } catch (RuntimeException notStarted) {
+                    putBack(instances, resolved, support, spec, volumes, point[0], kept, credentials, notStarted);
+                    startAgain(instances, instanceId, notStarted);
+                    throw HohenheimViolations.instanceRefusal("instance_restore_undone", resolved.row(), notStarted);
+                }
+            }
+        } catch (Violations | DomainRefusal refused) {
+            throw refused;
+        } catch (IOException | RuntimeException error) {
+            // A failure is a sentence naming the app, never the driver's exception text alone.
+            throw HohenheimViolations.instanceRefusal("instance_restore_undone", resolved.row(), error);
+        } finally {
+            if (point[0] != null) {
+                point[0].close();
+            }
+            FileTrees.deleteQuietly(staging);
+        }
+    }
+
+    /**
+     * The named volumes replaced with the captured ones: the daemon removes none in use, so the container goes and is
+     * made again through the deploy's own path over the fresh volumes, then they take the tars.
+     */
+    private static void replaceNamed(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                                     @NonNull VolumeSnapshotSupport support, @NonNull InstanceSpec spec,
+                                     @NonNull Map<String, String> volumes, @NonNull Map<String, Path> tars,
+                                     @NonNull Map<Integer, Integer> credentials) throws IOException {
+        resolved.runtime().destroy(spec.handle());
+        support.removeVolumesForRestore(spec, volumes, tars.keySet());
+        instances.createPrepared(resolved, resolved.row().get(InstanceModel.ID), spec);
+        InstanceDatabaseLinks.stampDeployed(credentials);
+        support.restoreVolumes(spec, volumes, tars);
+    }
+
+    /** Puts the data back as it was before the restore began; what it could not do rides on the failure. */
+    private static void putBack(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                                @NonNull VolumeSnapshotSupport support, @NonNull InstanceSpec spec,
+                                @NonNull Map<String, String> volumes, InstanceVolumes.@Nullable RollbackPoint point,
+                                @NonNull Map<String, Path> kept, @NonNull Map<Integer, Integer> credentials,
+                                @NonNull Throwable failure) {
+        try {
+            if (point != null) {
+                point.putBack();
+            }
+            if (!kept.isEmpty()) {
+                replaceNamed(instances, resolved, support, spec, volumes, kept, credentials);
+            }
+        } catch (IOException | RuntimeException notPutBack) {
+            failure.addSuppressed(notPutBack);
+            Blast.log("SNAPSHOT: a failed restore could not put the data of instance", resolved.row().get(
+                InstanceModel.ID), "back -", notPutBack.getMessage());
+        }
+    }
+
+    /** Starts an app that ran again after a failed restore, as every start is; a refusal rides on the failure. */
+    private static void startAgain(@NonNull InstanceService instances, int instanceId, @NonNull Throwable failure) {
+        try {
+            TenantWrites.inAuthorizedOperation(() -> instances.deploy(instanceId));
+        } catch (RuntimeException notStarted) {
+            failure.addSuppressed(notStarted);
+            Blast.log("SNAPSHOT: a failed restore could not start instance", instanceId, "again -",
+                notStarted.getMessage());
         }
     }
 
@@ -605,6 +778,15 @@ public final class InstanceSnapshots {
                         HohenheimViolations.reasonOf(undeletable));
                 }
             }
+            // The folders' snapshots a capture kept (its inventory is written as soon as it keeps them).
+            keptSnapshotsOf(row).forEach((server, paths) -> {
+                try {
+                    InstanceVolumes.deleteSnapshots(server, paths);
+                } catch (RuntimeException undeletable) {
+                    Blast.log("SNAPSHOT: could not reclaim the kept snapshots", paths, "of interrupted capture", id,
+                        "- retried at the next boot:", undeletable.getMessage());
+                }
+            });
             String nativeName = row.get(InstanceSnapshotModel.NATIVE_NAME);
             if (nativeName != null && !nativeName.isBlank()) {
                 reclaimNative(row, nativeName);
@@ -662,12 +844,24 @@ public final class InstanceSnapshots {
             return;
         }
         int instanceId = snapshot.get(InstanceSnapshotModel.INSTANCE_ID);
+        // The folders' snapshots first, refusing as the payload directory does: a row outlives what it points at.
+        keptSnapshotsOf(snapshot).forEach((server, paths) -> {
+            try {
+                InstanceVolumes.deleteSnapshots(server, paths);
+            } catch (RuntimeException undeletable) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("snapshot_delete_failed")
+                    .withArg("snapshot", String.join(", ", paths))
+                    .withArg("reason", HohenheimViolations.reasonOf(undeletable)));
+            }
+        });
         String directory = snapshot.get(InstanceSnapshotModel.DIRECTORY);
         if (directory != null && !directory.isBlank()) {
             // The VOLUME lane's payload, and it refuses exactly as the native lane does:
             // this used to swallow every IO error and delete the row anyway, which left
             // the tars on disk with nothing left to point at them.
             requireRemoved(Path.of(directory), directory);
+            // Its instance's folder of the snapshot root goes with its last snapshot (R9 P7: empty folders stayed).
+            removeWhenEmpty(Path.of(directory).getParent());
         }
         String nativeName = snapshot.get(InstanceSnapshotModel.NATIVE_NAME);
         if (nativeName != null && !nativeName.isBlank()) {
@@ -701,6 +895,20 @@ public final class InstanceSnapshots {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("snapshot_delete_failed")
                 .withArg("snapshot", label)
                 .withArg("reason", HohenheimViolations.reasonOf(failure)));
+        }
+    }
+
+    /** Removes a folder that holds nothing; one holding anything, or absent, stays. */
+    private static void removeWhenEmpty(@Nullable Path folder) {
+        if (folder == null) {
+            return;
+        }
+        try (var entries = Files.list(folder)) {
+            if (entries.findAny().isEmpty()) {
+                Files.delete(folder);
+            }
+        } catch (IOException kept) {
+            // Absent, or another capture wrote into it meanwhile: it stays, which is litter at most.
         }
     }
 

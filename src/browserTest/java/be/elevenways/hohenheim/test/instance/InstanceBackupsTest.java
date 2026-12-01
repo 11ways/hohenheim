@@ -799,12 +799,13 @@ class InstanceBackupsTest {
                     assertThat(world).as("step 4: the restore brought the backup's contents back").hasContent("first");
                     assertThat(later).as("step 4: replaced, not merged").doesNotExist();
 
-                    // 5. A snapshot of it holds it still the same way, and its restore replaces the volume.
+                    // 5. A snapshot of it holds it still the same way and keeps the folder's own snapshot, never a copy
+                    //    of its files; its restore puts the volume back from it.
                     InstanceSnapshots snapshots = new InstanceSnapshots();
                     watchInstant(handle);
                     int snapshotId = snapshots.create(liveId, null);
-                    assertThat(instantSeen()).as("step 5: stopped for the snapshot's instant alone")
-                        .containsExactly("stopped", "snapshot " + data, "start", "archive " + data + "@");
+                    assertThat(instantSeen()).as("step 5: stopped for the snapshot's instant alone, nothing archived")
+                        .containsExactly("stopped", "snapshot " + data, "start");
                     write(world, "third");
                     write(later, "written later");
                     snapshots.restore(snapshotId);

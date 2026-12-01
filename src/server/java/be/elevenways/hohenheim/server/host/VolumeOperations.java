@@ -78,6 +78,19 @@ public interface VolumeOperations {
 
     void deleteSnapshot(@NonNull String snapshotPath);
 
+    /**
+     * Makes the volume again as one of its {@link #snapshot}s holds it: a writable copy of the snapshot where the volume
+     * stood, whatever the volume held gone. The snapshot stays; the caller applies the volume's quota again.
+     *
+     * AIDEV-NOTE: the one instrument that puts a folder back without a copy on another disk: an app snapshot restored
+     * in place, and the rollback point an in-place restore keeps until the app is proven up again. Refused before
+     * anything goes when the snapshot is not there. On ZFS the snapshot lives inside its dataset, so a destroy of the
+     * volume takes it along: only a volume never destroyed since its snapshot can be put back.
+     *
+     * @throws Violations {@code volume_revert_failed} naming why
+     */
+    void revert(@NonNull String hostPath, @NonNull String snapshotPath);
+
     /** Remove the volume and everything in it. */
     void destroy(@NonNull String hostPath);
 
@@ -226,6 +239,8 @@ public interface VolumeOperations {
         }
 
         @Override public void deleteSnapshot(@NonNull String snapshotPath) { throw refuse(); }
+
+        @Override public void revert(@NonNull String hostPath, @NonNull String snapshotPath) { throw refuse(); }
 
         @Override public void destroy(@NonNull String hostPath) { throw refuse(); }
 

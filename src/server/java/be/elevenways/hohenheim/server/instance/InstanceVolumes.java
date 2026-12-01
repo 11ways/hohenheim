@@ -265,6 +265,18 @@ public final class InstanceVolumes {
     public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace) {
+        return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, null);
+    }
+
+    /**
+     * {@link #declareOnHost(int, String, String, Long, boolean, Boolean)} of a reviewed declaration: its folder takes a
+     * changed size limit at once, a limit taken away included.
+     *
+     * @param reviewedVersion the version the change was reviewed at, null for a new volume
+     */
+    public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                             @Nullable Long quotaBytes, boolean exclusive,
+                                             @Nullable Boolean inPlace, @Nullable Long reviewedVersion) {
         String hostPath = hostPathFor(instanceId, name);
         Row owner = Models.get(InstanceModel.class).findById(instanceId);
         String serverName = HostModel.canonicalNameOf(owner == null ? null : owner.get(InstanceModel.HOST_ID));
@@ -281,9 +293,14 @@ public final class InstanceVolumes {
             requireInPlaceOn(server, name);
         }
         boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
-        materialize(operationsFor(server), hostPath, quotaBytes, ownerUid,
+        VolumeOperations operations = operationsFor(server);
+        materialize(operations, hostPath, quotaBytes, ownerUid,
             overwrittenInPlace(marked, prefers, HostModel.volumeBackendOf(server)), name, server);
-        return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null);
+        Long held = stored == null ? null : stored.get(InstanceVolumeModel.QUOTA_BYTES);
+        if ((quotaBytes == null || quotaBytes <= 0) && held != null && held > 0) {
+            operations.setQuota(hostPath, null);
+        }
+        return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion);
     }
 
     /** @return the owner's declaration of that name, null for none */
@@ -571,6 +588,11 @@ public final class InstanceVolumes {
      * @throws Violations naming the volume the host could not snapshot; the snapshots taken before it are removed
      */
     public static @NonNull Held hold(int ownerInstanceId, @NonNull String serverName) {
+        return hold(ownerInstanceId, serverName, "backup");
+    }
+
+    /** {@link #hold(int, String)}, its snapshots named by {@code label}. */
+    public static @NonNull Held hold(int ownerInstanceId, @NonNull String serverName, @NonNull String label) {
         List<Row> declared = new ArrayList<>();
         for (Row volume : declaredFor(ownerInstanceId)) {
             String containerPath = volume.get(InstanceVolumeModel.CONTAINER_PATH);
@@ -586,7 +608,7 @@ public final class InstanceVolumes {
         try {
             for (Row volume : declared) {
                 String hostPath = hostPathFor(ownerInstanceId, volume.get(InstanceVolumeModel.NAME));
-                held.snapshots.add(Map.entry(volume, operations.snapshot(hostPath, "backup")));
+                held.snapshots.add(Map.entry(volume, operations.snapshot(hostPath, label)));
             }
         } catch (RuntimeException failed) {
             held.close();
@@ -633,6 +655,29 @@ public final class InstanceVolumes {
             return archived;
         }
 
+        /** One held volume's kept snapshot: what an app snapshot holds instead of a copy of its files. */
+        public record Kept(@NonNull String name, @NonNull String containerPath, @NonNull String snapshotPath,
+                           long usedBytes) {
+        }
+
+        /**
+         * Hands the snapshots over to the caller, who keeps them as they are (an app snapshot): close removes none of
+         * them after this.
+         *
+         * @return each volume's snapshot, in declaration order; its used bytes as the host counts them, 0 unknown
+         */
+        public @NonNull List<Kept> keep() {
+            List<Kept> kept = new ArrayList<>();
+            for (Map.Entry<Row, String> held : this.snapshots) {
+                Row volume = held.getKey();
+                long used = Objects.requireNonNull(this.operations).usage(held.getValue());
+                kept.add(new Kept(volume.get(InstanceVolumeModel.NAME), volume.get(InstanceVolumeModel.CONTAINER_PATH),
+                    held.getValue(), Math.max(0, used)));
+            }
+            this.snapshots.clear();
+            return kept;
+        }
+
         /** Removes the snapshots; one the host could not remove is logged, never thrown over the work's outcome. */
         @Override
         public void close() {
@@ -641,6 +686,120 @@ public final class InstanceVolumes {
                     Objects.requireNonNull(this.operations).deleteSnapshot(held.getValue());
                 } catch (RuntimeException cleanupFailed) {
                     Blast.log("VOLUMES: could not remove the backup snapshot", held.getValue(), "-",
+                        cleanupFailed.getMessage());
+                }
+            }
+            this.snapshots.clear();
+        }
+    }
+
+    /**
+     * Puts the named declared volumes of an owner back as their snapshots hold them ({@link VolumeOperations#revert}),
+     * each with its size limit again; a volume not named keeps what it holds.
+     *
+     * @param snapshots volume name to the snapshot's host path
+     * @throws Violations {@code volume_unknown} naming an undeclared volume, checked before any goes, or naming why the
+     *                    host could not put one back
+     */
+    public static void revertAll(int ownerInstanceId, @NonNull String serverName,
+                                 @NonNull Map<String, String> snapshots) {
+        if (snapshots.isEmpty()) {
+            return;
+        }
+        Map<String, Row> declared = new LinkedHashMap<>();
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            declared.put(volume.get(InstanceVolumeModel.NAME), volume);
+        }
+        for (String name : snapshots.keySet()) {
+            if (!declared.containsKey(name)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", name));
+            }
+        }
+        VolumeOperations operations = operationsFor(requireHost(serverName));
+        for (Map.Entry<String, String> snapshot : snapshots.entrySet()) {
+            String hostPath = hostPathFor(ownerInstanceId, snapshot.getKey());
+            operations.revert(hostPath, snapshot.getValue());
+            Long quota = declared.get(snapshot.getKey()).get(InstanceVolumeModel.QUOTA_BYTES);
+            if (quota != null && quota > 0) {
+                operations.setQuota(hostPath, quota);
+            }
+        }
+    }
+
+    /**
+     * Removes snapshots an owner kept on its host (an app snapshot's), each with its empty folder of the snapshot tree.
+     *
+     * @throws Violations naming the first the host could not remove; the ones before it are gone
+     */
+    public static void deleteSnapshots(@NonNull String serverName, @NonNull Collection<String> snapshotPaths) {
+        if (snapshotPaths.isEmpty()) {
+            return;
+        }
+        VolumeOperations operations = operationsFor(requireHost(serverName));
+        for (String snapshotPath : snapshotPaths) {
+            operations.deleteSnapshot(snapshotPath);
+        }
+    }
+
+    /**
+     * The named folders of an owner as they stood before a replace: read-only snapshots kept until the replace is
+     * proven (the app runs on what it was given), put back when it fails, removed on close either way.
+     *
+     * AIDEV-NOTE: the in-place restore's way back (BUILD F36, N1): a restore that replaced the data and then could not
+     * start the app put the old data back from here, instead of leaving the app down on half-proven data. It costs no
+     * room until files change ({@link VolumeOperations#snapshot}).
+     */
+    public static final class RollbackPoint implements AutoCloseable {
+
+        private final int ownerInstanceId;
+        private final @NonNull String serverName;
+        private final Map<String, String> snapshots = new LinkedHashMap<>();
+
+        private RollbackPoint(int ownerInstanceId, @NonNull String serverName) {
+            this.ownerInstanceId = ownerInstanceId;
+            this.serverName = serverName;
+        }
+
+        /**
+         * Snapshots each named folder that exists as a declared volume of the owner.
+         *
+         * @throws Violations naming the folder the host could not snapshot; the ones before it are removed
+         */
+        public static @NonNull RollbackPoint take(int ownerInstanceId, @NonNull String serverName,
+                                                  @NonNull Collection<String> names) {
+            RollbackPoint point = new RollbackPoint(ownerInstanceId, serverName);
+            if (names.isEmpty()) {
+                return point;
+            }
+            VolumeOperations operations = operationsFor(requireHost(serverName));
+            try {
+                for (String name : names) {
+                    point.snapshots.put(name, operations.snapshot(hostPathFor(ownerInstanceId, name), "rollback"));
+                }
+            } catch (RuntimeException failed) {
+                point.close();
+                throw failed;
+            }
+            return point;
+        }
+
+        /** Puts every folder back as it stood when the point was taken. */
+        public void putBack() {
+            revertAll(this.ownerInstanceId, this.serverName, this.snapshots);
+        }
+
+        /** Removes the snapshots; one the host could not remove is logged, never thrown over the outcome. */
+        @Override
+        public void close() {
+            if (this.snapshots.isEmpty()) {
+                return;
+            }
+            VolumeOperations operations = operationsFor(requireHost(this.serverName));
+            for (String snapshot : this.snapshots.values()) {
+                try {
+                    operations.deleteSnapshot(snapshot);
+                } catch (RuntimeException cleanupFailed) {
+                    Blast.log("VOLUMES: could not remove the rollback snapshot", snapshot, "-",
                         cleanupFailed.getMessage());
                 }
             }
@@ -744,6 +903,40 @@ public final class InstanceVolumes {
             }
         }
         return paths;
+    }
+
+    /**
+     * The declared volumes of an owner whose folders were never filled from its image ({@link
+     * InstanceVolumeModel#FILLED_AT}): what its next deploy gives their first use.
+     *
+     * @return volume name to container path, in declaration order
+     */
+    public static @NonNull Map<String, String> unfilled(int ownerInstanceId) {
+        Map<String, String> unfilled = new LinkedHashMap<>();
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            String name = volume.get(InstanceVolumeModel.NAME);
+            String containerPath = volume.get(InstanceVolumeModel.CONTAINER_PATH);
+            if (name != null && containerPath != null && !containerPath.isBlank()
+                    && volume.get(InstanceVolumeModel.FILLED_AT) == null) {
+                unfilled.put(name, containerPath);
+            }
+        }
+        return unfilled;
+    }
+
+    /**
+     * Records that the named folders of an owner were filled once: by its image's files, or by the files a move or a
+     * restore carried in. A folder stamped before keeps its first stamp.
+     */
+    public static void markFilled(int ownerInstanceId, @NonNull Collection<String> names) {
+        if (names.isEmpty()) {
+            return;
+        }
+        Models.get(InstanceVolumeModel.class).find()
+            .where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId))
+            .where(InstanceVolumeModel.NAME.in(List.copyOf(names)))
+            .where(InstanceVolumeModel.FILLED_AT.isNull())
+            .assign(InstanceVolumeModel.FILLED_AT, Now.instant()).updateAll();
     }
 
     /** @return bytes free on the volume storage of {@code serverName} */

@@ -7013,6 +7013,10 @@
     "text": "Restore of {$name} failed: {$reason}",
     "scope": "violations"
   },
+  "instance_restore_undone": {
+    "text": "Restore of {$name} failed, so its data is as it was before the restore and it runs again if it ran: {$reason}",
+    "scope": "violations"
+  },
   "instance_backup_failed": {
     "text": "Backup of {$name} failed: {$reason}",
     "scope": "violations"
@@ -12614,10 +12618,18 @@
     "text": "The volumes of {$name} are on its Hohenheim folders, checked, but a Docker named volume could not be removed afterwards: {$reason}. It holds an old copy only; remove it on the host by hand.",
     "scope": "violations"
   },
+  "container_volumes_move_settle_failed": {
+    "text": "The volumes of {$name} are on its Hohenheim folders, checked, but its status could not be written afterwards: {$reason}. It was started on its folders if it ran.",
+    "scope": "violations"
+  },
   "container_volumes_not_moved": {"text": "App {$name} still keeps its volumes ({$volumes}) as Docker named volumes, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move).", "scope": "violations"},
   "container_volumes_nothing_to_move": {"text": "App {$name} keeps no Docker named volumes; its volumes are Hohenheim folders already", "scope": "violations"},
   "container_volumes_name_taken": {"text": "App {$name} already has a Hohenheim folder named {$volume} (at {$path}); remove it in the Volumes tab before moving its named volume of that name", "scope": "violations"},
   "container_volumes_move_failed": {"text": "Moving the volumes of {$name} failed, its Docker named volumes kept: {$reason}", "scope": "violations"},
+  "container_volumes_move_room_staging": {"text": "Moving the volumes of {$name} needs {$needed :bytes} free in Hohenheim's staging folder for their copy, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
+  "container_volumes_move_room_folders": {"text": "Moving the volumes of {$name} needs {$needed :bytes} free on its host's volume storage, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
+  "database_server_volumes_not_moved": {"text": "Database server {$name} ({$code}) still keeps its data as a Docker named volume, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move with code {$code}). Nothing was changed.", "scope": "violations"},
+  "database_volumes_not_moved": {"text": "Database {$name} ({$code}) still keeps its data as a Docker named volume, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move with code {$code}). Nothing was changed.", "scope": "violations"},
   "volume_backend_unimplemented": {
     "text": "Hohenheim cannot manage volumes on the {$backend} backend; only btrfs and ZFS can create, quota and snapshot a volume today.",
     "scope": "violations"
@@ -12632,6 +12644,10 @@
   },
   "volume_snapshot_failed": {
     "text": "Volume '{$path}' could not be snapshotted on the {$backend} backend: {$reason}",
+    "scope": "violations"
+  },
+  "volume_revert_failed": {
+    "text": "Volume '{$path}' could not be put back as its snapshot holds it on the {$backend} backend: {$reason}",
     "scope": "violations"
   },
   "volume_archive_failed": {
@@ -13138,6 +13154,14 @@
   "never_measured": {
     "text": "Not measured yet",
     "scope": "instance_volume"
+  },
+  "never_filled": {
+    "text": "Never filled from its image",
+    "scope": "instance_volume"
+  },
+  "filled_at": {
+    "text": "Filled from its image",
+    "scope": "hohenheim_field"
   },
   "no_quota": {
     "text": "No limit",
@@ -20772,7 +20796,7 @@
   "drop_kept_release_description": {"text": "Removes the earlier release an app keeps for roll back: its container, its network and the memory it holds on its host. Roll back then has nothing to go back to until the next deploy keeps one.", "scope": "hohenheim"},
   "backup_instance_description": {"text": "Backs the app's volumes up to its backup target now. The app is stopped while its data is copied and started again before the upload.", "scope": "hohenheim"},
   "connect_push_webhook_description": {"text": "Registers the push webhook at the git provider the app's source comes from, or brings it up to date, so a push starts a deploy. Stores a webhook secret when the app has none.", "scope": "hohenheim"},
-  "snapshot_instance_description": {"text": "Takes a snapshot of the app's volumes on its host, which restore can put back later. The app is stopped while the copy is made and started again afterwards.", "scope": "hohenheim"},
+  "snapshot_instance_description": {"text": "Takes a snapshot of the app's volumes on its host, which restore can put back later. Its folders are snapshotted at one instant, the app held still for that instant as its kind or game package says (its saving paused, or stopped for it and started again), never for the whole copy.", "scope": "hohenheim"},
   "install_instance_description": {"text": "Runs the install step of the app's template, or resumes or retries it, while that install is not done.", "scope": "hohenheim"},
   "reinstall_instance_description": {"text": "Runs the template's install step again as the template's data policy says: preserve runs it over the existing volumes; clear first removes the app and its volumes, which cannot be undone.", "scope": "hohenheim"},
   "destroy_instance_data_description": {"text": "Deletes the app and removes its volumes and their data from the host. This cannot be undone; delete keeps the data.", "scope": "hohenheim"},
@@ -20860,7 +20884,7 @@
   "mcp_tool_power": {"text": "Starts, stops or restarts an app (AP12), or stops a stack (ST2). An app's start brings it up as a deploy does; stop keeps its data, volumes and ports. An application's restart (or start) runs the release it serves again, without rebuilding or its pre-deploy command, unless its source or settings changed since: then it becomes a new release that runs the command. A stack only stops, dependents first, volumes kept; deploy starts it. It runs while the call waits, with no run to follow. Answers the state afterwards.", "scope": "hohenheim"},
   "mcp_code_power": {"text": "The app or stack to start, stop or restart.", "scope": "hohenheim"},
   "mcp_action": {"text": "Whether to start, stop or restart; an app already in the asked state is left as it is.", "scope": "hohenheim"},
-  "mcp_tool_back_up": {"text": "Takes a backup now. An app (AP12) has its volumes copied, while the call waits and with the app stopped meanwhile, to the backup target chosen in its settings; refused without one, or for an app built from a repository. A database (DB12, administrators only) is dumped in the background to this Hohenheim's database backup target, as a run. How many are kept is one Backups setting for every app. Answers once an app's backup is made, or the code of a database dump's run (RUN12), which run_read follows.", "scope": "hohenheim"},
+  "mcp_tool_back_up": {"text": "Takes a backup now. An app (AP12) has its volumes copied, while the call waits, its folders read from one snapshot instant at which the app is held still as its kind or game package says (its saving paused, or stopped for that instant only), to the backup target chosen in its settings; refused without one, or for an app built from a repository. A database (DB12, administrators only) is dumped in the background to this Hohenheim's database backup target, as a run. How many are kept is one Backups setting for every app. Answers once an app's backup is made, or the code of a database dump's run (RUN12), which run_read follows.", "scope": "hohenheim"},
   "mcp_code_back_up": {"text": "The app or database to back up.", "scope": "hohenheim"},
   "mcp_tool_app_exec": {"text": "Runs one command inside the running app, beside its main process; the command can read and change the app's data. With console the line goes to the app's main process instead, as if typed in its console (a game's); a line equal to the template's stop command counts as a deliberate stop, so the app is not restarted as crashed. A command that runs longer than two minutes is answered as failed, yet it may keep running inside the app. Answers the exit code and the last 16 KiB of output, or with console only that the line was sent.", "scope": "hohenheim"},
   "mcp_code_exec": {"text": "The app to run the command in.", "scope": "hohenheim"},
@@ -21227,8 +21251,8 @@
   "site_file_delete_description": {"text": "Deletes a file or whole folder tree of the site's own files; it cannot be undone.", "scope": "hohenheim"},
   "site_file_move": {"text": "Move file", "scope": "hohenheim"},
   "site_file_move_description": {"text": "Renames or moves a file or folder inside the site's own files.", "scope": "hohenheim"},
-  "mcp_tool_snapshot_set": {"text": "Takes a snapshot of an app's volumes on its own server now, with an optional note to recognise it by (give the app's code), or changes a snapshot's note (give its code). The app is stopped while the copy is made and started again afterwards. A snapshot stays on the app's server; a backup that leaves the server is back_up. Refused for an app with no volumes or of a kind that cannot snapshot. Put it back with snapshot_restore; remove it with delete. Answers the snapshot's code (SN14).", "scope": "hohenheim"},
-  "mcp_code_snapshot_set": {"text": "An app's code (AP12) to snapshot it, stopped while the copy is made; a snapshot's code (SN14) to change its note.", "scope": "hohenheim"},
+  "mcp_tool_snapshot_set": {"text": "Takes a snapshot of an app's volumes on its own server now, with an optional note to recognise it by (give the app's code), or changes a snapshot's note (give its code). Its folders are snapshotted at one instant, the app held still for that instant as its kind or game package says (its saving paused, or stopped for it and started again), never for the whole copy. A snapshot stays on the app's server; a backup that leaves the server is back_up. Refused for an app with no volumes or of a kind that cannot snapshot. Put it back with snapshot_restore; remove it with delete. Answers the snapshot's code (SN14).", "scope": "hohenheim"},
+  "mcp_code_snapshot_set": {"text": "An app's code (AP12) to snapshot it; a snapshot's code (SN14) to change its note.", "scope": "hohenheim"},
   "mcp_tool_file_read": {"text": "Reads a file or lists a folder, as the Files tab does: an app's volumes (give its code, AP12) or the own files of a static-files address that serves them (its code, S27). An app's paths are absolute paths in its container under a volume's mount point (/data/config.yml), reached while the app runs or is stopped; an address's paths are the paths it serves them at (/releases/app.dmg). Left out, the first volume or the address's top is listed. A file over this Hohenheim's file limit (8 MiB unless changed) or a folder over its listing limit (2000 entries) is refused rather than cut. A binary file is answered by its size only. Nothing is changed.", "scope": "hohenheim"},
   "mcp_code_file_read": {"text": "The app (AP12) or address (S27) whose files to read.", "scope": "hohenheim"},
   "mcp_tool_file_write": {"text": "Writes in an app's volumes or an address's own files, as the Files tab does: creates or replaces a file with the given text, or with folder makes a folder. An address serves what is written at that path at once, and its files together stay under the files limit of addresses. A replaced file's old content cannot be got back. A managed configuration file of an app is refused, but one Hohenheim owns only a part of (a proxy's velocity.toml, a Paper server's paper-global.yml) is written with Hohenheim's keys kept in it, a write that changes one of them refused naming it; a stopped app is written too. Deleting is file_delete. Answers the path written.", "scope": "hohenheim"},
@@ -22578,8 +22602,12 @@
   "volumes_moved_toast": {"text": "{$name}: {$volumes} on Hohenheim folders, {$entries :number} entries checked", "scope": "instance"},
   "move_instance_volumes": {"text": "{$actor} moved the volumes of {$subject} to Hohenheim folders", "scope": "hohenheim", "target": "happened"},
   "move_instance_volumes_description": {"text": "Moves a container app's Docker named volumes onto Hohenheim folders (quota, snapshots, live backups): the app stops for the copy, every file keeps its owner and mode, the folders are checked against the named volumes, which then go.", "scope": "hohenheim"},
-  "mcp_tool_volume_move": {"text": "Moves the Docker named volumes of a container app (AP12) onto Hohenheim folders, once: the app stops for the copy and starts again if it ran, every file keeps its owner and mode, each folder is checked against its named volume, which then goes. Until it ran, the app's deploy, backup and snapshot are refused naming this. Refused on a server without a quota-capable volume root. Administrators only. Answers the volumes moved and what was checked.", "scope": "hohenheim"},
-  "mcp_code_volume_move": {"text": "The app's code.", "scope": "hohenheim"},
+  "move_database_engine_volumes": {"text": "{$actor} moved the data of database server {$subject} to its Hohenheim folder", "scope": "hohenheim", "target": "happened"},
+  "move_database_volumes": {"text": "{$actor} moved the data of database {$subject} to its Hohenheim folder", "scope": "hohenheim", "target": "happened"},
+  "move_database_engine_volumes_description": {"text": "Moves the database server's data off its Docker named volume onto its Hohenheim folder (quota, snapshots): the server stops for the copy and starts again if it ran, every file keeps its owner and mode, the folder is checked against the named volume, which then goes.", "scope": "hohenheim"},
+  "move_database_volumes_description": {"text": "Moves the database's data off its Docker named volume onto its Hohenheim folder (quota, snapshots): the database stops for the copy and starts again if it ran, every file keeps its owner and mode, the folder is checked against the named volume, which then goes.", "scope": "hohenheim"},
+  "mcp_tool_volume_move": {"text": "Moves the Docker named volumes of a container app (AP12), a database server (DE3) or a database (DB4) onto Hohenheim folders, once: it stops for the copy and starts again if it ran, every file keeps its owner and mode, each folder is checked against its named volume, which then goes. Until it ran, its deploy, backup, snapshot and changes that recreate it are refused naming this. Refused, before anything stops, on a server without a quota-capable volume root or without room for the copy. Administrators only. Answers the volumes moved and what was checked.", "scope": "hohenheim"},
+  "mcp_code_volume_move": {"text": "The code of the app, the database server or the database.", "scope": "hohenheim"},
   "snapshot_how_live": {"text": "Backups and snapshots read its folders as it runs: its game package says it needs no pause.", "scope": "instance_backup"},
   "snapshot_how_paused_saving": {"text": "Backups and snapshots pause its saving for the snapshot's instant ({$before}; after it: {$after}), then read the snapshot as it runs.", "scope": "instance_backup"},
   "snapshot_how_stopped": {"text": "Backups and snapshots stop it for the snapshot's instant and start it again, then read the snapshot as it runs.", "scope": "instance_backup"},

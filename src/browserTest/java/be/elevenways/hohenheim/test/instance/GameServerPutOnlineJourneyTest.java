@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
@@ -8,6 +9,7 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
@@ -60,6 +62,7 @@ import be.elevenways.zenit.test.support.TestAccessContexts;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -93,6 +96,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.http.HttpResponse;
@@ -196,7 +200,9 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     InstanceRowCleanup.delete(id);
                 } else {
                     // An engine instance its database owns: removed inside that owner's scope, as the guard demands.
-                    OwnedInstances.inScope(source, DatabaseModel.MODEL_ID, instance.get(InstanceModel.GENERATED_FOR_ID),
+                    OwnedInstances.inScope(source,
+                        Objects.requireNonNull(Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL))),
+                        instance.get(InstanceModel.GENERATED_FOR_ID),
                         () -> {
                             InstanceRowCleanup.delete(id);
                             return null;
@@ -204,6 +210,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 }
             }
             Models.get(DatabaseModel.class).find().where(DatabaseModel.HOST_ID.eq(hostId)).delete();
+            Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.HOST_ID.eq(hostId)).delete();
             HardDeletes.byId(Models.get(HostModel.class), hostId);
         } finally {
             FakeDockerDaemon.restore();
@@ -419,19 +426,38 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
     /**
      * A container app an earlier Hohenheim made keeps its volumes as Docker named volumes: its deploy, backup,
      * snapshot and move to another host are refused naming the move (volume_move), which carries every file with its
-     * owner and mode onto its Hohenheim folders once, lays nothing of its image under them, and leaves no named
-     * volume. Another such app deleted with its data takes its named volume along.
+     * owner and mode onto its Hohenheim folders once, whatever their size, with its claimed host ports, lays nothing of
+     * its image under them, leaves no named volume and the app running as it ran. A folder made on it later is filled
+     * by its next deploy, once; its snapshot is its folders' own snapshots, and a snapshot or backup restored in place
+     * runs it again on its claimed port, or, when it cannot start, leaves it as it was. Another such app deleted with
+     * its data takes its named volume along. A database server's engine is refused a change and moved by its own code.
      */
     @Test
     void anAppOnNamedVolumesMovesOntoItsFoldersOnce() throws Exception {
-        // 1. An app as an earlier Hohenheim made it: its volume in its settings, its named volume on the daemon holding
-        //    a world, the EULA its image ships deleted by its owner.
+        // 1. An app as an earlier Hohenheim made it, RUNNING on a game port it claimed: its volume in its
+        //    settings, its named volume on the daemon holding a world, the EULA its image ships deleted by its owner.
         int appId = namedVolumeApp(PREFIX + "kept-world");
         String handle = FakeDockerDaemon.handleOf(appId);
         String named = handle + "-vol-data";
+        int gamePort = FreePorts.tcpAndUdp();
+        Row keptApp = Models.get(InstanceModel.class).findById(appId);
+        Map<String, Object> keptSettings = new LinkedHashMap<>(InstanceModel.settingsOf(keptApp));
+        // A chosen host port on loopback still needs its claim, as R9 found ("(tcp, loopback)"); the fake daemon binds
+        // loopback only, so a public bind is not what this step asks of it.
+        keptSettings.put(PublishedPort.FIELD,
+            Map.of("game", PublishedPort.LOOPBACK + ":" + gamePort + ":25565/" + PublishedPort.TCP));
+        keptApp.set(InstanceModel.SETTINGS, keptSettings);
+        Models.get(InstanceModel.class).save(keptApp);
+        daemon.seedRunning(appId, 25565, gamePort);
+        running(appId, InstanceModel.STATUS_RUNNING);
         daemon.filesOf(handle).directory("/data", "1000:1000").directory("/data/world", "1000:1000")
             .file("/data/world/level.dat", "seed=42").owned("/data/world/level.dat", "1000:1000", 0600)
-            .file("/data/server.properties", "motd=Kept\n").owned("/data/server.properties", "1001:1000", 0640);
+            .file("/data/server.properties", "motd=Kept\n").owned("/data/server.properties", "1001:1000", 0640)
+            // Past the archive size setting below: a move carries an app's data whatever its size.
+            .file("/data/world/region.mca", new byte[2 * 1024 * 1024])
+            .owned("/data/world/region.mca", "1000:1000", 0644);
+        Integer archiveMb = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.MAX_ARCHIVE_MB);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.MAX_ARCHIVE_MB, 1);
         int otherHost = HostFixtures.admittedDockerHost(PREFIX + "other-host", 8192);
         HostFixtures.giveVolumeQuota(otherHost);
         Row target = Models.get(BackupTargetModel.class).createEmptyRow();
@@ -458,15 +484,24 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             });
             assertThat(daemon.hasVolume(named)).as("step 2: its named volume stays").isTrue();
 
-            // 3. The move, as its row action and volume_move run it: its one volume carried, every entry checked.
+            // 3. The move, as its row action and volume_move run it: its one volume carried, every entry checked,
+            //    though its world is larger than the archive size setting allows a backup's archive.
             Object result = OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_VOLUMES,
                     CmsPlacementSurface.ADMIN_ACTION)
                 .caller(TestAccessContexts.allAllowed())
                 .subjects(List.of(Models.get(InstanceModel.class).findById(appId)))).value();
             InstanceOperations.VolumesMoved moved = (InstanceOperations.VolumesMoved) result;
             assertThat(List.of(String.valueOf(moved.volumes()), moved.entries(), moved.bytes()))
-                .as("step 3: the volume, its four entries and the bytes its two files hold")
-                .containsExactly("[data]", 4L, 17L);
+                .as("step 3: THE ASSERTION (N2), the volume, its five entries and the bytes its three files hold")
+                .containsExactly("[data]", 5L, 17L + 2 * 1024 * 1024);
+
+            // 3b. THE ASSERTION (N1): the app runs again as it ran, on its folders, publishing its claimed game port.
+            assertThat(List.of(daemon.isRunning(handle),
+                    String.valueOf((Object) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.STATUS)),
+                    PortLedger.claimsOf(InstanceModel.MODEL_ID, appId).stream()
+                        .anyMatch(claim -> Objects.equals(claim.get(PortAllocationModel.PORT), gamePort))))
+                .as("step 3b: running, its status says so, its game port still its own")
+                .containsExactly(true, InstanceModel.STATUS_RUNNING, true);
 
             // 4. THE ASSERTION: the same files, owners and modes in its folder; nothing of the image laid under them;
             //    no named volume; its volume a row of its own and its settings without the key.
@@ -501,6 +536,75 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThat(deployed == null ? "deployed" : String.valueOf(deployed.getMessage()))
                 .as("step 5: its deploy is not refused for its volumes").doesNotContain("volume_move");
             assertThat(files.exists("/data/eula.txt")).as("step 5: and lays nothing in").isFalse();
+
+            // 5b. (N3) A folder volume_set made on the moved app before any deploy mounts it: that deploy gives it what
+            //     the image ships at its path, with the image's own owner, once; emptied on purpose, it stays empty.
+            daemon.ships(MINECRAFT_IMAGE, "/config/paper.yml", "paper=1\n", "1000:1000", 0640);
+            InstanceVolumes.declareOnHost(appId, "config", "/config", null, false, null);
+            assertThat(daemon.callCount("first-use:/config:" + handle)).as("step 5b: made, not filled yet").isZero();
+            new InstanceService().deploy(appId);
+            assertThat(daemon.callCount("first-use:/config:" + handle))
+                .as("step 5b: THE ASSERTION (N3), its first deploy filled it").isEqualTo(1);
+            assertThat(List.of(String.valueOf(files.text("/config/paper.yml")),
+                    String.valueOf(files.ownerOf("/config/paper.yml"))))
+                .as("step 5b: with the image's file and owner").containsExactly("paper=1\n", "1000:1000");
+            files.emptied("/config");
+            new InstanceService().deploy(appId);
+            assertThat(daemon.callCount("first-use:/config:" + handle)).as("step 5b: no second fill").isEqualTo(1);
+            assertThat(files.exists("/config/paper.yml")).as("step 5b: emptied on purpose, it stays empty").isFalse();
+
+            // 5c. (P7) A snapshot of its folders is the volume storage's own snapshot of each, no copy of their files.
+            String dataPath = InstanceVolumes.hostPathFor(appId, "data");
+            Path marker = storage.directoryOf(PREFIX + "host", dataPath).resolve("marker.txt");
+            Files.writeString(marker, "before");
+            FakeHostVolumes.SEEN.clear();
+            int snapshotId = new InstanceSnapshots().create(appId, null);
+            assertThat(FakeHostVolumes.SEEN).as("step 5c: THE ASSERTION (P7), snapshotted and never archived")
+                .contains("snapshot " + dataPath).noneMatch(seen -> seen.startsWith("archive"));
+            Row snapshotRow = Models.get(InstanceSnapshotModel.class).findById(snapshotId);
+            String keptSnapshot = String.valueOf(RawValues.map(RawValues.map((Object) snapshotRow
+                .get(InstanceSnapshotModel.VOLUMES)).get("data")).get("snapshot"));
+
+            // 5d. (N1) Restored in place while it runs on its claimed game port: its folder as the snapshot holds it,
+            //     and it runs again on that port, its status saying so.
+            Files.writeString(marker, "after");
+            new InstanceSnapshots().restore(snapshotId);
+            assertThat(List.of(Files.readString(marker), daemon.isRunning(handle), statusOf(appId),
+                    holdsPort(appId, gamePort)))
+                .as("step 5d: THE ASSERTION (N1), restored from its snapshot, running on its claimed port")
+                .containsExactly("before", true, InstanceModel.STATUS_RUNNING, true);
+
+            // 5e. (N1) A restore whose app cannot start on what it was given: answered in a sentence, its data as before
+            //     the restore began, running again.
+            Files.writeString(marker, "kept");
+            daemon.failNextCreate(new IOException("the daemon refuses this create"));
+            Throwable undone = catchThrowable(() -> new InstanceSnapshots().restore(snapshotId));
+            assertThat(undone instanceof Violations words ? words.all().getFirst().message().key() : String.valueOf(undone))
+                .as("step 5e: the failure is a sentence").isEqualTo("instance_restore_undone");
+            assertThat(List.of(Files.readString(marker), daemon.isRunning(handle), statusOf(appId),
+                    holdsPort(appId, gamePort)))
+                .as("step 5e: THE ASSERTION (N1), its data as it was, running again on its port")
+                .containsExactly("kept", true, InstanceModel.STATUS_RUNNING, true);
+
+            // 5f. (N1) A backup restored in place on the same claimed port: its folder as backed up, running again.
+            Row withTarget = Models.get(InstanceModel.class).findById(appId);
+            withTarget.set(InstanceModel.BACKUP_TARGET_ID, targetId);
+            Models.get(InstanceModel.class).save(withTarget);
+            int backupId = new InstanceBackups().backupNow(appId, targetId, BackupStorages.forTarget(targetId));
+            Files.writeString(marker, "later");
+            new InstanceBackups().restoreInPlace(backupId, () -> { });
+            assertThat(List.of(Files.readString(marker), daemon.isRunning(handle), statusOf(appId),
+                    holdsPort(appId, gamePort)))
+                .as("step 5f: THE ASSERTION (N1), restored from its backup, running on its claimed port")
+                .containsExactly("kept", true, InstanceModel.STATUS_RUNNING, true);
+
+            // 5g. (P7) Deleting the snapshot removes its folder's snapshot and leaves no empty folder behind.
+            Path payload = Path.of(String.valueOf((Object) snapshotRow.get(InstanceSnapshotModel.DIRECTORY)));
+            new InstanceSnapshots().delete(snapshotId);
+            assertThat(List.of(Files.exists(storage.directoryOf(PREFIX + "host", keptSnapshot)),
+                    Files.exists(payload.getParent())))
+                .as("step 5g: its kept snapshot and its folder of the snapshot root are gone")
+                .containsExactly(false, false);
 
             // 6. Another app on named volumes deleted with its data: its named volume goes with it.
             int other = namedVolumeApp(PREFIX + "kept-other");
@@ -554,7 +658,45 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(kept)))
                 .as("step 8: its settings name no named volume")
                 .doesNotContainKey(DatabaseContainerKind.LEGACY_DATA_VOLUME);
+
+            // 9. A database server an older Hohenheim deployed on a named volume: a change that would recreate its
+            //    engine is refused BEFORE anything of it is written, naming the server by its own code and the move
+            //    (never the engine's app code), and volume_move takes that code: the same move as an app's.
+            Row server = legacyServer(PREFIX + "kept-server");
+            int serverId = server.get(DatabaseEngineModel.ID);
+            String serverCode = RecordCodes.codeUnjudged(DatabaseEngineModel.MODEL_ID, String.valueOf(serverId));
+            int serverEngine = OwnedInstances.soleOwnedBy(DatabaseEngineModel.MODEL_ID, serverId)
+                .get(InstanceModel.ID);
+            daemon.filesOf(FakeDockerDaemon.handleOf(serverEngine)).directory("/var", "0:0")
+                .directory("/var/lib", "0:0").directory("/var/lib/postgresql", "0:0").directory(POSTGRES_DATA, "70:70")
+                .file(POSTGRES_DATA + "/PG_VERSION", "17\n").owned(POSTGRES_DATA + "/PG_VERSION", "70:70", 0600);
+            Throwable resized = catchThrowable(() -> PanelResourceCalls.patch("admin",
+                HohenheimSlugs.DATABASE_ENGINES, serverId, Map.of(DatabaseEngineModel.MEMORY_LIMIT_MB.getName(), 600),
+                TestAccessContexts.allAllowed()));
+            assertThat(resized instanceof Violations words ? MicrocopyText.say(words.all().getFirst().message())
+                    : String.valueOf(resized))
+                .as("step 9: THE ASSERTION (N4), the change is refused naming the server's code and the move")
+                .contains(serverCode).contains("volume_move").doesNotContainPattern("AP\\d");
+            Row unchanged = Models.get(DatabaseEngineModel.class).findById(serverId);
+            assertThat(List.of(String.valueOf((Object) unchanged.get(DatabaseEngineModel.MEMORY_LIMIT_MB)),
+                    String.valueOf((Object) unchanged.get(DatabaseEngineModel.STATUS))))
+                .as("step 9: and nothing of it changed")
+                .containsExactly("null", DatabaseModel.STATUS_ACTIVE);
+            Object serverMoved = OperationPipeline.invoke(OperationRequest.of(DatabaseParts.MOVE_ENGINE_VOLUMES,
+                    CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TestAccessContexts.allAllowed())
+                .subjects(List.of(unchanged))).value();
+            assertThat(((InstanceOperations.VolumesMoved) serverMoved).volumes())
+                .as("step 9: moved by the server's code").containsExactly(DatabaseContainerKind.DATA_FOLDER);
+            assertThat(List.of(daemon.hasVolume(LEGACY_SERVER_VOLUME),
+                    String.valueOf(daemon.filesOf(FakeDockerDaemon.handleOf(serverEngine))
+                        .text(POSTGRES_DATA + "/PG_VERSION"))))
+                .as("step 9: its named volume gone, its files on its folder").containsExactly(false, "17\n");
         } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.MAX_ARCHIVE_MB, archiveMb);
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(targetId)).delete();
+            Models.get(InstanceModel.class).find().where(InstanceModel.BACKUP_TARGET_ID.eq(targetId))
+                .assign(InstanceModel.BACKUP_TARGET_ID, null).updateAll();
             HardDeletes.byId(Models.get(BackupTargetModel.class), targetId);
             HardDeletes.byId(Models.get(HostModel.class), otherHost);
         }
@@ -608,24 +750,58 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
 
     /** @return an engine instance as an older Hohenheim left it: stopped, its data on a named volume of its own */
     private static int legacyEngine(Row database) {
-        int databaseId = database.get(DatabaseModel.ID);
+        return legacyEngine(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID),
+            "db-" + database.get(DatabaseModel.NAME), LEGACY_ENGINE_VOLUME);
+    }
+
+    /** The named volume an older Hohenheim deployed {@link #legacyServer}'s engine on. */
+    private static final String LEGACY_SERVER_VOLUME = PREFIX + "legacy-server-data";
+
+    /** @return a shared postgres database server on the host, its engine as an older Hohenheim left it */
+    private static Row legacyServer(String name) {
+        Row row = Models.get(DatabaseEngineModel.class).createEmptyRow();
+        row.set(DatabaseEngineModel.NAME, name);
+        row.set(DatabaseEngineModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+        row.set(DatabaseEngineModel.HOST_ID, hostId);
+        row.set(DatabaseEngineModel.ROOT_USER, "postgres");
+        row.set(DatabaseEngineModel.ROOT_PASSWORD, "server-pw-1");
+        row.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        Models.get(DatabaseEngineModel.class).save(row);
+        legacyEngine(DatabaseEngineModel.MODEL_ID, row.get(DatabaseEngineModel.ID), "dbengine-" + name,
+            LEGACY_SERVER_VOLUME);
+        return row;
+    }
+
+    /** @return an engine instance its owner record holds, stopped, its data on the named volume {@code volume} */
+    private static int legacyEngine(Identifier ownerModel, int ownerId, String name, String volume) {
         try {
-            return OwnedInstances.inScope(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID, databaseId, () -> {
+            return OwnedInstances.inScope(DatabaseInstances.SOURCE, ownerModel, ownerId, () -> {
                 Row row = Models.get(InstanceModel.class).createEmptyRow();
-                row.set(InstanceModel.NAME, "db-" + database.get(DatabaseModel.NAME));
+                row.set(InstanceModel.NAME, name);
                 row.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
                 row.set(InstanceModel.HOST_ID, hostId);
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("engine", "postgres", "ephemeral", false,
-                    DatabaseContainerKind.LEGACY_DATA_VOLUME, LEGACY_ENGINE_VOLUME)));
+                    DatabaseContainerKind.LEGACY_DATA_VOLUME, volume)));
                 Models.get(InstanceModel.class).save(row);
                 int id = row.get(InstanceModel.ID);
-                daemon.seedVolume(LEGACY_ENGINE_VOLUME, OwnerLabels.of(InstanceModel.MODEL_ID, id));
+                daemon.seedVolume(volume, OwnerLabels.of(InstanceModel.MODEL_ID, id));
                 return id;
             });
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** @return the app's stored status word */
+    private static String statusOf(int appId) {
+        return String.valueOf((Object) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.STATUS));
+    }
+
+    /** @return whether the app holds a claim on the host port */
+    private static boolean holdsPort(int appId, int port) {
+        return PortLedger.claimsOf(InstanceModel.MODEL_ID, appId).stream()
+            .anyMatch(claim -> Objects.equals(claim.get(PortAllocationModel.PORT), port));
     }
 
     /** Runs work on an engine instance inside its database's scope, the one its writes take. */

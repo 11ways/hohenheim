@@ -406,36 +406,33 @@ public final class InstanceService {
 
     /**
      * The kind's host preparation ({@link InstanceKindHandler#prepareForDeploy}), then the first use of each folder it
-     * made just now: the files the workload's image ships at its path, as Docker fills a new named volume.
+     * names never filled: the files the workload's image ships at its path, as Docker fills a new named volume, and the
+     * fill recorded on the volume.
      *
-     * AIDEV-NOTE: the first use is tied to the materialise step that MADE the folder, never to a folder that reads
-     * empty (coordinator's rulings of 2026-12-01): a folder its owner emptied stays empty, and a move or a restore
-     * ({@code firstUse} false) lays nothing under the files it carries. A first use that fails takes the folders it
-     * was given away again, so the next deploy makes them anew and gives them their first use then.
+     * AIDEV-NOTE: the first use is a RECORDED fact (InstanceVolumeModel.FILLED_AT), never read off a folder that is
+     * empty or was "made just now" (R9: a folder volume_set made before the deploy was never filled, so a plain image
+     * app got neither the image's files nor its user's ownership). A folder emptied on purpose after its fill stays
+     * empty; a move or a restore ({@code firstUse} false) lays nothing under the files it carries and records the fill.
+     * A first use that fails records nothing, so the next deploy gives it again; the driver empties a folder it began
+     * writing into (FolderFirstUseSupport), and never touches one that held anything.
      *
      * @throws IOException when the driver could not lay the image's files in
      */
     static void prepareHost(@NonNull Resolved resolved, int instanceId, boolean firstUse) throws IOException {
         String serverName = HostModel.nameOf(resolved.serverId());
-        Map<String, String> made = resolved.handler().prepareForDeploy(instanceId, serverName, resolved.settings());
-        if (!firstUse || made.isEmpty()) {
+        Map<String, String> unfilled = resolved.handler().prepareForDeploy(instanceId, serverName,
+            resolved.settings());
+        if (unfilled.isEmpty()) {
             return;
         }
-        try {
+        if (firstUse) {
             if (!(resolved.runtime() instanceof FolderFirstUseSupport support)) {
                 throw new IOException("The runtime of '" + resolved.spec().handle()
                     + "' cannot give a new folder the files its image ships");
             }
-            support.fillFirstUse(resolved.spec(), made.values());
-        } catch (IOException | RuntimeException failed) {
-            try {
-                InstanceVolumes.removeFrom(instanceId, serverName, made.keySet());
-            } catch (RuntimeException kept) {
-                Blast.log("VOLUMES: a failed first use could not remove the new folders", made.keySet(),
-                    "of instance", instanceId, "-", kept.getMessage());
-            }
-            throw failed;
+            support.fillFirstUse(resolved.spec(), unfilled.values());
         }
+        InstanceVolumes.markFilled(instanceId, unfilled.keySet());
     }
 
     /**
@@ -521,20 +518,7 @@ public final class InstanceService {
             // Before create, because a bind whose source does not exist is silently
             // created root-owned by the daemon. A restore's folders take its files only.
             prepareHost(resolved, instanceId, restoreVolumes == null);
-            String handle = resolved.runtime().create(spec);
-            // Pin honesty, recorded from DAEMON truth right after create: the resolved
-            // image identity behind the mutable alias is what the record answers with,
-            // and what an absent-workload recreate resolves from.
-            pinResolvedImage(resolved, spec);
-            // Desired devices reconcile BEFORE start: a recreated workload comes back
-            // with its disks and NICs, never silently without them.
-            new InstanceDevices(this).reconcile(resolved, instanceId);
-            stageConfigFiles(resolved, instanceId, false);
-            // Deploy recreates the container, dropping every non-primary network: the
-            // owning tiers re-establish their link networks here, BEFORE start, with
-            // their policy enforced -- a workload must never serve without its links.
-            // Every registered hook, in declared weight order; each gates itself.
-            InstancePreStartHooks.run(resolved, instanceId);
+            String handle = createPrepared(resolved, instanceId, spec);
             if (restoreVolumes != null) {
                 restoreVolumes.restore(resolved);
             }
@@ -627,6 +611,43 @@ public final class InstanceService {
             HohenheimViolations.reasonOf(refused));
         PortLedger.releaseOwner(InstanceModel.MODEL_ID, instanceId);
         return refused;
+    }
+
+    /**
+     * THE container a workload is made as, for every lane that makes one to run: the deploy, and a failed volume move
+     * bringing its app back. Created from {@code spec}, whose host ports are claimed
+     * ({@link PortPublications#ensureClaimed}), with its devices and config files, its link networks joined by the
+     * pre-start hooks; not started.
+     *
+     * @return the container's handle
+     */
+    @NonNull String createPrepared(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec)
+            throws IOException {
+        String handle = resolved.runtime().create(spec);
+        // Pin honesty, recorded from DAEMON truth right after create: the resolved image identity behind the mutable
+        // alias is what the record answers with, and what an absent-workload recreate resolves from.
+        pinResolvedImage(resolved, spec);
+        // Desired devices reconcile BEFORE start: a recreated workload comes back with its disks and NICs, never
+        // silently without them.
+        new InstanceDevices(this).reconcile(resolved, instanceId);
+        stageConfigFiles(resolved, instanceId, false);
+        // Recreating the container drops every non-primary network: the owning tiers re-establish their link networks
+        // here, BEFORE start, with their policy enforced -- a workload must never serve without its links. Every
+        // registered hook, in declared weight order; each gates itself.
+        InstancePreStartHooks.run(resolved, instanceId);
+        return handle;
+    }
+
+    /**
+     * Makes the workload's container again from {@code spec} as {@link #createPrepared} makes it and starts it, its
+     * published ports checked against the daemon's: an app an operation took down runs again as it ran.
+     *
+     * @throws IOException when the daemon refused the create or the start
+     */
+    void bringBack(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec) throws IOException {
+        String handle = createPrepared(resolved, instanceId, spec);
+        resolved.runtime().start(handle);
+        PortPublications.verifyPublished(resolved, spec, resolved.runtime().status(handle));
     }
 
     /**

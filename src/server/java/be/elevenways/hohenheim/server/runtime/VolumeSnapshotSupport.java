@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.server.util.StreamRead;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -52,6 +53,18 @@ public interface VolumeSnapshotSupport extends ImageIdentitySupport {
      */
     @Nullable Long volumeBytes(@NonNull InstanceSpec spec, @NonNull Map<String, String> logicalVolumes)
         throws IOException;
+
+    /**
+     * Reads one volume's archive as it streams off the daemon, writing nothing: what a move counts a volume the daemon
+     * cannot size with, and checks the folders it filled against, without a second copy on disk.
+     *
+     * @param containerPath where the volume mounts in the workload, which must exist (running or stopped)
+     * @throws IOException when the volume cannot be read; a runtime that cannot stream one says so
+     */
+    default <T> T readVolume(@NonNull InstanceSpec spec, @NonNull String containerPath,
+                             @NonNull StreamRead<T> reading) throws IOException {
+        throw new IOException("The runtime of '" + spec.handle() + "' cannot read a volume as it streams");
+    }
 
     /**
      * Write captured payloads back into the workload's volumes. The workload must exist

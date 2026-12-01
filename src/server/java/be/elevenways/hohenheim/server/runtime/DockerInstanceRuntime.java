@@ -37,6 +37,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -469,6 +470,13 @@ public final class DockerInstanceRuntime
             total += size;
         }
         return total;
+    }
+
+    @Override
+    public <T> T readVolume(@NonNull InstanceSpec spec, @NonNull String containerPath,
+                            @NonNull StreamRead<T> reading) throws IOException {
+        requireMaterialized(spec, containerPath);
+        return this.docker.readArchiveTar(spec.handle(), containerPath, Long.MAX_VALUE, reading);
     }
 
     @Override
@@ -1432,17 +1440,32 @@ public final class DockerInstanceRuntime
         String sibling = OneShot.FILES.beside(spec.handle());
         String seed = OneShot.SEED.beside(spec.handle());
         synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(sibling, name -> new Object())) {
+            List<String> begun = new ArrayList<>();
+            String started = null;
             try {
                 OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
-                String started = this.filesSibling(spec, owner, sibling);
+                started = this.filesSibling(spec, owner, sibling);
                 this.createSeed(spec, owner, seed);
                 for (String root : containerPaths) {
-                    // A folder reported made that holds anything already is never written over.
+                    // A folder that holds anything already is never written over.
                     if (this.isEmptyIn(started, root)) {
+                        begun.add(root);
                         this.copyImageFiles(seed, started, root);
                     }
                 }
                 this.giveEmptyRoots(started, spec, containerPaths);
+            } catch (IOException | RuntimeException failed) {
+                // A folder half filled would read as filled by its files: it is emptied, so the next deploy fills it.
+                for (String root : begun) {
+                    try {
+                        this.docker.exec(Objects.requireNonNull(started), List.of("/bin/sh", "-c",
+                            "find \"$HH_FM_PATH\" -mindepth 1 -delete"), List.of("HH_FM_PATH=" + root), "0", null,
+                            FILE_SCRIPT_TIMEOUT_MS);
+                    } catch (IOException | RuntimeException kept) {
+                        failed.addSuppressed(kept);
+                    }
+                }
+                throw failed;
             } finally {
                 OwnerLabels.removeIfOwnedBy(this.docker, seed, owner.model(), owner.id());
                 OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
@@ -1692,6 +1715,28 @@ public final class DockerInstanceRuntime
     }
 
     /**
+     * Refuses a spec with a pre-allocation-shaped publication that carries no claimed host port, as this driver's create
+     * refuses it: the one rule every runtime that publishes ports applies, the tests' fake daemon included.
+     *
+     * AIDEV-NOTE: a HARD refusal, never a silent fall-back to an ephemeral bind -- an ephemeral public port moves under
+     * the DNS rows pointing at it, and an ephemeral UDP port could never be read back (publishedPort is tcp-only). The
+     * claim must already exist in the ledger (PortPublications.ensureClaimed); a driver only materializes it.
+     *
+     * @throws IllegalStateException naming the container and the publication
+     */
+    public static void requirePublishable(@NonNull InstanceSpec spec) {
+        for (PortPublication publication : spec.publications()) {
+            if (publication.requiresPreallocation() && publication.preallocatedPort() == null) {
+                throw new IllegalStateException("Publication of '" + spec.handle()
+                    + "' (" + publication.protocol()
+                    + (publication.publicExposure() ? ", public" : ", loopback")
+                    + ") requires a pre-allocated host port and none was claimed;"
+                    + " refusing to create the container");
+            }
+        }
+    }
+
+    /**
      * The one published (host port, bind address) of the inspect payload, or {null, null}
      * (our specs publish at most one port). The bind address is the DAEMON'S report
      * ({@code HostIp}), which is what the exposure verification asserts against.
@@ -1782,19 +1827,8 @@ public final class DockerInstanceRuntime
         }
         Map<String, Object> exposed = new LinkedHashMap<>();
         Map<String, Object> bindings = new LinkedHashMap<>();
+        requirePublishable(spec);
         for (PortPublication publication : spec.publications()) {
-            // AIDEV-NOTE: a pre-allocation-shaped publication without a claimed port is a
-            // HARD refusal, never a silent fall-back to an ephemeral bind -- an ephemeral
-            // public port moves under the DNS rows pointing at it, and an ephemeral UDP
-            // port could never be read back (publishedPort is tcp-only). The claim must
-            // already exist in the ledger; this driver only materializes it.
-            if (publication.requiresPreallocation() && publication.preallocatedPort() == null) {
-                throw new IllegalStateException("Publication of '" + spec.handle()
-                    + "' (" + publication.protocol()
-                    + (publication.publicExposure() ? ", public" : ", loopback")
-                    + ") requires a pre-allocated host port and none was claimed;"
-                    + " refusing to create the container");
-            }
             String portKey = publication.containerPort() + "/" + publication.protocol();
             String hostPort = publication.preallocatedPort() != null
                 ? String.valueOf(publication.preallocatedPort()) : "";

@@ -7013,6 +7013,10 @@
     "text": "Herstel van {$name} mislukt: {$reason}",
     "scope": "violations"
   },
+  "instance_restore_undone": {
+    "text": "Herstel van {$name} mislukt, dus zijn gegevens zijn zoals voor het herstel en hij draait weer als hij draaide: {$reason}",
+    "scope": "violations"
+  },
   "instance_backup_failed": {
     "text": "Back-up van {$name} mislukt: {$reason}",
     "scope": "violations"
@@ -12614,10 +12618,18 @@
     "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar een Docker named volume kon daarna niet verwijderd worden: {$reason}. Het bevat alleen een oude kopie; verwijder het met de hand op de host.",
     "scope": "violations"
   },
+  "container_volumes_move_settle_failed": {
+    "text": "De volumes van {$name} staan op zijn Hohenheim-mappen, nagekeken, maar zijn status kon daarna niet geschreven worden: {$reason}. Hij werd op zijn mappen gestart als hij draaide.",
+    "scope": "violations"
+  },
   "container_volumes_not_moved": {"text": "App {$name} houdt zijn volumes ({$volumes}) nog als benoemde Docker-volumes, die Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move).", "scope": "violations"},
   "container_volumes_nothing_to_move": {"text": "App {$name} houdt geen benoemde Docker-volumes; zijn volumes zijn al Hohenheim-mappen", "scope": "violations"},
   "container_volumes_name_taken": {"text": "App {$name} heeft al een Hohenheim-map met de naam {$volume} (op {$path}); verwijder die in het tabblad Volumes voor u zijn benoemde volume met die naam verplaatst", "scope": "violations"},
   "container_volumes_move_failed": {"text": "Het verplaatsen van de volumes van {$name} is mislukt, de benoemde Docker-volumes blijven: {$reason}", "scope": "violations"},
+  "container_volumes_move_room_staging": {"text": "Het verplaatsen van de volumes van {$name} vraagt {$needed :bytes} vrije ruimte in de werkmap van Hohenheim voor hun kopie, en daar is {$available :bytes} vrij; er werd niets gestopt of gewijzigd.", "scope": "violations"},
+  "container_volumes_move_room_folders": {"text": "Het verplaatsen van de volumes van {$name} vraagt {$needed :bytes} vrije ruimte op de volumeopslag van zijn host, en daar is {$available :bytes} vrij; er werd niets gestopt of gewijzigd.", "scope": "violations"},
+  "database_server_volumes_not_moved": {"text": "Databaseserver {$name} ({$code}) bewaart zijn gegevens nog als benoemd Docker-volume, dat Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move met code {$code}). Er werd niets gewijzigd.", "scope": "violations"},
+  "database_volumes_not_moved": {"text": "Database {$name} ({$code}) bewaart zijn gegevens nog als benoemd Docker-volume, dat Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move met code {$code}). Er werd niets gewijzigd.", "scope": "violations"},
   "volume_backend_unimplemented": {
     "text": "Hohenheim kan geen volumes beheren op de {$backend}-backend; alleen btrfs en ZFS kunnen vandaag een volume aanmaken, begrenzen en snapshotten.",
     "scope": "violations"
@@ -12632,6 +12644,10 @@
   },
   "volume_snapshot_failed": {
     "text": "Van volume '{$path}' kon geen snapshot gemaakt worden op de {$backend}-backend: {$reason}",
+    "scope": "violations"
+  },
+  "volume_revert_failed": {
+    "text": "Volume '{$path}' kon niet teruggezet worden zoals zijn snapshot het bevat op de {$backend}-backend: {$reason}",
     "scope": "violations"
   },
   "volume_archive_failed": {
@@ -13138,6 +13154,14 @@
   "never_measured": {
     "text": "Nog niet gemeten",
     "scope": "instance_volume"
+  },
+  "never_filled": {
+    "text": "Nooit gevuld uit zijn image",
+    "scope": "instance_volume"
+  },
+  "filled_at": {
+    "text": "Gevuld uit zijn image",
+    "scope": "hohenheim_field"
   },
   "no_quota": {
     "text": "Geen limiet",
@@ -20772,7 +20796,7 @@
   "drop_kept_release_description": {"text": "Verwijdert de eerdere release die een app bewaart om terug te zetten: haar container, haar netwerk en het geheugen dat ze op haar host vasthoudt. Terugzetten heeft daarna niets om naar terug te gaan tot de volgende deploy er een bewaart.", "scope": "hohenheim"},
   "backup_instance_description": {"text": "Maakt nu een back-up van de volumes van de app naar haar back-updoel. De app wordt gestopt terwijl de gegevens gekopieerd worden en weer gestart voor het uploaden.", "scope": "hohenheim"},
   "connect_push_webhook_description": {"text": "Registreert de push-webhook bij de git-provider waar de bron van de app vandaan komt, of werkt hem bij, zodat een push een deploy start. Bewaart een webhookgeheim als de app er nog geen heeft.", "scope": "hohenheim"},
-  "snapshot_instance_description": {"text": "Neemt een snapshot van de volumes van de app op haar host, die herstellen later kan terugzetten. De app wordt gestopt tijdens het kopiëren en daarna weer gestart.", "scope": "hohenheim"},
+  "snapshot_instance_description": {"text": "Neemt een snapshot van de volumes van de app op haar host, die herstellen later kan terugzetten. De mappen worden op een moment vastgelegd, de app stilgehouden voor dat moment zoals haar soort of spelpakket zegt (haar opslaan gepauzeerd, of ervoor gestopt en opnieuw gestart), nooit voor de hele kopie.", "scope": "hohenheim"},
   "install_instance_description": {"text": "Voert de installatiestap van het sjabloon van de app uit, of hervat of herhaalt die, zolang die installatie niet klaar is.", "scope": "hohenheim"},
   "reinstall_instance_description": {"text": "Voert de installatiestap van het sjabloon opnieuw uit zoals het gegevensbeleid van het sjabloon zegt: bewaren voert hem uit over de bestaande volumes; wissen verwijdert eerst de app en de volumes, wat niet ongedaan kan worden.", "scope": "hohenheim"},
   "destroy_instance_data_description": {"text": "Verwijdert de app en wist de volumes en hun gegevens van de host. Dit kan niet ongedaan worden; verwijderen bewaart de gegevens.", "scope": "hohenheim"},
@@ -20860,7 +20884,7 @@
   "mcp_tool_power": {"text": "Start, stopt of herstart een app (AP12), of stopt een stack (ST2). Het starten van een app brengt ze op zoals een deploy; stoppen houdt haar gegevens, volumes en poorten. Het herstarten (of starten) van een application voert de release die ze dient opnieuw uit, zonder te herbouwen of haar pre-deploy-commando, tenzij haar bron of instellingen sindsdien wijzigden: dan wordt het een nieuwe release die het commando uitvoert. Een stack stopt alleen, afhankelijken eerst, volumes behouden; deploy start hem. Het loopt terwijl de aanroep wacht, zonder run om te volgen. Antwoordt de toestand achteraf.", "scope": "hohenheim"},
   "mcp_code_power": {"text": "De app of stack om te starten, stoppen of herstarten.", "scope": "hohenheim"},
   "mcp_action": {"text": "Of er gestart, gestopt of herstart wordt; een app die al in de gevraagde toestand is, blijft zoals ze is.", "scope": "hohenheim"},
-  "mcp_tool_back_up": {"text": "Maakt nu een back-up. Van een app (AP12) worden de volumes gekopieerd, terwijl de aanroep wacht en met de app intussen gestopt, naar het back-updoel uit haar instellingen; geweigerd zonder doel, of voor een app gebouwd vanuit een repository. Een database (DB12, alleen beheerders) wordt op de achtergrond gedumpt naar het back-updoel voor databases van deze Hohenheim, als een run. Hoeveel er bewaard worden, is een Back-upinstelling voor elke app. Antwoordt zodra de back-up van een app gemaakt is, of met de code van de run van een databasedump (RUN12), die run_read volgt.", "scope": "hohenheim"},
+  "mcp_tool_back_up": {"text": "Maakt nu een back-up. Van een app (AP12) worden de volumes gekopieerd, terwijl de aanroep wacht, de mappen gelezen uit een snapshot op een moment waarop de app stilgehouden wordt zoals haar soort of spelpakket zegt (haar opslaan gepauzeerd, of alleen voor dat moment gestopt), naar het back-updoel uit haar instellingen; geweigerd zonder doel, of voor een app gebouwd vanuit een repository. Een database (DB12, alleen beheerders) wordt op de achtergrond gedumpt naar het back-updoel voor databases van deze Hohenheim, als een run. Hoeveel er bewaard worden, is een Back-upinstelling voor elke app. Antwoordt zodra de back-up van een app gemaakt is, of met de code van de run van een databasedump (RUN12), die run_read volgt.", "scope": "hohenheim"},
   "mcp_code_back_up": {"text": "De app of database om te back-uppen.", "scope": "hohenheim"},
   "mcp_tool_app_exec": {"text": "Voert een commando uit in de draaiende app, naast haar hoofdproces; het commando kan de gegevens van de app lezen en wijzigen. Met console gaat de regel naar het hoofdproces van de app, alsof hij in haar console getypt werd (die van een game); een regel gelijk aan het stopcommando van het sjabloon telt als een bewuste stop, zodat de app niet als gecrasht herstart wordt. Een commando dat langer dan twee minuten loopt, wordt als mislukt beantwoord, maar kan in de app blijven lopen. Antwoordt de exitcode en de laatste 16 KiB uitvoer, of met console alleen dat de regel verzonden is.", "scope": "hohenheim"},
   "mcp_code_exec": {"text": "De app waarin het commando loopt.", "scope": "hohenheim"},
@@ -21227,8 +21251,8 @@
   "site_file_delete_description": {"text": "Verwijdert een bestand of hele mappenboom van de eigen bestanden van de site; dit kan niet ongedaan worden.", "scope": "hohenheim"},
   "site_file_move": {"text": "Bestand verplaatsen", "scope": "hohenheim"},
   "site_file_move_description": {"text": "Hernoemt of verplaatst een bestand of map binnen de eigen bestanden van de site.", "scope": "hohenheim"},
-  "mcp_tool_snapshot_set": {"text": "Maakt nu een snapshot van de volumes van een app op haar eigen server, met een optionele notitie om hem te herkennen (geef de code van de app), of wijzigt de notitie van een snapshot (geef zijn code). De app wordt gestopt terwijl de kopie gemaakt wordt en daarna opnieuw gestart. Een snapshot blijft op de server van de app; een back-up die de server verlaat, is back_up. Geweigerd voor een app zonder volumes of van een soort die geen snapshot kan maken. Zet hem terug met snapshot_restore; verwijder hem met delete. Antwoordt met de code van de snapshot (SN14).", "scope": "hohenheim"},
-  "mcp_code_snapshot_set": {"text": "De code van een app (AP12) om er een snapshot van te maken, gestopt terwijl de kopie gemaakt wordt; de code van een snapshot (SN14) om zijn notitie te wijzigen.", "scope": "hohenheim"},
+  "mcp_tool_snapshot_set": {"text": "Maakt nu een snapshot van de volumes van een app op haar eigen server, met een optionele notitie om hem te herkennen (geef de code van de app), of wijzigt de notitie van een snapshot (geef zijn code). De mappen worden op een moment vastgelegd, de app stilgehouden voor dat moment zoals haar soort of spelpakket zegt (haar opslaan gepauzeerd, of ervoor gestopt en opnieuw gestart), nooit voor de hele kopie. Een snapshot blijft op de server van de app; een back-up die de server verlaat, is back_up. Geweigerd voor een app zonder volumes of van een soort die geen snapshot kan maken. Zet hem terug met snapshot_restore; verwijder hem met delete. Antwoordt met de code van de snapshot (SN14).", "scope": "hohenheim"},
+  "mcp_code_snapshot_set": {"text": "De code van een app (AP12) om er een snapshot van te maken; de code van een snapshot (SN14) om zijn notitie te wijzigen.", "scope": "hohenheim"},
   "mcp_tool_file_read": {"text": "Leest een bestand of toont een map, zoals het tabblad Bestanden: de volumes van een app (geef haar code, AP12) of de eigen bestanden van een adres met statische bestanden dat ze serveert (zijn code, S27). De paden van een app zijn absolute paden in haar container onder een koppelpunt van een volume (/data/config.yml), bereikt terwijl de app draait of gestopt is; de paden van een adres zijn de paden waarop het ze serveert (/releases/app.dmg). Weggelaten, wordt het eerste volume of de top van het adres getoond. Een bestand boven de bestandslimiet van deze Hohenheim (8 MiB tenzij gewijzigd) of een map boven haar limiet (2000 items) wordt geweigerd in plaats van afgekapt. Een binair bestand wordt alleen met zijn grootte beantwoord. Er wordt niets gewijzigd.", "scope": "hohenheim"},
   "mcp_code_file_read": {"text": "De app (AP12) of het adres (S27) waarvan u de bestanden leest.", "scope": "hohenheim"},
   "mcp_tool_file_write": {"text": "Schrijft in de volumes van een app of de eigen bestanden van een adres, zoals het tabblad Bestanden: maakt of vervangt een bestand met de gegeven tekst, of maakt met folder een map. Een adres serveert wat geschreven is meteen op dat pad, en zijn bestanden blijven samen onder de bestandslimiet voor adressen. De oude inhoud van een vervangen bestand is niet terug te halen. Een beheerd configuratiebestand van een app wordt geweigerd, maar een waarvan Hohenheim maar een deel bezit (de velocity.toml van een proxy, de paper-global.yml van een Paper-server) wordt geschreven met de sleutels van Hohenheim erin, en een schrijfactie die er een wijzigt wordt geweigerd met haar naam; een gestopte app wordt ook beschreven. Verwijderen is file_delete. Antwoordt met het geschreven pad.", "scope": "hohenheim"},
@@ -22578,8 +22602,12 @@
   "volumes_moved_toast": {"text": "{$name}: {$volumes} op Hohenheim-mappen, {$entries :number} items gecontroleerd", "scope": "instance"},
   "move_instance_volumes": {"text": "{$actor} verplaatste de volumes van {$subject} naar Hohenheim-mappen", "scope": "hohenheim", "target": "happened"},
   "move_instance_volumes_description": {"text": "Verplaatst de benoemde Docker-volumes van een container-app naar Hohenheim-mappen (quota, snapshots, live back-ups): de app stopt voor de kopie, elk bestand houdt zijn eigenaar en modus, de mappen worden vergeleken met de benoemde volumes, die daarna verdwijnen.", "scope": "hohenheim"},
-  "mcp_tool_volume_move": {"text": "Verplaatst de benoemde Docker-volumes van een container-app (AP12) eenmalig naar Hohenheim-mappen: de app stopt voor de kopie en start opnieuw als hij draaide, elk bestand houdt zijn eigenaar en modus, elke map wordt vergeleken met zijn benoemde volume, dat daarna verdwijnt. Tot dan worden de deploy, back-up en snapshot van de app geweigerd met een verwijzing hiernaar. Geweigerd op een server zonder volumemap die quota kan afdwingen. Alleen voor beheerders. Antwoordt de verplaatste volumes en wat gecontroleerd werd.", "scope": "hohenheim"},
-  "mcp_code_volume_move": {"text": "De code van de app.", "scope": "hohenheim"},
+  "move_database_engine_volumes": {"text": "{$actor} verplaatste de gegevens van databaseserver {$subject} naar zijn Hohenheim-map", "scope": "hohenheim", "target": "happened"},
+  "move_database_volumes": {"text": "{$actor} verplaatste de gegevens van database {$subject} naar zijn Hohenheim-map", "scope": "hohenheim", "target": "happened"},
+  "move_database_engine_volumes_description": {"text": "Verplaatst de gegevens van de databaseserver van het benoemde Docker-volume naar zijn Hohenheim-map (quota, snapshots): de server stopt voor de kopie en start opnieuw als hij draaide, elk bestand houdt zijn eigenaar en modus, de map wordt vergeleken met het benoemde volume, dat daarna verdwijnt.", "scope": "hohenheim"},
+  "move_database_volumes_description": {"text": "Verplaatst de gegevens van de database van het benoemde Docker-volume naar zijn Hohenheim-map (quota, snapshots): de database stopt voor de kopie en start opnieuw als hij draaide, elk bestand houdt zijn eigenaar en modus, de map wordt vergeleken met het benoemde volume, dat daarna verdwijnt.", "scope": "hohenheim"},
+  "mcp_tool_volume_move": {"text": "Verplaatst de benoemde Docker-volumes van een container-app (AP12), een databaseserver (DE3) of een database (DB4) eenmalig naar Hohenheim-mappen: hij stopt voor de kopie en start opnieuw als hij draaide, elk bestand houdt zijn eigenaar en modus, elke map wordt vergeleken met zijn benoemde volume, dat daarna verdwijnt. Tot dan worden zijn deploy, back-up, snapshot en wijzigingen die hem opnieuw aanmaken geweigerd met een verwijzing hiernaar. Geweigerd, voor er iets stopt, op een server zonder volumemap die quota kan afdwingen of zonder ruimte voor de kopie. Alleen voor beheerders. Antwoordt de verplaatste volumes en wat gecontroleerd werd.", "scope": "hohenheim"},
+  "mcp_code_volume_move": {"text": "De code van de app, de databaseserver of de database.", "scope": "hohenheim"},
   "snapshot_how_live": {"text": "Back-ups en snapshots lezen zijn mappen terwijl hij draait: zijn spelpakket zegt dat hij geen pauze nodig heeft.", "scope": "instance_backup"},
   "snapshot_how_paused_saving": {"text": "Back-ups en snapshots pauzeren het opslaan voor het moment van de snapshot ({$before}; daarna: {$after}) en lezen de snapshot terwijl hij draait.", "scope": "instance_backup"},
   "snapshot_how_stopped": {"text": "Back-ups en snapshots stoppen hem voor het moment van de snapshot en starten hem opnieuw, en lezen de snapshot terwijl hij draait.", "scope": "instance_backup"},

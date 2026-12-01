@@ -253,7 +253,8 @@ public final class DatabaseEngines {
             try {
                 DatabaseInstances.deploy(EngineHost.ofEngine(row));
                 setStatus(engineId, DatabaseModel.STATUS_ACTIVE, null);
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
+                // Whatever ended it, the failed status says why: a refusal in its own words, read on the server's page.
                 setStatus(engineId, DatabaseModel.STATUS_FAILED, DeployFailure.storedReason(e));
                 throw e;
             }

@@ -63,6 +63,9 @@ public final class PrivilegedHelper {
         /** {@code <path> <target>}: a read-only snapshot under the volume root's snapshot tree. */
         VOLUME_SNAPSHOT("volume-snapshot"),
 
+        /** {@code <path> <snapshot>}: make the volume again as one of its snapshots holds it, writable. */
+        VOLUME_REVERT("volume-revert"),
+
         /** {@code <path>}: delete the subvolume, or the plain directory a stray one left. */
         VOLUME_DESTROY("volume-destroy"),
 

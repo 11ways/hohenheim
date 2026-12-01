@@ -131,14 +131,26 @@ public class InstanceVolumeModel extends Model {
         DateTimeField.builder().name("observed_at").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("observed_at"))
             .absent(HohenheimMicrocopy.INSTANCE_VOLUME.of("never_measured")).build());
 
+    /**
+     * When the folder was given what the app's image ships at its path, once; null until the first deploy that mounts
+     * it, whoever made the row.
+     *
+     * AIDEV-NOTE: a recorded fact, never inferred from "the folder was made just now": a folder made by volume_set
+     * before any deploy is filled by that deploy, and one emptied on purpose after its fill stays empty. A move or a
+     * restore lays the carried files in and stamps it, so nothing of the image lands under them.
+     */
+    public static final DateTimeField FILLED_AT = SCHEMA.addField(
+        DateTimeField.builder().name("filled_at").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("filled_at"))
+            .absent(HohenheimMicrocopy.INSTANCE_VOLUME.of("never_filled")).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("updated_at").build());
 
-    /** Usage observations are bookkeeping; only declaration edits move the reviewed version. */
+    /** Usage observations and the fill stamp are bookkeeping; only declaration edits move the reviewed version. */
     public static final OptimisticLockingBehaviour LOCKING = SCHEMA.addBehaviour(
-        OptimisticLockingBehaviour.create().outsideVersion(USED_BYTES, OBSERVED_AT));
+        OptimisticLockingBehaviour.create().outsideVersion(USED_BYTES, OBSERVED_AT, FILLED_AT));
     public static final IntegerField VERSION = LOCKING.versionField();
 
     /** @return this instance's volumes, name-ordered */

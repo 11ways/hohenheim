@@ -318,3 +318,9 @@ table migration:be.elevenways.hohenheim@2026_12_01_000001
   op add_index:dev_handles:dev_handles_handle_unique(handle):unique
   op create_table:dev_handles[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,account_id|uuid|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,handle|string|null=false|uniq=false|pk=false|auto=false|def=none|len=63|prec=null,null,site_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op data:give every container template its named volumes as volume rows@1
+table migration:be.elevenways.hohenheim@2026_12_02_000001
+  checksum dca5bf6b29d1ce8de0da32533f27b7bed48ddff9eaf7e3c8b88803e9c317ac23
+  class be.elevenways.hohenheim.migration.M015_FolderFirstFill
+  name folder_first_fill
+  op add_column:instance_volumes:filled_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op data:count every folder of an app that was ever deployed as filled@1
