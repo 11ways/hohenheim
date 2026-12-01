@@ -27,7 +27,7 @@ import java.util.Map;
 /**
  * A project's "What it may use" tab, the operator's (board FO135 Project-May-Use): the one allowance operation's form
  * (ProjectAllowanceParts.SET) over the project, opened with what it may use now and saved through the hosting panel's
- * one invoke route.
+ * one invoke route, its Save in the page's heading as a record form's.
  *
  * AIDEV-NOTE: hide AND enforce: the tab answers 404 for anyone but the operator, as the operation's gate refuses them.
  *
@@ -62,6 +62,7 @@ public final class ProjectAllowancePage implements RecordTab.Rendered<Row> {
         if (PageActions.open(request, this, project, SAVE.id(), ProjectAllowanceParts.currentValues(project))
                 instanceof PageActions.Form form) {
             vars.put("document", form.state());
+            vars.put("formSave", form.headSave(request));
         }
         return new RenderTemplateResult(HohenheimTemplateIds.PROJECT_ALLOWANCE, vars);
     }

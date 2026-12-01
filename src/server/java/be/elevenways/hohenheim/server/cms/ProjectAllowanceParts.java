@@ -67,6 +67,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * A project's "What it may use", the operator's: the templates its people may make a new server from, the hosts those
@@ -120,9 +121,12 @@ public final class ProjectAllowanceParts {
             HohenheimMicrocopy.PROJECT.of("allowance_defaults_choose"));
     });
 
-    /** The quota's caps a project's page sets, by the quota tool's names, in the order the board draws them. */
-    private static final List<String> QUOTA_CAPS = List.of("max_memory_mb", "max_disk_gb", "max_apps", "max_sites",
-        "max_app_memory_mb");
+    /** The quota's caps standing side by side as the card's one row (board FO135), by the quota tool's names. */
+    private static final List<String> QUOTA_ROW = List.of("max_memory_mb", "max_disk_gb", "max_apps", "max_sites");
+
+    /** The quota's caps a project's page sets: its row, then what one server may take up to, under it. */
+    private static final List<String> QUOTA_CAPS = Stream.concat(QUOTA_ROW.stream(), Stream.of("max_app_memory_mb"))
+        .toList();
 
     /** The budget each cap of the tab bounds, whose use its line says; a cap absent here has no use to say. */
     private static final Map<String, OwnerBudget> BUDGETS = Map.of("max_memory_mb", OwnerBudget.OWNER_MEMORY,
@@ -290,6 +294,8 @@ public final class ProjectAllowanceParts {
                 .withHelp(record -> record instanceof Row project && meter(project, budget) == null
                     ? inUse(project, budget) : null));
         }
+        // The board's one row: each cap's field, its "in use" gauge under it.
+        form.row(FormRow.of(QUOTA_ROW.toArray(String[]::new)));
         return form.build();
     }
 

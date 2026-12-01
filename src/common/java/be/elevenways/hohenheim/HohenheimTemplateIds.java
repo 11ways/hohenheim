@@ -34,6 +34,7 @@ public final class HohenheimTemplateIds {
     public static final Identifier INSTANCE_FROM_TEMPLATE = Identifier.of("hohenheim", "cms/instance-from-template");
     public static final Identifier PUT_ONLINE = Identifier.of("hohenheim", "cms/put-online");
     public static final Identifier PROJECT_ALLOWANCE = Identifier.of("hohenheim", "cms/project-allowance");
+    public static final Identifier PROJECT_ADDRESS = Identifier.of("hohenheim", "cms/project-address");
     public static final Identifier INSTANCE_MIGRATE = Identifier.of("hohenheim", "cms/instance-migrate");
     public static final Identifier INSTANCE_PROVISIONING = Identifier.of("hohenheim", "cms/instance-provisioning");
     public static final Identifier INSTANCE_BACKUPS = Identifier.of("hohenheim", "cms/instance-backups");

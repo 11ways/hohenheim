@@ -93,17 +93,19 @@ public final class ProjectParts {
             .standsUnder(HohenheimSlugs.APPS)
             .form(ResourceForm.<Row>of(formSpec())
                 .quickCreate(QuickCreateSpec.of(ProjectModel.NAME.getName(), ProjectModel.DESCRIPTION.getName()))
-                .inlineEditable(ProjectModel.NAME, ProjectModel.DESCRIPTION).build())
+                .inlineEditable(ProjectModel.NAME, ProjectModel.DESCRIPTION)
+                // The board's strip: Overview, Address and look, What it may use, People.
+                .tabLabel(HohenheimMicrocopy.PROJECT.of("overview")).build())
             .writes(ResourceMutations.rows().create().update().delete(DELETE).build())
             .deleteConfirmation(DeleteConfirmation.of(
                 DeleteConfirmation.body(HohenheimMicrocopy.PROJECT.of("delete_confirm"))))
-            // The board's order: the address and its look, what it may use, its people.
+            // The board's order: the address and its look, what it may use, its people. Adding an address and its
+            // name and mark are that tab's own cards, never the page's buttons.
             .tabs(ResourceTabs.<Row>of(List.of(EnvironmentParts.projectEnvironments(),
-                    ProjectAddressParts.addressTab(), new ProjectAllowancePage(),
+                    new ProjectAddressPage(), new ProjectAllowancePage(),
                     ProjectMembershipParts.adminMembers()))
                 .withHistory().withContributions())
             .relatedPages(RelatedPage.toPeer(HohenheimSlugs.ENVIRONMENTS))
-            .actions(List.of(ProjectAddressParts.addAction(), ProjectAddressParts.lookAction()))
             .build();
     }
 

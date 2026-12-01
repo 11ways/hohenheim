@@ -5156,6 +5156,7 @@
   ],
   "overview": [
     {"text": "Overzicht", "scope": "backup_target"},
+    {"text": "Overzicht", "scope": "project"},
     {
       "text": "Misbruikbescherming",
       "scope": "spamservice"
@@ -20088,6 +20089,7 @@
   "project_addresses_lead": {"scope": "project", "text": "Wie een van deze adressen opent, krijgt de eigen aanmeldpagina van dit project en daarna de dingen van dit project en niets anders. Ze dragen de naam van het project."},
   "project_address_help": {"scope": "project", "text": "Een naam die naar deze server wijst, zoals feeny.example.com."},
   "project_address_add": {"text": "Een adres toevoegen", "scope": "project"},
+  "project_address_add_confirm": {"text": "Toevoegen", "scope": "project"},
   "project_address_added": {"scope": "project", "text": "{$address} is nu het adres van dit project."},
   "project_address_changed": [{"text": "Projectadres gegeven of weggenomen", "scope": "hohenheim", "target": "history_fact"}, {"text": ".match {$taken :string}\ntrue {{{$actor} nam het adres {$hostname} van {$subject} weg}}\nfalse {{{$actor} gaf {$subject} het adres {$hostname}}}\n* {{{$actor} gaf {$subject} een adres of nam er een van weg}}", "scope": "hohenheim", "target": "happened"}],
   "project_address_remove": {"scope": "project", "text": "Verwijderen"},
@@ -20127,6 +20129,7 @@
   "new_server_memory_ceiling": {"scope": "project", "text": "Eén server van {$project} mag tot {$ceiling :bytes} gebruiken."},
   "project_allowance_changed": [{"text": "Wat het project mag gebruiken gewijzigd", "scope": "hohenheim", "target": "history_fact"}, {"text": ".match {$count :integer}\none {{{$actor} wijzigde de {$parts} die {$subject} mag gebruiken}}\nother {{{$actor} wijzigde de {$parts} die {$subject} mag gebruiken}}\n* {{{$actor} stelde in wat {$subject} mag gebruiken}}", "scope": "hohenheim", "target": "happened"}],
   "project_look_name": {"scope": "project", "text": "Naam"},
+  "project_look_lead": {"scope": "project", "text": "Staat op de aanmeldpagina en in het kader van de adressen van dit project."},
   "project_look_name_help": {"scope": "project", "text": "Staat op de aanmeldpagina en in het kader van de adressen van dit project. Laat leeg om de naam van het project te houden."},
   "project_mark": {"scope": "project", "text": "Teken"},
   "project_mark_help": {"scope": "project", "text": "Een of twee letters naast de naam. Laat leeg voor geen."},

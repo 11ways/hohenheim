@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.project.ProjectDoors;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.upstream.kinds.PanelUpstreamKind;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
@@ -40,7 +41,10 @@ import be.elevenways.zenit.cms.common.schema.TableView;
 import be.elevenways.zenit.cms.server.page.ResourceWrites;
 import be.elevenways.zenit.cms.server.panel.PartsReads;
 import be.elevenways.zenit.common.data.RecordPage;
+import be.elevenways.zenit.common.edit.FieldGroup;
+import be.elevenways.zenit.common.edit.FormRow;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.live.LiveFeed;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationInput;
@@ -56,6 +60,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationHandlers;
@@ -72,15 +77,17 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * The Address and look tab of a project's operator page: the project's addresses, where its people sign in and find
- * only its things (ProjectDoors), the action that gives it one, and the one that sets the name and mark they carry.
+ * The Address and look tab of a project's operator page (ProjectAddressPage): the project's addresses, where its
+ * people sign in and find only its things (ProjectDoors), the field that gives it one in place, and the name and mark
+ * they carry.
  *
  * AIDEV-NOTE: an address is a domain of the project's address site (a site of {@link PanelUpstreamKind} whose settings
  * name the project), so its certificate, DNS, route claims and quarantine are the site's and its domains', unchanged.
  * The operator never meets that site: the first address makes it (the site create, its first domain included) as the
  * operator's own, held by nobody, so the project's people neither see nor change it; a further one is that site's
  * next domain, the Domains tab's own minimal row. The name the addresses show is the project's own name; the mark and
- * its colour are that site's settings (no column), so they wait for a first address. A look (a theme) is a later slice.
+ * its colour are that site's settings (no column), so they wait for a first address. A look (a theme) the addresses
+ * wear is not drawn: a door carries no theme of its own (zenit core's Door).
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -111,10 +118,12 @@ public final class ProjectAddressParts {
 
     private static final String REMOVE_ARGUMENT = "remove";
 
+    /** The add form: on the tab its field stands in the Addresses card, which says what an address is. */
     private static final FormSpec ADD_FORM = FormSpec.builder()
-        .add(StringField.builder("hostname").required().placeholder("feeny.example.com")
+        .add(Plain.of(StringField.builder("hostname").required().placeholder("feeny.example.com")
             .label(HohenheimMicrocopy.PROJECT.of("project_address"))
             .help(HohenheimMicrocopy.PROJECT.of("project_address_help")).build())
+            .withHelp(ProjectAddressParts::saidByTheCard))
         .add(BooleanField.builder(REMOVE_ARGUMENT).defaultValue(false)
             .label(HohenheimMicrocopy.PROJECT.of("project_address_remove"))
             .help(HohenheimMicrocopy.PROJECT.of("project_address_remove_help")).build())
@@ -173,12 +182,23 @@ public final class ProjectAddressParts {
         });
     }
 
-    /** The name and mark form: a blank name keeps the project's, a blank mark draws none. */
+    /** The card the name and mark form is drawn as on the tab. */
+    private static final String LOOK_GROUP = "name_and_mark";
+
+    /**
+     * The name and mark form: a blank name keeps the project's, a blank mark draws none. On the tab it is the board's
+     * card, its fields in one row and its line saying what each field's help says for the tool.
+     */
     private static final FormSpec LOOK_FORM = FormSpec.builder()
-        .add(StringField.builder("name").label(HohenheimMicrocopy.PROJECT.of("project_look_name"))
+        .group(FieldGroup.of(LOOK_GROUP, HohenheimMicrocopy.PROJECT.of("project_look"))
+            .describe(HohenheimMicrocopy.PROJECT.of("project_look_lead")))
+        .add(Plain.of(StringField.builder("name").label(HohenheimMicrocopy.PROJECT.of("project_look_name"))
             .help(HohenheimMicrocopy.PROJECT.of("project_look_name_help")).build())
-        .add(PanelUpstreamKind.MARK)
-        .add(PanelUpstreamKind.MARK_HUE)
+            .inGroup(LOOK_GROUP).withHelp(ProjectAddressParts::saidByTheCard))
+        .add(Plain.of(PanelUpstreamKind.MARK).inGroup(LOOK_GROUP).withHelp(ProjectAddressParts::saidByTheCard))
+        .add(Plain.of(PanelUpstreamKind.MARK_HUE).inGroup(LOOK_GROUP).withHelp(ProjectAddressParts::saidByTheCard))
+        .row(FormRow.of("name", PanelUpstreamKind.MARK.getName(), PanelUpstreamKind.MARK_HUE.getName())
+            .weights(3, 1, 3))
         .build();
 
     /** The name and mark form, one component per form entry. */
@@ -244,16 +264,44 @@ public final class ProjectAddressParts {
         return String.valueOf((Object) project.get(ProjectModel.NAME));
     }
 
-    /** The project page's action that sets the name and mark its addresses carry. */
+    /** The tab's name and mark card: the operation's form over the tab's project, saved from the page's heading. */
     static @NonNull PanelAction<Row> lookAction() {
-        return PanelAction.<Row, String>places(LOOK, ActionPlacement.ROW,
+        return PanelAction.<Row, String>places(LOOK, ActionPlacement.PAGE,
                 (request, name) -> CmsActionResult.refreshWithToast(
                     HohenheimMicrocopy.PROJECT.of("project_look_saved").withArg("name", name)))
-            .label(HohenheimMicrocopy.PROJECT.of("project_look"))
-            .icon(Icon.of("pen-to-square"))
             .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PROJECT.of("project_look"))
-                .confirmLabel(HohenheimMicrocopy.PROJECT.of("project_look")).build())
+                .confirmLabel(CmsMicrocopy.of("save")).build())
+            .selectedByRoute(project -> String.valueOf((Object) project.get(ProjectModel.ID)))
             .build();
+    }
+
+    /**
+     * @return what the name and mark form opens with: the project's name, and its address site's mark and colour when
+     *         it has them
+     */
+    static @NonNull Map<String, Object> lookValues(@NonNull Row project) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("name", String.valueOf((Object) project.get(ProjectModel.NAME)));
+        List<Row> sites = ProjectDoors.addressSitesOf(project);
+        if (!sites.isEmpty()) {
+            String mark = PanelUpstreamKind.markOf(sites.getFirst());
+            ColorHue hue = PanelUpstreamKind.hueOf(sites.getFirst());
+            if (mark != null) {
+                values.put(PanelUpstreamKind.MARK.getName(), mark);
+            }
+            if (hue != null) {
+                values.put(PanelUpstreamKind.MARK_HUE.getName(), hue.token());
+            }
+        }
+        return values;
+    }
+
+    /**
+     * @return nothing on the project's tab, whose card says it once; null elsewhere, where the field's own help is
+     *         what a tool reads
+     */
+    private static @Nullable Microcopy saidByTheCard(@Nullable Object record) {
+        return record instanceof Row ? Microcopy.literal("") : null;
     }
 
     private ProjectAddressParts() {}
@@ -357,26 +405,22 @@ public final class ProjectAddressParts {
             .build();
     }
 
-    /** The tab on a project's operator page, with the add action in its header. */
-    static @NonNull ChildList<Row> addressTab() {
-        return ChildList.<Row>of(admin())
-            .label(HohenheimMicrocopy.PROJECT.of("project_address_and_look"))
-            .icon(Icon.of("globe"))
-            .lead(HohenheimMicrocopy.PROJECT.of("project_addresses_lead"));
-    }
+    /** The tab's Addresses card: the child list of the project's addresses, embedded by ProjectAddressPage. */
+    static final ChildList<Row> ADDRESSES = ChildList.sections(HohenheimSlugs.Tab.ADDRESS,
+        HohenheimMicrocopy.PROJECT.of("project_address_and_look"), HohenheimSlugs.PROJECT_ADDRESSES);
 
     /**
-     * The project page's action that adds an address: named "Add an address" whether the project has one yet, so its
-     * label says what it does without reading the project's addresses per row.
+     * The tab's add field under its addresses, in place: the add, never its removal (an address's Remove is its row's),
+     * over the tab's project.
      */
     static @NonNull PanelAction<Row> addAction() {
-        return PanelAction.<Row, String>places(ADD, ActionPlacement.ROW,
+        return PanelAction.<Row, String>places(ADD, ActionPlacement.PAGE,
                 (request, hostname) -> CmsActionResult.refreshWithToast(
                     HohenheimMicrocopy.PROJECT.of("project_address_added").withArg("address", hostname)))
-            .label(HohenheimMicrocopy.PROJECT.of("project_address_add"))
-            .icon(Icon.of("globe"))
+            .fixed((project, request) -> Map.<String, @Nullable Object>of(REMOVE_ARGUMENT, false))
             .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PROJECT.of("project_address_add"))
-                .confirmLabel(HohenheimMicrocopy.PROJECT.of("project_address_add")).build())
+                .confirmLabel(HohenheimMicrocopy.PROJECT.of("project_address_add_confirm")).build())
+            .selectedByRoute(project -> String.valueOf((Object) project.get(ProjectModel.ID)))
             .build();
     }
 
@@ -386,10 +430,12 @@ public final class ProjectAddressParts {
 
     /** @return the operator's list of a project's addresses, listed on the project's page and never in the sidebar */
     public static @NonNull PanelResource<Address> admin() {
+        // The certificate line stands under each address (board FO135 Project-Address-Look), the Domains list's very
+        // HTTPS cell: the column is the address's second line, never a column of its own.
         TableSpec<Address> table = TableSpec.<Address>builder()
-            .column(ColumnSpec.fromField(HOSTNAME).build())
+            .column(ColumnSpec.fromField(HOSTNAME).subtext(HTTPS_COLUMN).build())
             .column(ColumnSpec.virtual(HTTPS_COLUMN, HohenheimMicrocopy.SITE_DOMAINS.of("https_column"))
-                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).build())
+                .renderer(HohenheimTemplateIds.CELL_STATE_LINE).hidden().build())
             .build();
         return PanelResource.builder(HohenheimIds.id("project_address"), HohenheimSlugs.PROJECT_ADDRESSES, ADDRESS)
             .label(HohenheimMicrocopy.PROJECT.of("project_addresses"))

@@ -1,0 +1,33 @@
+{#- A project's "Address and look", the operator's (ProjectAddressPage): the Addresses card, the child list of its
+    addresses with the field adding one in place at its foot, then the Name and mark card, the project_look form, whose
+    Save and Discard stand in the page's heading beside its unsaved count. The add field's typing is no unsaved change
+    of that form: the card provides hawkeye's unsaved-changes facts for its own forms, below the page's. -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare sections: List<ChildListSectionState> %}
+{% declare addressesLead: String = null %}
+{% declare panelSlug: String = "" %}
+{% declare add: PageFormState = null %}
+{% declare look: PageFormState = null %}
+{% declare formSave: RecordFormSaveState = null %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+{#- AIDEV-NOTE: a rendered template sees this page's variables of its own names, so the add form is handed no
+    formSave and no lead explicitly: the heading's Save would otherwise submit the add field. -#}
+{% snippet addField() %}
+{% if add != null %}{% render "zenitcms:form/page-action" var:page=add var:inline=true var:lead=null var:formSave=null %}{% /if %}
+{% /snippet %}
+<section class="cms-resource-list-page" state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head var:formSave=formSave %}{% /if %}
+    <div data-project-addresses state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
+        {% each sections as section key section.resourceSlug %}
+        {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true
+           var:lead=addressesLead var:foot=addField %}
+        {% /each %}
+    </div>
+    {% if look != null %}
+    {% render "zenitcms:form/page-action" var:page=look var:formSave=formSave var:lead=null %}
+    {% /if %}
+</section>
+{% /block %}

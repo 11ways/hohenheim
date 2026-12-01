@@ -341,8 +341,9 @@ public final class ProjectMembershipParts {
             .icon(Icon.of("users"))
             .label(HohenheimMicrocopy.PROJECT.of("people"))
             .hide(HohenheimSlugs.PROJECT_MEMBERS, PROJECT.getName())
-            // The roles card under the list, as at the project's address (board Project-People).
-            .widgets(ProjectMembershipParts::rolesCardOf);
+            // The roles card under the people, as at the project's address (board FO135 Project-People).
+            .widgets(ProjectMembershipParts::rolesCardOf)
+            .bandBelow();
     }
 
     /** The People tab of a project's /manage page. */

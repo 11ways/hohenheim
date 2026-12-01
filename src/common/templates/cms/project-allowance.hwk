@@ -1,16 +1,18 @@
 {#- A project's "What it may use", the operator's: the project's one allowance operation's PAGE form
     (ProjectAllowanceParts.SET), opened with what it may use now and posted through the hosting panel's one invoke
-    route. -#}
+    route; its Save and Discard stand in the page's heading beside its unsaved count, as a record form's, read from
+    hawkeye's unsaved-changes facts provided here above both. -#}
 {% declare title: String %}
 {% declare document: PageFormState = null %}
+{% declare formSave: RecordFormSaveState = null %}
 {% declare head: RecordHeadState = null %}
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
-    <section class="cms-resource-list-page">
-        {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    <section class="cms-resource-list-page" state:hawkeye.form.unsaved={% false %} state:hawkeye.form.changed={% [] %}>
+        {% if head != null %}{% render "zenitcms:record-head" var:head=head var:formSave=formSave %}{% /if %}
         {% if document != null %}
-            {% render "zenitcms:form/page-action" var:page=document %}
+            {% render "zenitcms:form/page-action" var:page=document var:formSave=formSave %}
         {% /if %}
     </section>
 {% /block %}

@@ -5156,6 +5156,7 @@
   ],
   "overview": [
     {"text": "Overview", "scope": "backup_target"},
+    {"text": "Overview", "scope": "project"},
     {
       "text": "Abuse protection",
       "scope": "spamservice"
@@ -20088,6 +20089,7 @@
   "project_addresses_lead": {"scope": "project", "text": "Whoever opens one of these addresses gets this project's own sign-in page, then this project's things and nothing else. They carry the project's name."},
   "project_address_help": {"scope": "project", "text": "A name that points at this server, such as feeny.example.com."},
   "project_address_add": {"text": "Add an address", "scope": "project"},
+  "project_address_add_confirm": {"text": "Add", "scope": "project"},
   "project_address_added": {"scope": "project", "text": "{$address} is now this project's address."},
   "project_address_changed": [{"text": "Project address given or taken", "scope": "hohenheim", "target": "history_fact"}, {"text": ".match {$taken :string}\ntrue {{{$actor} took the address {$hostname} from {$subject}}}\nfalse {{{$actor} gave {$subject} the address {$hostname}}}\n* {{{$actor} gave {$subject} an address or took one from it}}", "scope": "hohenheim", "target": "happened"}],
   "project_address_remove": {"scope": "project", "text": "Remove"},
@@ -20127,6 +20129,7 @@
   "new_server_memory_ceiling": {"scope": "project", "text": "One server of {$project} may take up to {$ceiling :bytes}."},
   "project_allowance_changed": [{"text": "What the project may use changed", "scope": "hohenheim", "target": "history_fact"}, {"text": ".match {$count :integer}\none {{{$actor} changed the {$parts} {$subject} may use}}\nother {{{$actor} changed the {$parts} {$subject} may use}}\n* {{{$actor} set what {$subject} may use}}", "scope": "hohenheim", "target": "happened"}],
   "project_look_name": {"scope": "project", "text": "Name"},
+  "project_look_lead": {"scope": "project", "text": "Shown on the sign-in page and in the frame of this project's addresses."},
   "project_look_name_help": {"scope": "project", "text": "Shown on the sign-in page and in the frame of this project's addresses. Leave it empty to keep the project's name."},
   "project_mark": {"scope": "project", "text": "Mark"},
   "project_mark_help": {"scope": "project", "text": "One or two letters drawn beside the name. Leave it empty for none."},

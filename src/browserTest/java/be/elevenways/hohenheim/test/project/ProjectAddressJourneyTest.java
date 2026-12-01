@@ -142,6 +142,7 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Response;
 import com.microsoft.playwright.Route;
+import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.options.Cookie;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.Proxy;
@@ -291,12 +292,16 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         int addressSite = ProjectDoors.addressSitesOf(feeny).getFirst().get(SiteModel.ID);
         assertThat(HohenheimAccess.manageSubjectsOf(SiteModel.MODEL_ID, addressSite))
             .as("step 1: the address site is held by nobody, never adopted").isEmpty();
-        assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
-                + HohenheimSlugs.Tab.ADDRESS).body())
-            .as("step 1: and its Address and look tab lists it").contains(DOOR);
+        String addressPage = adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
+            + HohenheimSlugs.Tab.ADDRESS).body();
+        assertThat(addressPage).as("step 1: and its Address and look tab lists it").contains(DOOR)
+            .as("step 1: THE ASSERTION -- its Addresses card adds another in place, at its foot (board FO135)")
+            .contains("data-cms-child-list-foot").contains("/invoke/hohenheim.project_address_add")
+            .as("step 1: THE ASSERTION -- the Name and mark card is the project_look form on the tab")
+            .contains("/invoke/hohenheim.project_look").contains("Name and mark");
         assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID)).body())
-            .as("step 1: having one, its page offers another, never \"Give it an address\" again")
-            .contains("Add an address").doesNotContain("Give it an address");
+            .as("step 1: the page's heading offers neither: the tab's cards are their one screen")
+            .doesNotContain("Give it an address").doesNotContain("Add an address");
 
         // 2. Anyone opening the address gets the sign-in page under the project's name, asking the email address.
         String signIn = ProxyTestSupport.rawRequest(port, DOOR, "/login");
@@ -347,8 +352,14 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         String notOurs = door(port, "/manage/sites", stranger);
         assertThat(notOurs).as("step 7: not a member").startsWith("HTTP/1.1 403")
             .contains("Not part of " + PREFIX + "Feeny").contains("data-refusal-signout")
-            .contains(PREFIX + "Stranger, " + PREFIX + "stranger@door.test")
             .doesNotContain("data-refusal-account");
+        assertThat(notOurs.replaceAll("<[^>]+>", "")).as("step 7: by the account's name and address")
+            .contains(PREFIX + "Stranger, " + PREFIX + "stranger@door.test");
+        assertThat(notOurs).as("step 7: THE ASSERTION -- the address drawn as one unit, never broken at its dash")
+            .containsPattern("data-refusal-address(?:=\"\")?>" + Pattern.quote(PREFIX + "stranger@door.test")
+                + "</span>")
+            .as("step 7: THE ASSERTION -- Sign out, its one act, in the door's accent (board FO135 Not-A-Member)")
+            .containsPattern("<pl-button(?=[^>]*\\bdata-refusal-signout\\b)[^>]*\\bvariant=\"primary\"");
         assertThat(notOurs.substring(0, notOurs.indexOf("<h1"))).as("step 7: under the door's name")
             .contains("auth-brand-name");
         // The outsider holds nothing of the address: its account page, its home and its panel are that same page, and
@@ -433,6 +444,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(ProxyTestSupport.rawRequest(port, DOOR, "/login"))
             .as("step 12: its sign-in page wears the mark beside the name").contains("data-auth-brand-mark")
             .contains(PREFIX + "Feeny");
+        // The Not part of page wears the mark too, above its words (board FO135 Not-A-Member).
+        String notOursMarked = door(port, "/manage/sites", stranger);
+        assertThat(notOursMarked.substring(0, notOursMarked.indexOf("<h1")))
+            .as("step 12: THE ASSERTION -- Not part of wears the mark above its words")
+            .contains("data-auth-brand-mark");
+        screens(port, DOOR, "/manage/sites", stranger, "f32-not-part-of");
 
         // 13. Through the address the rail holds the project's one home (servers and sites) and My account, and the
         //     panel lands on that home; the main address's rail is as it was. My account opens at the address itself,
@@ -619,16 +636,58 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(ProjectDoors.addressesOf(feeny)).as("step 15: the operator adds a second address to the same site")
             .extracting(row -> (Object) row.get(SiteDomainModel.SITE_ID)).containsOnly(addressSite);
         assertThat(Doors.resolve("play." + DOOR)).as("step 15: and it is the project's door at once").isNotNull();
-        // The tab lists each address with what HTTPS gives it and a Remove of its own (S2.16); the set's remove takes
-        // one away through the same writer, and the address is no door at once.
+        // The tab lists each address with what HTTPS gives it under it and a Remove of its own (S2.16); the set's
+        // remove takes one away through the same writer, and the address is no door at once.
         String addressTab = adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
             + HohenheimSlugs.Tab.ADDRESS).body();
-        assertThat(addressTab).as("step 15: THE ASSERTION -- each address with its HTTPS and a Remove")
+        assertThat(addressTab).as("step 15: THE ASSERTION -- each address with a Remove")
             .contains("play." + DOOR).contains("/invoke/hohenheim.project_address_remove?ids=")
-            .contains("HTTPS</pb-microcopy>");
-        assertThat(Pattern.compile("class=\"hh-state-line\"").matcher(addressTab).results().count())
-            .as("step 15: THE ASSERTION -- each address's HTTPS cell says what HTTPS gives it, never blank (S3.3)")
+            .as("step 15: no HTTPS column: the certificate line is the address's own").doesNotContain(
+                "HTTPS</pb-microcopy>");
+        assertThat(Pattern.compile("data-cms-second-line(?:=\"\")?>\\s*<span class=\"hh-state-line\"")
+                .matcher(addressTab).results().count())
+            .as("step 15: THE ASSERTION -- under each address what HTTPS gives it, never blank (S3.3, board FO135)")
             .isGreaterThanOrEqualTo(2);
+        // In a browser, at each width, the operator sets the mark on the tab's Name and mark card and saves it from
+        // the page's heading, where Save stands beside the unsaved count while the card is changed (board FO135
+        // Project-Address-Look); typing an address into the Addresses card's field is no change of that card.
+        String lookTab = "/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.ADDRESS;
+        inBrowser(null, "", sessionToken, (shown, width) -> {
+            shown.navigate(url(null, "", lookTab));
+            settled(shown);
+            shot(shown, "f32-address-and-look");
+            String mark = width == 1440 ? "G" : "F";
+            shown.locator("pl-field[data-path='mark'] input:not([type='hidden'])").first().fill(mark);
+            waitForReactiveIdle(shown, "step 15: the mark typed");
+            shot(shown, "f32-address-and-look-unsaved");
+            assertThat(shown.locator("[data-cms-record-save]").count())
+                .as("step 15: THE ASSERTION -- the changed card's Save stands in the heading, " + width).isEqualTo(1);
+            String posts = String.valueOf(shown.evaluate("() => document.getElementById('cms-record-form')?.action"));
+            Response saved;
+            try {
+                saved = shown.waitForResponse(response -> "POST".equals(response.request().method()),
+                    new Page.WaitForResponseOptions().setTimeout(15_000),
+                    () -> shown.locator("[data-cms-record-save]").first().click());
+            } catch (TimeoutError none) {
+                throw new AssertionError("step 15: nothing posted after the heading's Save, its form posting to "
+                    + posts + "; open dialogs: " + shown.evaluate("() => [...document.querySelectorAll("
+                    + "'dialog[open], [role=dialog], [role=alertdialog]')].map(d => d.innerText).join(' | ')"), none);
+            }
+            assertThat(saved.url()).as("step 15: the heading's Save posts the card's form (" + posts + "), " + width)
+                .contains("project_look");
+            assertThat(saved.status()).as("step 15: THE ASSERTION -- the heading's Save saves the card, " + width)
+                .isLessThan(400);
+            assertThat(Objects.requireNonNull(Doors.resolve(DOOR)).mark()).as("step 15: the address wears it, " + width)
+                .isEqualTo(mark);
+            // An address typed into the Addresses card is no unsaved change of the Name and mark card.
+            shown.navigate(url(null, "", lookTab));
+            settled(shown);
+            shown.locator("[data-cms-child-list-foot] pl-field[data-path='hostname'] input:not([type='hidden'])")
+                .first().fill("typed." + DOOR);
+            waitForReactiveIdle(shown, "step 15: an address typed");
+            assertThat(shown.locator("[data-cms-record-save]").count())
+                .as("step 15: THE ASSERTION -- typing an address is no unsaved change of the card, " + width).isZero();
+        });
         // The certificate made for the address alone goes with it, and the answer says so (it named the host alone).
         Row playCertificate = Models.get(CertificateModel.class).createEmptyRow();
         playCertificate.set(CertificateModel.NICE_NAME, PREFIX + "play-certificate");
@@ -1133,10 +1192,18 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(TenantConduits.operator().text(Objects.requireNonNull(ProjectAllowanceParts.SET.input().form()
                 .entries().stream().filter(entry -> entry.name().equals("templates")).findFirst().orElseThrow()
                 .help()))).as("step 26: the tool's words name codes").contains("by their codes");
-        // The operator's People tab carries the roles card, as at the address.
-        assertThat(adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
-                + HohenheimSlugs.Tab.MEMBERS).body()).as("step 26: the operator's People tab")
-            .contains("What a role may do").contains("Everything in " + PREFIX + "Feeny");
+        // The operator's People tab: the people first, the roles card under them, as at the address; the strip names
+        // the tabs as the board does (board FO135 Project-People).
+        String peopleTab = adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
+            + HohenheimSlugs.Tab.MEMBERS).body();
+        assertThat(peopleTab).as("step 26: the operator's People tab")
+            .contains("What a role may do").contains("Everything in " + PREFIX + "Feeny")
+            .as("step 26: THE ASSERTION -- the strip's first tab is Overview").containsPattern(">\\s*Overview\\s*<");
+        assertThat(peopleTab.indexOf("data-cms-child-list=\"" + HohenheimSlugs.PROJECT_MEMBERS + "\""))
+            .as("step 26: THE ASSERTION -- the people stand above What a role may do").isPositive()
+            .isLessThan(peopleTab.indexOf("data-cms-child-list-band"));
+        screens(null, "", "/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/" + HohenheimSlugs.Tab.MEMBERS,
+            sessionToken, "f32-project-people");
 
         // 27. A Creator at the address sees only the allowed template, and "New server" on Home; a Helper does not.
         AccessContext creatorDoor = doorOf(creatorId, feeny, through);
@@ -2324,11 +2391,25 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             assertThat(shown.locator(defaultPick).isVisible())
                 .as("step 6: THE ASSERTION -- where new ones go stays asked, " + width).isTrue();
             shot(shown, "f20-may-use-own-held");
+            // The quota stands as the card's one row, each cap's field beside the next (board FO135 Project-May-Use).
+            if (width == 1440) {
+                double memoryTop = shown.locator("pl-field[data-path='max_memory_mb']").boundingBox().y;
+                for (String cap : List.of("max_disk_gb", "max_apps", "max_sites")) {
+                    assertThat(shown.locator("pl-field[data-path='" + cap + "']").boundingBox().y)
+                        .as("step 6: THE ASSERTION -- " + cap + " in the quota's one row").isCloseTo(memoryTop,
+                            Offset.offset(1.0));
+                }
+            }
+            // The page's Save stands in its heading beside the unsaved count while the tab is changed, and saves it.
+            shown.locator("pl-field[data-path='max_disk_gb'] input:not([type='hidden'])").first()
+                .fill(width == 1440 ? "500" : "600");
+            waitForReactiveIdle(shown, "step 6: a disk quota typed");
+            shot(shown, "f32-may-use-unsaved");
             Response saved = shown.waitForResponse(response -> response.url().contains("project_allowance_set")
                     && "POST".equals(response.request().method()),
-                () -> shown.locator("form:has(" + mysqlServers + ") [data-cms-page-action-submit]").first().click());
-            assertThat(saved.status()).as("step 6: THE ASSERTION -- the tab saves, Mine's own kept, " + width)
-                .isLessThan(400);
+                () -> shown.locator("[data-cms-record-save]").first().click());
+            assertThat(saved.status()).as("step 6: THE ASSERTION -- the heading's Save saves the tab, Mine's own kept, "
+                + width).isLessThan(400);
             assertThat(ProjectAllowances.of(mine).databases().servers()).as("step 6: all three kept, " + width)
                 .contains(id(general), id(second), id(third));
         });
