@@ -30,8 +30,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * AIDEV-NOTE: like a real server it keeps the connection open after answering (waiting for the ping a client may
  * send, or more commands), so a reader that waits for the peer to close instead of the answer's declared length is
- * caught by its bound. Both protocols are written out here on their own, never through the production codecs, so the
- * two cannot agree on a bug.
+ * caught by its bound. Its RCON reads as vanilla's RconClient does: one read of at most 1,460 bytes per packet, and a
+ * read whose length is not the packet's own ends the connection unanswered, so a sign-in and a command sent in one
+ * write are answered with nothing (rehearsal R5, 2026-12-01). Both protocols are written out here on their own, never
+ * through the production codecs, so the two cannot agree on a bug.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -147,21 +149,31 @@ public final class FakeMinecraftServer implements AutoCloseable {
         }
     }
 
-    /** RCON: little-endian length, id, type, text and two zero bytes; a wrong password answers id -1 and hangs up. */
+    /**
+     * RCON as vanilla's RconClient serves it: each read is one packet (little-endian length, id, type, text and two
+     * zero bytes), and a read holding less or more than its packet hangs up; a wrong password answers id -1 and hangs
+     * up.
+     */
     private void serveRcon(@NonNull Socket client) {
         try (client) {
             client.setSoTimeout(10_000);
-            DataInputStream in = new DataInputStream(client.getInputStream());
+            InputStream in = client.getInputStream();
             OutputStream out = client.getOutputStream();
+            byte[] read = new byte[1460];
             boolean signedIn = false;
             while (true) {
-                int length = Integer.reverseBytes(in.readInt());
-                int id = Integer.reverseBytes(in.readInt());
-                int type = Integer.reverseBytes(in.readInt());
-                byte[] text = new byte[length - 10];
-                in.readFully(text);
-                in.readFully(new byte[2]);
-                String body = new String(text, StandardCharsets.UTF_8);
+                int got = in.read(read, 0, read.length);
+                if (got < 10) {
+                    return;
+                }
+                ByteBuffer packet = ByteBuffer.wrap(read, 0, got).order(ByteOrder.LITTLE_ENDIAN);
+                int length = packet.getInt();
+                if (length != got - 4) {
+                    return;
+                }
+                int id = packet.getInt();
+                int type = packet.getInt();
+                String body = new String(read, 12, length - 10, StandardCharsets.UTF_8);
                 if (type == 3) {
                     signedIn = body.equals(this.password);
                     out.write(rconPacket(signedIn ? id : -1, 2, ""));

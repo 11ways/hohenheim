@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.game.GameAsk;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GamePatterns;
+import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.util.SerialOutbox;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.Blast;
@@ -233,6 +234,11 @@ public final class InstanceFigures {
         CANNOT_ASK("game_untold_cannot_ask"),
         /** Asked on its host port, nothing answered. */
         NO_ANSWER("game_untold_no_answer"),
+        /**
+         * Asked on its host port, nothing answered, and the running workload does not publish that host port: its
+         * published ports changed since it was started, and only a deploy puts them in place.
+         */
+        DEPLOY_OWED("game_untold_deploy_owed"),
         /** Typed into the console, nothing came back. */
         NO_CONSOLE_ANSWER("game_untold_no_console_answer"),
         /** The ask answered, but not this fact's line whole within its wait and size bound. */
@@ -624,10 +630,11 @@ public final class InstanceFigures {
                 continue;
             }
             GameAsk.Answer answer = protocol.ask(asking);
+            Why silent = !protocol.onPort() ? Why.NO_CONSOLE_ANSWER
+                : answer == null && deployOwed(target.instanceId(), hostPort) ? Why.DEPLOY_OWED : Why.NO_ANSWER;
             for (GamePackage.Fact fact : asked) {
                 if (answer == null) {
-                    untold.put(fact.name(), new Untold(protocol.onPort() ? Why.NO_ANSWER : Why.NO_CONSOLE_ANSWER,
-                        protocol.label(), port, hostPort, fact.send()));
+                    untold.put(fact.name(), new Untold(silent, protocol.label(), port, hostPort, fact.send()));
                 } else if (answer.structure() == null && lineOf(fact, answer, lines) == null) {
                     // One line's answer missing (cut, too large, late) tells nothing of this fact, and hides no other.
                     untold.put(fact.name(), new Untold(Why.LINE_UNANSWERED, protocol.label(), port, hostPort,
@@ -654,6 +661,26 @@ public final class InstanceFigures {
         }
         return new Figure(now, target.instanceId(), LiveFigureState.ANSWERING, 0, 0, null, facts, askedAt, told,
             null, untold);
+    }
+
+    /**
+     * Whether the app's running workload publishes nothing on {@code hostPort}, the host port its record names: its
+     * published ports changed after it was started (rehearsal R5: a boot step moved them while the container kept its
+     * old ones, and the silent server was blamed), and only a deploy puts them in place.
+     *
+     * @return false when the workload is not running, its runtime reports no publication or cannot be asked
+     */
+    private static boolean deployOwed(int instanceId, @Nullable Integer hostPort) {
+        if (hostPort == null) {
+            return false;
+        }
+        try {
+            var live = new InstanceService().resolve(instanceId).liveStatus();
+            return live.state() == ContainerState.RUNNING && !live.publishedPorts().isEmpty()
+                && live.publishedPorts().stream().noneMatch(published -> published.hostPort() == hostPort);
+        } catch (RuntimeException unasked) {
+            return false;
+        }
     }
 
     /**

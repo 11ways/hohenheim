@@ -32,4 +32,10 @@ public record OwnedFilePart(@NonNull String volume, @NonNull String file, @NonNu
     public @NonNull String pathUnder(@NonNull String volumeRoot) {
         return (volumeRoot.endsWith("/") ? volumeRoot : volumeRoot + "/") + this.file;
     }
+
+    /** @return this part as one app's file carries it ({@link FileFormat#forApp}) */
+    public @NonNull OwnedFilePart forApp(int appId) {
+        FileFormat bound = this.format.forApp(appId);
+        return bound == this.format ? this : new OwnedFilePart(this.volume, this.file, bound, this.owns, this.when);
+    }
 }

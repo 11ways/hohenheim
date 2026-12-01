@@ -563,10 +563,21 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
      * @return the container's handle
      */
     public @NonNull String seedRunning(int instanceId) {
+        return this.seedRunning(instanceId, 0, 0);
+    }
+
+    /**
+     * {@link #seedRunning(int)} publishing {@code containerPort} on {@code hostPort}, as a deploy of the record's ports
+     * at that time left it; nothing listens there. A container port of 0 publishes nothing.
+     *
+     * @return the container's handle
+     */
+    public @NonNull String seedRunning(int instanceId, int containerPort, int hostPort) {
         String handle = handleOf(instanceId);
         Map<String, String> labels = Map.copyOf(OwnerLabels.of(InstanceModel.MODEL_ID, instanceId));
-        Workload workload = new Workload(handle, labels, "fake", 0);
+        Workload workload = new Workload(handle, labels, "fake", containerPort);
         workload.running = true;
+        workload.hostPort = hostPort;
         this.workloads.put(handle, workload);
         this.filesOf(handle).relabel(labels);
         return handle;

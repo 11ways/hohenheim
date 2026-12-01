@@ -155,6 +155,18 @@ public final class OwnedFileParts {
     }
 
     /**
+     * What follows an owner's write of a file whose part Hohenheim owns once it landed in the app's volume, on every
+     * lane that writes it (the file manager, SFTP, a set of its config-file row, which writes through the file
+     * manager): a proxy's file is read again by the running proxy, or the caller is told when it is read
+     * ({@link GameDomains#ownersFileWritten}).
+     */
+    public static void ownersWritten(@NonNull Row app, @NonNull String path) {
+        if (app.get(InstanceModel.ID) instanceof Integer appId) {
+            GameDomains.ownersFileWritten(appId, path);
+        }
+    }
+
+    /**
      * @return the owned part of the app's file at the path while it is in force (its row there and its {@code when}
      *         held), null for a path no part in force names
      */
@@ -364,8 +376,8 @@ public final class OwnedFileParts {
     }
 
     /**
-     * @return per container path, the part of that file the app's package declares Hohenheim's; a part in a volume
-     *         the app does not declare is none
+     * @return per container path, the part of that file the app's package declares Hohenheim's, bound to the app
+     *         ({@link OwnedFilePart#forApp}); a part in a volume the app does not declare is none
      */
     public static @NonNull Map<String, OwnedFilePart> of(@NonNull Row instance) {
         GamePackage declared = GamePackages.of(instance);
@@ -373,10 +385,11 @@ public final class OwnedFileParts {
         if (declared == null) {
             return parts;
         }
+        Integer appId = instance.get(InstanceModel.ID);
         for (OwnedFilePart part : declared.ownedParts()) {
             String root = volumeRoot(instance, part.volume());
             if (root != null) {
-                parts.put(part.pathUnder(root), part);
+                parts.put(part.pathUnder(root), appId == null ? part : part.forApp(appId));
             }
         }
         return parts;

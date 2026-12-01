@@ -37,14 +37,17 @@ import java.util.regex.Pattern;
  * AIDEV-NOTE: which backends are Hohenheim's is read from the file itself, so nothing is stored beside it and a
  * rename or removal that reaches the file only at a later deploy still finds its old line: a backend is Hohenheim's
  * when its address is one of THIS install's app containers (a name only Hohenheim mints, ControllerScope), and a name
- * in the try list when it names one. A forced host is Hohenheim's only while an address of its declares it, or in the
- * write that withdraws it; one the operator wrote stays his even when it routes only to Hohenheim's backends. A
+ * in the try list when it names one. A forced host is Hohenheim's ONLY while a game address of the proxy declares it
+ * (the {@code declared} hostnames every carry is handed), or in the write that withdraws it; every other one is the
+ * operator's whatever it routes to, Hohenheim's backends alone included, so he changes and removes it by any lane
+ * that writes his file (rehearsal R5's L1, 2026-12-01: one he wrote naming only a Hohenheim backend was carried back
+ * as Hohenheim's into every write of his that left it out, and refused as his own when he changed it). A
  * backend that leaves takes its name out of his forced hosts; one left naming nothing goes with it, named in the
  * answer, and only when the removal asked for that (GameProxyBackends refuses it otherwise; coordinator's ruling
  * 2026-11-30, replacing "it goes with the backend"). A write and its staging are one path ({@link #merged}): a write
  * splices the file as the proxy holds it, and only the staging that carries that write withdraws what it withdrew; a
- * deploy's staging withdraws only a forced host naming an address of this install that no address of the proxy
- * declares ({@link #unstagedWithdrawals}: a write the file never took), so a forced host he wrote into the file after
+ * deploy's staging withdraws only a forced host naming an address of this install that Hohenheim's copy no longer
+ * holds ({@link #unstagedWithdrawals}: a write the file never took), so a forced host he wrote into the file after
  * the write stays his. A renamed backend keeps its line, and the try list and his forced hosts follow the new name.
  * The operator's entries keep their lines, comments and places. The try line is one line of his names and Hohenheim's
  * tried backends: his keep their order, Hohenheim's take the places its names hold in it, in the proxy's order, one
@@ -96,14 +99,34 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
     }
 
     /**
-     * @return the part of the file Hohenheim owns: the entries of its two tables that are Hohenheim's, carried into
-     *         the file at every staging by {@link #carry}
+     * @return the part of the file Hohenheim owns, as its package declares it: the entries of its two tables that are
+     *         Hohenheim's, carried into the file at every staging by {@link #carry}; its format carries only once
+     *         bound to the proxy app ({@link FileFormat#forApp}), whose game addresses say which forced hosts are
+     *         Hohenheim's
      */
     public @NonNull OwnedFilePart part() {
-        return new OwnedFilePart(this.volume, this.file, new FileFormat() {
+        return new OwnedFilePart(this.volume, this.file, this.format(null),
+            List.of(this.serversTable, this.forcedHostsTable), EnvironmentWhen.ALWAYS);
+    }
+
+    /**
+     * @param proxyId the proxy app the format is bound to, null for the package's declaration alone, which carries
+     *                nothing (an unbound carry is a programming error: it cannot tell his forced hosts from
+     *                Hohenheim's)
+     */
+    private @NonNull FileFormat format(@Nullable Integer proxyId) {
+        return new FileFormat() {
+            /** The hostnames the proxy's game addresses declare, read once per bound format. */
+            private @Nullable Set<String> declared;
+
             @Override
             public @NonNull Identifier id() {
                 return HohenheimIds.id("proxy_backends");
+            }
+
+            @Override
+            public @NonNull FileFormat forApp(int appId) {
+                return ProxyConfigFile.this.format(appId);
             }
 
             @Override
@@ -120,12 +143,13 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
             @Override
             public @NonNull String carry(@NonNull String from, @NonNull String into, @NonNull List<String> owned,
                                          boolean withdrawing) {
+                Set<String> hosts = this.declared();
                 boolean own = true;
                 try {
                     // Hohenheim's own copy is read alone first, so a refusal says whose file cannot be read.
-                    ProxyConfigFile.this.carry(from, from, withdrawing);
+                    ProxyConfigFile.this.carry(from, from, withdrawing, hosts);
                     own = false;
-                    return ProxyConfigFile.this.carry(from, into, withdrawing);
+                    return ProxyConfigFile.this.carry(from, into, withdrawing, hosts);
                 } catch (TomlTables.FormatException unreadable) {
                     throw new FileFormat.Unreadable(unreadable.getMessage(), unreadable.line(), unreadable.column(),
                         own, unreadable);
@@ -135,11 +159,12 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
             @Override
             public @NonNull List<String> overridden(@NonNull String from, @NonNull String written,
                                                     @NonNull List<String> owned) {
+                Set<String> hosts = this.declared();
                 boolean own = true;
                 try {
-                    ProxyConfigFile.this.carry(from, from, false);
+                    ProxyConfigFile.this.carry(from, from, false, hosts);
                     own = false;
-                    return ProxyConfigFile.this.overridden(from, written);
+                    return ProxyConfigFile.this.overridden(from, written, hosts);
                 } catch (TomlTables.FormatException unreadable) {
                     throw new FileFormat.Unreadable(unreadable.getMessage(), unreadable.line(), unreadable.column(),
                         own, unreadable);
@@ -158,7 +183,17 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
                 Microcopy words = GameDomains.takenWords(appId, key);
                 return words != null ? words : FileFormat.super.takenRefusal(appId, key);
             }
-        }, List.of(this.serversTable, this.forcedHostsTable), EnvironmentWhen.ALWAYS);
+
+            private @NonNull Set<String> declared() {
+                if (proxyId == null) {
+                    throw new IllegalStateException("The proxy file's part carries only once bound to its proxy app");
+                }
+                if (this.declared == null) {
+                    this.declared = GameDomains.declaredHostnames(proxyId);
+                }
+                return this.declared;
+            }
+        };
     }
 
     /** @return whether {@code name} may name a backend: the grammar holds and it is not the try key */
@@ -229,39 +264,63 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
     }
 
     /**
-     * Carry Hohenheim's entries from its own copy of the file into the one the proxy holds. The copy holds every
-     * forced host that routes only to Hohenheim's backends as {@link #withBackends} left it, the operator's among
-     * them. While both files hold the operator's try names alike, the copy's try line is the line, its places kept;
-     * otherwise Hohenheim's names take the places they hold in the proxy's file.
+     * Carry Hohenheim's entries from its own copy of the file into the one the proxy holds: its backends, the try
+     * line and its forced hosts. While both files hold the operator's try names alike, the copy's try line is the
+     * line, its places kept; otherwise Hohenheim's names take the places they hold in the proxy's file. Every other
+     * forced host is the operator's and stays as {@code into} holds it, or absent.
      *
-     * @param withdrawing whether the carry stages the write that made {@code from} from {@code into}: a forced host
-     *                    routing only to Hohenheim's backends that {@code from} lacks was withdrawn by it and leaves;
-     *                    false keeps every such host the operator's ({@link #unstagedWithdrawals}: one naming an
-     *                    address of this install is Hohenheim's, withdrawn by a write no staging carried, and leaves)
+     * @param withdrawing whether the carry stages the write that made {@code from} from {@code into}: the copy's
+     *                    forced hosts routing only to Hohenheim's backends are that write's, carried as written, and
+     *                    one {@code into} holds that the copy lacks was withdrawn by it and leaves; false carries only
+     *                    the forced hosts {@code declared} names and keeps every other one as its operator wrote it
+     *                    ({@link #unstagedWithdrawals}: one naming an address of this install that neither the copy
+     *                    nor an address holds is Hohenheim's, withdrawn by a write no staging carried, and leaves)
+     * @param declared    the hostnames the proxy's game addresses declare a forced host for: Hohenheim's, and only
+     *                    those
      * @return {@code into} with Hohenheim's entries as {@code from} holds them, every entry of the operator's kept
      * @throws TomlTables.FormatException when either document cannot be read without guessing
      * @throws FileFormat.Taken           when one of Hohenheim's names is the operator's entry in {@code into}
      */
-    public @NonNull String carry(@NonNull String from, @NonNull String into, boolean withdrawing) {
-        Ours ours = this.oursIn(from);
+    public @NonNull String carry(@NonNull String from, @NonNull String into, boolean withdrawing,
+                                 @NonNull Set<String> declared) {
+        Ours ours = this.oursIn(from, withdrawing ? null : declared);
         List<String> tried = ours.line().stream().filter(ours.servers()::containsKey).toList();
         List<String> line = this.theirs(ours.line(), ours.servers().keySet())
-            .equals(this.theirs(this.tryLine(into), this.oursIn(into).servers().keySet())) ? ours.line() : null;
-        return this.merged(into, ours.servers(), tried, null, line, ours.hosts(),
-            withdrawing ? null : this.unstagedWithdrawals(into, ours.servers().keySet(), ours.hosts().keySet()),
-            new ArrayList<>(), new ArrayList<>());
+            .equals(this.theirs(this.tryLine(into), this.oursIn(into, declared).servers().keySet())) ? ours.line()
+            : null;
+        Set<String> copied = this.hostnames(from);
+        Set<String> withdrawn;
+        if (withdrawing) {
+            withdrawn = new LinkedHashSet<>(this.hostnames(into));
+            withdrawn.removeAll(copied);
+        } else {
+            copied.addAll(declared);
+            withdrawn = this.unstagedWithdrawals(into, ours.servers().keySet(), copied);
+        }
+        return this.merged(into, ours.servers(), tried, null, line, ours.hosts(), withdrawn, new ArrayList<>(),
+            new ArrayList<>());
     }
 
-    /**
-     * What Hohenheim's own copy holds of its part: its backends, the try line and the forced hosts routing only to
-     * its backends.
-     */
+    /** @return the hostnames of the document's forced hosts, in its order */
+    private @NonNull Set<String> hostnames(@NonNull String document) {
+        Set<String> hostnames = new LinkedHashSet<>();
+        for (TomlTables.Entry entry : TomlTables.entries(document, this.forcedHostsTable)) {
+            hostnames.add(entry.key());
+        }
+        return hostnames;
+    }
+
+    /** What Hohenheim's own copy holds of its part: its backends, the try line and its forced hosts. */
     private record Ours(@NonNull Map<String, String> servers, @NonNull List<String> line,
                         @NonNull Map<String, List<String>> hosts) {
     }
 
-    /** @return Hohenheim's part of the document, each backend by its address */
-    private @NonNull Ours oursIn(@NonNull String document) {
+    /**
+     * @param declared the hostnames whose forced hosts are Hohenheim's; null for every one routing only to its
+     *                 backends, as the write a staging carries wrote them
+     * @return Hohenheim's part of the document, each backend by its address
+     */
+    private @NonNull Ours oursIn(@NonNull String document, @Nullable Set<String> declared) {
         Map<String, String> servers = new LinkedHashMap<>();
         for (TomlTables.Entry entry : TomlTables.entries(document, this.serversTable)) {
             if (!entry.key().equals(this.tryKey) && isHohenheims(entry)) {
@@ -270,7 +329,7 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
         }
         Map<String, List<String>> hosts = new LinkedHashMap<>();
         for (TomlTables.Entry entry : TomlTables.entries(document, this.forcedHostsTable)) {
-            if (routesOnlyTo(entry, servers.keySet())) {
+            if ((declared == null || declared.contains(entry.key())) && routesOnlyTo(entry, servers.keySet())) {
                 hosts.put(entry.key(), entry.strings());
             }
         }
@@ -294,14 +353,16 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
 
     /**
      * The entries of Hohenheim's part an owner's own document holds with other values than Hohenheim's copy: a
-     * backend's address, a forced host's names, or the order of Hohenheim's tried backends in the try line. An entry
-     * the document lacks is no change: the carry writes it.
+     * backend's address, a declared forced host's names, or the order of Hohenheim's tried backends in the try line.
+     * An entry the document lacks is no change: the carry writes it. A forced host no address declares is his.
      *
+     * @param declared the hostnames the proxy's game addresses declare a forced host for
      * @return the changed keys: a backend's name, the try key, a forced host's hostname
      * @throws TomlTables.FormatException when either document cannot be read without guessing
      */
-    public @NonNull List<String> overridden(@NonNull String from, @NonNull String written) {
-        Ours ours = this.oursIn(from);
+    public @NonNull List<String> overridden(@NonNull String from, @NonNull String written,
+                                            @NonNull Set<String> declared) {
+        Ours ours = this.oursIn(from, declared);
         List<String> changed = new ArrayList<>();
         Map<String, String> held = new LinkedHashMap<>();
         for (TomlTables.Entry entry : TomlTables.entries(written, this.serversTable)) {
@@ -379,17 +440,16 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
 
     /**
      * The forced hosts Hohenheim withdrew while the proxy's file could not take it (no container, an unreachable
-     * daemon): routing only to Hohenheim's backends (the container address rule), absent from Hohenheim's copy (what
-     * its addresses declared at the last write, and his it took in), and naming an address this install records.
-     * The operator's own hostnames are no address here, so his forced hosts, written after a write, stay his whatever
-     * they route to.
+     * daemon): routing only to Hohenheim's backends (the container address rule), absent from Hohenheim's copy and
+     * from what its addresses declare now, and naming an address this install records. The operator's own hostnames
+     * are no address here, so his forced hosts, written after a write, stay his whatever they route to.
      *
      * AIDEV-NOTE: chosen 2026-11-30 (brief F8 item 5) over a new table: the records already say which hostnames are
      * Hohenheim's. A hostname whose address was itself deleted or renamed is recorded nowhere any more, so its forced
      * host stays until a write that reaches the file withdraws it.
      *
      * @param ours     the names of Hohenheim's backends
-     * @param declared the forced hosts Hohenheim's copy holds
+     * @param declared the forced hosts that stay: those Hohenheim's copy holds and its addresses declare
      * @return those hostnames; empty without a query when the file holds no candidate
      * @throws TomlTables.FormatException when the document cannot be read without guessing
      */
@@ -417,14 +477,14 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
      * @param line      the try line to write as it is (a carry whose copy names the operator's try names alike),
      *                  null to place Hohenheim's names in the document's line
      * @param hosts     Hohenheim's forced hosts, each the names it routes to
-     * @param withdrawn the hostnames Hohenheim stops declaring; null when {@code hosts} is every forced host that
-     *                  routes only to Hohenheim's backends (a carry from its own copy), so any other such one goes
+     * @param withdrawn the hostnames Hohenheim stops declaring, each removed while it routes only to Hohenheim's
+     *                  backends
      * @param dropped   gathers the operator's forced hosts removed with the only backend they named
      * @param trimmed   gathers the operator's forced hosts that lost a removed backend's name beside others
      */
     private @NonNull String merged(@NonNull String document, @NonNull Map<String, String> servers,
                                    @NonNull List<String> tried, @Nullable Placed placed, @Nullable List<String> line,
-                                   @NonNull Map<String, List<String>> hosts, @Nullable Set<String> withdrawn,
+                                   @NonNull Map<String, List<String>> hosts, @NonNull Set<String> withdrawn,
                                    @NonNull List<String> dropped, @NonNull List<String> trimmed) {
         document = this.renamed(document, servers);
         Set<String> ours = new LinkedHashSet<>(servers.keySet());
@@ -467,7 +527,7 @@ public record ProxyConfigFile(@NonNull String volume, @NonNull String file, @Non
             if (hosts.containsKey(entry.key()) || entry.strings() == null) {
                 continue;
             }
-            if (routesOnlyTo(entry, ours) && (withdrawn == null || withdrawn.contains(entry.key()))) {
+            if (routesOnlyTo(entry, ours) && withdrawn.contains(entry.key())) {
                 hostValues.put(entry.key(), null);
                 continue;
             }

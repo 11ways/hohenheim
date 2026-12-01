@@ -110,8 +110,8 @@ class GameAsksTest {
             assertThat(first.facts()).as("step 1: TPS and the world's size read by their patterns")
                 .containsEntry("tps", "19.9").containsEntry("world", "38.2 GB")
                 .containsEntry("banned", List.of());
-            assertThat(server.commands()).as("step 1: in one exchange of the four lines")
-                .containsExactly("tps", "worldsize", "stuck", "banlist players");
+            assertThat(server.commands()).as("step 1: THE ASSERTION, on one connection, a line at a time, as a "
+                    + "vanilla server takes them").containsExactly("tps", "worldsize", "stuck", "banlist players");
 
             // 2. A pattern that would backtrack for ages reads as no value within its bound; the others still read.
             assertThat(first.facts()).as("step 2: the runaway pattern holds no value").doesNotContainKey("stuck");
@@ -128,6 +128,15 @@ class GameAsksTest {
             // 4. A target never prints the secret it carries.
             assertThat(target.toString()).as("step 4: the password is not in a target's text")
                 .doesNotContain("rcon-asks-secret-77");
+
+            // 4b. A host's shell relays the same connection turn by turn: the server answers it as it did the socket.
+            InstanceFigures.Figure relayed = InstanceFigures.read(new InstanceFigures.Target(5,
+                GamePackages.parse(RCON_PACKAGE), Map.of("rcon", server.rconPort()),
+                PublishedPortProbe.over(HostShell.local()), InstanceStatus.RUNNING,
+                Map.of("RCON_PASSWORD", Secret.of("rcon-asks-secret-77"))), null);
+            assertThat(relayed.facts()).as("step 4b: TPS and the world's size through the shell")
+                .containsEntry("tps", "19.9").containsEntry("world", "38.2 GB");
+            assertThat(server.signIns()).as("step 4b: its own sign-in").isEqualTo(2);
 
             // 7. A whitelist of 990 names spans several 4,096-byte packets, as Minecraft sends it: read whole, as many
             //    names as a list holds. A line the server leaves unanswered tells nothing of its own fact and hides

@@ -16,6 +16,8 @@ import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.zenit.common.Zenit;
@@ -72,6 +74,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -738,6 +742,31 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .isEqualTo(new InstanceOperations.LineSent(GameAsks.RCON.id(), null));
             assertThat(server.commands().subList(sentBefore, server.commands().size()))
                 .as("step 3b: the line went once").containsExactly("save-all");
+
+            // 3c. Its published ports moved after its container started (R5: a boot step gave an app fixed host ports
+            //     while its container kept its old ones): its silent server's reason names the owed deploy, never a
+            //     server that does not listen; a container that does publish the port it was asked on is told to
+            //     look whether its server listens.
+            int moved;
+            try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+                moved = free.getLocalPort();
+            }
+            InstanceFigures.Target movedTarget = new InstanceFigures.Target(appId, GamePackages.of(app),
+                Map.of("game", moved), PublishedPortProbe.local(), InstanceStatus.RUNNING, null);
+            String container = daemon.seedRunning(appId, 25565, server.port());
+            try {
+                InstanceFigures.Untold owed = InstanceFigures.read(movedTarget, null).untold().get("players");
+                assertThat(owed.why()).as("step 3c: THE ASSERTION, the owed deploy is the reason")
+                    .isEqualTo(InstanceFigures.Why.DEPLOY_OWED);
+                assertThat(MicrocopyText.say(owed.words())).as("step 3c: in words naming the port and the deploy")
+                    .contains("does not publish host port " + moved).contains("deploy it to put them in place");
+                daemon.seedRunning(appId, 25565, moved);
+                assertThat(InstanceFigures.read(movedTarget, null).untold().get("players").why())
+                    .as("step 3c: published as asked, the server itself is looked at")
+                    .isEqualTo(InstanceFigures.Why.NO_ANSWER);
+            } finally {
+                daemon.stopOutside(container);
+            }
 
             // 4. Stopped, the cards keep their titles and say nothing.
             running(appId, InstanceModel.STATUS_STOPPED);

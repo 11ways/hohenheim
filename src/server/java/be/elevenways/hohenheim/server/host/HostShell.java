@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.SystemUsers;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
+import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.server.process.Termination;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -80,6 +81,18 @@ public interface HostShell {
     /** Run one snippet with {@code source} as its stdin; the result's text is stdout plus stderr. */
     default @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
         return new Result(1, "this shell cannot stream a payload");
+    }
+
+    /**
+     * Starts one snippet whose stdin and stdout stay open to the caller while it runs (a relay to a connection on the
+     * host), stopped once {@code timeout} passed; the caller closes it.
+     *
+     * AIDEV-NOTE: a default that refuses, as {@link #runReading} does: a test's lambda shell stays a lambda.
+     *
+     * @return the running snippet, null when this shell cannot start one or the start was refused
+     */
+    default @Nullable RunningProcess start(@NonNull String script, @NonNull Duration timeout) {
+        return null;
     }
 
     /**
@@ -195,6 +208,26 @@ public interface HostShell {
                     .collectStdout(MAX_OUTPUT_CHARS), timeoutSeconds, false);
             } catch (IOException failed) {
                 return new Result(1, String.valueOf(failed.getMessage()));
+            }
+        }
+
+        @Override
+        public @Nullable RunningProcess start(@NonNull String script, @NonNull Duration timeout) {
+            List<String> argv = argvFor(script);
+            if (argv.isEmpty()) {
+                return null;
+            }
+            try {
+                return Subprocess.of(argv)
+                    .stdinPipe()
+                    .streamStdout()
+                    .stderrLimit(MAX_OUTPUT_CHARS)
+                    .timeout(timeout)
+                    .stopGrace(Duration.ZERO)
+                    .start();
+            } catch (RuntimeException refused) {
+                Blast.log("HostShell: could not start a snippet:", refused.getMessage());
+                return null;
             }
         }
 

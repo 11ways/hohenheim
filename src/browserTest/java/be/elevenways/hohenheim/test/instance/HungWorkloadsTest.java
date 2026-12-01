@@ -16,6 +16,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.Secret;
+import be.elevenways.protoblast.common.net.Turns;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
@@ -27,7 +28,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Predicate;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -160,9 +161,8 @@ class HungWorkloadsTest {
             }
 
             @Override
-            public byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete,
-                                             int maxBytes, @NonNull Duration wait) {
-                return new byte[0];
+            public <T> T converse(int port, @NonNull Duration wait, @NonNull Function<Turns, T> talk) {
+                return talk.apply(Turns.NONE);
             }
 
             @Override

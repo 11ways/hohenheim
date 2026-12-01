@@ -296,6 +296,9 @@ public final class InstanceFiles {
             target.opened().admit(root, target.path(), written.length);
             target.opened().files().writeFile(target.opened().handle(), target.path().absolute(), written,
                 target.mode(), target.opened().ownerLabels());
+            if (owner != null) {
+                OwnedFileParts.ownersWritten(owner, target.path().absolute());
+            }
         } catch (IOException e) {
             throw failure(e);
         } finally {
@@ -396,6 +399,7 @@ public final class InstanceFiles {
                 opened.admit(root, target.path(), written.length);
                 opened.files().writeFile(opened.handle(), target.path().absolute(), written, target.mode(),
                     opened.ownerLabels());
+                OwnedFileParts.ownersWritten(owner, target.path().absolute());
                 return;
             }
             opened.admit(root, target.path(), Files.size(source));

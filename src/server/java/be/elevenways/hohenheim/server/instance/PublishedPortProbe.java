@@ -2,17 +2,17 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostShell;
-import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.net.Turns;
+import be.elevenways.protoblast.server.io.StreamTurns;
+import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.Secret;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
@@ -25,8 +25,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -59,17 +59,25 @@ public interface PublishedPortProbe {
 
     /**
      * One request and its answer over TCP with the port on the workload host's loopback, bounded by {@code wait} and
-     * {@code maxBytes}: a status probe's round trip.
-     *
-     * AIDEV-NOTE: the shell lane cannot ask {@code complete} on the far host, so it reads until the port closes, the
-     * cap is reached or the wait ends; a service that keeps the connection open after answering (a Minecraft server
-     * does) costs that lane the whole wait. The caller's decoder must tolerate trailing bytes.
+     * {@code maxBytes}: a status probe's round trip, one turn of {@link #converse}.
      *
      * @param complete whether the bytes read so far are the whole answer, which ends the read early
      * @return the bytes the port answered, empty when nothing connected or answered
      */
-    byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete, int maxBytes,
-                              @NonNull Duration wait);
+    default byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete,
+                                      int maxBytes, @NonNull Duration wait) {
+        return this.converse(port, wait, turns -> turns.take(request, complete, maxBytes, wait));
+    }
+
+    /**
+     * One TCP connection with the port on the workload host's loopback, held open while {@code talk} takes its turns
+     * (a request, then its whole answer, then the next request), and closed after it, at the latest once {@code wait}
+     * passed.
+     *
+     * @param talk what is said on the connection; one that never opened answers every turn empty at once
+     * @return what {@code talk} made of the answers
+     */
+    <T> T converse(int port, @NonNull Duration wait, @NonNull Function<Turns, T> talk);
 
     /**
      * One HTTP GET of {@code path} on the port with its body, bounded by {@code wait} and {@code maxBytes}: a server's
@@ -144,9 +152,8 @@ public interface PublishedPortProbe {
         }
 
         @Override
-        public byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete,
-                                         int maxBytes, @NonNull Duration wait) {
-            return new byte[0];
+        public <T> T converse(int port, @NonNull Duration wait, @NonNull Function<Turns, T> talk) {
+            return talk.apply(Turns.NONE);
         }
 
         @Override
@@ -188,34 +195,15 @@ public interface PublishedPortProbe {
         }
 
         @Override
-        public byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete,
-                                         int maxBytes, @NonNull Duration wait) {
-            Now.Deadline deadline = Now.deadline(wait);
-            ByteArrayOutputStream answer = new ByteArrayOutputStream();
+        public <T> T converse(int port, @NonNull Duration wait, @NonNull Function<Turns, T> talk) {
             try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("127.0.0.1", port), timeoutOf(deadline));
-                OutputStream out = socket.getOutputStream();
-                out.write(request);
-                out.flush();
-                InputStream in = socket.getInputStream();
-                byte[] buffer = new byte[8192];
-                while (answer.size() < maxBytes && !deadline.passed() && !complete.test(answer.toByteArray())) {
-                    socket.setSoTimeout(timeoutOf(deadline));
-                    int read = in.read(buffer, 0, Math.min(buffer.length, maxBytes - answer.size()));
-                    if (read < 0) {
-                        break;
-                    }
-                    answer.write(buffer, 0, read);
-                }
-            } catch (IOException unanswered) {
-                // Refused, reset or out of time: what arrived before it is the answer, and nothing is an answer too.
+                socket.connect(new InetSocketAddress("127.0.0.1", port), (int) Math.max(1L,
+                    Math.min(Integer.MAX_VALUE, wait.toMillis())));
+                return talk.apply(StreamTurns.over(socket));
+            } catch (IOException unconnected) {
+                // Refused or out of time: nothing answers, every turn at once.
+                return talk.apply(Turns.NONE);
             }
-            return answer.toByteArray();
-        }
-
-        /** @return the milliseconds left before the deadline, at least one so a socket never waits forever */
-        private static int timeoutOf(Now.@NonNull Deadline deadline) {
-            return (int) Math.max(1, Math.min(Integer.MAX_VALUE, deadline.remainingMillis()));
         }
 
         @Override
@@ -243,16 +231,13 @@ public interface PublishedPortProbe {
     }
 
     /**
-     * The workload host's shell: bash's {@code /dev/tcp} for the connect and curl for the
-     * HTTP round-trip, both aimed at THAT host's loopback.
+     * The workload host's shell: a relay between bash's {@code /dev/tcp} and the shell's stdin and stdout for a
+     * connection, and curl for the HTTP round-trip, both aimed at THAT host's loopback.
      */
     final class Shell implements PublishedPortProbe {
 
-        /** The block dd reads an exchange's answer in. */
-        private static final int CHUNK = 4096;
         /** curl's exits for a port that took the connection and answered nothing: 28, 52 and 56. */
         private static final Set<Integer> CURL_SILENT_EXITS = Set.of(28, 52, 56);
-
 
         private final HostShell shell;
 
@@ -295,44 +280,31 @@ public interface PublishedPortProbe {
             throw new IOException("the host could not run the probe (exit " + result.exitCode() + ")");
         }
 
+        /**
+         * AIDEV-NOTE: a relay, so each turn's answer is read as it arrives and the next request goes only after it
+         * (rehearsal R5: Minecraft's RCON answers nothing to a sign-in and a command in one write). Its stdin carries
+         * the requests, never the script: a request may carry a secret (an RCON sign-in), and a script's text is the
+         * argv of the host's shell, readable by every user in its process list. Whichever side ends first (the
+         * requests, or the server hanging up) ends the other and the relay, so a later turn meets the end at once and
+         * nothing stays connected on the host.
+         */
         @Override
-        public byte @NonNull [] exchange(int port, byte @NonNull [] request, @NonNull Predicate<byte[]> complete,
-                                         int maxBytes, @NonNull Duration wait) {
-            long seconds = Math.max(1, (wait.toMillis() + 999) / 1000);
-            // bash's /dev/tcp opens the connection, base64 carries the request's bytes in and the answer's out, and
-            // timeout bounds the read of a port that keeps the connection open after answering.
-            // AIDEV-NOTE: dd, never head: head buffers its output and the timeout's kill discards what it held, so a
-            // port that answers and stays open read as no answer at all. dd writes each read through at once.
-            // AIDEV-NOTE: the request rides stdin, never the script: it may carry a secret (an RCON sign-in), and a
-            // script's text is the argv of the host's shell, readable by every user in its process list.
-            String script = "exec 3<>/dev/tcp/127.0.0.1/" + port + " || exit 1; base64 -d >&3 2>/dev/null; timeout "
-                + seconds + " dd bs=" + CHUNK + " count=" + ((maxBytes + CHUNK - 1) / CHUNK)
-                + " status=none <&3 2>/dev/null | base64 -w0";
-            Path fed = null;
-            HostShell.Result result;
-            try {
-                fed = Files.createTempFile("hh-probe-", ".b64",
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-                Files.writeString(fed, Base64.getEncoder().encodeToString(request));
-                result = this.shell.runFeeding("bash -c " + HostShell.quote(script), fed, seconds + 10);
-            } catch (IOException | RuntimeException unanswerable) {
-                return new byte[0];
-            } finally {
-                if (fed != null) {
-                    try {
-                        Files.deleteIfExists(fed);
-                    } catch (IOException kept) {
-                        // The temp directory's own sweep takes it; it is readable by this user alone.
-                    }
+        public <T> T converse(int port, @NonNull Duration wait, @NonNull Function<Turns, T> talk) {
+            // The requests' copy reads the relay's own stdin by name: a background job's stdin is /dev/null otherwise.
+            String script = "exec 3<>/dev/tcp/127.0.0.1/" + port + " || exit 1; exec 4<&0; cat <&3 & reader=$!;"
+                + " cat <&4 >&3 & writer=$!; wait -n; kill $reader $writer 2>/dev/null";
+            RunningProcess relay = this.shell.start("bash -c " + HostShell.quote(script), wait);
+            if (relay == null) {
+                return talk.apply(Turns.NONE);
+            }
+            try (relay) {
+                T said = talk.apply(StreamTurns.over(relay));
+                try {
+                    relay.stdin().close();
+                } catch (IOException ended) {
+                    // The relay ended on its own already.
                 }
-            }
-            if (!result.ok()) {
-                return new byte[0];
-            }
-            try {
-                return Base64.getDecoder().decode(result.text().trim());
-            } catch (IllegalArgumentException garbled) {
-                return new byte[0];
+                return said;
             }
         }
 

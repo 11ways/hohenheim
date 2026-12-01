@@ -680,13 +680,62 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 answers.add(set);
                 assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG))
                     .as("step 9b: THE ASSERTION, his edit is in his file in the container").isEqualTo(motd);
-                assertThat(set).as("step 9b: and the answer says so").contains("Written into " + HIS_CONFIG);
+                assertThat(set).as("step 9b: and the answer says so, the running proxy asked to read it again")
+                    .contains("Written into " + HIS_CONFIG)
+                    .contains("the running proxy was asked to read it again (velocity reload)");
                 String hohenheims = refusal(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
                     "content", motd.replace(line("heliodor", heliodor, 25570), line("heliodor", heliodor, 25599))));
                 assertThat(hohenheims).as("step 9b: a line of Hohenheim's is refused naming it and its tools")
                     .contains("heliodor in " + HIS_CONFIG).contains("proxy_backend_set or game_address_set");
                 assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: nothing written")
                     .isEqualTo(motd);
+
+                //     Rehearsal R5's L1: his own forced host naming nothing but creative, a backend of Hohenheim's that
+                //     no address of this proxy routes to, is his. His file_write of it is read again by the running
+                //     proxy; creative cannot leave while the host names nothing else, and the refusal's advice holds:
+                //     his file_write without it removes it, nothing kept back as Hohenheim's; by config_file_set he
+                //     points it at his own lobby, then removes it; then creative leaves.
+                String l1 = "l1-" + tag + ".blackblock.test";
+                String l1Line = "\"" + l1 + "\" = [\"creative\"]\n";
+                String withL1 = motd.replace(HIS_TAIL, l1Line + HIS_TAIL);
+                String wroteL1 = called(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
+                    "content", withL1), "step 9b");
+                answers.add(wroteL1);
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: his forced host in his file")
+                    .isEqualTo(withL1);
+                assertThat(wroteL1).as("step 9b: his own write is read again by the running proxy, as the answer says")
+                    .contains("the running proxy was asked to read it again (velocity reload)");
+                assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
+                    "remove", true))).as("step 9b: creative cannot leave while his host names nothing else")
+                    .contains("creative cannot leave").contains(l1).contains("remove them in that file (file_write)");
+                String withoutL1 = called(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
+                    "content", motd), "step 9b");
+                answers.add(withoutL1);
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG))
+                    .as("step 9b: THE ASSERTION, his file_write removes his forced host").isEqualTo(motd);
+                assertThat(withoutL1).as("step 9b: nothing kept back as Hohenheim's").doesNotContain("kept its keys");
+                String toLobby = withL1.replace(l1Line, "\"" + l1 + "\" = [\"lobby\"]\n");
+                answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode, "path", HIS_CONFIG,
+                    "content", toLobby), "step 9b"));
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: pointed at his own lobby")
+                    .isEqualTo(toLobby);
+                answers.add(called(admin, "config_file_set", Map.of("owner", proxyCode, "path", HIS_CONFIG,
+                    "content", motd), "step 9b"));
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: config_file_set removes it")
+                    .isEqualTo(motd);
+                //     A forced host an address of Hohenheim's declares is Hohenheim's: a write lacking it gets it back,
+                //     and says so.
+                String survivalLine = "\"" + survival + "\" = [\"heliodor\"]\n";
+                String keptBack = called(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
+                    "content", motd.replace(survivalLine, "")), "step 9b");
+                answers.add(keptBack);
+                assertThat(keptBack).as("step 9b: the address's forced host is kept, said").contains("kept its keys");
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: and written back")
+                    .contains(survivalLine);
+                answers.add(called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "creative",
+                    "remove", true), "step 9b"));
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: creative left his file")
+                    .doesNotContain(line("creative", creative, 25565));
 
                 //     While its server does not answer, the address it is a forced host for is neither deleted nor
                 //     renamed, in words naming that server; nothing changed.
@@ -709,6 +758,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
 
                 //     Stopped, the proxy takes the write in its file and reads it when it starts, as the answer says.
                 running.stopOutside(proxyHandle);
+                int typed = Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites().size();
                 String stopped = called(admin, "proxy_backend_set", Map.of("proxy_app", proxyCode, "name", "heliodor",
                     "port", 25571), "step 9b");
                 answers.add(stopped);
@@ -717,7 +767,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: written all the same")
                     .contains("heliodor = \"" + handle(heliodor) + ":25571\"");
                 assertThat(Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites())
-                    .as("step 9b: and no reload typed").hasSize(1);
+                    .as("step 9b: and no reload typed").hasSize(typed);
             } finally {
                 FakeDockerDaemon.restore();
                 running.close();

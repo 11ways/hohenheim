@@ -70,6 +70,15 @@ public interface FileFormat {
     boolean names(@NonNull String key);
 
     /**
+     * @return the format as it carries the file of one app; the same format for one whose owned keys hold alike for
+     *         every app (a proxy's file is bound to its proxy, whose game addresses say which forced hosts are
+     *         Hohenheim's)
+     */
+    default @NonNull FileFormat forApp(int appId) {
+        return this;
+    }
+
+    /**
      * @param owned       the owned keys in the format's own spelling (a TOML table's name, a YAML key path)
      * @param withdrawing whether the staging carries a write that made {@code from} from {@code into} as the workload
      *                    held it, so an entry of an owned table {@code from} lacks was withdrawn by that write; false

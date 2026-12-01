@@ -459,7 +459,8 @@ class OwnedFilePartsJourneyTest {
     /**
      * The owner's writes of a file Hohenheim owns a part of, through every lane that writes it (the file manager,
      * SFTP's spool, a set of its config-file row): his bytes land in his file, Hohenheim's keys carried in, and a
-     * write that changes one of Hohenheim's keys is refused naming it.
+     * write that changes one of Hohenheim's keys is refused naming it. A forced host no game address of the proxy
+     * declares is his, whatever it routes to.
      */
     @Test
     void anOwnersWriteOfHisFileLandsWithHohenheimsKeysKept() {
@@ -480,6 +481,8 @@ class OwnedFilePartsJourneyTest {
                 .owned("/data/velocity.toml", "1001:1001", 0640);
             templateCopy(id, "/data/velocity.toml", ours);
             String path = "/data/velocity.toml";
+            // No game address of this proxy declares mine.example.com: that forced host is the operator's own line.
+            String unrouted = ours.replace("\"mine.example.com\" = [\"craftmine\"]\n", "");
             InstanceFiles files = new InstanceFiles();
             DockerClient.overrideLocalTransportForTest(() -> daemon);
             try {
@@ -492,13 +495,14 @@ class OwnedFilePartsJourneyTest {
                 assertThat(daemon.ownerOf(path)).as("step 1: his owner kept").isEqualTo("1001:1001");
                 assertThat(daemon.modeOf(path)).as("step 1: his mode kept").isEqualTo(0640);
 
-                // 2. His old file, from before Hohenheim wrote into it: Hohenheim's lines are carried in at once,
-                //    his own kept, as a deploy's staging would carry them.
+                // 2. His old file, from before Hohenheim wrote into it: Hohenheim's backends are carried in at once,
+                //    his own lines kept, as a deploy's staging would carry them; a forced host no address declares
+                //    is not Hohenheim's to carry.
                 String old = OPERATORS.replace("bind = \"0.0.0.0:25577\"\n",
                     "bind = \"0.0.0.0:25577\"\nmotd = \"Old\"\n");
                 files.write(FileRoot.app(id), path, old.getBytes(StandardCharsets.UTF_8));
                 assertThat(daemon.text(path)).as("step 2: Hohenheim's lines carried into his old file")
-                    .isEqualTo(ours.replace("bind = \"0.0.0.0:25577\"\n",
+                    .isEqualTo(unrouted.replace("bind = \"0.0.0.0:25577\"\n",
                         "bind = \"0.0.0.0:25577\"\nmotd = \"Old\"\n"));
 
                 // 3. A write that changes Hohenheim's part is refused naming it, nothing written: the order of its
@@ -522,7 +526,8 @@ class OwnedFilePartsJourneyTest {
                 } finally {
                     Files.deleteIfExists(spool);
                 }
-                assertThat(daemon.text(path)).as("step 4: over SFTP, Hohenheim's lines carried in").isEqualTo(ours);
+                assertThat(daemon.text(path)).as("step 4: over SFTP, Hohenheim's lines carried in")
+                    .isEqualTo(unrouted);
 
                 // 5. His set of the config-file row (config_file_set, the Provisioning tab) writes the file in the
                 //    volume at once: the call does what it says (found on the fresh-install rehearsal: it answered
@@ -548,6 +553,33 @@ class OwnedFilePartsJourneyTest {
                         .get(InstanceFileModel.CONTENT))
                     .as("step 5b: the row unchanged").isEqualTo(set);
                 assertThat(daemon.text(path)).as("step 5b: and the file").isEqualTo(set);
+
+                // 5c. Rehearsal R5's L1: his forced host naming nothing but Hohenheim's craftmine, which no address of
+                //     the proxy declares, is his on every lane: file_write removes it, SFTP points it at his own lobby
+                //     and back, and a set of the row removes it; it is never carried back as Hohenheim's.
+                String his = daemon.text(path);
+                assertThat(his).as("step 5c: his forced host names Hohenheim's craftmine alone")
+                    .contains("\"mine.example.com\" = [\"craftmine\"]\n");
+                String without = his.replace("\"mine.example.com\" = [\"craftmine\"]\n", "");
+                files.write(FileRoot.app(id), path, without.getBytes(StandardCharsets.UTF_8));
+                assertThat(daemon.text(path)).as("step 5c: THE ASSERTION, file_write removes it").isEqualTo(without);
+                String toLobby = his.replace("\"mine.example.com\" = [\"craftmine\"]",
+                    "\"mine.example.com\" = [\"lobby\"]");
+                for (String sent : List.of(toLobby, his)) {
+                    Path put = Files.createTempFile("owned-parts-l1", ".toml");
+                    try {
+                        Files.writeString(put, sent);
+                        files.writeFrom(FileRoot.app(id), path, put, true, 1024 * 1024);
+                    } finally {
+                        Files.deleteIfExists(put);
+                    }
+                    assertThat(daemon.text(path)).as("step 5c: over SFTP, as he sent it").isEqualTo(sent);
+                }
+                Row setting = Models.get(InstanceFileModel.class).findById(row.get(InstanceFileModel.ID));
+                setting.set(InstanceFileModel.CONTENT, without);
+                Models.get(InstanceFileModel.class).save(setting);
+                assertThat(daemon.text(path)).as("step 5c: a set of the row removes it from his file")
+                    .isEqualTo(without);
             } catch (IOException failed) {
                 throw new UncheckedIOException(failed);
             } finally {

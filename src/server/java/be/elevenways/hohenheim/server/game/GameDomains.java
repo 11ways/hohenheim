@@ -782,11 +782,9 @@ public final class GameDomains {
             } else {
                 Set<String> withdrawing = withdrawn;
                 if (held != null) {
-                    Set<String> declared = new LinkedHashSet<>();
-                    parts.forcedHosts().forEach(host -> declared.add(host.hostname()));
                     try {
                         withdrawing = new LinkedHashSet<>(withdrawn);
-                        withdrawing.addAll(place.config().unstagedIn(held, declared));
+                        withdrawing.addAll(place.config().unstagedIn(held, parts.declared()));
                     } catch (TomlTables.FormatException unreadable) {
                         throw unreadable(place, unreadable, null);
                     }
@@ -811,7 +809,7 @@ public final class GameDomains {
         if (written != null && held != null) {
             try {
                 // As the push will carry it: Hohenheim's entries into the file the proxy holds.
-                written = place.config().carry(written, held, true);
+                written = place.config().carry(written, held, true, parts.declared());
             } catch (TomlTables.FormatException unreadable) {
                 throw unreadable(place, unreadable, null);
             } catch (FileFormat.Taken taken) {
@@ -962,6 +960,13 @@ public final class GameDomains {
         boolean isEmpty() {
             return this.backends.isEmpty() && this.forcedHosts.isEmpty();
         }
+
+        /** @return the hostnames the proxy's addresses declare a forced host for: Hohenheim's, and only those */
+        @NonNull Set<String> declared() {
+            Set<String> declared = new LinkedHashSet<>();
+            this.forcedHosts.forEach(host -> declared.add(host.hostname()));
+            return declared;
+        }
     }
 
     /**
@@ -1024,6 +1029,14 @@ public final class GameDomains {
             forcedHosts.add(new ProxyConfigFile.ForcedHost(hostname, names));
         }
         return new ProxyParts(backends, forcedHosts);
+    }
+
+    /**
+     * @return the hostnames the proxy's game addresses declare a forced host for in its file: the forced hosts that
+     *         are Hohenheim's, every other one being its operator's
+     */
+    static @NonNull Set<String> declaredHostnames(int proxyId) {
+        return partsOf(proxyId).declared();
     }
 
     /** @return those of the hostnames an address of this install holds (a site domain), in one query */
@@ -1094,8 +1107,7 @@ public final class GameDomains {
          * @throws Violations {@code game_file_unreadable} naming the line Hohenheim cannot read past
          */
         @NonNull List<String> hostsOnlyTo(@NonNull String name) {
-            Set<String> declared = new LinkedHashSet<>();
-            partsOf(this.place.proxyId()).forcedHosts().forEach(host -> declared.add(host.hostname()));
+            Set<String> declared = partsOf(this.place.proxyId()).declared();
             try {
                 return this.place.config().hostsOnlyTo(this.document, name, declared);
             } catch (TomlTables.FormatException unreadable) {
@@ -1233,6 +1245,39 @@ public final class GameDomains {
                 .withArg("path", place.path()));
             return;
         }
+        readAgain(proxyId, place, state);
+    }
+
+    /**
+     * An owner's own write of a proxy's file landed in its volume (file_write, the Files tab, SFTP, config_file_set):
+     * the running proxy is asked to read it again by its package's reload, as a write of its backends asks it, or the
+     * caller is told in words when it reads the file only when it starts (rehearsal R5's P5: the owner's motd showed
+     * only after a restart, and no answer said so). Any other file is left alone; a proxy whose daemon cannot be asked
+     * now is told nothing it is not known to do, and the write that landed is never failed by this.
+     */
+    public static void ownersFileWritten(int appId, @NonNull String path) {
+        try {
+            ProxyPlace place = placeOf(appId, false);
+            if (place == null || !place.path().equals(path.replaceAll("/+", "/"))) {
+                return;
+            }
+            ContainerState state = new InstanceService().resolve(appId).liveStatus().state();
+            if (state == ContainerState.UNREACHABLE) {
+                Blast.log("GAME: the daemon of proxy", appId, "did not answer after its owner's write of", path);
+                return;
+            }
+            readAgain(appId, place, state);
+        } catch (RuntimeException unasked) {
+            Blast.log("GAME: after its owner's write of", path, "proxy", appId, "could not be asked:",
+                unasked.getMessage());
+        }
+    }
+
+    /**
+     * The proxy's file is in place in its container in {@code state}: a running proxy is asked to read it again when
+     * its package declares how, and what happened is told to the write's caller.
+     */
+    private static void readAgain(int proxyId, @NonNull ProxyPlace place, @NonNull ContainerState state) {
         String reload = place.config().reload();
         // The container's own state, never whether a console is open now: none is while nobody watches it.
         if (state != ContainerState.RUNNING) {

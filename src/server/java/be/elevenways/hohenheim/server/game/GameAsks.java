@@ -123,10 +123,9 @@ public final class GameAsks {
             Secret password = Objects.requireNonNull(asking.secrets().get(PASSWORD), "canAsk holds a password");
             int port = Objects.requireNonNull(asking.port(), "canAsk holds a port");
             List<String> lines = asking.lines();
-            int count = lines.size();
-            List<@Nullable String> answers = RconPackets.answers(asking.lane().exchange(port,
-                RconPackets.request(password.reveal(), lines), soFar -> RconPackets.complete(soFar, count),
-                RconPackets.MAX_BODY * (count + 1), asking.within()), count);
+            String signIn = password.reveal();
+            List<@Nullable String> answers = asking.lane().converse(port, asking.within(),
+                turns -> RconPackets.ask(signIn, lines, turns, asking.within()));
             // A sign-in that answered no line whole is no answer; a line that got none is said as such by its fact.
             return answers == null || answers.stream().allMatch(Objects::isNull) ? null : new Answer(null, answers);
         }
