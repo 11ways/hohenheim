@@ -689,6 +689,33 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                     .contains("heliodor in " + HIS_CONFIG).contains("proxy_backend_set or game_address_set");
                 assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: nothing written")
                     .isEqualTo(motd);
+                //     A set is judged against his file in the container, not Hohenheim's copy (brief F21: a set of the
+                //     content the copy already held wrote nothing after his own file_write, and answered as if
+                //     written): his hand edit, then the set of the copy's content writes it back with Hohenheim's
+                //     keys, read again; the same set once more finds the file reading so, nothing written, said.
+                String byHand = motd.replace("Blackblock, edited by tool", "Blackblock, edited by hand");
+                answers.add(called(admin, "file_write", Map.of("code", proxyCode, "path", HIS_CONFIG,
+                    "content", byHand), "step 9b"));
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG)).as("step 9b: his hand edit in his file")
+                    .isEqualTo(byHand);
+                assertThat(proxyFile(proxy)).as("step 9b: never mirrored into Hohenheim's copy").isEqualTo(motd);
+                String setAgain = called(admin, "config_file_set", Map.of("owner", proxyCode, "path", HIS_CONFIG,
+                    "content", motd), "step 9b");
+                answers.add(setAgain);
+                assertThat(running.filesOf(proxyHandle).text(HIS_CONFIG))
+                    .as("step 9b: THE ASSERTION, the set of the copy's content is written, Hohenheim's keys in it")
+                    .isEqualTo(motd).contains(line("heliodor", heliodor, 25570));
+                assertThat(setAgain).as("step 9b: and the answer says so, read again")
+                    .contains("Written into " + HIS_CONFIG)
+                    .contains("the running proxy was asked to read it again (velocity reload)");
+                int reloads = Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites().size();
+                String setOnceMore = called(admin, "config_file_set", Map.of("owner", proxyCode, "path", HIS_CONFIG,
+                    "content", motd), "step 9b");
+                answers.add(setOnceMore);
+                assertThat(setOnceMore).as("step 9b: THE ASSERTION, the file already reads so, said")
+                    .contains("Already the same: " + HIS_CONFIG + ".").doesNotContain("Written into");
+                assertThat(Objects.requireNonNull(running.consoleOf(proxyHandle)).stdinWrites())
+                    .as("step 9b: nothing written, no reload typed").hasSize(reloads);
 
                 //     Rehearsal R5's L1: his own forced host naming nothing but creative, a backend of Hohenheim's that
                 //     no address of this proxy routes to, is his. His file_write of it is read again by the running

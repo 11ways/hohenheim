@@ -24,6 +24,7 @@ import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.setting.SettingsForms;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import be.elevenways.zenit.server.operation.OperationTold;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -41,6 +42,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Arrays;
 import java.util.Set;
 
 /**
@@ -59,9 +61,15 @@ import java.util.Set;
  * manager write (file_write, the Files tab, SFTP) that changes a key of Hohenheim's is refused naming it. A set of
  * the row (config_file_set, the Provisioning tab) is judged by the same rule ({@link #ownersContent}), then IS the
  * change of Hohenheim's copy, a proxy's entries spliced into it again (GameDomains), and writes the volume at once
- * from it ({@link #install}). Found on the fresh-install
+ * from it ({@link #install}), unless the volume's file already reads so. Found on the fresh-install
  * rehearsal: config_file_set answered "changed: content" for a velocity.toml whose row no staging ever wrote beyond
  * Hohenheim's keys, and every other lane refused the file as managed.
+ *
+ * AIDEV-NOTE: a set is judged against the FILE IN THE VOLUME, never against the stored row (brief F21, 2026-12-01):
+ * a set of the content the row already holds wrote nothing although the owner's file_write or SFTP put had changed
+ * the file since, and answered as if written. The row is never made to mirror the owner's writes, as his file holds
+ * the substituted secrets. Only a keyed set that did not give the content ({@link #setting}) re-sends the stored one,
+ * and writes no file.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -70,6 +78,9 @@ public final class OwnedFileParts {
 
     /** Set while a write of config-file rows is Hohenheim's own, which writes no app's file in its volume. */
     private static final ThreadLocal<Boolean> HOHENHEIMS = ThreadLocal.withInitial(() -> false);
+
+    /** Set while a set of a config-file row re-sends its stored content, which its caller did not give. */
+    private static final ThreadLocal<Boolean> CONTENT_RESENT = ThreadLocal.withInitial(() -> false);
 
     /** Context key a row the owner set hands to the write of the file in the app's volume. */
     private static final String OWNERS_SET = "hohenheim.owned-file-parts.owners-set";
@@ -82,8 +93,9 @@ public final class OwnedFileParts {
     /**
      * Installs the owner's set of a config-file row for a file with an owned part: the row is Hohenheim's copy, and the
      * file in the app's volume is written from it at once, Hohenheim's keys carried, so the set does what it says;
-     * an app with no container yet takes it whole at its next start, which the set tells; a daemon that does not
-     * answer refuses it, nothing stored. Idempotent.
+     * a volume whose file already reads so is left as it is, which the set tells; an app with no container yet takes
+     * it whole at its next start, which the set tells; a daemon that does not answer refuses it, nothing stored.
+     * Idempotent.
      */
     public static synchronized void install() {
         if (installed) {
@@ -95,9 +107,9 @@ public final class OwnedFileParts {
             if (row == null || HOHENHEIMS.get() || !row.isWritten(InstanceFileModel.CONTENT)) {
                 return;
             }
-            // A change posts the whole form, the stored content among it: only content other than the stored is set.
+            // A keyed set posts the whole form, the stored content among it: one that did not give it sets none.
             Row stored = StoredRows.of(Models.get(InstanceFileModel.class), row);
-            if (stored == null || row.changes(InstanceFileModel.CONTENT, stored)) {
+            if (stored == null || row.changes(InstanceFileModel.CONTENT, stored) || !CONTENT_RESENT.get()) {
                 context.setAttribute(OWNERS_SET, Boolean.TRUE);
                 if (stored != null) {
                     judgeOwnersSet(row, stored);
@@ -118,7 +130,27 @@ public final class OwnedFileParts {
         }
     }
 
-    /** The file in the app's volume written from a row its owner set; see {@link #install}. */
+    /**
+     * Runs a keyed set of a config-file row whose caller gave its content or did not: a content given is written into
+     * the app's volume even when it equals the stored copy, which the set's form re-sends with every change.
+     *
+     * @param given whether the call gave the content
+     */
+    public static void setting(boolean given, @NonNull Runnable write) {
+        boolean before = CONTENT_RESENT.get();
+        CONTENT_RESENT.set(!given);
+        try {
+            write.run();
+        } finally {
+            CONTENT_RESENT.set(before);
+        }
+    }
+
+    /**
+     * The file in the app's volume written from a row its owner set, unless it already reads so; see
+     * {@link #install}. The row's content already carries Hohenheim's keys ({@link #judgeOwnersSet}, a proxy's
+     * splice), so it is what {@link #ownersWrite} lands.
+     */
     private static void writeOwnersSet(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
         if (row == null || !Boolean.TRUE.equals(context.getAttribute(OWNERS_SET))
@@ -148,10 +180,24 @@ public final class OwnedFileParts {
             return;
         }
         String content = row.get(InstanceFileModel.CONTENT);
-        new InstanceFiles().write(FileRoot.app(appId), path, InstanceVariables.substitute(content == null ? ""
-            : content, new InstanceVariables().valuesFor(appId)).getBytes(StandardCharsets.UTF_8));
+        byte[] given = InstanceVariables.substitute(content == null ? "" : content,
+            new InstanceVariables().valuesFor(appId)).getBytes(StandardCharsets.UTF_8);
+        InstanceFiles files = new InstanceFiles();
+        if (readsSo(files, FileRoot.app(appId), path, given)) {
+            OperationTold.tell(SettingsForms.COPY.of("written_held").withArg("names", path));
+            return;
+        }
+        files.write(FileRoot.app(appId), path, given);
         OperationTold.tell(HohenheimMicrocopy.HOHENHEIM.of("told_config_file_written").withArg("name", name)
             .withArg("path", path));
+    }
+
+    /** @return whether the volume's file at the path holds exactly these bytes */
+    private static boolean readsSo(@NonNull InstanceFiles files, @NonNull FileRoot root, @NonNull String path,
+                                   byte @NonNull [] content) {
+        InstanceFiles.Entry present = files.stat(root, path);
+        return present != null && FilesystemNodeKind.FILE.name().equals(present.kind())
+            && present.size() == content.length && Arrays.equals(files.read(root, path), content);
     }
 
     /**

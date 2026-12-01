@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StackFileModel;
+import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.zenit.common.operation.SubjectType;
 
 import java.util.List;
@@ -41,7 +42,7 @@ public final class AppPartWrites {
             InstanceVolumeModel.EXCLUSIVE))
         .build();
 
-    /** An app's config file, by its path. */
+    /** An app's config file, by its path: a content given is written into its volume even when it is the stored one. */
     public static final PanelRecordWrites APP_FILES = PanelRecordWrites.of("app_config_file",
             InstanceFileModel.MODEL_ID, SubjectType.record(InstanceFileModel.REF), InstanceFileModel.ID,
             HohenheimSlugs.INSTANCE_FILES)
@@ -49,6 +50,8 @@ public final class AppPartWrites {
             List.of(InstanceFileModel.CONTAINER_PATH))
         .settings(List.of(InstanceFileModel.CONTENT, InstanceFileModel.MODE))
         .removable(HohenheimMicrocopy.HELP.of("config_file_remove"))
+        .changing((sent, write) -> OwnedFileParts.setting(sent.contains(InstanceFileModel.CONTENT.getInputName()),
+            write))
         .build();
 
     /** A template's config file, by its path: apps made from the template after it get it. */
