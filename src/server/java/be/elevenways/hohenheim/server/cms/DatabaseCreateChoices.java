@@ -142,7 +142,7 @@ final class DatabaseCreateChoices {
         List<Row> servers = Models.get(DatabaseEngineModel.class).find()
             .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
         Map<Integer, List<String>> preferring = new LinkedHashMap<>();
-        ProjectAllowances.offersOf(Projects.visibleTo(context.accessContext()), servers).forEach((project, offer) -> {
+        ProjectAllowances.offersOf(Projects.visibleTo(context.accessContext())).forEach((project, offer) -> {
             for (String kind : offer.kinds()) {
                 Row chosen = offer.defaultOf(kind);
                 if (chosen == null) continue;

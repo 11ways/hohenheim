@@ -163,7 +163,8 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer wrong = admin.call("access_rule_set", Map.of("access_list", listCode,
                 "kind", "ip_allow", "username", "ops"));
             assertThat(wrong.error()).as("step 4: " + wrong.text()).isTrue();
-            assertThat(wrong.text()).as("step 4: the refusal names it").contains("username").contains("basic_auth");
+            assertThat(wrong.text()).as("step 4: the refusal names it in the core's words")
+                .contains("username applies only when kind is basic_auth.");
             assertThat(admin.call("access_rule_set", Map.of("access_list", listCode, "kind", "ip_deny",
                 "network", "not-a-network")).text()).as("step 4: a bad network refused by name").contains("network");
             McpHttpSession.Answer password = admin.call("access_rule_set", Map.of("access_list", listCode,
@@ -303,8 +304,8 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer endpointless = admin.call("sign_in_provider_set", Map.of("code", basicCode,
                 "endpoint", "https://proteus.example.test"));
             assertThat(endpointless.error()).as("step 10: " + endpointless.text()).isTrue();
-            assertThat(endpointless.text()).as("step 10: the refusal names it").contains("endpoint")
-                .contains("proteus");
+            assertThat(endpointless.text()).as("step 10: the refusal names it in the core's words")
+                .contains("endpoint applies only when kind is proteus.");
             McpHttpSession.Answer proteus = admin.call("sign_in_provider_set", Map.of("name",
                 PREFIX + "proteus-" + tag, "kind", "proteus", "endpoint", "https://proteus.example.test",
                 "realm_client", "client-" + tag, "access_key", "key-" + tag));

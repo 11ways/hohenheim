@@ -46,6 +46,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.PatchBase;
 import be.elevenways.zenit.server.operation.RecordReadLines;
@@ -55,7 +56,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -148,6 +148,8 @@ public final class ProjectAllowanceParts {
             // as it is unless the patch names it.
             .patchBase(PatchBase.ofValues(SET, (project, access) -> project == null ? Map.of()
                 : currentValues(project)))
+            .inputScope((project, declared, access) -> project == null ? InputScope.of(declared)
+                : InputScope.of(declared).withServerDefaults(fallbacks(project)))
             .handle(call -> set(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
                 Objects.requireNonNull(call.access(), "the operator sets it")));
     }
@@ -338,7 +340,8 @@ public final class ProjectAllowanceParts {
     /**
      * @return where new databases of the kind go, one pick among the kind's servers ticked beside it (FieldOption
      *         offeredWhen), named by its code in a tool; opened on the effective default ({@link #currentValues}), so
-     *         it is never cleared: none picked, the project's own server of it goes, else the first
+     *         it is never cleared on screen. A tool's null or "" takes a chosen default back: it is filled with the
+     *         kind's fallback ({@link #fallbacks}), which the save stores as no choice made
      */
     private static @NonNull Select<String> defaultPick(ManagedDatabase.@NonNull Engine kind, @NonNull Microcopy named) {
         StringField field = StringField.builder(defaultOf(kind))
@@ -356,8 +359,24 @@ public final class ProjectAllowanceParts {
             return options;
         }))
             // Its label says it on screen; the field's help is a tool's, naming codes. Opened on the effective
-            // default, it is never cleared on screen (no x): blank would mean that same default.
+            // default, it is never cleared on screen (no x): blank would mean the kind's fallback (#fallbacks).
             .help(record -> Microcopy.literal("")).clearable(false).build();
+    }
+
+    /**
+     * @return each kind's pick filled, when a call sends it null or blank, with where new databases of the kind go
+     *         while none is chosen (Offer.fallbackOf): a chosen default is taken back so, never refused as no option
+     */
+    private static @NonNull Map<String, @Nullable Object> fallbacks(@NonNull Row project) {
+        ProjectAllowances.Offer offer = ProjectAllowances.offerOf(project);
+        Map<String, @Nullable Object> fallbacks = new LinkedHashMap<>();
+        for (ManagedDatabase.Engine kind : SHARED_KINDS) {
+            Row fallback = offer.fallbackOf(kind.token());
+            if (fallback != null) {
+                fallbacks.put(defaultOf(kind), String.valueOf((Object) fallback.get(DatabaseEngineModel.ID)));
+            }
+        }
+        return fallbacks;
     }
 
     /**
@@ -449,12 +468,13 @@ public final class ProjectAllowanceParts {
         for (ManagedDatabase.Engine kind : SHARED_KINDS) {
             if (given.contains(serversOf(kind))) {
                 Set<Integer> named = ids(input.get(serversOf(kind)));
-                // The project's own server stays allowed until its Only for changes on the server (S2.2): left out,
-                // the call is refused in words, never quietly kept.
+                // The project's own server stays allowed until its Only for changes on the server (S2.2): a list
+                // naming other servers but not it names it away and is refused in words, never quietly kept; an
+                // empty list names no other server, which keeps it alone.
                 for (Row server : offered) {
                     Integer id = server.get(DatabaseEngineModel.ID);
-                    if (owned.contains(id) && kind.token().equals(server.get(DatabaseEngineModel.ENGINE))
-                            && !named.contains(id)) {
+                    if (!named.isEmpty() && owned.contains(id)
+                            && kind.token().equals(server.get(DatabaseEngineModel.ENGINE)) && !named.contains(id)) {
                         throw Violations.ofField(serversOf(kind), null, HohenheimMicrocopy.VIOLATIONS
                             .of("database_server_own_kept")
                             .withArg("server", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
@@ -478,10 +498,10 @@ public final class ProjectAllowanceParts {
         for (Row server : offered) {
             if (servers.contains(server.get(DatabaseEngineModel.ID))) kept.add(server);
         }
-        ProjectAllowances.Offer unpicked = new ProjectAllowances.Offer(project, kept,
-            new ProjectAllowances.Databases(servers, Set.of(), databases.ownServers()));
+        ProjectAllowances.Offer allowed = new ProjectAllowances.Offer(project, kept,
+            new ProjectAllowances.Databases(servers, defaults, databases.ownServers()));
         for (ManagedDatabase.Engine kind : SHARED_KINDS) {
-            Row fallback = unpicked.defaultOf(kind.token());
+            Row fallback = allowed.fallbackOf(kind.token());
             if (given.contains(defaultOf(kind)) && fallback != null) {
                 defaults.remove((Integer) fallback.get(DatabaseEngineModel.ID));
             }
@@ -561,25 +581,14 @@ public final class ProjectAllowanceParts {
         Map<UUID, ProjectAllowances.Allowance> allowances = ProjectAllowances.ofGroups(groups);
         Set<Integer> templateIds = new LinkedHashSet<>();
         Set<Integer> hostIds = new LinkedHashSet<>();
-        Set<Integer> serverIds = new LinkedHashSet<>();
         allowances.values().forEach(allowance -> {
             templateIds.addAll(allowance.templates());
             hostIds.addAll(allowance.hosts());
-            serverIds.addAll(allowance.databases().servers());
         });
         Map<Integer, String> templateNames = names(InstanceTemplateModel.class, InstanceTemplateModel.ID,
             InstanceTemplateModel.NAME, templateIds);
         Map<Integer, String> hostNames = names(HostModel.class, HostModel.ID, HostModel.NAME, hostIds);
-        Map<Integer, Row> serverRows = new LinkedHashMap<>();
-        if (!serverIds.isEmpty()) {
-            for (Row row : Models.get(DatabaseEngineModel.class).find()
-                    .where(DatabaseEngineModel.ID.in(new ArrayList<>(serverIds)))
-                    .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all()) {
-                serverRows.put(row.get(DatabaseEngineModel.ID), row);
-            }
-        }
-        Map<Integer, String> serverNames = new LinkedHashMap<>();
-        serverRows.forEach((id, row) -> serverNames.put(id, String.valueOf((Object) row.get(DatabaseEngineModel.NAME))));
+        Map<Integer, ProjectAllowances.Offer> offers = ProjectAllowances.offersOf(projects, allowances);
         Map<String, String> buckets = new LinkedHashMap<>();
         for (Row project : projects) {
             if (project.get(ProjectModel.GROUP_ID) != null) {
@@ -596,6 +605,12 @@ public final class ProjectAllowanceParts {
             }
             String key = String.valueOf((Object) project.get(ProjectModel.ID));
             ProjectAllowances.Allowance allowance = Objects.requireNonNull(allowances.get(group));
+            ProjectAllowances.Offer offer = Objects.requireNonNull(offers.get(project.get(ProjectModel.ID)));
+            Map<Integer, String> serverNames = new LinkedHashMap<>();
+            for (Row server : offer.servers()) {
+                serverNames.put(server.get(DatabaseEngineModel.ID),
+                    String.valueOf((Object) server.get(DatabaseEngineModel.NAME)));
+            }
             List<RecordReadLines.Line> said = new ArrayList<>();
             said.add(new RecordReadLines.Line("may use templates", listed(allowance.templates(), templateNames,
                 access)));
@@ -604,8 +619,7 @@ public final class ProjectAllowanceParts {
                 allowance.databases().switchedOn() ? "yes" : "no"));
             said.add(new RecordReadLines.Line("makes databases on",
                 listed(allowance.databases().servers(), serverNames, access)));
-            said.add(new RecordReadLines.Line("new databases go to",
-                goesTo(project, allowance.databases(), serverRows, access)));
+            said.add(new RecordReadLines.Line("new databases go to", goesTo(offer, access)));
             said.add(new RecordReadLines.Line("a database may get a server of its own",
                 allowance.databases().ownServers() ? "yes" : "no"));
             Integer apps = limits.get(buckets.get(key));
@@ -622,18 +636,9 @@ public final class ProjectAllowanceParts {
     /**
      * Where each kind's new databases go, as the panel's pick shows it and the create puts them (Offer.defaultOf): the
      * effective default of every kind the project has a server of, and whether it was chosen or follows by itself.
-     *
-     * @param servers the allowed servers' rows by id, in name order
      */
-    private static @NonNull String goesTo(@NonNull Row project, ProjectAllowances.@NonNull Databases databases,
-                                          @NonNull Map<Integer, Row> servers, @NonNull AccessContext access) {
-        List<Row> allowed = new ArrayList<>();
-        for (Integer id : databases.servers()) {
-            Row server = servers.get(id);
-            if (server != null) allowed.add(server);
-        }
-        allowed.sort(Comparator.comparing(row -> String.valueOf((Object) row.get(DatabaseEngineModel.NAME))));
-        ProjectAllowances.Offer offer = new ProjectAllowances.Offer(project, allowed, databases);
+    private static @NonNull String goesTo(ProjectAllowances.@NonNull Offer offer, @NonNull AccessContext access) {
+        ProjectAllowances.Databases databases = offer.databases();
         List<String> said = new ArrayList<>();
         for (ManagedDatabase.Engine kind : SHARED_KINDS) {
             Row server = offer.defaultOf(kind.token());

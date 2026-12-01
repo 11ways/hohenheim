@@ -62,7 +62,7 @@ import java.util.Set;
  * AIDEV-NOTE: a rule's and a provider's kind-shaped settings (a rule's data, a provider's config) are flat arguments
  * here, each the field its kinds' schemas declare (AccessRuleModel.DATA, SiteAuthProviderModel.CONFIG), so a new
  * field of a kind is a new argument without an edit here; one a record's kind does not declare is refused by name
- * (KindSettingsWrites.appliesOnly). The panel's own add, switch and lift stay its buttons, kept from assistants.
+ * (KindSettingsWrites.requireTaken). The panel's own add, switch and lift stay its buttons, kept from assistants.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -312,11 +312,7 @@ public final class AccessWrites {
         for (String argument : sent) {
             Field<?, ?> field = Objects.requireNonNull(arguments.get(argument));
             Object value = input.get(argument);
-            if (!KindSettingsWrites.takes(container, kind, field.getName())) {
-                // A secret, or people with their passwords, is never echoed, whatever shape it arrived in.
-                boolean secret = field.isSecret() || field instanceof StringMapField;
-                throw KindSettingsWrites.appliesOnly(argument, secret ? null : value, container, field.getName());
-            }
+            KindSettingsWrites.requireTaken(argument, KIND, kind, container, field);
             if (value == null) {
                 laid.remove(field.getName());
             } else if (field instanceof StringMapField) {

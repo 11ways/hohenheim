@@ -11,6 +11,7 @@ import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.edit.submit.InactiveEntries;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
@@ -536,20 +537,41 @@ public final class KindSettingsWrites {
     }
 
     /**
-     * @return the refusal of an argument a record of its kind does not take, naming by their words the kinds that
-     *     take it; a secret value is never echoed
+     * Refuses an argument a record of its kind does not take, in the core's words (InactiveEntries), naming the kinds
+     * that take it by their words; the value is never echoed.
+     *
+     * @param kindArgument the argument the caller names the kind by
+     * @param kind         the kind the record is of, as stored
+     * @throws Violations naming the argument and the kinds that take it, while a record of {@code kind} does not
+     * @throws IllegalStateException for a container with no kind sibling or a field no kind takes: a declaration
+     *     defect, never a silent pass
      */
-    static @NonNull Violations appliesOnly(@NonNull String argument, @Nullable Object value,
-                                           @NonNull SchemaField container, @NonNull String field) {
-        List<String> kinds = new ArrayList<>();
+    static void requireTaken(@NonNull String argument, @NonNull String kindArgument, @NonNull String kind,
+                             @NonNull SchemaField container, @NonNull Field<?, ?> field) {
         EnumField kindField = container.resolveSiblingEnumField();
+        List<String> kinds = new ArrayList<>();
         if (kindField != null) {
-            for (String kind : kindField.getValues().keySet()) {
-                if (takes(container, kind, field)) kinds.add(PanelRecordWrites.wordOf(kind));
+            for (String member : kindField.getValues().keySet()) {
+                if (takes(container, member, field.getName())) kinds.add(member);
             }
         }
-        return Violations.ofField(argument, value instanceof Secret ? null : value, HohenheimMicrocopy.VIOLATIONS
-            .of("kind_argument_applies").withArg("name", argument).withArg("kinds", String.join(" or ", kinds)));
+        if (kindField == null || kinds.isEmpty()) {
+            throw new IllegalStateException(argument + " is taken by no kind of " + container.getName());
+        }
+        FormSpec spec = FormSpec.builder().add(Plain.of(kindField)).add(Plain.of(field))
+            .showWhen(field.getInputName(), kindField.getInputName(), kinds.toArray(String[]::new)).build();
+        InactiveEntries.requireActive(spec, field.getInputName(), Map.of(kindField.getInputName(), kind),
+            new InactiveEntries.Naming() {
+                @Override
+                public @NonNull String entry(@NonNull String name) {
+                    return name.equals(kindField.getInputName()) ? kindArgument : argument;
+                }
+
+                @Override
+                public @NonNull String token(@NonNull String selector, @NonNull Object token) {
+                    return PanelRecordWrites.wordOf(String.valueOf(token));
+                }
+            });
     }
 
     /** @return what a change answers: the record's code and the names of the settings it wrote */

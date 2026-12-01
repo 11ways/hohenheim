@@ -156,6 +156,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1929,7 +1930,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES, sessionToken, "db5-database-servers");
         screens(null, "", "/admin/" + HohenheimSlugs.DATABASE_ENGINES + "/new", sessionToken,
             "db5-new-database-server");
-        // No default chosen is its fallback picked (the first): the pick never clears, and a default equal to where
+        // No default chosen is its fallback picked (the first): the pick opens on it, and a default equal to where
         // new ones go anyway is stored as none (ProjectAllowanceParts.set).
         assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_default_mysql",
             serverCode(general), "request", UUID.randomUUID().toString())).error()).as("step 4: no default chosen")
@@ -1987,6 +1988,33 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 + " core patch rule naming the answer that hides it")
             .contains("database_default_postgres applies only while database_servers_postgres holds at least 2"
                 + " values.");
+        // 4b. By tool (S4.7): a chosen default is taken back by null or "", which says where new ones go now (Mine's
+        //     own again); an empty list of servers means no other server and keeps Mine's own alone.
+        for (Object cleared : Arrays.asList(null, "")) {
+            assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_default_mysql",
+                serverCode(general), "request", UUID.randomUUID().toString())).error())
+                .as("step 4b: general chosen").isFalse();
+            Map<String, Object> clear = new LinkedHashMap<>();
+            clear.put("code", mineCode);
+            clear.put("database_default_mysql", cleared);
+            clear.put("request", UUID.randomUUID().toString());
+            McpHttpSession.Answer back = admin.call("project_allowance_set", clear);
+            assertThat(back.error()).as("step 4b: THE ASSERTION -- " + cleared + " takes it back, " + back.text())
+                .isFalse();
+            assertThat(back.text()).as("step 4b: and says where new ones go now")
+                .contains(PREFIX + "mysql-second (MySQL, the project's own)");
+            assertThat(ProjectAllowances.of(mine).databases().defaults()).as("step 4b: none stored").isEmpty();
+        }
+        McpHttpSession.Answer noOther = admin.call("project_allowance_set", Map.of("code", mineCode,
+            "database_servers_mysql", List.of(), "request", UUID.randomUUID().toString()));
+        assertThat(noOther.error()).as("step 4b: THE ASSERTION -- [] is no other server, " + noOther.text())
+            .isFalse();
+        assertThat(ProjectAllowances.of(mine).databases().servers()).as("step 4b: Mine's own alone of MySQL")
+            .contains(id(second)).doesNotContain(id(general));
+        assertThat(admin.call("project_allowance_set", Map.of("code", mineCode, "database_servers_mysql",
+            List.of(serverCode(general), serverCode(second)), "request", UUID.randomUUID().toString())).error())
+            .as("step 4b: general allowed again").isFalse();
+
 
         // 5. A server of a database's own only where Mine allows one: refused and not shown, then offered with the
         //    memory it takes of Mine's.

@@ -146,13 +146,21 @@ public final class ProjectAllowances {
 
         /**
          * @return where a new database of the kind goes unless another is picked: the default the operator chose, else
-         *         the server that is the project's own, else the first allowed; null when none of the kind is allowed
+         *         {@link #fallbackOf}; null when none of the kind is allowed
          */
         public @Nullable Row defaultOf(@NonNull String kind) {
-            List<Row> ofKind = this.ofKind(kind);
-            for (Row server : ofKind) {
+            for (Row server : this.ofKind(kind)) {
                 if (this.databases.defaults().contains(server.get(DatabaseEngineModel.ID))) return server;
             }
+            return this.fallbackOf(kind);
+        }
+
+        /**
+         * @return where a new database of the kind goes while the operator chose no default: the server that is the
+         *         project's own, else the first allowed; null when none of the kind is allowed
+         */
+        public @Nullable Row fallbackOf(@NonNull String kind) {
+            List<Row> ofKind = this.ofKind(kind);
             for (Row server : ofKind) {
                 if (reserved(server)) return server;
             }
@@ -378,48 +386,57 @@ public final class ProjectAllowances {
         Integer door = Projects.doorProjectId(ctx);
         Row atDoor = door == null ? null : Models.get(ProjectModel.class).findById(door);
         List<Row> projects = door == null ? Projects.visibleTo(ctx) : atDoor == null ? List.of() : List.of(atDoor);
-        List<Offer> offers = new ArrayList<>();
+        List<Row> creatable = new ArrayList<>();
         for (Row project : projects) {
-            if (!Projects.mayCreateInto(ctx, project)) continue;
-            Offer offer = offerOf(project);
+            if (Projects.mayCreateInto(ctx, project)) creatable.add(project);
+        }
+        List<Offer> offers = new ArrayList<>();
+        for (Offer offer : offersOf(creatable).values()) {
             if (offer.databases().mayMake()) offers.add(offer);
         }
         return offers;
     }
 
-    /** @return what a create into the project may make databases on, in two reads */
+    /** @return what a create into the project may make databases on: the batch read ({@link #offersOf}) of one */
     public static @NonNull Offer offerOf(@NonNull Row project) {
-        Databases databases = of(project).databases();
-        List<Row> servers = databases.servers().isEmpty() ? List.of()
-            : Models.get(DatabaseEngineModel.class).find()
-                .where(DatabaseEngineModel.ID.in(new ArrayList<>(databases.servers())))
-                .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
-        return new Offer(project, servers, databases);
+        return Objects.requireNonNull(offersOf(List.of(project)).get(project.get(ProjectModel.ID)),
+            "every project asked has its offer");
     }
 
     /**
-     * @param servers every database server, in name order: the rows each project's allowed ones are taken from
-     * @return what a create into each project may make databases on ({@link #offerOf}), by project id, in two reads
-     *         beside the servers given
+     * @return what a create into each project may make databases on, by project id, in three reads whatever the
+     *         projects number: their allowances and every server one of them is allowed
      */
-    public static @NonNull Map<Integer, Offer> offersOf(@NonNull Collection<Row> projects,
-                                                        @NonNull List<Row> servers) {
+    public static @NonNull Map<Integer, Offer> offersOf(@NonNull Collection<Row> projects) {
         Set<UUID> groups = new LinkedHashSet<>();
         for (Row project : projects) {
             UUID group = project.get(ProjectModel.GROUP_ID);
             if (group != null) groups.add(group);
         }
-        Map<UUID, Allowance> allowances = ofGroups(groups);
+        return offersOf(projects, ofGroups(groups));
+    }
+
+    /**
+     * @param allowances what the projects' groups may use ({@link #ofGroups}), every group of the projects present
+     * @return each project's offer, by project id, in one read: every server one of them is allowed
+     */
+    public static @NonNull Map<Integer, Offer> offersOf(@NonNull Collection<Row> projects,
+                                                        @NonNull Map<UUID, Allowance> allowances) {
+        Set<Integer> allowed = new LinkedHashSet<>();
+        for (Allowance allowance : allowances.values()) allowed.addAll(allowance.databases().servers());
+        List<Row> servers = allowed.isEmpty() ? List.of()
+            : Models.get(DatabaseEngineModel.class).find()
+                .where(DatabaseEngineModel.ID.in(new ArrayList<>(allowed)))
+                .orderBy(DatabaseEngineModel.NAME, SortOrder.ASC).all();
         Map<Integer, Offer> offers = new LinkedHashMap<>();
         for (Row project : projects) {
             UUID group = project.get(ProjectModel.GROUP_ID);
-            Databases databases = group == null ? new Allowance(Set.of(), Set.of()).databases()
-                : allowances.get(group).databases();
-            List<Row> allowed = new ArrayList<>();
+            Databases databases = group == null ? Databases.NONE : allowances.get(group).databases();
+            List<Row> its = new ArrayList<>();
             for (Row server : servers) {
-                if (databases.servers().contains(server.get(DatabaseEngineModel.ID))) allowed.add(server);
+                if (databases.servers().contains(server.get(DatabaseEngineModel.ID))) its.add(server);
             }
-            offers.put(project.get(ProjectModel.ID), new Offer(project, allowed, databases));
+            offers.put(project.get(ProjectModel.ID), new Offer(project, its, databases));
         }
         return offers;
     }
