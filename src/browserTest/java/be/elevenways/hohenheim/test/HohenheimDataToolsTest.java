@@ -315,7 +315,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(operator.text(McpToolSurface.forTool(HohenheimMicrocopy.VIOLATIONS.of("files_too_large")
                     .withArg("bytes", InstanceFiles.maxFileBytes()))))
                 .as("step 8b: THE ASSERTION, the bound's tool words").contains("SFTP")
-                .contains("only the host's operator turns SFTP on").contains("request_upload_path");
+                .contains("only whoever runs the server turns SFTP on").contains("request_upload_path");
             assertThat(operator.text(McpToolSurface.forTool(HohenheimMicrocopy.VIOLATIONS.of("files_managed_config"))))
                 .as("step 8b: a managed file's").contains("config_file_set").doesNotContain("Provisioning");
             for (String managed : List.of("files_managed_ancestor", "files_archive_managed")) {

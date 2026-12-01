@@ -1,24 +1,38 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSetContract;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.operation.AssistantNoun;
+import be.elevenways.zenit.common.orm.model.Models;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The assistant tools against their specification: every tool the Hohenheim connection holds is specified, and every
  * specified tool is held or named, with its reason, among the ones not built yet, so their count is read here, never
- * argued from memory; and no former word or tool name answering still collides with a current one.
+ * argued from memory; no former word or tool name answering still collides with a current one; and every tool, kind
+ * and argument the board's words renamed (FO137) answers by its new name and by its old one, which says once what it is
+ * called now, a retired name being refused with the name it has now.
  *
  * AIDEV-NOTE: the specification itself is the ignored scratch/2026-11-24-hohenheim-tools/spec/*.yaml of the
  * workspace (designs are never committed); its check.py reads {@link #SPECIFIED} and {@link #NOT_BUILT} from this file
@@ -33,40 +47,87 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
     /** Every tool the specification holds, sorted. */
     static final List<String> SPECIFIED = List.of(
         "access_list_set", "access_log_read", "access_rule_move", "access_rule_set", "account_read", "account_reset",
-        "account_set", "address_set", "api_key_set", "app_application_set", "app_create_from_template",
-        "app_database_set", "app_deploy_list", "app_device_set", "app_docker_container_set", "app_exec",
-        "app_install_media_set", "app_move",
-        "app_network_read", "app_script_run", "app_static_site_set", "app_system_container_set", "app_vm_set",
-        "app_webhook_set", "app_workspace_set", "back_up", "backup_restore", "backup_target_set", "ban_set",
-        "build_hook_set", "certificate_order", "certificate_renew", "certificate_set", "certificate_sign",
+        "account_set", "address_app_set", "address_clone", "address_dev_namespace_set", "address_files_move",
+        "address_link_make", "address_passthrough_set", "address_pause", "address_ports_move", "address_proxy_set",
+        "address_redirect_set", "address_restore", "address_revision_mark_set", "address_static_files_set",
+        "address_stream_set", "api_key_set", "app_application_set", "app_create_from_template", "app_database_set",
+        "app_deploy_list", "app_device_set", "app_docker_container_set", "app_exec", "app_install_media_set",
+        "app_move", "app_network_read", "app_script_run", "app_static_site_set", "app_system_container_set",
+        "app_vm_set", "app_webhook_set", "app_workspace_set", "back_up", "backup_restore", "backup_target_set",
+        "ban_set", "build_hook_set", "certificate_order", "certificate_renew", "certificate_set", "certificate_sign",
         "config_file_set", "database_dump_restore", "database_move_to_shared", "database_server_set", "database_set",
         "delete", "delivery_retry", "deploy", "describe", "dev_handle_change", "dev_name_release", "dev_names_read",
         "dev_namespace_ensure", "dns_peer_set", "dns_record_list", "dns_record_set",
-        "dns_zone_import", "dns_zone_queries_read", "dns_zone_set", "dns_zone_take_over", "environment_set",
-        "file_delete", "file_move", "file_read", "file_write",
-        "game_address_set", "game_command", "git_connection_set", "history", "host_admission_set",
-        "host_client_key_reset",
-        "host_leftover_cleanup", "host_media_set", "host_set", "host_trust", "image_cleanup", "list", "logs",
-        "notification_channel_set", "notification_mark_read", "path_redirect_set",
-        "person_reset", "person_set", "power", "preview_run", "project_address_set", "project_allowance_set",
-        "project_look_set", "project_person_set", "project_set", "protected_path_set", "proxy_backend_set",
-        "quota_set",
-        "read", "request_upload_path", "role_set", "roll_back", "run_read", "runtime_image_set",
-        "schedule_run", "schedule_set", "session_end", "settings_apps_set", "settings_backups_set",
-        "settings_blocking_set",
-        "settings_brand_set", "settings_dns_set", "settings_general_set", "settings_hosts_set", "settings_https_set",
-        "settings_installation_set", "settings_notifications_set", "settings_read", "settings_signin_set",
-        "settings_spam_set", "share_read", "share_set", "sign_in_provider_set", "site_app_set", "site_clone",
-        "site_dev_namespace_set", "site_files_move", "site_link_make", "site_passthrough_set", "site_pause",
-        "site_ports_move",
-        "site_proxy_set", "site_redirect_set", "site_restore", "site_revision_mark_set", "site_static_files_set",
-        "site_stream_set",
-        "snapshot_restore", "snapshot_set", "spam_client_set", "spam_key_set", "spam_reputation_read",
-        "spam_sample_set", "spam_service_power", "spam_service_set", "spam_service_test", "spam_word_set",
-        "ssh_key_set", "stack_service_set", "stack_set", "stack_volumes_purge", "task_run_end", "task_run_pause",
-        "template_database_set", "template_export", "template_import", "template_set", "template_variable_set",
-        "template_volume_set", "test", "traffic_read", "tv_link_end", "tv_link_set", "undo", "variable_set",
-        "volume_move", "volume_set");
+        "domain_import", "domain_queries_read", "domain_set", "domain_take_over", "environment_set", "file_delete",
+        "file_move", "file_read", "file_write", "game_address_set", "game_command", "git_connection_set", "history",
+        "hostname_set", "image_cleanup", "list", "logs", "notification_channel_set", "notification_mark_read",
+        "path_redirect_set", "person_reset", "person_set", "power", "preview_run", "project_address_set",
+        "project_allowance_set", "project_look_set", "project_person_set", "project_set", "protected_path_set",
+        "proxy_backend_set", "quota_set", "read", "request_upload_path", "role_set", "roll_back", "run_read",
+        "runtime_image_set", "schedule_run", "schedule_set", "server_admission_set", "server_client_key_reset",
+        "server_leftover_cleanup", "server_media_set", "server_set", "server_trust", "session_end",
+        "settings_apps_set", "settings_backups_set", "settings_blocking_set", "settings_brand_set",
+        "settings_dns_set", "settings_general_set", "settings_https_set", "settings_installation_set",
+        "settings_notifications_set", "settings_read", "settings_servers_set", "settings_signin_set",
+        "settings_spam_set", "share_read", "share_set", "sign_in_provider_set", "snapshot_restore", "snapshot_set",
+        "spam_client_set", "spam_key_set", "spam_reputation_read", "spam_sample_set", "spam_service_power",
+        "spam_service_set", "spam_service_test", "spam_word_set", "ssh_key_set", "stack_service_set", "stack_set",
+        "stack_volumes_purge", "task_run_end", "task_run_pause", "template_database_set", "template_export",
+        "template_import", "template_set", "template_variable_set", "template_volume_set", "test", "traffic_read",
+        "tv_link_end", "tv_link_set", "undo", "variable_set", "volume_move", "volume_set");
+
+    /** What a row renames: a tool, or a kind of the one list; any other value is the tool whose argument it renames. */
+    private static final String TOOL = "tool";
+    private static final String KIND = "kind";
+
+    /** A value no record has, so a call by a renamed argument is refused after its word is said. */
+    private static final String NAMES_NOTHING = "ZZ999999";
+
+    /**
+     * Per word the board renamed: what it was, what it is, and what it names: a tool, a kind of the one list, or an
+     * argument of the tool named. A call by the former name gives a value naming nothing, so no row writes anything.
+     */
+    static Stream<Arguments> renamed() {
+        List<Arguments> rows = new ArrayList<>();
+        for (String[] tool : new String[][] {{"site_app_set", "address_app_set"},
+                {"site_static_files_set", "address_static_files_set"}, {"site_proxy_set", "address_proxy_set"},
+                {"site_redirect_set", "address_redirect_set"}, {"site_stream_set", "address_stream_set"},
+                {"site_passthrough_set", "address_passthrough_set"},
+                {"site_dev_namespace_set", "address_dev_namespace_set"},
+                {"site_revision_mark_set", "address_revision_mark_set"}, {"site_restore", "address_restore"},
+                {"site_pause", "address_pause"}, {"site_ports_move", "address_ports_move"},
+                {"site_files_move", "address_files_move"}, {"site_link_make", "address_link_make"},
+                {"site_clone", "address_clone"}, {"host_set", "server_set"},
+                {"host_admission_set", "server_admission_set"}, {"host_trust", "server_trust"},
+                {"host_client_key_reset", "server_client_key_reset"},
+                {"host_leftover_cleanup", "server_leftover_cleanup"}, {"host_media_set", "server_media_set"},
+                {"dns_zone_set", "domain_set"}, {"dns_zone_import", "domain_import"},
+                {"dns_zone_queries_read", "domain_queries_read"}, {"dns_zone_take_over", "domain_take_over"},
+                {"settings_hosts_set", "settings_servers_set"}}) {
+            rows.add(Arguments.of(TOOL, tool[0], tool[1]));
+        }
+        for (String[] kind : new String[][] {{"site", "address"}, {"host", "server"}, {"dns_zone", "domain"},
+                {"host_account", "server_account"}}) {
+            rows.add(Arguments.of(KIND, kind[0], kind[1]));
+        }
+        for (String[] argument : new String[][] {{"traffic_read", "site", "address"},
+                {"dns_record_list", "dns_zone", "domain"}, {"app_docker_container_set", "host", "server"},
+                {"app_create_from_template", "host", "server"}, {"database_set", "host", "server"},
+                {"database_set", "database_engine", "database_server"}, {"stack_set", "host", "server"},
+                {"app_move", "host", "server"}, {"backup_restore", "host", "server"},
+                {"server_media_set", "host", "server"}, {"project_allowance_set", "hosts", "servers"},
+                {"project_allowance_set", "max_sites", "max_addresses"}, {"quota_set", "max_sites", "max_addresses"},
+                {"spam_service_set", "host_account", "server_account"}, {"hostname_set", "site", "address"},
+                {"protected_path_set", "site", "address"}, {"tv_link_set", "site", "address"},
+                {"database_dump_restore", "site", "address"}, {"game_address_set", "address", "hostname"},
+                {"certificate_order", "address", "hostname"}}) {
+            rows.add(Arguments.of(argument[0], argument[1], argument[2]));
+        }
+        return rows.stream();
+    }
+
+    /** The session every row calls through, an administrator's preset key, opened once. */
+    private static McpHttpSession admin;
 
     /** The specified tools not built yet, each with what it waits for; the list only shrinks. */
     static final Map<String, String> NOT_BUILT = Map.of(
@@ -99,5 +160,68 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         assertThat(held).as("step 3: the former name is no tool of its own").doesNotContain("database_engine_set");
         assertThat(server.tool("database_server_set")).as("step 3: the new name").isNotNull();
         assertThat(McpToolSetContract.formerNameCollisions(server)).as("step 3: THE DRIFT").isEmpty();
+    }
+
+    @ParameterizedTest(name = "[{index}] {0} {1} -> {2}")
+    @MethodSource("renamed")
+    void aRenamedNameAnswersByItsNewNameAndByItsOldOneSaidOnce(String on, String former, String current) {
+        McpHttpSession session = admin();
+        McpHttpSession.Answer now;
+        McpHttpSession.Answer before;
+        String said;
+        if (TOOL.equals(on)) {
+            now = session.call(current, Map.of());
+            before = session.call(former, Map.of());
+            said = "The tool " + former + " is now called " + current + ".";
+        } else if (KIND.equals(on)) {
+            now = session.call("list", Map.of("kind", current));
+            before = session.call("list", Map.of("kind", former));
+            said = "The kind " + former + " is now called " + current + ".";
+            assertThat(now.error()).as("1: the kind lists by its word " + now.text()).isFalse();
+        } else {
+            now = session.call(on, Map.of(current, NAMES_NOTHING));
+            before = session.call(on, Map.of(former, NAMES_NOTHING));
+            said = "The argument " + former + " is now called " + current + ".";
+            assertThat(now.text()).as("1: the argument is taken").doesNotContain("Unknown parameter");
+        }
+        // 1. The new name is the tool's, the kind's or the argument's own: nothing to say about it.
+        assertThat(now.text()).as("1: the new name " + now.text()).doesNotContain("Unknown tool")
+            .doesNotContain("is now called");
+        // 2. THE ASSERTION: the old name still reaches it, and its answer says once, first, what it is called now.
+        assertThat(before.text()).as("2: the old name " + before.text()).startsWith(said)
+            .doesNotContain("Unknown tool").doesNotContain("Unknown parameter");
+        assertThat(before.text().split("is now called", -1)).as("2: said once").hasSize(2);
+    }
+
+    @Test
+    void aRetiredNameIsRefusedWithTheNameItHasNow() {
+        // 1. "address" names a site now: the hostname tool's old name is refused with its new one, never run.
+        McpHttpSession.Answer retired = admin().call("address_set", Map.of("site", NAMES_NOTHING, "hostname",
+            "retired.example.test"));
+        assertThat(retired.error()).as("step 1: refused " + retired.text()).isTrue();
+        assertThat(retired.text()).as("step 1: THE ASSERTION, the pointer")
+            .contains("The tool address_set is called hostname_set now; address names another kind.");
+        assertThat(Models.get(SiteDomainModel.class).find().where(SiteDomainModel.HOSTNAME
+            .eq("retired.example.test")).count()).as("step 1: nothing was made").isZero();
+        // 2. The kind it named is the site's now: list kind=address lists addresses, with nothing said.
+        McpHttpSession.Answer listed = admin().call("list", Map.of("kind", "address"));
+        assertThat(listed.error()).as("step 2: " + listed.text()).isFalse();
+        assertThat(listed.text()).as("step 2: no alias said").doesNotContain("is now called");
+        // 3. A released hostname keeps its old word, a word neither the site nor the hostname took.
+        assertThat(AssistantNoun.of(ReleasedRouteClaimModel.MODEL_ID)).as("step 3").isEqualTo("released_hostname");
+        assertThat(AssistantNoun.current("released_address")).as("step 3: its old word").isEqualTo(
+            "released_hostname");
+        assertThat(AssistantNoun.retiredBy("address")).as("step 3: who retired address")
+            .isEqualTo(SiteDomainModel.MODEL_ID);
+    }
+
+    /** @return the administrator's session, opened on the first row */
+    private McpHttpSession admin() {
+        if (admin == null) {
+            McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+            admin = HohenheimMcpTest.presetSession(server, URI.create(baseUrl() + "/zn/mcp/"
+                + HohenheimMcpModule.SERVER_NAME), TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        }
+        return admin;
     }
 }

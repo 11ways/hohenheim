@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.mcp;
 import be.elevenways.hohenheim.model.BuildHookModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.server.cms.BuildHookParts;
 import be.elevenways.hohenheim.server.cms.GameProxyBackendParts;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
@@ -24,7 +25,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.HOSTNAME;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.MAX_ADDRESSES;
 
 /**
  * Hohenheim's hand-declared tools that set up what apps are made from and reached by: a template's variables and
@@ -64,10 +69,12 @@ final class HohenheimSetupTools {
             .subject(TEMPLATE, HohenheimTools.words("mcp_code_template_part"))
             .route(TemplateChildParts.VOLUME_WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
+        // The hostname players connect to (D4) is named hostname; its name before "address" named a site answers.
         McpHostTool gameAddressSet = McpCodeTool.builder("game_address_set",
                 HohenheimTools.words("mcp_tool_game_address_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_game_address_set"))
-            .creates(GameDomainResource.WRITES.create(), null, List.of("address", "backend_app", "proxy_app"),
+            .formerArgument(HOSTNAME.former(), HOSTNAME.word())
+            .creates(GameDomainResource.WRITES.create(), null, List.of(HOSTNAME.word(), "backend_app", "proxy_app"),
                 HohenheimTools.words("game_address_thing"))
             .route(GameDomainResource.WRITES.change(), HohenheimMcpAnswers::changed)
             .build();
@@ -85,8 +92,11 @@ final class HohenheimSetupTools {
                 BuildHookModel.NAME.getInputName()), HohenheimTools.words("build_hook_thing"))
             .route(BuildHookParts.REPLACE_URL, HohenheimSetupTools::hookParked)
             .build();
-        McpHostTool quotaSet = McpCodeTool.single("quota_set", HohenheimTools.words("mcp_tool_quota_set"),
-            HohenheimTools.writes(), InstanceQuotaParts.SET, HohenheimMcpAnswers::changed);
+        McpHostTool quotaSet = McpCodeTool.builder("quota_set", HohenheimTools.words("mcp_tool_quota_set"),
+                HohenheimTools.writes())
+            .argument(InstanceQuotaModel.MAX_SITES.getInputName(), MAX_ADDRESSES.word())
+            .formerArgument(MAX_ADDRESSES.former(), MAX_ADDRESSES.word())
+            .single(InstanceQuotaParts.SET, HohenheimMcpAnswers::changed, Map.of());
         McpHostTool certificateSet = McpCodeTool.builder("certificate_set",
                 HohenheimTools.words("mcp_tool_certificate_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_certificate_set"))
@@ -103,8 +113,8 @@ final class HohenheimSetupTools {
                 HohenheimTools.words("certificate_signed_thing"))
             .route(CertificateOperations.RESIGN, HohenheimSetupTools::signed)
             .build();
-        // A zone is named by its origin as well as its code, as every tool taking a zone takes it.
-        McpHostTool zoneImport = McpCodeTool.builder("dns_zone_import",
+        // A domain is named by its origin as well as its code, as every tool taking a domain takes it.
+        McpHostTool zoneImport = McpCodeTool.builder("domain_import",
                 HohenheimTools.words("mcp_tool_dns_zone_import"), HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_dns_zone_import"))
             .route(DnsOperations.IMPORT_ZONE, HohenheimMcpAnswers::told)

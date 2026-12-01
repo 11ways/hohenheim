@@ -259,7 +259,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
 
             // 1. Made by tool: its own files, one reading website, one path asked again.
-            McpHttpSession.Answer made = admin.call("site_static_files_set", Map.of("name", "Shared tool " + tag,
+            McpHttpSession.Answer made = admin.call("address_static_files_set", Map.of("name", "Shared tool " + tag,
                 "own_files", true, SiteSharing.READABLE_BY, "listed", SiteSharing.READING_WEBSITES, List.of(READER),
                 SiteSharing.BROWSER_KEEP, List.of(Map.of("path", "/beta/latest.json", "keep", "ask_again"),
                     Map.of("path", "/beta/releases/", "keep", "year"))));
@@ -279,17 +279,17 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
                 .contains(SiteSharing.READABLE_BY).contains(READER).contains("/beta/latest.json");
 
             // 3. Refused by argument name: a website without its scheme, a path without its slash.
-            McpHttpSession.Answer schemeless = admin.call("site_static_files_set", Map.of("code", code,
+            McpHttpSession.Answer schemeless = admin.call("address_static_files_set", Map.of("code", code,
                 SiteSharing.READING_WEBSITES, List.of("account.tadoma.test")));
             assertThat(schemeless.error()).as("step 3: " + schemeless.text()).isTrue();
             assertThat(schemeless.text()).as("step 3: named").contains(SiteSharing.READING_WEBSITES);
-            McpHttpSession.Answer unrooted = admin.call("site_static_files_set", Map.of("code", code,
+            McpHttpSession.Answer unrooted = admin.call("address_static_files_set", Map.of("code", code,
                 SiteSharing.BROWSER_KEEP, List.of(Map.of("path", "beta/latest.json", "keep", "year"))));
             assertThat(unrooted.error()).as("step 3: " + unrooted.text()).isTrue();
             assertThat(unrooted.text()).as("step 3: named").contains(SiteSharing.BROWSER_KEEP);
 
             // 4. A path taken away; the rest stays.
-            McpHttpSession.Answer removed = admin.call("site_static_files_set", Map.of("code", code,
+            McpHttpSession.Answer removed = admin.call("address_static_files_set", Map.of("code", code,
                 SiteSharing.BROWSER_KEEP, List.of(Map.of("path", "/beta/releases/", "remove", true))));
             assertThat(removed.error()).as("step 4: " + removed.text()).isFalse();
             stored = (Map<?, ?>) Models.get(SiteModel.class).findById(siteId).get(SiteModel.SETTINGS);
@@ -315,7 +315,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
                 HohenheimCapabilities.MANAGE, true);
             McpHttpSession manager = HohenheimMcpTest.presetSession(server, endpoint, managerId,
                 "Sharing Tool Manager");
-            McpHttpSession.Answer shared = manager.call("site_static_files_set", Map.of("code", code,
+            McpHttpSession.Answer shared = manager.call("address_static_files_set", Map.of("code", code,
                 SiteSharing.READABLE_BY, "any", StaticUpstreamKind.SHOW_HIDDEN_FILES.getName(), true,
                 SiteSharing.BROWSER_KEEP, List.of(Map.of("path", "/beta/releases/", "keep", "year"))));
             assertThat(shared.error()).as("step 6: " + shared.text()).isFalse();
@@ -334,7 +334,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
             assertThat((Boolean) managed.get(SiteModel.ENABLED)).as("step 6: still on").isTrue();
             for (Map.Entry<String, Object> host : Map.<String, Object>of(StaticUpstreamKind.ROOT_PATH.getName(), "/etc",
                     SiteModel.TRUSTED_UPSTREAM.getName(), true).entrySet()) {
-                McpHttpSession.Answer refused = manager.call("site_static_files_set", Map.of("code", code,
+                McpHttpSession.Answer refused = manager.call("address_static_files_set", Map.of("code", code,
                     SiteSharing.READABLE_BY, "nobody", host.getKey(), host.getValue()));
                 assertThat(refused.error()).as("step 6: %s refused %s", host.getKey(), refused.text()).isTrue();
                 assertThat(refused.text()).as("step 6: named").contains(host.getKey());
@@ -345,7 +345,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
             assertThat((Boolean) managed.get(SiteModel.TRUSTED_UPSTREAM)).as("step 6: no trust").isNotEqualTo(true);
 
             // 7. The administrator still changes the trust by the same tool.
-            McpHttpSession.Answer trusted = admin.call("site_static_files_set", Map.of("code", code,
+            McpHttpSession.Answer trusted = admin.call("address_static_files_set", Map.of("code", code,
                 SiteModel.TRUSTED_UPSTREAM.getName(), true));
             assertThat(trusted.error()).as("step 7: " + trusted.text()).isFalse();
             assertThat((Boolean) Models.get(SiteModel.class).findById(siteId).get(SiteModel.TRUSTED_UPSTREAM))

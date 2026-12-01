@@ -24,7 +24,7 @@ import java.util.Objects;
  * The PaaS API's protected-path lane: one signed link to a file under a path protected with one, for a customer's own
  * script holding an API key.
  *
- * AIDEV-NOTE: the call is the operation the path's Signed link tab and site_link_make run (SignedLinks.MAKE_LINK):
+ * AIDEV-NOTE: the call is the operation the path's Signed link tab and address_link_make run (SignedLinks.MAKE_LINK):
  * its authorizer decides who may and its refusals name {@code path} and {@code minutes}. A link is no stored secret,
  * so the answer carries it; the path's secrets are never read here.
  *

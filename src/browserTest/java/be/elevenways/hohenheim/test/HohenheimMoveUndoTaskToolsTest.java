@@ -119,14 +119,14 @@ class HohenheimMoveUndoTaskToolsTest extends HohenheimHttpTestBase {
             // 5b. An app keeps its revisions: renamed under the caller's own request id, a stranger is refused its
             //     undo as not his, its maker takes it back by it, an unknown change and a second undo are refused,
             //     and the app reads as before.
-            McpHttpSession.Answer made = admin.call("site_dev_namespace_set", Map.of("name", PREFIX + "dev-" + tag,
+            McpHttpSession.Answer made = admin.call("address_dev_namespace_set", Map.of("name", PREFIX + "dev-" + tag,
                 "registration_token", "zdev_" + tag));
             assertThat(made.error()).as("step 5b: " + made.text()).isFalse();
             String siteCode = HohenheimAppPartToolsTest.codeIn(made.text(), "S");
             int siteId = HohenheimAppPartToolsTest.keyOf(SiteModel.MODEL_ID, siteCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), siteId));
             String request = UUID.randomUUID().toString();
-            McpHttpSession.Answer renamed = admin.call("site_dev_namespace_set", Map.of("code", siteCode,
+            McpHttpSession.Answer renamed = admin.call("address_dev_namespace_set", Map.of("code", siteCode,
                 "name", PREFIX + "dev2-" + tag, "request", request));
             assertThat(renamed.error()).as("step 5b: " + renamed.text()).isFalse();
             assertThat(siteName(siteId)).as("step 5b: renamed").isEqualTo(PREFIX + "dev2-" + tag);

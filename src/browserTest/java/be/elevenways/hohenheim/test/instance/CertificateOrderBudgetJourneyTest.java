@@ -53,7 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Every way to order a certificate spends one hourly budget of the caller's: the certificate list's order, an
- * address row's, address_set, the panel's "Add address" form and the "Put online" wizard. Only an order that reaches
+ * address row's, hostname_set, the panel's "Add address" form and the "Put online" wizard. Only an order that reaches
  * the certificate authority spends it: one Hohenheim refuses itself costs nothing. Once it is spent, the orders are
  * refused, while an address is still made and its answer, toast or outcome says why it has no certificate.
  *
@@ -136,11 +136,11 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             assertThat(listed.text()).as("step 2: for the budget, not the email").doesNotContain("email");
             assertThat(CertificateCoverage.coveringCertificate(sixth)).as("step 2: no certificate").isNull();
 
-            // 3. address_set with the wizard's default: the address is made, and the answer says the hour's orders
+            // 3. hostname_set with the wizard's default: the address is made, and the answer says the hour's orders
             //    are spent.
             String byTool = "tool." + zone;
             hostnames.add(byTool);
-            McpHttpSession.Answer made = admin.call("address_set", Map.of("site", siteCode, "hostname", byTool));
+            McpHttpSession.Answer made = admin.call("hostname_set", Map.of("address", siteCode, "hostname", byTool));
             assertThat(made.error()).as("step 3: " + made.text()).isFalse();
             Row toolAddress = Models.get(SiteDomainModel.class).find()
                 .where(SiteDomainModel.HOSTNAME.eq(byTool)).first();

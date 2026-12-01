@@ -90,7 +90,7 @@ public final class DnsOperations {
         .command(CmsCommands.EXTERNAL).register();
     /**
      * Moves a secondary zone's records here from the Hohenheim keeping them, which becomes its secondary
-     * (DnsZoneMoves): the zone page's action and an assistant's dns_zone_take_over alike.
+     * (DnsZoneMoves): the zone page's action and an assistant's domain_take_over alike.
      */
     public static final Operation<Row, Void, CmsActionResult> TAKE_OVER =
             Operation.declare(HohenheimIds.id("take_over_dns_zone"))

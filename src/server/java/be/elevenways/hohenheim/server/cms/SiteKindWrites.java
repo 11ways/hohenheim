@@ -28,6 +28,7 @@ import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.server.page.ResourceWrites;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -106,24 +107,23 @@ public final class SiteKindWrites {
         .commands(CREATES, CmsCommands.TRANSACTIONAL)
         .writers(SiteKindWrites::created, SiteKindWrites::changed);
 
-    public static final Kind APP_SITE = declare(InstanceUpstreamKind.ID, InstanceUpstreamKind.SETTINGS_SCHEMA,
-        "site_app_set", APP);
+    public static final Kind APP_SITE = declare(InstanceUpstreamKind.ID, InstanceUpstreamKind.SETTINGS_SCHEMA, "app",
+        APP);
     public static final Kind STATIC_FILES = declare(StaticUpstreamKind.ID, StaticUpstreamKind.SETTINGS_SCHEMA,
-        "site_static_files_set");
-    public static final Kind PROXY = declare(AddressUpstreamKind.ID, AddressUpstreamKind.SETTINGS_SCHEMA,
-        "site_proxy_set");
+        "static_files");
+    public static final Kind PROXY = declare(AddressUpstreamKind.ID, AddressUpstreamKind.SETTINGS_SCHEMA, "proxy");
     // The panel lets a redirect be made without its target, which answers 502: the tool asks for it (the spec's rule).
     public static final Kind REDIRECT = declare(RedirectUpstreamKind.ID, RedirectUpstreamKind.SETTINGS_SCHEMA,
-        "site_redirect_set", RedirectUpstreamKind.TARGET_URL.getInputName());
+        "redirect", RedirectUpstreamKind.TARGET_URL.getInputName());
     // One site forwards every public port of one service, a list of ports (StreamPort); each create names at least one.
     public static final Kind STREAM = declare(StreamUpstreamKind.ID, StreamUpstreamKind.SETTINGS_SCHEMA,
-        "site_stream_set", StreamUpstreamKind.FORWARD_HOST.getInputName(), StreamUpstreamKind.PORTS.getInputName());
+        "stream", StreamUpstreamKind.FORWARD_HOST.getInputName(), StreamUpstreamKind.PORTS.getInputName());
     // TLS passes through untouched to its backend, which presents its own certificate: no access list, no sign-in.
     public static final Kind PASSTHROUGH = declare(TlsPassthroughUpstreamKind.ID,
-        TlsPassthroughUpstreamKind.SETTINGS_SCHEMA, "site_passthrough_set",
+        TlsPassthroughUpstreamKind.SETTINGS_SCHEMA, "passthrough",
         TlsPassthroughUpstreamKind.FORWARD_HOST.getInputName());
     public static final Kind DEV_NAMESPACE = declare(DevNamespaceUpstreamKind.ID,
-        DevNamespaceUpstreamKind.SETTINGS_SCHEMA, "site_dev_namespace_set");
+        DevNamespaceUpstreamKind.SETTINGS_SCHEMA, "dev_namespace");
 
     private SiteKindWrites() {
     }
@@ -133,10 +133,17 @@ public final class SiteKindWrites {
         return SITES.kinds();
     }
 
-    private static @NonNull Kind declare(@NonNull Identifier kind, @NonNull Schema schema, @NonNull String tool,
+    /**
+     * Declares a site kind's writes: operations {@code create_site_<kind>} and {@code change_site_<kind>} (stored ids,
+     * never renamed), and a tool named by the site's assistant noun, {@code address_<kind>_set}, whose former name
+     * {@code site_<kind>_set} keeps answering.
+     */
+    private static @NonNull Kind declare(@NonNull Identifier kind, @NonNull Schema schema, @NonNull String suffix,
                                          @NonNull String @NonNull ... needs) {
-        String word = tool.substring(0, tool.length() - "_set".length());
-        return SITES.kind(kind, schema, word, tool, HohenheimMicrocopy.HOHENHEIM.of("site_thing_" + word), needs);
+        String word = "site_" + suffix;
+        return SITES.kind(kind, schema, word, AssistantNoun.of(SiteModel.MODEL_ID) + "_" + suffix + "_set",
+            HohenheimMicrocopy.HOHENHEIM.of("mcp_tool_" + word + "_set"),
+            HohenheimMicrocopy.HOHENHEIM.of("site_thing_" + word), needs);
     }
 
     /** @return whether a site of the kind is reached on public ports of its own, never at an address */

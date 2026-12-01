@@ -347,7 +347,7 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
             assertThat(trashed.statusCode()).as("step 2b: its address opens nothing").isEqualTo(404);
             assertThat(trashed.body().replace(token, "T")).as("step 2b: as a link that does not exist")
                 .isEqualTo(wrong.body().replace("znsl_nothing" + fixture.tag, "T"));
-            McpHttpSession.Answer restored = admin.call("site_restore", Map.of("code", siteCode));
+            McpHttpSession.Answer restored = admin.call("address_restore", Map.of("code", siteCode));
             assertThat(restored.error()).as("step 2b: restored " + restored.text()).isFalse();
             assertThat(admin.call("list", Map.of("kind", "tv_link")).text()).as("step 2b: back with its site")
                 .contains(code);

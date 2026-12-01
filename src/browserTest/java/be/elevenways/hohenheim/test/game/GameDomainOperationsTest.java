@@ -654,7 +654,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 assertThat(refusal(admin, "game_address_set", Map.of("address", "nowhere-" + tag + ".test",
                     "backend_app", heliodorCode, "proxy_app", proxyCode))).as("step 9b: a host name nothing holds,"
                     + " and how an address is made").contains("Nothing here is named nowhere-" + tag + ".test")
-                    .contains("No address has that host name: an address is made first, on a site (address_set");
+                    .contains("No hostname has that name: a hostname is made first, on an address (hostname_set");
                 String byName = called(admin, "game_address_set", Map.of("address", survival,
                     "backend_app", heliodorCode, "proxy_app", proxyCode), "step 9b");
                 answers.add(byName);

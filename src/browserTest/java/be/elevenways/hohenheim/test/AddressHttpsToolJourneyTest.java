@@ -25,7 +25,7 @@ import static be.elevenways.hohenheim.test.HohenheimAppPartToolsTest.codeIn;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * An address made by address_set gets its certificate as the "Put online" wizard gives one, through the same orderer:
+ * An address made by hostname_set gets its certificate as the "Put online" wizard gives one, through the same orderer:
  * ordered by default, a refused order (Let's Encrypt switched off, as the wizard's tests keep it) never undoing the
  * address, and the answer saying in plain words what HTTPS gives it, with the call that orders one; a name a working
  * certificate already covers answers that it works. Let's Encrypt itself is never called.
@@ -60,7 +60,7 @@ class AddressHttpsToolJourneyTest extends HohenheimHttpTestBase {
             // 1. Created with the wizard's default (automatic) while Let's Encrypt is off: the order is refused, the
             //    address stays, and the answer says why and which call orders one later.
             String hostname = "shop." + tag + ".address-https.test";
-            McpHttpSession.Answer automatic = admin.call("address_set", Map.of("site", siteCode, "hostname",
+            McpHttpSession.Answer automatic = admin.call("hostname_set", Map.of("address", siteCode, "hostname",
                 hostname));
             assertThat(automatic.error()).as("step 1: " + automatic.text()).isFalse();
             String code = codeIn(automatic.text(), "D");
@@ -70,7 +70,7 @@ class AddressHttpsToolJourneyTest extends HohenheimHttpTestBase {
             made.push(address);
             assertThat(automatic.text()).as("step 1: why there is no certificate, and the retry")
                 .contains("It has no certificate yet. Let's Encrypt is switched off in Settings.")
-                .contains("certificate_order address=" + code);
+                .contains("certificate_order hostname=" + code);
 
             // 2. A name a working certificate already covers, created with https later: HTTPS works, by that
             //    certificate's code.
@@ -83,7 +83,7 @@ class AddressHttpsToolJourneyTest extends HohenheimHttpTestBase {
             made.push(cert);
             String certCode = Objects.requireNonNull(RecordCodes.codeUnjudged(CertificateModel.MODEL_ID,
                 String.valueOf((Object) cert.get(CertificateModel.ID))));
-            McpHttpSession.Answer covered = admin.call("address_set", Map.of("site", siteCode, "hostname",
+            McpHttpSession.Answer covered = admin.call("hostname_set", Map.of("address", siteCode, "hostname",
                 "covered." + tag + ".address-https.test", "https", "later"));
             assertThat(covered.error()).as("step 2: " + covered.text()).isFalse();
             made.push(Objects.requireNonNull(Models.get(SiteDomainModel.class).find()
@@ -92,7 +92,7 @@ class AddressHttpsToolJourneyTest extends HohenheimHttpTestBase {
                 .contains("HTTPS works: certificate " + certCode + " covers it.");
 
             // 3. A choice the wizard does not offer here is refused by the argument's name.
-            McpHttpSession.Answer wildcard = admin.call("address_set", Map.of("site", siteCode, "hostname",
+            McpHttpSession.Answer wildcard = admin.call("hostname_set", Map.of("address", siteCode, "hostname",
                 "other." + tag + ".address-https.test", "https", "wildcard"));
             assertThat(wildcard.error()).as("step 3: " + wildcard.text()).isTrue();
             assertThat(wildcard.text()).as("step 3: names the argument").contains("https");

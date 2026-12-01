@@ -45,7 +45,7 @@ import static be.elevenways.hohenheim.test.HohenheimAppPartToolsTest.codeIn;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A new address gets its certificate as the "Put online" wizard gives one, by address_set and by the panel's own
+ * A new address gets its certificate as the "Put online" wizard gives one, by hostname_set and by the panel's own
  * "Add address" form alike, through the wizard's orderer against the fake CA: ordered by default and then HTTPS works,
  * none for "Not now", each said in the toast or the answer; a person who manages the site but is no administrator
  * gets the address and no certificate, as the wizard gives him no address at all.
@@ -103,11 +103,11 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
-            // 1. address_set with the wizard's default: the certificate is ordered and the answer says HTTPS works,
+            // 1. hostname_set with the wizard's default: the certificate is ordered and the answer says HTTPS works,
             //    by the certificate's code.
             String byTool = "tool." + zone;
             hostnames.add(byTool);
-            McpHttpSession.Answer ordered = admin.call("address_set", Map.of("site", siteCode, "hostname", byTool));
+            McpHttpSession.Answer ordered = admin.call("hostname_set", Map.of("address", siteCode, "hostname", byTool));
             assertThat(ordered.error()).as("step 1: " + ordered.text()).isFalse();
             assertThat(ordered.text()).as("step 1: HTTPS works").containsPattern("HTTPS works: certificate C\\d+ covers"
                 + " it\\.");
@@ -167,7 +167,7 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
             String his = "his." + zone;
             hostnames.add(his);
             asked = ca.requests().size();
-            McpHttpSession.Answer added = manager.call("address_set", Map.of("site", siteCode, "hostname", his));
+            McpHttpSession.Answer added = manager.call("hostname_set", Map.of("address", siteCode, "hostname", his));
             assertThat(added.error()).as("step 4: " + added.text()).isFalse();
             assertThat(added.text()).as("step 4: no certificate, said plainly")
                 .contains("It has no certificate yet: an administrator gets one for it.");
@@ -175,7 +175,7 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
             assertThat(hisAddress).as("step 4: the address is his").isNotNull();
             assertThat(CertificateCoverage.coveringCertificate(his)).as("step 4: no certificate").isNull();
             assertThat(ca.requests()).as("step 4: the CA was not asked").hasSize(asked);
-            McpHttpSession.Answer chosen = manager.call("address_set", Map.of("site", siteCode, "hostname",
+            McpHttpSession.Answer chosen = manager.call("hostname_set", Map.of("address", siteCode, "hostname",
                 "chosen." + zone, "https", "later"));
             assertThat(chosen.error()).as("step 4: the choice is an administrator's " + chosen.text()).isTrue();
             assertThat(chosen.text()).as("step 4: named").contains("https");

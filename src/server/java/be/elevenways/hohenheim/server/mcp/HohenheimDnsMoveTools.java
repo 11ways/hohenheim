@@ -7,8 +7,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.List;
 
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.DOMAIN;
+
 /**
- * Hohenheim's hand-declared tool that moves a DNS zone between two Hohenheims, over the operation the zone page's
+ * Hohenheim's hand-declared tool that moves a domain between two Hohenheims, over the operation the zone page's
  * Take over action places; {@link HohenheimTools} offers it beside its own.
  *
  * AIDEV-NOTE: a declaration only, as in HohenheimTools: who may, what is checked and the move itself are the
@@ -24,9 +26,10 @@ final class HohenheimDnsMoveTools {
 
     /** @return every tool of this class, in the order an assistant is offered them */
     static @NonNull List<McpHostTool> declared() {
-        McpHostTool takeOver = McpCodeTool.builder("dns_zone_take_over",
+        McpHostTool takeOver = McpCodeTool.builder("domain_take_over",
                 HohenheimTools.words("mcp_tool_dns_zone_take_over"), HohenheimTools.writes())
-            .subject("dns_zone", HohenheimTools.words("mcp_code_dns_zone_take_over"))
+            .subject(DOMAIN.word(), HohenheimTools.words("mcp_code_dns_zone_take_over"))
+            .formerArgument(DOMAIN.former(), DOMAIN.word())
             .route(DnsOperations.TAKE_OVER, HohenheimMcpAnswers::told)
             .build();
         return List.of(takeOver);

@@ -77,10 +77,10 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
                 "Mcp Host Customer");
 
             // 1. A host is added by name; a create without one is refused in the spec's words.
-            assertThat(admin.call("host_set", Map.of("ssh_target", "root@192.0.2.7")).text())
-                .as("step 1: a create without its name").contains("To create a host, give name.");
+            assertThat(admin.call("server_set", Map.of("ssh_target", "root@192.0.2.7")).text())
+                .as("step 1: a create without its name").contains("To create a server, give name.");
             String gammaName = PREFIX + "gamma-" + tag;
-            McpHttpSession.Answer added = admin.call("host_set", Map.of("name", gammaName, "runtime", "docker",
+            McpHttpSession.Answer added = admin.call("server_set", Map.of("name", gammaName, "runtime", "docker",
                 "ssh_target", "root@192.0.2.7", "posture", HostModel.POSTURE_SHARED_CONTAINER));
             assertThat(added.error()).as("step 1: " + added.text()).isFalse();
             Row gammaRow = Objects.requireNonNull(Models.get(HostModel.class).findByName(gammaName));
@@ -90,11 +90,11 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             assertThat(added.text()).as("step 1: the answer names the code").contains(gamma);
 
             // 2. A change writes what it sends; a hostname where an address belongs is refused by its argument.
-            McpHttpSession.Answer badAddress = admin.call("host_set", Map.of("code", gamma,
+            McpHttpSession.Answer badAddress = admin.call("server_set", Map.of("code", gamma,
                 "public_ipv4", "example.org"));
             assertThat(badAddress.error()).as("step 2: " + badAddress.text()).isTrue();
             assertThat(badAddress.text()).as("step 2: the argument is named").contains("public_ipv4: ");
-            McpHttpSession.Answer addressed = admin.call("host_set", Map.of("code", gamma,
+            McpHttpSession.Answer addressed = admin.call("server_set", Map.of("code", gamma,
                 "public_ipv4", "203.0.113.5"));
             assertThat(addressed.error()).as("step 2: " + addressed.text()).isFalse();
             assertThat((String) Models.get(HostModel.class).findById(gammaId).get(HostModel.PUBLIC_IPV4))
@@ -102,19 +102,19 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
 
             // 3. Its shared containers' risk is accepted by typing its name; another word is refused by its argument,
             //    a call whose other setting is refused accepts nothing, and a customer accepts nothing at all.
-            McpHttpSession.Answer mistyped = admin.call("host_set", Map.of("code", gamma, "accept_posture", "nope"));
+            McpHttpSession.Answer mistyped = admin.call("server_set", Map.of("code", gamma, "accept_posture", "nope"));
             assertThat(mistyped.error()).as("step 3: " + mistyped.text()).isTrue();
             // Words that open with the argument's name carry no "accept_posture: " prefix (zenit-ai 5cc6dbf).
             assertThat(mistyped.text()).as("step 3: the argument is named, once")
                 .startsWith("accept_posture ").doesNotContain("accept_posture: ");
-            McpHttpSession.Answer halfRefused = admin.call("host_set", Map.of("code", gamma,
+            McpHttpSession.Answer halfRefused = admin.call("server_set", Map.of("code", gamma,
                 "accept_posture", gammaName, "public_ipv4", "example.org"));
             assertThat(halfRefused.error()).as("step 3: " + halfRefused.text()).isTrue();
-            assertThat(customer.call("host_set", Map.of("code", gamma, "accept_posture", gammaName)).error())
+            assertThat(customer.call("server_set", Map.of("code", gamma, "accept_posture", gammaName)).error())
                 .as("step 3: a customer accepts no host's risk").isTrue();
             assertThat(HostModel.postureAcknowledged(Models.get(HostModel.class).findById(gammaId)))
                 .as("step 3: nothing accepted yet").isFalse();
-            McpHttpSession.Answer accepted = admin.call("host_set", Map.of("code", gamma,
+            McpHttpSession.Answer accepted = admin.call("server_set", Map.of("code", gamma,
                 "accept_posture", gammaName));
             assertThat(accepted.error()).as("step 3: " + accepted.text()).isFalse();
             assertThat(HostModel.postureAcknowledged(Models.get(HostModel.class).findById(gammaId)))
@@ -122,16 +122,16 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
 
             // 4. describe names the host's calls; its SSH host key is pinned, unconfirmed.
             assertThat(admin.call("describe", Map.of("code", gamma)).text()).as("step 4: describe names them")
-                .contains("host_set code=" + gamma).contains("host_trust code=" + gamma)
-                .contains("host_client_key_reset code=" + gamma);
+                .contains("server_set code=" + gamma).contains("server_trust code=" + gamma)
+                .contains("server_client_key_reset code=" + gamma);
             HostPins.apply(Models.get(HostModel.class).findById(gammaId), HostTrustSlot.SSH, PINNED_KEY,
                 "sha256:fixture");
 
             // 5. A kind the host lacks, and a fingerprint that is neither pinned nor presented, are refused; nothing
             //    was trusted.
-            assertThat(admin.call("host_trust", Map.of("code", gamma, "kind", "incus")).error())
+            assertThat(admin.call("server_trust", Map.of("code", gamma, "kind", "incus")).error())
                 .as("step 5: no Incus daemon").isTrue();
-            McpHttpSession.Answer wrong = admin.call("host_trust",
+            McpHttpSession.Answer wrong = admin.call("server_trust",
                 Map.of("code", gamma, "kind", "ssh", "fingerprint", "sha256:other"));
             assertThat(wrong.error()).as("step 5: " + wrong.text()).isTrue();
             assertThat(wrong.text()).as("step 5: the argument is named").contains("fingerprint: ")
@@ -139,7 +139,7 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             assertThat(verified(gammaId)).as("step 5: still unconfirmed").isFalse();
 
             // 6. The pinned fingerprint confirms the pin.
-            McpHttpSession.Answer confirmed = admin.call("host_trust",
+            McpHttpSession.Answer confirmed = admin.call("server_trust",
                 Map.of("code", gamma, "kind", "ssh", "fingerprint", "sha256:fixture"));
             assertThat(confirmed.error()).as("step 6: " + confirmed.text()).isFalse();
             assertThat(verified(gammaId)).as("step 6: confirmed").isTrue();
@@ -149,7 +149,7 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             presented.set(HostModel.HOST_KEY_OFFERED, CHANGED_KEY);
             Models.get(HostModel.class).save(presented);
             String changed = HostKeys.fingerprintOf(CHANGED_KEY);
-            McpHttpSession.Answer adopted = admin.call("host_trust",
+            McpHttpSession.Answer adopted = admin.call("server_trust",
                 Map.of("code", gamma, "kind", "ssh", "fingerprint", changed));
             assertThat(adopted.error()).as("step 7: " + adopted.text()).isFalse();
             Row repinned = Models.get(HostModel.class).findById(gammaId);
@@ -159,27 +159,27 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
 
             // 8. A new SSH client key; the Incus kind is refused on a Docker host.
             String before = repinned.get(HostModel.IDENTITY_PUBLIC_KEY);
-            McpHttpSession.Answer reset = admin.call("host_client_key_reset", Map.of("code", gamma, "kind", "ssh"));
+            McpHttpSession.Answer reset = admin.call("server_client_key_reset", Map.of("code", gamma, "kind", "ssh"));
             assertThat(reset.error()).as("step 8: " + reset.text()).isFalse();
             assertThat((String) Models.get(HostModel.class).findById(gammaId).get(HostModel.IDENTITY_PUBLIC_KEY))
                 .as("step 8: a new public key").isNotBlank().isNotEqualTo(before);
-            assertThat(admin.call("host_client_key_reset", Map.of("code", gamma, "kind", "incus")).error())
+            assertThat(admin.call("server_client_key_reset", Map.of("code", gamma, "kind", "incus")).error())
                 .as("step 8: no Incus certificate").isTrue();
 
             // 9. Leftovers and install media are an Incus host's: a Docker host is refused. On an Incus host a
             //    private URL is refused by its argument before any daemon is asked, and a removal takes no url.
-            assertThat(admin.call("host_leftover_cleanup", Map.of("code", gamma)).error())
+            assertThat(admin.call("server_leftover_cleanup", Map.of("code", gamma)).error())
                 .as("step 9: leftovers of a Docker host").isTrue();
-            assertThat(admin.call("host_media_set", Map.of("host", gamma, "name", "debian",
+            assertThat(admin.call("server_media_set", Map.of("host", gamma, "name", "debian",
                 "url", "https://example.org/debian.iso")).error()).as("step 9: media on a Docker host").isTrue();
             int incusId = HostFixtures.admittedIncusHost(PREFIX + "incus-" + tag);
             cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), incusId));
             String incus = HohenheimMcpTest.code(HostModel.MODEL_ID, incusId, operator);
-            McpHttpSession.Answer privateUrl = admin.call("host_media_set", Map.of("host", incus, "name", "debian",
+            McpHttpSession.Answer privateUrl = admin.call("server_media_set", Map.of("host", incus, "name", "debian",
                 "url", "http://10.1.2.3/debian.iso"));
             assertThat(privateUrl.error()).as("step 9: " + privateUrl.text()).isTrue();
             assertThat(privateUrl.text()).as("step 9: the argument is named").contains("url: ");
-            McpHttpSession.Answer removeWithUrl = admin.call("host_media_set", Map.of("host", incus, "name", "debian",
+            McpHttpSession.Answer removeWithUrl = admin.call("server_media_set", Map.of("host", incus, "name", "debian",
                 "remove", true, "url", "https://example.org/debian.iso"));
             assertThat(removeWithUrl.error()).as("step 9: " + removeWithUrl.text()).isTrue();
             assertThat(removeWithUrl.text()).as("step 9: the argument is named").contains("url");
@@ -189,18 +189,18 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             int betaId = HostFixtures.admittedDockerHost(PREFIX + "beta-" + tag, 16L * 1024);
             cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), betaId));
             String beta = HohenheimMcpTest.code(HostModel.MODEL_ID, betaId, operator);
-            McpHttpSession.Answer mixed = admin.call("host_admission_set",
+            McpHttpSession.Answer mixed = admin.call("server_admission_set",
                 Map.of("code", beta, "state", "admitted", "move_apps_off", true));
             assertThat(mixed.error()).as("step 10: " + mixed.text()).isTrue();
             assertThat(mixed.text()).as("step 10: the argument is named").contains("move_apps_off");
-            McpHttpSession.Answer drained = admin.call("host_admission_set",
+            McpHttpSession.Answer drained = admin.call("server_admission_set",
                 Map.of("code", beta, "state", "paused", "move_apps_off", true));
             assertThat(drained.error()).as("step 10: " + drained.text()).isFalse();
             assertThat(drained.text()).as("step 10: what moved").contains("drained");
             assertThat(admission(betaId)).as("step 10: paused").isEqualTo(HostModel.ADMISSION_CORDONED);
-            assertThat(admin.call("host_admission_set", Map.of("code", beta, "state", "paused")).error())
+            assertThat(admin.call("server_admission_set", Map.of("code", beta, "state", "paused")).error())
                 .as("step 10: already paused").isTrue();
-            McpHttpSession.Answer resumed = admin.call("host_admission_set",
+            McpHttpSession.Answer resumed = admin.call("server_admission_set",
                 Map.of("code", beta, "state", "admitted"));
             assertThat(resumed.error()).as("step 10: " + resumed.text()).isFalse();
             assertThat(admission(betaId)).as("step 10: admitted").isEqualTo(HostModel.ADMISSION_ADMITTED);
@@ -261,14 +261,14 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("stack_set", Map.of("code", stack, "description", "web front")).error())
                 .as("step 13: described").isFalse();
 
-            // 14. While the stack deploys, a new host is refused by its argument: it would orphan the old host's
+            // 14. While the stack deploys, a new server is refused by its argument: it would orphan the old server's
             //     containers.
             Row deploying = Models.get(StackModel.class).findById(stackId);
             deploying.set(StackModel.STATUS, StackModel.STATUS_DEPLOYING);
             Models.get(StackModel.class).save(deploying);
-            McpHttpSession.Answer moved = admin.call("stack_set", Map.of("code", stack, "host", beta));
+            McpHttpSession.Answer moved = admin.call("stack_set", Map.of("code", stack, "server", beta));
             assertThat(moved.error()).as("step 14: " + moved.text()).isTrue();
-            assertThat(moved.text()).as("step 14: the argument is named").contains("host: ")
+            assertThat(moved.text()).as("step 14: the argument is named").contains("server: ")
                 .contains("another host");
             assertThat((Integer) Models.get(StackModel.class).findById(stackId).get(StackModel.HOST_ID))
                 .as("step 14: it stayed").isEqualTo(HostModel.localHostId());
@@ -297,10 +297,10 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             Models.get(StackModel.class).save(refreshedStack);
 
             // 16. A customer's key is refused what the panel refuses him: a host's admission, a new host or project.
-            assertThat(customer.call("host_admission_set", Map.of("code", beta, "state", "paused")).error())
+            assertThat(customer.call("server_admission_set", Map.of("code", beta, "state", "paused")).error())
                 .as("step 16: a customer pauses no host").isTrue();
             assertThat(admission(betaId)).as("step 16: nothing changed").isEqualTo(HostModel.ADMISSION_ADMITTED);
-            assertThat(customer.call("host_set", Map.of("name", PREFIX + "theirs-" + tag,
+            assertThat(customer.call("server_set", Map.of("name", PREFIX + "theirs-" + tag,
                 "ssh_target", "root@192.0.2.8")).error()).as("step 16: a customer adds no host").isTrue();
             assertThat(Models.get(HostModel.class).findByName(PREFIX + "theirs-" + tag)).as("step 16: none")
                 .isNull();

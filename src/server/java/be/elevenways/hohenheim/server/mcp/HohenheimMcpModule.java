@@ -187,7 +187,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         sources.add(OperationRuns.started());
         // AIDEV-NOTE: an operation a hand-declared tool routes (HohenheimTools) is placed there and never here, so
         // each is reached by exactly one tool and argument value (HohenheimMcpTest pins it).
-        // A create from a template is hand-declared (HohenheimTools): its host and project go by the argument names
+        // A create from a template is hand-declared (HohenheimTools): its server and project go by the argument names
         // every creating tool uses.
         List<Operation<?, ?, ?>> placed = new ArrayList<>(List.of(SiteOperations.CLONE));
         // Every tool of the server names its record by code, as the hand-declared ones do (SPEC-RULES "Parameters").
@@ -220,7 +220,8 @@ public final class HohenheimMcpModule implements ZenitModule {
             .saysVersionOnce()
             // The opening words of the spec (scratch render.py HEAD); the version's sentence is saysVersionOnce's.
             .instructions(codes(),
-                "A HOST is a machine apps run on.",
+                "A SERVER is a machine apps run on; a HOHENHEIM is one installation of this program. An ADDRESS is"
+                    + " what visitors reach (a site), at one or more HOSTNAMES; a DOMAIN is a DNS zone.",
                 "request is your own id for a call, a UUID: the same id again answers the first result instead of"
                     + " acting twice.",
                 "A _set tool that takes code creates a record when code is left out and changes only what you send"
@@ -231,10 +232,9 @@ public final class HohenheimMcpModule implements ZenitModule {
                 "Creating an app does not deploy it: call deploy and follow its run with "
                     + OperationRunOperations.READ.assistantName() + "; describe with a code says what you can do to"
                     + " that record now, each as the exact tool call.",
-                "No tool links two Hohenheims: an administrator does it in the panel under Servers, with Let another"
-                    + " Hohenheim manage this server on the server to be managed (it shows a join code) and Add a"
-                    + " Hohenheim server on the managing one. Once linked, every tool here works on the other's"
-                    + " things by their codes.")
+                "No tool links two Hohenheims: an administrator does it in the panel under Servers, on both of them"
+                    + " (the Hohenheim to be managed shows a join code). Once linked, every tool here works on the"
+                    + " other's things by their codes.")
             .build());
     }
 

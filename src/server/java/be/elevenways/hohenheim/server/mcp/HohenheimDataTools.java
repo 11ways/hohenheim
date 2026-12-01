@@ -26,9 +26,13 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.ADDRESS;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.DATABASE_SERVER;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.SERVER;
+
 /**
  * Hohenheim's hand-declared tools over its data: databases, their dumps, snapshots, an app's files and the move of an
- * app to another host, each over the operations the panel runs; {@link HohenheimTools} offers them beside its own.
+ * app to another server, each over the operations the panel runs; {@link HohenheimTools} offers them beside its own.
  *
  * AIDEV-NOTE: declarations only, as in HohenheimTools: a gate, a check or a writer of a tool here is its operation's.
  *
@@ -59,6 +63,8 @@ final class HohenheimDataTools {
         McpHostTool dumpRestore = McpCodeTool.builder("database_dump_restore",
                 HohenheimTools.words("mcp_tool_database_dump_restore"), HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_database_dump"))
+            .argument(DatabaseDumpParts.DUMP_SITE.name(), ADDRESS.word())
+            .formerArgument(ADDRESS.former(), ADDRESS.word())
             .flag(IN_PLACE, HohenheimTools.words("mcp_in_place_dump"))
             .route(DatabaseDumpParts.RESTORE_TO_NEW, null, IN_PLACE, "false")
             .route(DatabaseDumpParts.RESTORE_IN_PLACE, null, IN_PLACE, "true")
@@ -113,11 +119,15 @@ final class HohenheimDataTools {
         McpHostTool move = McpCodeTool.builder("app_move", HohenheimTools.words("mcp_tool_app_move"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_app_move"))
+            .argument(InstanceOperations.TARGET_HOST.name(), SERVER.word())
+            .formerArgument(SERVER.former(), SERVER.word())
             .route(InstanceOperations.MIGRATE, HohenheimDataTools::moved)
             .build();
         McpHostTool databaseSet = McpCodeTool.builder("database_set", HohenheimTools.words("mcp_tool_database_set"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_database_set"))
+            .formerArgument(SERVER.former(), SERVER.word())
+            .formerArgument(DATABASE_SERVER.former(), DATABASE_SERVER.word())
             .creates(DatabaseRecordWrites.DATABASES.create(), null, List.of(DatabaseModel.NAME.getInputName(),
                 DatabaseModel.ENGINE.getInputName()), HohenheimTools.words("database_thing"))
             .route(DatabaseRecordWrites.DATABASES.change(), HohenheimMcpAnswers::changed)
@@ -125,6 +135,7 @@ final class HohenheimDataTools {
         McpHostTool engineSet = McpCodeTool.builder("database_server_set",
                 HohenheimTools.words("mcp_tool_database_engine_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_database_engine_set"))
+            .formerArgument(SERVER.former(), SERVER.word())
             .creates(DatabaseRecordWrites.ENGINES.create(), null, List.of(DatabaseEngineModel.NAME.getInputName(),
                 DatabaseEngineModel.ENGINE.getInputName()), HohenheimTools.words("database_engine_thing"))
             .route(DatabaseRecordWrites.ENGINES.change(), HohenheimMcpAnswers::changed)
@@ -148,6 +159,8 @@ final class HohenheimDataTools {
         McpHostTool backupRestore = McpCodeTool.builder("backup_restore",
                 HohenheimTools.words("mcp_tool_backup_restore"), HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_backup_restore"))
+            .argument(InstanceBackupOperations.RESTORE_HOST.name(), SERVER.word())
+            .formerArgument(SERVER.former(), SERVER.word())
             .flag(IN_PLACE, HohenheimTools.words("mcp_in_place_backup"))
             .route(InstanceBackupOperations.RESTORE_BACKUP, null, IN_PLACE, "false")
             .route(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE, null, IN_PLACE, "true")
@@ -156,12 +169,12 @@ final class HohenheimDataTools {
             snapshotSet, snapshotRestore, fileRead, fileWrite, fileDelete, fileMove, move);
     }
 
-    /** The host an app now runs on, by its code; its name is what someone typed. */
+    /** The server an app now runs on, by its code; its name is what someone typed. */
     private static @NonNull McpResponse moved(@NonNull McpToolContext context, @Nullable Integer host) {
         McpResponse response = McpResponse.create();
         String code = host == null ? null : RecordCodes.codeUnjudged(HostModel.MODEL_ID, String.valueOf(host));
         if (host == null || code == null) return response.line("moved");
-        return response.untrustedLine("now runs on host " + code + ": ", "host", HostModel.nameOf(host));
+        return response.untrustedLine("now runs on server " + code + ": ", "server", HostModel.nameOf(host));
     }
 
     /** The snapshot a call took or changed, by its code. */

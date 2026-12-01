@@ -26,6 +26,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.ADDRESS;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.DOMAIN;
+
 /**
  * Hohenheim's hand-declared tools over a site's traffic and a zone's questions: the access log read and the counted
  * totals; {@link HohenheimTools} offers them beside its own.
@@ -46,20 +49,23 @@ final class HohenheimTrafficTools {
         McpHostTool accessLog = McpCodeTool.builder("access_log_read", HohenheimTools.words("mcp_tool_access_log_read")
                     .withArg("lines", SiteAccessLogOperations.PAGE_LINES).withArg("bound", AccessLogReader.SCAN_BYTES),
                 McpHostTool.Annotations.ofReadOnly())
-            .subject("site", HohenheimTools.words("mcp_code_access_log_site"))
+            .subject(ADDRESS.word(), HohenheimTools.words("mcp_code_access_log_site"))
+            .formerArgument(ADDRESS.former(), ADDRESS.word())
             .route(SiteAccessLogOperations.READ, HohenheimTrafficTools::lines)
             .build();
         // A call naming no site reads every site at once, an administrator's read.
         McpHostTool traffic = McpCodeTool.builder("traffic_read", HohenheimTools.words("mcp_tool_traffic_read")
                     .withArg("rows", TrafficReads.TOP_ROWS), McpHostTool.Annotations.ofReadOnly())
-            .subject("site", HohenheimTools.words("mcp_code_traffic_site"))
+            .subject(ADDRESS.word(), HohenheimTools.words("mcp_code_traffic_site"))
+            .formerArgument(ADDRESS.former(), ADDRESS.word())
             .route(TrafficReads.READ_SITE, HohenheimTrafficTools::siteTraffic)
             .routeWithoutRecord(TrafficReads.READ_SERVER, HohenheimTrafficTools::siteTraffic)
             .build();
-        McpHostTool zoneQueries = McpCodeTool.builder("dns_zone_queries_read",
+        McpHostTool zoneQueries = McpCodeTool.builder("domain_queries_read",
                 HohenheimTools.words("mcp_tool_dns_zone_queries_read").withArg("rows", TrafficReads.TOP_ROWS),
                 McpHostTool.Annotations.ofReadOnly())
-            .subject("dns_zone", HohenheimTools.words("mcp_code_dns_zone_queries"))
+            .subject(DOMAIN.word(), HohenheimTools.words("mcp_code_dns_zone_queries"))
+            .formerArgument(DOMAIN.former(), DOMAIN.word())
             .route(TrafficReads.READ_ZONE, HohenheimTrafficTools::zoneQuestions)
             .build();
         return List.of(accessLog, traffic, zoneQueries);

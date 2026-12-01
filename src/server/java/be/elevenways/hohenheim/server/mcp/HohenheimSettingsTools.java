@@ -52,18 +52,23 @@ final class HohenheimSettingsTools {
                 null), HohenheimTools.words("mcp_settings_section"), sections), HohenheimSettingsTools::read));
         for (HohenheimSettingsSections section : HohenheimSettingsSections.values()) {
             if (!section.settingsDeclaredHere()) continue;
-            String name = "settings_" + section.key() + "_set";
-            SettingsOperations.Write write = SettingsOperations.write(declared(name, "settings_set", section.label()),
+            // The operation keeps the id the key names (stored); the tool follows the board's word, its key's name
+            // answering as a former one where they differ.
+            String id = "settings_" + section.key() + "_set";
+            String name = "settings_" + section.toolWord() + "_set";
+            SettingsOperations.Write write = SettingsOperations.write(declared(id, "settings_set", section.label()),
                 section.section());
             if (write == null) continue;
-            tools.add(McpCodeTool.single(name, HohenheimTools.words("mcp_tool_" + name), HohenheimTools.writes(),
-                write.operation(), HohenheimSettingsTools::written, write.refused()));
+            McpCodeTool.Builder tool = McpCodeTool.builder(name, HohenheimTools.words("mcp_tool_" + id),
+                HohenheimTools.writes());
+            if (!id.equals(name)) tool.formerlyNamed(id);
+            tools.add(tool.single(write.operation(), HohenheimSettingsTools::written, write.refused()));
         }
         return tools;
     }
 
     /**
-     * @param id      the operation's id path, the tool's name
+     * @param id      the operation's id path, the key of its tool's description
      * @param word    the key of its words, shared by every section's write
      * @param section the section its words name, null for none
      * @return the declaration of a settings operation

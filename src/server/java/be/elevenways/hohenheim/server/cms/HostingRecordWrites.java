@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
+import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
@@ -33,8 +34,8 @@ import java.util.Set;
  */
 public final class HostingRecordWrites {
 
-    /** The argument naming the host a stack deploys to. */
-    public static final String HOST = "host";
+    /** The argument naming the server a stack deploys to. */
+    public static final String HOST = ToolArgumentWord.SERVER.word();
 
     /** The argument naming the stack a new service belongs to. */
     public static final String STACK = "stack";

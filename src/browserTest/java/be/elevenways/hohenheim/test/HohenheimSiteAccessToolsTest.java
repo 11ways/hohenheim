@@ -67,7 +67,7 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
             // 1. A passthrough site: made, read, changed; an access list is refused by name; trashed and purged.
-            McpHttpSession.Answer passthrough = admin.call("site_passthrough_set", Map.of("name",
+            McpHttpSession.Answer passthrough = admin.call("address_passthrough_set", Map.of("name",
                 PREFIX + "tls-" + tag, "forward_host", "backend.example.test", "forward_port", 8443));
             assertThat(passthrough.error()).as("step 1: " + passthrough.text()).isFalse();
             String tlsCode = HohenheimAppPartToolsTest.codeIn(passthrough.text(), "S");
@@ -75,11 +75,11 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), tlsId));
             assertThat(admin.call("read", Map.of("codes", List.of(tlsCode))).text()).as("step 1: read back")
                 .contains("backend.example.test").contains("8443");
-            McpHttpSession.Answer moved = admin.call("site_passthrough_set", Map.of("code", tlsCode,
+            McpHttpSession.Answer moved = admin.call("address_passthrough_set", Map.of("code", tlsCode,
                 "forward_port", 9443));
             assertThat(moved.error()).as("step 1: " + moved.text()).isFalse();
             assertThat(moved.text()).as("step 1: what changed").contains(tlsCode).contains("forward_port");
-            McpHttpSession.Answer listed = admin.call("site_passthrough_set", Map.of("code", tlsCode,
+            McpHttpSession.Answer listed = admin.call("address_passthrough_set", Map.of("code", tlsCode,
                 "sign_in_provider", "SP1"));
             assertThat(listed.error()).as("step 1: a passthrough takes no sign-in: " + listed.text()).isTrue();
             assertThat(listed.text()).as("step 1: the refusal names it").contains("sign_in_provider");
@@ -88,16 +88,16 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 .as("step 1: purged").isFalse();
 
             // 2. A dev namespace, its token given; a forward_host is refused by name; renamed; trashed.
-            McpHttpSession.Answer namespace = admin.call("site_dev_namespace_set", Map.of("name",
+            McpHttpSession.Answer namespace = admin.call("address_dev_namespace_set", Map.of("name",
                 PREFIX + "dev-" + tag, "registration_token", "zdev_" + tag));
             assertThat(namespace.error()).as("step 2: " + namespace.text()).isFalse();
             assertThat(namespace.text()).as("step 2: the token never comes back").doesNotContain("zdev_" + tag);
             String devCode = HohenheimAppPartToolsTest.codeIn(namespace.text(), "S");
             int devId = HohenheimAppPartToolsTest.keyOf(SiteModel.MODEL_ID, devCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), devId));
-            assertThat(admin.call("site_dev_namespace_set", Map.of("code", devCode, "forward_host", "x")).text())
+            assertThat(admin.call("address_dev_namespace_set", Map.of("code", devCode, "forward_host", "x")).text())
                 .as("step 2: the refusal names it").contains("forward_host");
-            assertThat(admin.call("site_dev_namespace_set", Map.of("code", devCode, "name",
+            assertThat(admin.call("address_dev_namespace_set", Map.of("code", devCode, "name",
                 PREFIX + "dev2-" + tag)).error()).as("step 2: renamed").isFalse();
             assertThat(admin.call("read", Map.of("codes", List.of(devCode))).text()).as("step 2: read back")
                 .contains(PREFIX + "dev2-" + tag).doesNotContain("zdev_" + tag);
@@ -105,7 +105,7 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
 
             // 2b. A dev namespace made without a token: Hohenheim makes one, which neither the answer nor the read
             //     carries; the creator's Dev sessions tab shows it once. A new one replaces it, by tool and by panel.
-            McpHttpSession.Answer minted = admin.call("site_dev_namespace_set", Map.of("name",
+            McpHttpSession.Answer minted = admin.call("address_dev_namespace_set", Map.of("name",
                 PREFIX + "devmade-" + tag));
             assertThat(minted.error()).as("step 2b: " + minted.text()).isFalse();
             String mintedCode = HohenheimAppPartToolsTest.codeIn(minted.text(), "S");
@@ -122,10 +122,10 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 HohenheimSlugs.Tab.DEV_SESSIONS).toUrl();
             assertThat(rendered(adminGet(devTab).body())).as("step 2b: shown on the Dev sessions tab").contains(first);
             assertThat(rendered(adminGet(devTab).body())).as("step 2b: and only once").doesNotContain(first);
-            assertThat(admin.call("site_dev_namespace_set", Map.of("code", mintedCode,
+            assertThat(admin.call("address_dev_namespace_set", Map.of("code", mintedCode,
                 SiteRegistrationTokens.REGENERATE, true, "name", "x")).error()).as("step 2b: a new token alone")
                 .isTrue();
-            McpHttpSession.Answer renewed = admin.call("site_dev_namespace_set", Map.of("code", mintedCode,
+            McpHttpSession.Answer renewed = admin.call("address_dev_namespace_set", Map.of("code", mintedCode,
                 SiteRegistrationTokens.REGENERATE, true));
             assertThat(renewed.error()).as("step 2b: " + renewed.text()).isFalse();
             String second = EnvironmentSecretsTest.tokenOf(mintedId);
@@ -210,13 +210,13 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 .as("step 5: the network rule first").isLessThan(sortOf(passwordId));
 
             // 6. The list guards a proxy site made with it, whose read names it; its description changed after.
-            McpHttpSession.Answer guarded = admin.call("site_proxy_set", Map.of("name", PREFIX + "site-" + tag,
+            McpHttpSession.Answer guarded = admin.call("address_proxy_set", Map.of("name", PREFIX + "site-" + tag,
                 "forward_host", "203.0.113.20", "forward_port", 8080, "access_list", listCode));
             assertThat(guarded.error()).as("step 6: " + guarded.text()).isFalse();
             String siteCode = HohenheimAppPartToolsTest.codeIn(guarded.text(), "S");
             int siteId = HohenheimAppPartToolsTest.keyOf(SiteModel.MODEL_ID, siteCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), siteId));
-            assertThat(admin.call("site_proxy_set", Map.of("code", siteCode, "description", "guarded")).error())
+            assertThat(admin.call("address_proxy_set", Map.of("code", siteCode, "description", "guarded")).error())
                 .as("step 6: changed, its list kept").isFalse();
             assertThat((Integer) HohenheimAppPartToolsTest.row(SiteModel.MODEL_ID, siteId)
                 .get(SiteModel.ACCESS_LIST_ID)).as("step 6: the site's list").isEqualTo(listId);
@@ -271,25 +271,25 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             //    pin lifted, a lift of what is not there refused; a hold on the whole site placed and lifted.
             int revision = SiteModel.REVISIONABLE.latestRevisionOf(Models.get(SiteModel.class), siteId);
             assertThat(revision).as("step 9: the site has a revision").isPositive();
-            McpHttpSession.Answer pinned = admin.call("site_revision_mark_set", Map.of("site", siteCode,
+            McpHttpSession.Answer pinned = admin.call("address_revision_mark_set", Map.of("site", siteCode,
                 "revision", revision, "mark", "pinned"));
             assertThat(pinned.error()).as("step 9: " + pinned.text()).isFalse();
             assertThat(pinned.text()).as("step 9: in force").contains("pinned");
-            admin.call("site_revision_mark_set", Map.of("site", siteCode, "revision", revision, "mark", "label",
+            admin.call("address_revision_mark_set", Map.of("site", siteCode, "revision", revision, "mark", "label",
                 "text", "release one"));
-            McpHttpSession.Answer relabelled = admin.call("site_revision_mark_set", Map.of("site", siteCode,
+            McpHttpSession.Answer relabelled = admin.call("address_revision_mark_set", Map.of("site", siteCode,
                 "revision", revision, "mark", "label", "text", "release two"));
             assertThat(relabelled.text()).as("step 9: the words replaced").contains("release two")
                 .doesNotContain("release one");
-            assertThat(admin.call("site_revision_mark_set", Map.of("site", siteCode, "revision", revision,
+            assertThat(admin.call("address_revision_mark_set", Map.of("site", siteCode, "revision", revision,
                 "mark", "pinned", "text", "x")).text()).as("step 9: the refusal names it").contains("text");
-            assertThat(admin.call("site_revision_mark_set", Map.of("site", siteCode, "revision", revision,
+            assertThat(admin.call("address_revision_mark_set", Map.of("site", siteCode, "revision", revision,
                 "mark", "pinned", "remove", true)).text()).as("step 9: lifted").doesNotContain("pinned");
-            assertThat(admin.call("site_revision_mark_set", Map.of("site", siteCode, "revision", revision,
+            assertThat(admin.call("address_revision_mark_set", Map.of("site", siteCode, "revision", revision,
                 "mark", "pinned", "remove", true)).error()).as("step 9: nothing to lift").isTrue();
-            assertThat(admin.call("site_revision_mark_set", Map.of("site", siteCode, "mark", "hold",
+            assertThat(admin.call("address_revision_mark_set", Map.of("site", siteCode, "mark", "hold",
                 "text", "audit")).text()).as("step 9: a hold on the whole site").contains("hold");
-            assertThat(admin.call("site_revision_mark_set", Map.of("site", siteCode, "mark", "hold",
+            assertThat(admin.call("address_revision_mark_set", Map.of("site", siteCode, "mark", "hold",
                 "remove", true)).error()).as("step 9: the hold lifted").isFalse();
 
             // 10. Sign-in providers: passwords never read back, kept when left empty; a proteus setting refused for a

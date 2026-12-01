@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.model;
 
+import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
@@ -49,6 +50,11 @@ public class SiteModel extends Model {
     /** THE short code a site is named by in an assistant's tools: "S12". */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
         RecordCodeBehaviour.allocated(MODEL_ID, "S"));
+
+    static {
+        // An assistant calls a site an address (board FO137); tools and kinds named site before keep answering.
+        AssistantNoun.declare(MODEL_ID, SiteModel.class, "address", "site");
+    }
 
     /** {@link #STATUS} value for an active site. */
     public static final String STATUS_ACTIVE = "active";

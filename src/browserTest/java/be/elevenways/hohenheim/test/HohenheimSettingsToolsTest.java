@@ -94,7 +94,7 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer low = admin.call("settings_apps_set", Map.of("reclaim_min_age_hours", 0));
             assertThat(low.error()).as("step 3: below its minimum: " + low.text()).isTrue();
             assertThat(low.text()).as("step 3: the refusal names it").contains("reclaim_min_age_hours");
-            McpHttpSession.Answer capacity = admin.call("settings_hosts_set", Map.of("host_memory_reserve_mb", 1536,
+            McpHttpSession.Answer capacity = admin.call("settings_servers_set", Map.of("host_memory_reserve_mb", 1536,
                 "memory_overcommit_ratio", 1.5));
             assertThat(capacity.error()).as("step 3: " + capacity.text()).isFalse();
             assertThat(admin.call("settings_read", Map.of("section", "hosts")).text()).as("step 3: read back")
@@ -165,7 +165,7 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
                 .doesNotContain("Settings, under Database");
         } finally {
             admin.call("settings_https_set", nulls("lets_encrypt_email"));
-            admin.call("settings_hosts_set", nulls("host_memory_reserve_mb", "memory_overcommit_ratio"));
+            admin.call("settings_servers_set", nulls("host_memory_reserve_mb", "memory_overcommit_ratio"));
             admin.call("settings_signin_set", nulls("access_key"));
             admin.call("settings_backups_set", dumpTarget == null ? nulls("backup_target")
                 : Map.of("backup_target", dumpTarget));
@@ -192,7 +192,7 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
         }
         int arguments = 0;
         for (HohenheimSettingsSections section : HohenheimSettingsSections.values()) {
-            String tool = "settings_" + section.key() + "_set";
+            String tool = "settings_" + section.toolWord() + "_set";
             if (!section.settingsDeclaredHere()) {
                 assertThat(schemas).as("step 1: " + section.key() + " has no write here").doesNotContainKey(tool);
                 continue;
@@ -217,7 +217,7 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
             arguments += taken.size();
         }
         assertThat(arguments).as("step 3: the sections' settings were read").isGreaterThan(80);
-        assertThat(schemas.get("settings_hosts_set")).as("step 3: the capacity settings are arguments")
+        assertThat(schemas.get("settings_servers_set")).as("step 3: the capacity settings are arguments")
             .contains("host_memory_reserve_mb", "memory_overcommit_ratio");
     }
 

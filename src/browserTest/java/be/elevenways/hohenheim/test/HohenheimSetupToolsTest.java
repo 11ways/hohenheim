@@ -82,7 +82,7 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             // 0. The panel's one-button key negotiation is an argument of dns_peer_set now, no tool of its own.
             assertThat(admin.toolNames()).as("step 0: the new tools are offered")
                 .contains("template_variable_set", "template_database_set", "game_address_set", "build_hook_set",
-                    "quota_set", "certificate_set", "certificate_sign", "dns_zone_import", "dns_peer_set")
+                    "quota_set", "certificate_set", "certificate_sign", "domain_import", "dns_peer_set")
                 .doesNotContain("dns_peer_negotiate_key");
 
             int templateId = HohenheimDataToolsTest.record(InstanceTemplateModel.class, cleanUp, row -> {
@@ -362,12 +362,12 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             //    incomplete Hohenheim peer refused by name and a key negotiation refused on a plain nameserver; a
             //    record change on the peer's secondary zone refused naming the peer; an import there refused.
             String origin = "import-" + tag + ".setup.test";
-            McpHttpSession.Answer zone = admin.call("dns_zone_set", Map.of("origin", origin));
+            McpHttpSession.Answer zone = admin.call("domain_set", Map.of("origin", origin));
             assertThat(zone.error()).as("step 7: " + zone.text()).isFalse();
             String zoneCode = codeIn(zone.text(), "Z");
             int zoneId = keyOf(DnsZoneModel.MODEL_ID, zoneCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(DnsZoneModel.class), zoneId));
-            McpHttpSession.Answer imported = admin.call("dns_zone_import", Map.of("code", origin,
+            McpHttpSession.Answer imported = admin.call("domain_import", Map.of("code", origin,
                 "zone_text", "$ORIGIN " + origin + ".\nwww 300 IN A 192.0.2.10\n@ 300 IN MX 10 mail." + origin
                     + ".\nmail 300 IN A 192.0.2.11\n"));
             assertThat(imported.error()).as("step 7: " + imported.text()).isFalse();
@@ -376,7 +376,7 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             assertThat(records.error()).as("step 7: " + records.text()).isFalse();
             assertThat(records.text()).as("step 7: the records read back").contains("www").contains("192.0.2.10")
                 .contains("MX");
-            McpHttpSession.Answer blank = admin.call("dns_zone_import", Map.of("code", zoneCode, "zone_text", ""));
+            McpHttpSession.Answer blank = admin.call("domain_import", Map.of("code", zoneCode, "zone_text", ""));
             assertThat(blank.error()).as("step 7: " + blank.text()).isTrue();
             assertThat(blank.text()).as("step 7: the refusal names it").contains("zone_text");
             McpHttpSession.Answer peer = admin.call("dns_peer_set", Map.of("name", PREFIX + "peer-" + tag,
@@ -397,7 +397,7 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
                 "negotiate_key", true));
             assertThat(negotiated.error()).as("step 7: a nameserver has no channel: " + negotiated.text()).isTrue();
             String secondary = "replica-" + tag + ".setup.test";
-            McpHttpSession.Answer replica = admin.call("dns_zone_set", Map.of("origin", secondary,
+            McpHttpSession.Answer replica = admin.call("domain_set", Map.of("origin", secondary,
                 "role", DnsZoneModel.ROLE_SECONDARY, "primary_peer", peerCode));
             assertThat(replica.error()).as("step 7: " + replica.text()).isFalse();
             int replicaId = keyOf(DnsZoneModel.MODEL_ID, codeIn(replica.text(), "Z"));
@@ -408,7 +408,7 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             assertThat(edited.error()).as("step 7: " + edited.text()).isTrue();
             assertThat(edited.text()).as("step 7: the refusal names the primary's peer")
                 .contains(PREFIX + "peer-" + tag);
-            McpHttpSession.Answer onReplica = admin.call("dns_zone_import", Map.of("code", secondary,
+            McpHttpSession.Answer onReplica = admin.call("domain_import", Map.of("code", secondary,
                 "zone_text", "www 300 IN A 192.0.2.13\n"));
             assertThat(onReplica.error()).as("step 7: " + onReplica.text()).isTrue();
             assertThat(onReplica.text()).as("step 7: import on the primary").contains("primary");

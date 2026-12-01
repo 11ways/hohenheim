@@ -38,7 +38,7 @@ public class SystemUserModel extends Model {
         RecordCodeBehaviour.allocated(MODEL_ID, "SU"));
 
     static {
-        AssistantNoun.declare(MODEL_ID, SystemUserModel.class, "host_account");
+        AssistantNoun.declare(MODEL_ID, SystemUserModel.class, "server_account", "host_account");
     }
 
     public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());

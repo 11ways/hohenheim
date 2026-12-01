@@ -131,7 +131,7 @@ public final class DatabaseDumpParts {
         HohenheimMicrocopy.DATABASE_DUMP.of("dump_file_app_help"), InstanceModel.MODEL_ID, false);
 
     /** The site whose own files hold an outside dump. */
-    private static final FormEntry DUMP_SITE = OperationForms.recordId("site",
+    public static final FormEntry DUMP_SITE = OperationForms.recordId("site",
         HohenheimMicrocopy.DATABASE_DUMP.of("dump_file_site_help"), SiteModel.MODEL_ID, false);
 
     /** The outside dump's path in its app's or site's files. */

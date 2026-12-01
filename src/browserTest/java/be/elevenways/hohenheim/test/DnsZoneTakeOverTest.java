@@ -67,7 +67,7 @@ import static be.elevenways.hohenheim.test.DnsFixtures.record;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A zone moved by dns_zone_take_over from the Hohenheim keeping its records to the one holding its copy, and a
+ * A zone moved by domain_take_over from the Hohenheim keeping its records to the one holding its copy, and a
  * dynamic DNS update reaching a server that only copies its zone forwarded to the one keeping it.
  *
  * Both servers are this app: the owner is a primary zone under one origin, the copy a secondary of another origin
@@ -156,8 +156,8 @@ class DnsZoneTakeOverTest extends HohenheimHttpTestBase {
             //    back, records tied to the owner, an older owner, an owner that cannot be reached.
             UUID customerId = ApiSupport.user("dns-move-" + tag + "@move.test", "Move Customer");
             McpHttpSession customer = HohenheimMcpTest.presetSession(server, endpoint, customerId, "Move Customer");
-            assertRefused(customer.call("dns_zone_take_over", Map.of("dns_zone", copyCode)), "step 1a", null);
-            assertRefused(operator.call("dns_zone_take_over", Map.of("dns_zone", ownerOrigin)), "step 1b", null);
+            assertRefused(customer.call("domain_take_over", Map.of("dns_zone", copyCode)), "step 1a", null);
+            assertRefused(operator.call("domain_take_over", Map.of("dns_zone", ownerOrigin)), "step 1b", null);
             setSerial(ownerZone, serial + 5);
             assertRefused(take(operator, copyCode), "step 1c", "not current");
             setSerial(ownerZone, serial);
@@ -297,7 +297,7 @@ class DnsZoneTakeOverTest extends HohenheimHttpTestBase {
 
     /** @return the tool's answer to taking the zone over */
     private static McpHttpSession.Answer take(McpHttpSession session, String zone) {
-        return session.call("dns_zone_take_over", Map.of("dns_zone", zone));
+        return session.call("domain_take_over", Map.of("dns_zone", zone));
     }
 
     private static void assertRefused(McpHttpSession.Answer answer, String step, @Nullable String says) {

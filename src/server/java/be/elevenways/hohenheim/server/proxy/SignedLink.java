@@ -20,7 +20,7 @@ import java.util.List;
  * {@code "<path>\n<expires>"} under a secret in force, the path being the raw path the client sent, query left out.
  *
  * AIDEV-NOTE: the one home of the signing function: the proxy's check, the panel's worked example, its Make a link
- * and the site_link_make tool all call {@link #signature}, so the documented form is the enforced one. The key is the
+ * and the address_link_make tool all call {@link #signature}, so the documented form is the enforced one. The key is the
  * secret's text as UTF-8, exactly what a customer's API holding the shown secret signs with; Hohenheim looks nothing
  * up per request. The path is the client's raw spelling (RequestPath.raw), never the canonical one the guard matches:
  * another spelling of the same file needs its own signature, which only narrows what a link opens.

@@ -99,6 +99,17 @@ public enum HohenheimSettingsSections {
         return key;
     }
 
+    /**
+     * @return the word the section's write tool is named by ({@code settings_<word>_set}): the board's word where it
+     *     renamed the section's subject (FO137), else the key, which then names the operation alone
+     */
+    public @NonNull String toolWord() {
+        return switch (this) {
+            case HOSTS -> "servers";
+            case GENERAL, HTTPS, BACKUPS, NOTIFICATIONS, DNS, BLOCKING, APPS, SIGNIN, ABUSE, BRAND, INSTALLATION -> key;
+        };
+    }
+
     /** @return the section as the settings operations read and write it, over the mount the page shows */
     public SettingsOperations.@NonNull Section section() {
         return new SettingsOperations.Section(key, label, this::mount, SettingsPage.DEFAULT_SLUG);

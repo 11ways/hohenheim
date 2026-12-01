@@ -53,7 +53,8 @@ public class ReleasedRouteClaimModel extends Model {
         RecordCodeBehaviour.allocated(MODEL_ID, "RC"));
 
     static {
-        AssistantNoun.declare(MODEL_ID, ReleasedRouteClaimModel.class, "released_address");
+        // A hostname a site gave up; "address" names the site now (board FO137), so it is a released hostname.
+        AssistantNoun.declare(MODEL_ID, ReleasedRouteClaimModel.class, "released_hostname", "released_address");
     }
 
     public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());

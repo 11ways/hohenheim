@@ -11,6 +11,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -29,8 +30,12 @@ final class HohenheimTvLinkTools {
 
     /** @return every tool of this class, in the order an assistant is offered them */
     static @NonNull List<McpHostTool> declared() {
-        McpHostTool set = McpCodeTool.single("tv_link_set", HohenheimTools.words("mcp_tool_tv_link_set"),
-            HohenheimTools.writes(), TrafficTvLinks.MAKE, HohenheimTvLinkTools::parked);
+        // The one site a link shows is named address, by the board's word for a site; its name before still answers.
+        McpHostTool set = McpCodeTool.builder("tv_link_set", HohenheimTools.words("mcp_tool_tv_link_set"),
+                HohenheimTools.writes())
+            .argument(TrafficTvLinks.SITE, ToolArgumentWord.ADDRESS.word())
+            .formerArgument(ToolArgumentWord.ADDRESS.former(), ToolArgumentWord.ADDRESS.word())
+            .single(TrafficTvLinks.MAKE, HohenheimTvLinkTools::parked, Map.of());
         McpHostTool end = McpCodeTool.single("tv_link_end", HohenheimTools.words("mcp_tool_tv_link_end"),
             HohenheimTools.destroys(), TrafficTvLinks.END, (context, ended) -> McpResponse.create()
                 .line(context.access().text(HohenheimTools.words("mcp_tv_link_ended"))));

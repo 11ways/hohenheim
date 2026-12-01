@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
@@ -53,12 +54,12 @@ public final class DatabaseRecordWrites {
      * THE argument naming the database server a new database goes on, for every caller: an administrator's write
      * posts it into the record's engine column, the /manage twin's into its own pick ({@link #DATABASE_SERVER}), since
      * the twin withholds the column (HostFields); which servers a caller may name is the allocation's gate
-     * (ProjectAllowances.databasePlace). A tool argument never says "server", which is a host's word there.
+     * (ProjectAllowances.databasePlace).
      */
-    public static final String ENGINE = "database_engine";
+    public static final String ENGINE = ToolArgumentWord.DATABASE_SERVER.word();
 
-    /** The argument naming the host a database or an engine runs on. */
-    public static final String HOST = "host";
+    /** The argument naming the server a database or a database server runs on. */
+    public static final String HOST = ToolArgumentWord.SERVER.word();
 
     /** The argument naming the app a database is attached to. */
     public static final String APP = "app";

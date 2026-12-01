@@ -56,9 +56,10 @@ final class HohenheimSpamNotificationTools {
 
     /** @return every tool of this class, in the order an assistant is offered them */
     static @NonNull List<McpHostTool> declared() {
-        McpHostTool serviceSet = McpCodeTool.single("spam_service_set",
-            HohenheimTools.words("mcp_tool_spam_service_set"), HohenheimTools.writes(),
-            SpamserviceInstallationResource.SET, HohenheimMcpAnswers::changed);
+        McpHostTool serviceSet = McpCodeTool.builder("spam_service_set",
+                HohenheimTools.words("mcp_tool_spam_service_set"), HohenheimTools.writes())
+            .formerArgument(ToolArgumentWord.SERVER_ACCOUNT.former(), ToolArgumentWord.SERVER_ACCOUNT.word())
+            .single(SpamserviceInstallationResource.SET, HohenheimMcpAnswers::changed, Map.of());
         // The service exists once and has no code: the action alone names the route.
         McpHostTool power = McpCodeTool.builder("spam_service_power",
                 HohenheimTools.words("mcp_tool_spam_service_power"), HohenheimTools.writes())

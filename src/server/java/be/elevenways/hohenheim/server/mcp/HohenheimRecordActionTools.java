@@ -35,7 +35,7 @@ final class HohenheimRecordActionTools {
 
     /** @return every tool of this class, in the order an assistant is offered them */
     static @NonNull List<McpHostTool> declared() {
-        McpHostTool pause = McpCodeTool.builder("site_pause", HohenheimTools.words("mcp_tool_site_pause"),
+        McpHostTool pause = McpCodeTool.builder("address_pause", HohenheimTools.words("mcp_tool_site_pause"),
                 HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_site_pause"))
             .optionalFlag(PAUSED, HohenheimTools.words("mcp_site_paused"))

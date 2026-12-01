@@ -13,6 +13,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.List;
 
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.ADDRESS;
+
 /**
  * Hohenheim's hand-declared tools over a site's parts and access: protected paths, path redirects, the marks on a
  * site's revisions, access lists and their rules, sign-in providers and bans, each over the operations the panel's
@@ -38,6 +40,7 @@ final class HohenheimSiteAccessTools {
         McpHostTool protectedPath = McpCodeTool.builder("protected_path_set",
                 HohenheimTools.words("mcp_tool_protected_path_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_protected_path_set"))
+            .formerArgument(ADDRESS.former(), ADDRESS.word())
             .optionalChoice(SIGNED_LINK_SECRET, HohenheimTools.words("mcp_signed_link_secret"),
                 List.of("replace", "end_old"))
             .creates(SitePartWrites.PROTECTED_PATHS.create(), null, List.of(SitePartWrites.SITE,
@@ -49,15 +52,17 @@ final class HohenheimSiteAccessTools {
         McpHostTool pathRedirect = McpCodeTool.builder("path_redirect_set",
                 HohenheimTools.words("mcp_tool_path_redirect_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_path_redirect_set"))
+            .formerArgument(ADDRESS.former(), ADDRESS.word())
             .creates(SitePartWrites.PATH_REDIRECTS.create(), null, List.of(SitePartWrites.SITE,
                 SiteRedirectModel.FROM_PATH.getInputName(), SitePartWrites.TARGET_URL),
                 HohenheimTools.words("path_redirect_thing"))
             .route(SitePartWrites.PATH_REDIRECTS.change(), HohenheimMcpAnswers::changed)
             .build();
         // A mark has no code: its site, its revision and its kind name it.
-        McpHostTool revisionMark = McpCodeTool.builder("site_revision_mark_set",
+        McpHostTool revisionMark = McpCodeTool.builder("address_revision_mark_set",
                 HohenheimTools.words("mcp_tool_site_revision_mark_set"), HohenheimTools.writes())
             .subject(SitePartWrites.SITE, HohenheimTools.words("mcp_code_site_revision_mark"))
+            .formerArgument(ADDRESS.former(), ADDRESS.word())
             .route(SitePartWrites.SET_MARK, HohenheimMcpAnswers::changed)
             .build();
         McpHostTool accessList = McpCodeTool.builder("access_list_set",

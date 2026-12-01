@@ -352,14 +352,14 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
 
         // 1. The operator makes the site serving its own files, by tool.
-        McpHttpSession.Answer made = admin.call("site_static_files_set", Map.of("name", "Tool files " + tag,
+        McpHttpSession.Answer made = admin.call("address_static_files_set", Map.of("name", "Tool files " + tag,
             "own_files", true));
         assertThat(made.error()).as("step 1: " + made.text()).isFalse();
         String code = code(made.text(), "step 1");
         int siteId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(SiteModel.MODEL_ID, code)));
         assertThat(SiteFiles.servesOwnFiles(Models.get(SiteModel.class).findById(siteId)))
             .as("step 1: it serves its own files").isTrue();
-        McpHttpSession.Answer folderSite = admin.call("site_static_files_set", Map.of("name", "Tool folder " + tag));
+        McpHttpSession.Answer folderSite = admin.call("address_static_files_set", Map.of("name", "Tool folder " + tag));
         String folderCode = code(folderSite.text(), "step 1: a site serving a host folder");
         int folderSiteId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(SiteModel.MODEL_ID,
             folderCode)));
@@ -412,7 +412,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         // 6. Kept in another storage without moving them, all by tool as the rehearsal did: the operator names a
         //    storage by the code the tools show (BT); the file left behind is read and listed where it stays, a new
         //    one lands in the storage chosen, a delete takes an old one out of the earlier storage, and
-        //    site_files_move, given the same code, consolidates them.
+        //    address_files_move, given the same code, consolidates them.
         McpHttpSession.Answer kept = own.call("file_write", Map.of("code", code, "path", "/docs/Kept.txt",
             "content", "kept " + tag));
         assertThat(kept.error()).as("step 6: " + kept.text()).isFalse();
@@ -424,7 +424,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         assertThat(storageMade.error()).as("step 6: " + storageMade.text()).isFalse();
         Matcher storageCode = Pattern.compile("\\bBT\\d+\\b").matcher(storageMade.text());
         assertThat(storageCode.find()).as("step 6: the storage's code: " + storageMade.text()).isTrue();
-        McpHttpSession.Answer switched = admin.call("site_static_files_set", Map.of("code", code,
+        McpHttpSession.Answer switched = admin.call("address_static_files_set", Map.of("code", code,
             "storage", storageCode.group()));
         assertThat(switched.error()).as("step 6: THE ASSERTION, the code is taken: " + switched.text()).isFalse();
         Map<String, Object> settings = RawValues.map(Objects.requireNonNull(Models.get(SiteModel.class)
@@ -445,7 +445,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
             .as("step 6: an old one is deleted").isFalse();
         assertThat(Files.exists(storage.resolve(SiteFiles.prefixOf(siteId)).resolve("docs/Gone.txt")))
             .as("step 6: out of the earlier storage").isFalse();
-        McpHttpSession.Answer move = admin.call("site_files_move", Map.of("code", code,
+        McpHttpSession.Answer move = admin.call("address_files_move", Map.of("code", code,
             "storage", storageCode.group()));
         assertThat(move.error()).as("step 6: the move by the same code: " + move.text()).isFalse();
         Matcher run = Pattern.compile("RUN\\d+").matcher(move.text());

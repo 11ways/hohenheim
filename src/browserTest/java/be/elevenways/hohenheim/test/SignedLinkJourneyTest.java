@@ -236,9 +236,9 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
             assertThat(admin.call("protected_path_set", Map.of("code", pathCode, "signed_link_secret", "end_old"))
                 .error()).as("step 4: no old secret left to end").isTrue();
 
-            // 5. site_link_make answers one working link; a path outside, a length out of range and an unknown
+            // 5. address_link_make answers one working link; a path outside, a length out of range and an unknown
             //    argument are refused by name.
-            McpHttpSession.Answer made = admin.call("site_link_make", Map.of("protected_path", pathCode,
+            McpHttpSession.Answer made = admin.call("address_link_make", Map.of("protected_path", pathCode,
                 "path", file, "minutes", 10));
             assertThat(made.error()).as("step 5: " + made.text()).isFalse();
             Matcher link = LINK.matcher(made.text());
@@ -247,15 +247,15 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo(sign(second, link.group(2), Long.parseLong(link.group(3))));
             assertThat(ProxyTestSupport.rawRequest(port, host, link.group(2) + "?expires=" + link.group(3)
                 + "&signature=" + link.group(4))).as("step 5: it opens the file").startsWith("HTTP/1.1 200");
-            McpHttpSession.Answer outside = admin.call("site_link_make", Map.of("protected_path", pathCode,
+            McpHttpSession.Answer outside = admin.call("address_link_make", Map.of("protected_path", pathCode,
                 "path", "/public.txt"));
             assertThat(outside.error()).as("step 5: outside /beta/").isTrue();
             assertThat(outside.text()).as("step 5: named").contains("path");
-            McpHttpSession.Answer tooLong = admin.call("site_link_make", Map.of("protected_path", pathCode,
+            McpHttpSession.Answer tooLong = admin.call("address_link_make", Map.of("protected_path", pathCode,
                 "path", file, "minutes", 20_000));
             assertThat(tooLong.error()).as("step 5: past seven days").isTrue();
             assertThat(tooLong.text()).as("step 5: named").contains("minutes");
-            McpHttpSession.Answer unknown = admin.call("site_link_make", Map.of("protected_path", pathCode,
+            McpHttpSession.Answer unknown = admin.call("address_link_make", Map.of("protected_path", pathCode,
                 "path", file, "secret", "x"));
             assertThat(unknown.error()).as("step 5: an unknown argument").isTrue();
             assertThat(unknown.text()).as("step 5: named").contains("secret");
@@ -447,7 +447,7 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
             Map<String, String> opens = Map.of("/beta/Tadoma%20Setup.exe", "installer " + tag,
                 "/beta/100%25%20done.txt", "percent " + tag, "/beta/Caf%C3%A9.txt", "accent " + tag);
             for (Map.Entry<String, String> spelling : spellings.entrySet()) {
-                McpHttpSession.Answer byTool = admin.call("site_link_make", Map.of("protected_path", pathCode,
+                McpHttpSession.Answer byTool = admin.call("address_link_make", Map.of("protected_path", pathCode,
                     "path", spelling.getKey()));
                 Matcher toolLink = LINK.matcher(byTool.text());
                 assertThat(toolLink.find()).as("step 4b: a link by tool for " + spelling.getKey() + ": "
@@ -465,14 +465,14 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
                     + "&signature=" + apiLink.group(4))).as("step 4b: it opens, " + spelling.getKey())
                     .startsWith("HTTP/1.1 200").contains(opens.get(spelling.getValue()));
             }
-            McpHttpSession.Answer undecodable = admin.call("site_link_make", Map.of("protected_path", pathCode,
+            McpHttpSession.Answer undecodable = admin.call("address_link_make", Map.of("protected_path", pathCode,
                 "path", "/beta/%FF.bin"));
             assertThat(undecodable.error()).as("step 4b: an escape that is no text is refused: " + undecodable.text())
                 .isTrue();
             assertThat(undecodable.text()).as("step 4b: named").contains("path");
             // 4c. The path is the file's full path in the site, by tool and by the API alike: one given relative to the
             //     protected path is refused, and the refusal shows the full path it meant.
-            McpHttpSession.Answer relative = admin.call("site_link_make", Map.of("protected_path", pathCode,
+            McpHttpSession.Answer relative = admin.call("address_link_make", Map.of("protected_path", pathCode,
                 "path", "Tadoma Setup.exe"));
             assertThat(relative.error()).as("step 4c: a relative path is refused: " + relative.text()).isTrue();
             assertThat(relative.text()).as("step 4c: with the full path as its example")

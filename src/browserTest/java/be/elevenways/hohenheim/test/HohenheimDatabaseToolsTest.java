@@ -170,7 +170,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 DatabaseRecordWrites.ENGINE, engineCode, "project", projectCode));
             assertThat(unplaced.error()).as("step 2b: " + unplaced.text()).isTrue();
             assertThat(unplaced.text()).as("step 2b: the engine needs a shared database")
-                .contains("database_engine applies only when placement is shared");
+                .contains(DatabaseRecordWrites.ENGINE + " applies only when placement is shared");
             McpHttpSession.Answer derives = admin.call("database_set", Map.of("name", PREFIX + "dn" + tag,
                 "engine", DatabaseModel.ENGINE_POSTGRES, "project", projectCode, "db_name", "elsewhere"));
             assertThat(derives.error()).as("step 2b: " + derives.text()).isTrue();

@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
+import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.panel.Panel;
@@ -68,8 +69,8 @@ import java.util.Set;
  */
 public final class AppKindWrites {
 
-    /** The argument naming the host of a new app. */
-    public static final String HOST = "host";
+    /** The argument naming the server of a new app. */
+    public static final String HOST = ToolArgumentWord.SERVER.word();
 
     /** The argument naming the project of a new app. */
     public static final String PROJECT = "project";
@@ -85,7 +86,7 @@ public final class AppKindWrites {
 
     /**
      * The records an app links to, each by the argument naming it and the app's own column it is written into: its
-     * host and project on a create, its backup target, and for a Docker container the app whose image it runs. A link
+     * server and project on a create, its backup target, and for a Docker container the app whose image it runs. A link
      * a change sets or clears (null) is an administrator's alone.
      */
     private static final KindSettingsWrites.Links LINKS = KindSettingsWrites.links(
@@ -153,7 +154,8 @@ public final class AppKindWrites {
     private static @NonNull Kind declare(@NonNull Identifier kind, @NonNull Schema schema,
                                          @NonNull String @NonNull ... needs) {
         String word = kind.getPath();
-        return APPS.kind(kind, schema, word + "_app", "app_" + word + "_set",
+        String tool = "app_" + word + "_set";
+        return APPS.kind(kind, schema, word + "_app", tool, HohenheimMicrocopy.HOHENHEIM.of("mcp_tool_" + tool),
             HohenheimMicrocopy.HOHENHEIM.of("app_thing_" + word), needs);
     }
 

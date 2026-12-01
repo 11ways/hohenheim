@@ -63,6 +63,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.ADDRESS;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.DOMAIN;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.HOSTNAME;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.SERVER;
+
 /**
  * Hohenheim's hand-declared tools: one act over every kind of record it applies to, routed by the code's kind
  * ({@link McpCodeTool}), and each app kind's create-or-change tool, each over the operations the panel runs.
@@ -82,8 +87,6 @@ public final class HohenheimTools extends McpToolCollection {
     private static final String ACTION = "action";
     private static final String CONSOLE = "console";
     private static final String OWNER = "owner";
-    private static final String DNS_ZONE = "dns_zone";
-    private static final String ADDRESS = "address";
     private static final String TEMPLATE = "template";
 
     private HohenheimTools() {
@@ -187,7 +190,7 @@ public final class HohenheimTools extends McpToolCollection {
             .build();
         // A trashed site comes back as it was deleted, through the panel trash's own restore; a live one goes back to a
         // saved revision, through its history tab's own restore.
-        McpHostTool restore = McpCodeTool.builder("site_restore", words("mcp_tool_site_restore"), writes())
+        McpHostTool restore = McpCodeTool.builder("address_restore", words("mcp_tool_site_restore"), writes())
             .code(words("mcp_code_site_restore"))
             .route(SiteWrites.RESTORE, null)
             .routeByState(SiteWrites.RESTORE_REVISION, HohenheimMcpAnswers::changed)
@@ -234,36 +237,39 @@ public final class HohenheimTools extends McpToolCollection {
             .route(GitProviderOperations.TEST_CONNECTION, HohenheimMcpAnswers::connection)
             .route(StackOperations.REFRESH, HohenheimMcpAnswers::output)
             .build();
-        // DNS records have no code: they are read and set by their zone, each by its name and type.
+        // DNS records have no code: they are read and set by their domain, each by its name and type.
         McpHostTool recordList = McpCodeTool.builder("dns_record_list", words("mcp_tool_dns_record_list"),
                 McpHostTool.Annotations.ofReadOnly())
-            .subject(DNS_ZONE, words("mcp_code_dns_zone_read"))
+            .subject(DOMAIN.word(), words("mcp_code_dns_zone_read")).formerArgument(DOMAIN.former(), DOMAIN.word())
             .route(DnsRecordSets.LIST, HohenheimMcpAnswers::records)
             .build();
         McpHostTool recordSet = McpCodeTool.builder("dns_record_set", words("mcp_tool_dns_record_set"), writes())
-            .subject(DNS_ZONE, words("mcp_code_dns_zone_set"))
+            .subject(DOMAIN.word(), words("mcp_code_dns_zone_set")).formerArgument(DOMAIN.former(), DOMAIN.word())
             .route(DnsRecordSets.SET, HohenheimMcpAnswers::recordsSet)
             .build();
-        // A zone is named by its origin as well as its code, as every tool taking a zone takes it.
-        McpHostTool zoneSet = McpCodeTool.builder("dns_zone_set", words("mcp_tool_dns_zone_set"), writes())
+        // A domain is named by its origin as well as its code, as every tool taking a domain takes it.
+        McpHostTool zoneSet = McpCodeTool.builder("domain_set", words("mcp_tool_dns_zone_set"), writes())
             .code(words("mcp_code_dns_zone"))
             .creates(DnsZoneWrites.CREATE, null, DnsZoneModel.ORIGIN.getInputName(), words("dns_zone_thing"))
             .route(DnsZoneWrites.CHANGE, HohenheimMcpAnswers::changed)
             .build();
-        McpHostTool address = McpCodeTool.builder("address_set", words("mcp_tool_address_set"), writes())
+        // A site's hostname (D4); address_set, its name before "address" named the site, is refused with a pointer.
+        McpHostTool hostname = McpCodeTool.builder("hostname_set", words("mcp_tool_address_set"), writes())
             .code(words("mcp_code_address"))
+            .formerArgument(ADDRESS.former(), ADDRESS.word())
             .creates(AddressWrites.CREATE, HohenheimMcpAnswers::addressMade,
-                List.of(AddressWrites.SITE, SiteDomainModel.HOSTNAME.getInputName()),
+                List.of(ADDRESS.word(), SiteDomainModel.HOSTNAME.getInputName()),
                 words("address_thing"))
             .route(AddressWrites.CHANGE, HohenheimMcpAnswers::changed)
             .build();
-        // A new certificate for names, one for an address (address=D4), or the same one ordered again (code=C8).
+        // A new certificate for names, one for a hostname (hostname=D4), or the same one ordered again (code=C8).
         McpHostTool order = McpCodeTool.builder("certificate_order", words("mcp_tool_certificate_order"), writes())
             .code(words("mcp_code_certificate_order"))
+            .formerArgument(HOSTNAME.former(), HOSTNAME.word())
             .creates(CertificateOperations.REQUEST, HohenheimMcpAnswers::ordered,
                 CertificateOperations.DOMAINS.getInputName(), words("certificate_thing"))
             .route(CertificateOperations.REISSUE, HohenheimMcpAnswers::ordered)
-            .routeBy(ADDRESS, words("mcp_address_certificate_order"), CertificateOperations.REQUEST_FOR_DOMAIN,
+            .routeBy(HOSTNAME.word(), words("mcp_address_certificate_order"), CertificateOperations.REQUEST_FOR_DOMAIN,
                 HohenheimMcpAnswers::ordered)
             .build();
         // A waiting manual DNS order is finished, any other Let's Encrypt certificate renewed: as the record stands.
@@ -280,33 +286,36 @@ public final class HohenheimTools extends McpToolCollection {
                 List.of(GitProviderModel.NAME.getName(), GitConnectionWrites.KIND), words("git_connection_thing"))
             .route(GitConnectionWrites.CHANGE, HohenheimMcpAnswers::changed)
             .build();
-        // Its own tool, never an argument of site_stream_set: a set tool never trashes the site it is given.
-        McpHostTool movePorts = McpCodeTool.builder("site_ports_move", words("mcp_tool_site_ports_move"), destroys())
+        // Its own tool, never an argument of address_stream_set: a set tool never trashes the site it is given.
+        McpHostTool movePorts = McpCodeTool.builder("address_ports_move", words("mcp_tool_site_ports_move"),
+                destroys())
             .code(words("mcp_code_site_ports_move"))
             .route(SitePortMoves.MOVE, HohenheimMcpAnswers::portsMoved)
             .build();
-        // Its own tool, never an argument of site_static_files_set: a set never copies a site's files, and a change of
-        // where they are kept is refused while files are there.
-        McpHostTool moveFiles = McpCodeTool.builder("site_files_move", words("mcp_tool_site_files_move"), writes())
+        // Its own tool, never an argument of address_static_files_set: a set never copies a site's files, and a change
+        // of where they are kept is refused while files are there.
+        McpHostTool moveFiles = McpCodeTool.builder("address_files_move", words("mcp_tool_site_files_move"), writes())
             .code(words("mcp_code_site_files_move"))
             .route(SiteFileMoves.MOVE, null)
             .build();
         List<McpHostTool> tools = new ArrayList<>(List.of(logs, delete, deploy, rollBack, restore, power, backUp,
-            exec, game, variables, test, recordList, recordSet, zoneSet, address, order, renew, gitConnection,
+            exec, game, variables, test, recordList, recordSet, zoneSet, hostname, order, renew, gitConnection,
             movePorts, moveFiles));
-        // An app made from a template named by its own argument; its host and project by their codes, as every
-        // creating tool names them. The answer names the new app and its host.
+        // An app made from a template named by its own argument; its server and project by their codes, as every
+        // creating tool names them. The answer names the new app and its server.
         tools.add(McpCodeTool.builder("app_create_from_template", words("mcp_tool_app_create_from_template"),
                 writes())
             .subject(TEMPLATE, words("mcp_code_app_create_from_template"))
-            .argument(InstanceTemplateOperations.HOST_ID.getName(), AppKindWrites.HOST)
+            .argument(InstanceTemplateOperations.HOST_ID.getName(), SERVER.word())
+            .formerArgument(SERVER.former(), SERVER.word())
             .argument(InstanceTemplateOperations.PROJECT_ID.getName(), AppKindWrites.PROJECT)
             .leavesOut(InstanceTemplateOperations.ENVIRONMENT_ID.getName())
             .route(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE, HohenheimMcpAnswers::appMade)
             .build());
         for (KindSettingsWrites.Kind kind : AppKindWrites.all()) {
-            tools.add(McpCodeTool.builder(kind.tool(), words("mcp_tool_" + kind.tool()), writes())
+            tools.add(McpCodeTool.builder(kind.tool(), kind.described(), writes())
                 .code(words("mcp_code_set"))
+                .formerArgument(SERVER.former(), SERVER.word())
                 .creates(kind.create(), null, kind.needs(), kind.thing())
                 .route(kind.change(), HohenheimMcpAnswers::changed)
                 // describe code=AP12 names its own kind's tool only; a call still turns another kind (change_kind).
@@ -323,7 +332,7 @@ public final class HohenheimTools extends McpToolCollection {
             // replaced by a route of its own, which every change names by the flag.
             boolean namespace = kind == SiteKindWrites.DEV_NAMESPACE;
             String[] changing = namespace ? new String[] {SiteRegistrationTokens.REGENERATE, "false"} : new String[0];
-            McpCodeTool.Builder site = McpCodeTool.builder(kind.tool(), words("mcp_tool_" + kind.tool()), writes())
+            McpCodeTool.Builder site = McpCodeTool.builder(kind.tool(), kind.described(), writes())
                 .code(words("mcp_code_site"));
             if (namespace) site.flag(SiteRegistrationTokens.REGENERATE, words("site_regenerate_registration_token"));
             site.creates(kind.create(), namespace ? HohenheimMcpAnswers::devNamespaceMade : null, kind.needs(),

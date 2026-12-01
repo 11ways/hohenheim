@@ -78,8 +78,9 @@ public class HostModel extends Model {
         RecordCodeBehaviour.allocated(MODEL_ID, "SR"));
 
     static {
-        // The word every assistant tool over a host is named by (host_test, list kind=host); "server" is a Hohenheim.
-        AssistantNoun.declare(MODEL_ID, HostModel.class, "host");
+        // The word every assistant tool over a host is named by (server_set, list kind=server): the machine (board
+        // FO137); tools and kinds named host before keep answering.
+        AssistantNoun.declare(MODEL_ID, HostModel.class, "server", "host");
     }
 
     /** {@link #MODE} token of {@link HostMode#LOCAL}: the implicit local Docker daemon. */

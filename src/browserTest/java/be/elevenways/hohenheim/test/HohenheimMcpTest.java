@@ -317,13 +317,13 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                     ToolTexts.assertWorded(text, "step 4: an argument of " + tool.name() + " in " + language);
                 }
                 if (!"en".equals(language)) continue;
-                // The owner's words: an app is never an instance or a workload, an address never a domain.
+                // The owner's words: an app is never an instance or a workload.
                 List<String> texts = new ArrayList<>(List.of(said));
                 for (Object shape : properties.values()) {
                     texts.add(String.valueOf(((Map<?, ?>) shape).get("description")));
                 }
                 for (String text : texts) {
-                    assertThat(Pattern.compile("(?i)\\b(workloads?|instances?|domains?)\\b").matcher(text).find())
+                    assertThat(Pattern.compile("(?i)\\b(workloads?|instances?)\\b").matcher(text).find())
                         .as("step 4: " + tool.name() + " says " + text).isFalse();
                 }
             }
@@ -334,13 +334,13 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Words: a host (a machine apps run on) names its tools and its list kind "host"; "server" is left for a whole
-     * Hohenheim, while the operation ids a history stores keep their old spelling.
+     * Words: a machine apps run on is a server (board FO137): it names its tools and its list kind "server", while the
+     * operation ids a history stores keep their old spelling.
      */
     @Test
-    void aHostIsNamedHostNeverServer() {
+    void aMachineIsNamedServer() {
         assertThat(HohenheimMcpModule.tools()).as("step 1: the boot module built the tools").isNotNull();
-        assertThat(AssistantNoun.of(HostModel.MODEL_ID)).as("step 1: the list kind of a host").isEqualTo("host");
+        assertThat(AssistantNoun.of(HostModel.MODEL_ID)).as("step 1: the list kind of a server").isEqualTo("server");
         List<String> names = new ArrayList<>();
         for (McpHostTool tool : Objects.requireNonNull(HohenheimMcpModule.declared()).tools()) {
             if (tool.operations().stream().anyMatch(operation -> operation.subjectType() != null
@@ -348,9 +348,9 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 names.add(tool.name());
             }
         }
-        assertThat(names).as("step 2: every tool acting on a host is named after the host").containsExactlyInAnyOrder(
-            "host_set", "host_admission_set", "host_trust", "host_client_key_reset", "host_leftover_cleanup",
-            "host_media_set", "delete", "test");
+        assertThat(names).as("step 2: every tool acting on a server is named after the server").containsExactlyInAnyOrder(
+            "server_set", "server_admission_set", "server_trust", "server_client_key_reset", "server_leftover_cleanup",
+            "server_media_set", "delete", "test");
         assertThat(HostParts.DELETE.id().toString()).as("step 3: the stored operation id keeps its old spelling")
             .isEqualTo("hohenheim:delete_server");
     }
@@ -421,14 +421,17 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         // config file's container_path goes by path).
         Set<String> renamed = new TreeSet<>(stored);
         renamed.removeAll(inputs);
-        // Whole words of a name: "hsts_subdomains" names subdomains, never a domain for an address.
-        List<String> forbidden = List.of("domain", "domains", "ssl", "letsencrypt", "server");
+        // Whole words of a name: "hsts_subdomains" names subdomains; no argument keeps a name the board's words
+        // replaced (FO137), which answers only as a former one.
+        List<String> forbidden = List.of("ssl", "letsencrypt");
+        Set<String> former = Set.of("site", "host", "hosts", "dns_zone", "host_account", "database_engine", "max_sites");
         int arguments = 0;
         for (McpHostTool tool : McpCoverage.offered(server, operator)) {
             if (!declared.contains(tool.name())) continue;
             Map<?, ?> properties = (Map<?, ?>) tool.inputSchema(operator).get("properties");
             for (Object argument : properties.keySet()) {
                 String name = tool.name() + "." + argument;
+                assertThat(former).as("step 2: " + name + " is a former name").doesNotContain(String.valueOf(argument));
                 assertThat(renamed).as("step 2: " + name + " is a stored name").doesNotContain(String.valueOf(argument));
                 for (String word : String.valueOf(argument).split("_")) {
                     assertThat(forbidden).as("step 2: " + name + " says " + word).doesNotContain(word);
@@ -463,12 +466,12 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             .filter(tool -> tool.name().equals(McpListTool.NAME)).findFirst().orElseThrow();
         Map<?, ?> kind = (Map<?, ?>) ((Map<?, ?>) list.inputSchema(operator).get("properties")).get(McpListTool.KIND);
         List<String> kinds = ((List<?>) kind.get("enum")).stream().map(String::valueOf).toList();
-        assertThat(kinds).as("the kinds an operator lists").contains("dns_zone", "dns_peer",
-            "backup", "snapshot", "stack", "database_server", "database_dump",
-            "template", "volume", "preview", "path_redirect", "host_account", "variable")
+        assertThat(kinds).as("the kinds an operator lists").contains("domain", "dns_peer",
+            "backup", "snapshot", "stack", "database_server", "database_dump", "address", "hostname", "server",
+            "template", "volume", "preview", "path_redirect", "server_account", "variable")
             .doesNotContain("app_template", "app_volume", "preview_deployment", "site_redirect", "system_user",
                 // A former word answers for its kind and is never offered beside it.
-                "database_engine",
+                "database_engine", "site", "host", "dns_zone", "host_account",
                 // An app's deploys and builds are listed by its deploy list, both merged, newest first.
                 "deploy", "build");
     }
@@ -534,49 +537,49 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
 
         // 2. The tools derive from the sources, the operations and zenit-auth's accounts; an app is an app.
         assertThat(session.toolNames()).as("step 2: the tools")
-            .contains("read", "list", "describe", "site_pause", "power", "deploy", "run_read",
+            .contains("read", "list", "describe", "address_pause", "power", "deploy", "run_read",
                 "certificate_renew", "account_read");
 
         // 3. Listing sites by a word names the site by its code; reading that code reads the site.
         String code = RecordCodes.codes(SiteModel.MODEL_ID, List.of(String.valueOf(siteId)), operator)
             .get(String.valueOf(siteId));
         assertThat(code).as("step 3: the new site has a code").matches("S\\d+");
-        McpHttpSession.Answer listed = session.call("list", Map.of("kind", "site", "search", name));
+        McpHttpSession.Answer listed = session.call("list", Map.of("kind", "address", "search", name));
         assertThat(listed.error()).as("step 3: " + listed.text()).isFalse();
         assertThat(listed.text()).as("step 3: the list").contains(code).contains(name);
         McpHttpSession.Answer read = session.call("read", Map.of("codes", List.of(code)));
         assertThat(read.error()).as("step 3: " + read.text()).isFalse();
-        assertThat(read.text()).as("step 3: the read").contains(code + " (site)").contains(name);
+        assertThat(read.text()).as("step 3: the read").contains(code + " (address)").contains(name);
 
         // 4. Someone holding no grant on the site is refused the same write, and the site stays on.
         UUID strangerId = user(PREFIX + UUID.randomUUID() + "@surface.test", "Mcp Stranger");
         String strangerKey = ApiKeyService.create(strangerId, PREFIX + "stranger",
             List.of(McpScopes.server("hohenheim"), "*"), null).plaintext();
         McpHttpSession.Answer refused = McpHttpSession.open(endpoint, bearer(strangerKey))
-            .call("site_pause", Map.of("code", code, "paused", true));
+            .call("address_pause", Map.of("code", code, "paused", true));
         assertThat(refused.error()).as("step 4: refused: " + refused.text()).isTrue();
         assertThat(enabled(siteId)).as("step 4: still enabled").isTrue();
 
         // 5. The operator's key switches the site off through the same operation the panel places.
-        McpHttpSession.Answer paused = session.call("site_pause", Map.of("code", code, "paused", true));
+        McpHttpSession.Answer paused = session.call("address_pause", Map.of("code", code, "paused", true));
         assertThat(paused.error()).as("step 5: " + paused.text()).isFalse();
         assertThat(enabled(siteId)).as("step 5: disabled").isFalse();
         // A site paused already says so in words and stays as it is, never "not found".
-        McpHttpSession.Answer twice = session.call("site_pause", Map.of("code", code, "paused", true));
+        McpHttpSession.Answer twice = session.call("address_pause", Map.of("code", code, "paused", true));
         assertThat(twice.error()).as("step 5: paused twice: " + twice.text()).isTrue();
         assertThat(twice.text()).as("step 5: says so").contains(code + " is already paused; nothing changed.")
             .doesNotContain("Not found");
         assertThat(enabled(siteId)).as("step 5: still disabled").isFalse();
         // Paused and resumed are one tool's argument, never two tools; leaving it out names it.
         assertThat(session.toolNames()).as("step 5: no second tool").doesNotContain("site_resume");
-        McpHttpSession.Answer leftOut = session.call("site_pause", Map.of("code", code));
+        McpHttpSession.Answer leftOut = session.call("address_pause", Map.of("code", code));
         assertThat(leftOut.error()).as("step 5: paused left out").isTrue();
         assertThat(leftOut.text()).as("step 5: names it, as the schema requires it")
             .contains("Missing required parameter(s): paused");
-        McpHttpSession.Answer resumed = session.call("site_pause", Map.of("code", code, "paused", false));
+        McpHttpSession.Answer resumed = session.call("address_pause", Map.of("code", code, "paused", false));
         assertThat(resumed.error()).as("step 5: " + resumed.text()).isFalse();
         assertThat(enabled(siteId)).as("step 5: enabled again").isTrue();
-        McpHttpSession.Answer online = session.call("site_pause", Map.of("code", code, "paused", false));
+        McpHttpSession.Answer online = session.call("address_pause", Map.of("code", code, "paused", false));
         assertThat(online.text()).as("step 5: resumed twice").contains(code + " is already online; nothing changed.");
         assertThat(enabled(siteId)).as("step 5: still enabled").isTrue();
 
@@ -705,7 +708,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(listed.text()).as("step 2: his app, with its status").contains(appCode).contains(name)
                 .containsAnyOf(MicrocopyText.say(InstanceStatus.CREATED.label()), InstanceModel.STATUS_CREATED)
                 .doesNotContain(otherName).doesNotContain(otherCode);
-            McpHttpSession.Answer sites = session.call("list", Map.of("kind", "site", "search", name));
+            McpHttpSession.Answer sites = session.call("list", Map.of("kind", "address", "search", name));
             assertThat(sites.text()).as("step 2: his site, with its status").contains(siteCode)
                 .containsAnyOf(MicrocopyText.say(HohenheimMicrocopy.SITE_STATUS.of(SiteModel.STATUS_ACTIVE)),
                     SiteModel.STATUS_ACTIVE);
@@ -1125,7 +1128,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 shopCode)));
             // Its read names each setting by the argument that sets it, and says where any other is set.
             String shopRead = admin.call("read", Map.of("codes", List.of(shopCode))).text();
-            assertThat(shopRead).as("step 6: the host by its create's argument").contains("host: ")
+            assertThat(shopRead).as("step 6: the server by its create's argument").containsPattern("(?m)^server\\b")
                 .as("step 6: a setting no argument takes says where it is set").contains("(set in the panel)")
                 .doesNotContainPattern("(?m)^Host: ");
             settle("step 6");
@@ -1208,15 +1211,15 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 "Test Admin");
             String host = code(HostModel.MODEL_ID, hostId, TenantConduits.operator());
 
-            // 1. A host with 200 MB free: a create asking 256 MB is refused for 256 MB, naming the host argument and
-            //    never a stored column, a server or a workload.
+            // 1. A server with 200 MB free: a create asking 256 MB is refused for 256 MB, naming the server argument and
+            //    never a stored column or a workload.
             for (String tool : List.of("app_docker_container_set", "app_application_set")) {
                 McpHttpSession.Answer refused = admin.call(tool, Map.of("name", PREFIX + "big-" + letters(),
-                    "host", host, "image", "fake/app", "tag", "v1", "container_port", 80, "memory_limit_mb", 256));
+                    "server", host, "image", "fake/app", "tag", "v1", "container_port", 80, "memory_limit_mb", 256));
                 assertThat(refused.error()).as("step 1: " + tool + " refused: " + refused.text()).isTrue();
                 assertThat(refused.text()).as("step 1: " + tool + " names the argument and what it asked")
-                    .contains("host").contains("256").doesNotContain("server_id").doesNotContain("workload")
-                    .doesNotContain("server");
+                    .contains("server").contains("256").doesNotContain("server_id").doesNotContain("workload")
+                    .doesNotContain("is now called");
             }
 
             // 2. The same create asking 128 MB fits: the limit it sends decides, never its kind's default.
@@ -1244,7 +1247,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             Models.get(SiteModel.class).save(siteRow);
             int siteId = siteRow.get(SiteModel.ID);
             String site = code(SiteModel.MODEL_ID, siteId, TenantConduits.operator());
-            McpHttpSession.Answer set = admin.call("site_app_set", Map.of("code", site, "idle_timeout", 900));
+            McpHttpSession.Answer set = admin.call("address_app_set", Map.of("code", site, "idle_timeout", 900));
             assertThat(set.error()).as("step 3: " + set.text()).isFalse();
             assertThat(siteSettings(siteId)).as("step 3: only the setting sent is stored")
                 .containsExactly(Map.entry("idle_timeout", 900));
@@ -1253,7 +1256,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             Map<String, Object> cleared = new LinkedHashMap<>();
             cleared.put("code", site);
             cleared.put("idle_timeout", null);
-            McpHttpSession.Answer clearing = admin.call("site_app_set", cleared);
+            McpHttpSession.Answer clearing = admin.call("address_app_set", cleared);
             assertThat(clearing.error()).as("step 4: " + clearing.text()).isFalse();
             Map<String, Object> settings = siteSettings(siteId);
             assertThat(settings).as("step 4: nothing is stored, not even a null").isEmpty();
@@ -1300,7 +1303,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             siteExtra.put("undeclared_note", "kept");
             siteNow.set(SiteModel.SETTINGS, siteExtra);
             Models.get(SiteModel.class).save(siteNow);
-            McpHttpSession.Answer retimed = admin.call("site_app_set", Map.of("code", site, "idle_timeout", 600));
+            McpHttpSession.Answer retimed = admin.call("address_app_set", Map.of("code", site, "idle_timeout", 600));
             assertThat(retimed.error()).as("step 7: " + retimed.text()).isFalse();
             assertThat(siteSettings(siteId)).as("step 7: the undeclared key is still stored beside the change")
                 .containsEntry("undeclared_note", "kept").containsEntry("idle_timeout", 600);
@@ -1582,7 +1585,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(made.error()).as("step 1: " + made.text()).isFalse();
             String app = found(Pattern.compile("AP\\d+"), made.text(), "step 1: the app's code");
             String siteName = PREFIX + "shop-" + letters();
-            McpHttpSession.Answer site = admin.call("site_app_set", Map.of("name", siteName, "app", app,
+            McpHttpSession.Answer site = admin.call("address_app_set", Map.of("name", siteName, "app", app,
                 "request_timeout", 120, "request", UUID.randomUUID().toString()));
             assertThat(site.error()).as("step 1: " + site.text()).isFalse();
             String siteCode = found(Pattern.compile("S\\d+"), site.text(), "step 1: the site's code");
@@ -1593,27 +1596,27 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .isEqualTo(InstanceUpstreamKind.ID.toString());
             assertThat(String.valueOf(RawValues.map(stored.get(SiteModel.SETTINGS)).get("request_timeout")))
                 .as("step 1: its setting").isEqualTo("120");
-            assertThat(admin.call("site_app_set", Map.of("name", siteName)).text())
+            assertThat(admin.call("address_app_set", Map.of("name", siteName)).text())
                 .as("step 1: a create without its app").contains("give name and app");
-            assertThat(admin.call("site_static_files_set", Map.of("code", siteCode, "root_path", "/tmp")).text())
-                .as("step 1: a code of another kind names its own tool").contains("site_app_set")
+            assertThat(admin.call("address_static_files_set", Map.of("code", siteCode, "root_path", "/tmp")).text())
+                .as("step 1: a code of another kind names its own tool").contains("address_app_set")
                 .contains("change_kind");
             // A change sends one setting; every other stays.
-            McpHttpSession.Answer timed = admin.call("site_app_set", Map.of("code", siteCode, "idle_timeout", 900));
+            McpHttpSession.Answer timed = admin.call("address_app_set", Map.of("code", siteCode, "idle_timeout", 900));
             assertThat(timed.error()).as("step 1: one setting changed " + timed.text()).isFalse();
             Map<String, Object> settings = RawValues.map(Models.get(SiteModel.class).findById(siteId)
                 .get(SiteModel.SETTINGS));
             assertThat(String.valueOf(settings.get("idle_timeout")) + " " + settings.get("request_timeout"))
                 .as("step 1: merged").isEqualTo("900 120");
 
-            // 2. A zone made by dns_zone_set and named by its origin from then on; an address on the site inside it.
+            // 2. A zone made by domain_set and named by its origin from then on; an address on the site inside it.
             String origin = letters() + ".mcp-journey.test";
-            McpHttpSession.Answer madeZone = admin.call("dns_zone_set", Map.of("origin", origin, "contact",
+            McpHttpSession.Answer madeZone = admin.call("domain_set", Map.of("origin", origin, "contact",
                 "hostmaster@" + origin, "default_ttl", 600));
-            assertThat(madeZone.error()).as("step 2: dns_zone_set " + madeZone.text()).isFalse();
+            assertThat(madeZone.error()).as("step 2: domain_set " + madeZone.text()).isFalse();
             String zone = found(Pattern.compile("Z\\d+"), madeZone.text(), "step 2: the zone's code");
             zoneId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(DnsZoneModel.MODEL_ID, zone)));
-            McpHttpSession.Answer retimed = admin.call("dns_zone_set", Map.of("code", origin, "refresh", 3600));
+            McpHttpSession.Answer retimed = admin.call("domain_set", Map.of("code", origin, "refresh", 3600));
             assertThat(retimed.error()).as("step 2: changed by its origin " + retimed.text()).isFalse();
             assertThat(retimed.text()).as("step 2: the zone's code and what changed").contains(zone)
                 .contains("refresh").doesNotContain("soa_refresh");
@@ -1621,22 +1624,22 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(madeRow.get(DnsZoneModel.SOA_REFRESH) + " " + madeRow.get(DnsZoneModel.DEFAULT_TTL) + " "
                 + madeRow.get(DnsZoneModel.SOA_CONTACT)).as("step 2: the change kept what it did not send")
                 .isEqualTo("3600 600 hostmaster@" + origin);
-            assertThat(admin.call("dns_zone_set", Map.of("origin", origin)).text())
+            assertThat(admin.call("domain_set", Map.of("origin", origin)).text())
                 .as("step 2: one zone per origin").contains("origin");
             String hostname = "shop." + origin;
             // https later: step 3 orders this address's certificate itself, by a manual DNS challenge.
-            McpHttpSession.Answer address = admin.call("address_set", Map.of("site", siteCode, "hostname",
+            McpHttpSession.Answer address = admin.call("hostname_set", Map.of("address", siteCode, "hostname",
                 hostname, "https", "later", "response_headers", List.of(Map.of("name", "X-Frame-Options", "value",
                 "DENY"))));
             assertThat(address.error()).as("step 2: " + address.text()).isFalse();
             String addressCode = found(Pattern.compile("D\\d+"), address.text(), "step 2: the address's code");
             assertThat(address.text()).as("step 2: no certificate was ordered, and the call that orders one")
-                .contains("no certificate yet").contains("certificate_order address=" + addressCode);
-            assertThat(admin.call("address_set", Map.of("code", addressCode, "https", "automatic")).text())
+                .contains("no certificate yet").contains("certificate_order hostname=" + addressCode);
+            assertThat(admin.call("hostname_set", Map.of("code", addressCode, "https", "automatic")).text())
                 .as("step 2: the certificate choice is a create's alone").contains("https");
-            assertThat(admin.call("address_set", Map.of("code", addressCode, "site", siteCode)).text())
-                .as("step 2: the site is given only when creating").contains("site").contains("creating");
-            McpHttpSession.Answer secured = admin.call("address_set", Map.of("code", addressCode, "hsts", true,
+            assertThat(admin.call("hostname_set", Map.of("code", addressCode, "address", siteCode)).text())
+                .as("step 2: the address is given only when creating").contains("address").contains("creating");
+            McpHttpSession.Answer secured = admin.call("hostname_set", Map.of("code", addressCode, "hsts", true,
                 "force_https", false, "match", "exact", "exclude_from_automatic_certificates", false,
                 "request_headers", List.of(Map.of("name", "X-Shop", "value", "1"))));
             assertThat(secured.error()).as("step 2: a change " + secured.text()).isFalse();
@@ -1650,9 +1653,9 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer past = admin.call("history", Map.of("code", addressCode));
             assertThat(past.error()).as("step 2: the address's history " + past.text()).isFalse();
             assertThat(past.text()).as("step 2: the change is in it").contains("changed " + hostname);
-            // The one list lists a site's addresses by the site's code, and refuses a code naming nothing.
-            McpHttpSession.Answer ofSite = admin.call("list", Map.of("kind", "address", "of", siteCode));
-            assertThat(ofSite.error()).as("step 2: list kind=address of=" + siteCode + ": " + ofSite.text()).isFalse();
+            // The one list lists an address's hostnames by the address's code, and refuses a code naming nothing.
+            McpHttpSession.Answer ofSite = admin.call("list", Map.of("kind", "hostname", "of", siteCode));
+            assertThat(ofSite.error()).as("step 2: list kind=hostname of=" + siteCode + ": " + ofSite.text()).isFalse();
             int siteKey = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(SiteModel.MODEL_ID, siteCode)));
             long ofThatSite = Models.get(SiteDomainModel.class).find().where(SiteDomainModel.SITE_ID.eq(siteKey))
                 .count();
@@ -1660,15 +1663,15 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .containsPattern(": " + ofThatSite + "(?![0-9])");
             assertThat(ofSite.text()).as("step 2: THE ASSERTION -- a kind sorting on nothing says no sorts (S3.9)")
                 .doesNotContain("Sorts:").doesNotContain(": -.");
-            McpHttpSession.Answer ofNothing = admin.call("list", Map.of("kind", "address", "of", "S999999"));
+            McpHttpSession.Answer ofNothing = admin.call("list", Map.of("kind", "hostname", "of", "S999999"));
             assertThat(ofNothing.error()).as("step 2: of a code naming nothing is refused").isTrue();
             assertThat(ofNothing.text()).as("step 2: naming the argument and the code").contains("of")
                 .contains("S999999");
-            assertThat(admin.call("address_set", Map.of("code", addressCode, "hsts_enabled", true)).text())
+            assertThat(admin.call("hostname_set", Map.of("code", addressCode, "hsts_enabled", true)).text())
                 .as("step 2: the stored name is no argument").contains("hsts_enabled");
             // An address is deleted by the panel's own delete, offered by describe, answered by what was deleted.
             String spareHost = "spare." + origin;
-            String spare = found(Pattern.compile("D\\d+"), admin.call("address_set", Map.of("site", siteCode,
+            String spare = found(Pattern.compile("D\\d+"), admin.call("hostname_set", Map.of("address", siteCode,
                 "hostname", spareHost, "https", "later")).text(), "step 2: the spare address's code");
             assertThat(admin.call("describe", Map.of("code", spare)).text()).as("step 2: describe offers its delete")
                 .contains("delete code=" + spare);
@@ -1678,18 +1681,18 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(Models.get(SiteDomainModel.class).find().where(SiteDomainModel.HOSTNAME.eq(spareHost)).first())
                 .as("step 2: the address is gone").isNull();
             // The app site's own settings under their names for people.
-            McpHttpSession.Answer forwarding = admin.call("site_app_set", Map.of("code", siteCode,
+            McpHttpSession.Answer forwarding = admin.call("address_app_set", Map.of("code", siteCode,
                 "forward_scheme", "http"));
             assertThat(forwarding.error()).as("step 2: the app site's forwarding " + forwarding.text()).isFalse();
             assertThat(forwarding.text()).as("step 2: the site's code and what changed").contains(siteCode)
                 .contains("forward_scheme");
             assertThat(RawValues.map(Models.get(SiteModel.class).findById(siteId).get(SiteModel.SETTINGS)))
                 .as("step 2: stored under its key").containsEntry("scheme", "http");
-            assertThat(admin.call("site_app_set", Map.of("code", siteCode, "port", "web")).error())
+            assertThat(admin.call("address_app_set", Map.of("code", siteCode, "port", "web")).error())
                 .as("step 2: the port nothing honours is no argument").isTrue();
 
             // 3. A certificate for the address, ordered with a manual DNS challenge, so nothing must reach this host.
-            McpHttpSession.Answer ordered = admin.call("certificate_order", Map.of("address", addressCode,
+            McpHttpSession.Answer ordered = admin.call("certificate_order", Map.of("hostname", addressCode,
                 "challenge", CertificateModel.CHALLENGE_DNS, "name", "journey shop", "dns_publisher",
                 CertificateModel.DNS_PUBLISHER_MANUAL));
             assertThat(ordered.error()).as("step 3: " + ordered.text()).isFalse();
@@ -1699,19 +1702,19 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(Models.get(CertificateModel.class).find()
                     .where(CertificateModel.DOMAIN_NAMES_TEXT.eq(hostname)).count())
                 .as("step 3: ordered for the address's hostname").isEqualTo(1L);
-            assertThat(admin.call("certificate_order", Map.of("address", addressCode, "code", "C1")).text())
-                .as("step 3: one record at a time").contains("Give only one of code, address.");
+            assertThat(admin.call("certificate_order", Map.of("hostname", addressCode, "code", "C1")).text())
+                .as("step 3: one record at a time").contains("Give only one of code, hostname.");
 
             // 4. An A and a TXT record in one call, in the zone named by its origin.
-            McpHttpSession.Answer zones = admin.call("list", Map.of("kind", "dns_zone", "search", "mcp-journey"));
-            assertThat(zones.error()).as("step 4: list kind=dns_zone: " + zones.text()).isFalse();
+            McpHttpSession.Answer zones = admin.call("list", Map.of("kind", "domain", "search", "mcp-journey"));
+            assertThat(zones.error()).as("step 4: list kind=domain: " + zones.text()).isFalse();
             assertThat(zones.text()).as("step 4: the zone listed by its code").contains(zone);
-            McpHttpSession.Answer set = admin.call("dns_record_set", Map.of("dns_zone", origin, "records", List.of(
+            McpHttpSession.Answer set = admin.call("dns_record_set", Map.of("domain", origin, "records", List.of(
                 Map.of("name", "shop", "type", "A", "values", List.of(Map.of("value", "203.0.113.10"))),
                 Map.of("name", "@", "type", "TXT", "ttl", 300, "values", List.of(Map.of("value", "hello"))))));
             assertThat(set.error()).as("step 4: " + set.text()).isFalse();
             assertThat(set.text()).as("step 4: what was added").contains("shop A: 1 added");
-            String listed = admin.call("dns_record_list", Map.of("dns_zone", zone)).text();
+            String listed = admin.call("dns_record_list", Map.of("domain", zone)).text();
             assertThat(listed).as("step 4: both listed").contains("shop A").contains("203.0.113.10")
                 .contains("@ TXT 300").contains("hello");
 
@@ -1782,7 +1785,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             RecordGrants.grant(GrantSubjectType.USER, managerId, SiteModel.MODEL_ID, siteId,
                 HohenheimCapabilities.MANAGE, true);
             McpHttpSession manager = presetSession(server, endpoint, managerId, "Mcp Site Manager");
-            McpHttpSession.Answer renamed = manager.call("site_app_set", Map.of("code", siteCode, "name",
+            McpHttpSession.Answer renamed = manager.call("address_app_set", Map.of("code", siteCode, "name",
                 siteName + "-renamed"));
             assertThat(renamed.error()).as("step 6b: his site renamed " + renamed.text()).isFalse();
             assertThat((String) Models.get(SiteModel.class).find().noCache().where(SiteModel.ID.eq(siteId)).first()
@@ -1791,7 +1794,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(his.error()).as("step 6b: his list " + his.text()).isFalse();
             assertThat(his.text()).as("step 6b: the records of his names, and none other").contains("shop A")
                 .doesNotContain("203.0.113.30");
-            assertThat(manager.call("dns_zone_set", Map.of("code", zone, "refresh", 7200)).error())
+            assertThat(manager.call("domain_set", Map.of("code", zone, "refresh", 7200)).error())
                 .as("step 6b: a zone is installation administration").isTrue();
             // The manager keeps his grant: step 8's operator trashes and restores the site all the same.
 
@@ -1827,7 +1830,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             peerId = peer.get(DnsPeerModel.ID);
             String peerCode = code(DnsPeerModel.MODEL_ID, peerId, operator);
             String copyOrigin = letters() + ".mcp-journey-copy.test";
-            McpHttpSession.Answer copy = admin.call("dns_zone_set", Map.of("origin", copyOrigin, "role",
+            McpHttpSession.Answer copy = admin.call("domain_set", Map.of("origin", copyOrigin, "role",
                 "secondary", "primary_peer", peerCode));
             assertThat(copy.error()).as("step 6d: a secondary zone " + copy.text()).isFalse();
             secondaryId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(DnsZoneModel.MODEL_ID,
@@ -1840,11 +1843,11 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer copied = admin.call("dns_record_list", Map.of("dns_zone", copyOrigin));
             assertThat(copied.error()).as("step 6d: read " + copied.text()).isFalse();
             assertThat(copied.text()).as("step 6d: from this server's copy, saying so").contains("copy");
-            assertThat(admin.call("dns_zone_set", Map.of("code", zone, "secondaries", List.of(peerCode))).error())
+            assertThat(admin.call("domain_set", Map.of("code", zone, "secondaries", List.of(peerCode))).error())
                 .as("step 6d: one secondary").isFalse();
             assertThat(Models.get(DnsZonePeerModel.class).find().where(DnsZonePeerModel.ZONE_ID.eq(zoneId)).count())
                 .as("step 6d: linked").isEqualTo(1L);
-            assertThat(admin.call("dns_zone_set", Map.of("code", zone, "secondaries", List.of())).error())
+            assertThat(admin.call("domain_set", Map.of("code", zone, "secondaries", List.of())).error())
                 .as("step 6d: none").isFalse();
             assertThat(Models.get(DnsZonePeerModel.class).find().where(DnsZonePeerModel.ZONE_ID.eq(zoneId)).count())
                 .as("step 6d: unlinked").isEqualTo(0L);
@@ -1856,15 +1859,15 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .eq(hostname)).first().get(SiteDomainModel.RESPONSE_HEADERS)))
                 .as("step 7: the header stored").containsEntry("X-Frame-Options", "DENY");
             assertThat(admin.call("describe", Map.of("code", siteCode)).text()).as("step 7: describe")
-                .contains("site_app_set code=" + siteCode).contains("delete code=" + siteCode)
-                .doesNotContain("site_proxy_set")
+                .contains("address_app_set code=" + siteCode).contains("delete code=" + siteCode)
+                .doesNotContain("address_proxy_set")
                 .as("step 7: and what one makes on it next, the site as an argument")
-                .contains("address_set site=" + siteCode + " hostname=...");
+                .contains("hostname_set address=" + siteCode + " hostname=...");
 
             // 7a. A live site goes back to a saved revision: its first, under its first name.
-            assertThat(admin.call("site_restore", Map.of("code", siteCode)).error())
+            assertThat(admin.call("address_restore", Map.of("code", siteCode)).error())
                 .as("step 7a: a live site is given its revision").isTrue();
-            McpHttpSession.Answer back = admin.call("site_restore", Map.of("code", siteCode, "revision", 1));
+            McpHttpSession.Answer back = admin.call("address_restore", Map.of("code", siteCode, "revision", 1));
             assertThat(back.error()).as("step 7a: " + back.text()).isFalse();
             assertThat(back.text()).as("step 7a: the site and its revision").contains(siteCode);
             assertThat((String) Models.get(SiteModel.class).find().noCache().where(SiteModel.ID.eq(siteId)).first()
@@ -1872,7 +1875,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
 
             // 8. roll_back takes a site (its release engine then answers in its own words); delete sends the site to
             //    the trash, and with it its address, protected path and path redirect leave every list, by tool and in
-            //    the panel; site_restore brings it back with them, the manager's grant of step 6b notwithstanding (the
+            //    the panel; address_restore brings it back with them, the manager's grant of step 6b notwithstanding (the
             //    trash revoked the grant, and the site that released its hostnames takes them back); trashed again,
             //    permanent removes it for good.
             assertThat(admin.call("roll_back", Map.of("code", siteCode)).text()).as("step 8: a site is rolled back")
@@ -1906,12 +1909,12 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .doesNotContainPattern("\\b" + guardedCode + "\\b");
             assertThat(admin.call("list", Map.of("kind", "path_redirect", "search", guardedPath)).text())
                 .as("step 8: nor its path redirect").doesNotContainPattern("\\b" + movedCode + "\\b");
-            assertThat(admin.call("list", Map.of("kind", "address", "search", hostname)).text())
+            assertThat(admin.call("list", Map.of("kind", "hostname", "search", hostname)).text())
                 .as("step 8: nor its address").doesNotContainPattern("\\b" + addressCode + "\\b");
             assertThat(rendered(adminGet(pathsList).body())).as("step 8: nor in the panel's lists")
                 .doesNotContain(guardedPath);
             assertThat(rendered(adminGet(redirectsList).body())).doesNotContain(guardedPath + "-old");
-            McpHttpSession.Answer restored = admin.call("site_restore", Map.of("code", siteCode));
+            McpHttpSession.Answer restored = admin.call("address_restore", Map.of("code", siteCode));
             assertThat(restored.error()).as("step 8: restored " + restored.text()).isFalse();
             assertThat(Models.get(SiteModel.class).find().where(SiteModel.ID.eq(siteId)).first())
                 .as("step 8: live again").isNotNull();
@@ -1936,7 +1939,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .as("step 8: gone, the trash too").isNull();
 
             // 9. A site serving a folder, with its missing page.
-            McpHttpSession.Answer files = admin.call("site_static_files_set", Map.of("name", PREFIX + "files-"
+            McpHttpSession.Answer files = admin.call("address_static_files_set", Map.of("name", PREFIX + "files-"
                 + letters(), "root_path", "/tmp", "autoindex", false, "missing_page", "404.html"));
             assertThat(files.error()).as("step 9: " + files.text()).isFalse();
             String filesCode = found(Pattern.compile("S\\d+"), files.text(), "step 9: the site's code");
@@ -1946,23 +1949,23 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .as("step 9: the app deleted").isFalse();
 
             // 10. A proxy site to two backends, and a redirect site; both changed by their names for people.
-            McpHttpSession.Answer proxy = admin.call("site_proxy_set", Map.of("name", PREFIX + "proxy-" + letters(),
+            McpHttpSession.Answer proxy = admin.call("address_proxy_set", Map.of("name", PREFIX + "proxy-" + letters(),
                 "forward_host", "203.0.113.20", "forward_port", 8080, "backends", List.of("203.0.113.21:8080"),
                 "forward_scheme", "http", "delay_ms", 0));
             assertThat(proxy.error()).as("step 10: " + proxy.text()).isFalse();
             String proxyCode = found(Pattern.compile("S\\d+"), proxy.text(), "step 10: the proxy's code");
-            McpHttpSession.Answer added = admin.call("site_proxy_set", Map.of("code", proxyCode, "backends",
+            McpHttpSession.Answer added = admin.call("address_proxy_set", Map.of("code", proxyCode, "backends",
                 List.of("203.0.113.21:8080", "203.0.113.22:8080")));
             assertThat(added.error()).as("step 10: a backend added " + added.text()).isFalse();
             Row proxied = Models.get(SiteModel.class).findById(Integer.parseInt(Objects.requireNonNull(
                 RecordCodes.keyOfCode(SiteModel.MODEL_ID, proxyCode))));
             assertThat(RawValues.map(proxied.get(SiteModel.SETTINGS)).get("more_backends"))
                 .as("step 10: one backend per line").isEqualTo("203.0.113.21:8080\n203.0.113.22:8080");
-            McpHttpSession.Answer redirect = admin.call("site_redirect_set", Map.of("name", PREFIX + "go-"
+            McpHttpSession.Answer redirect = admin.call("address_redirect_set", Map.of("name", PREFIX + "go-"
                 + letters(), "target_url", "https://example.com/", "delay_ms", 10));
             assertThat(redirect.error()).as("step 10: " + redirect.text()).isFalse();
             String redirectCode = found(Pattern.compile("S\\d+"), redirect.text(), "step 10: the redirect's code");
-            assertThat(admin.call("site_redirect_set", Map.of("code", redirectCode, "target_url",
+            assertThat(admin.call("address_redirect_set", Map.of("code", redirectCode, "target_url",
                 "https://example.org/")).error()).as("step 10: its target changed").isFalse();
             for (String other : List.of(proxyCode, redirectCode)) {
                 assertThat(admin.call("delete", Map.of("code", other)).error()).as("step 10: " + other + " trashed")
@@ -2012,9 +2015,9 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             String mailName = PREFIX + "mail-" + letters();
 
             // 1. One stream with three ports, typed entries; a create without its ports says what it needs.
-            assertThat(admin.call("site_stream_set", Map.of("name", mailName, "forward_host", "127.0.0.1")).text())
+            assertThat(admin.call("address_stream_set", Map.of("name", mailName, "forward_host", "127.0.0.1")).text())
                 .as("step 1: a create without its ports").contains("give name and forward_host and ports");
-            McpHttpSession.Answer made = admin.call("site_stream_set", Map.of("name", mailName, "forward_host",
+            McpHttpSession.Answer made = admin.call("address_stream_set", Map.of("name", mailName, "forward_host",
                 "127.0.0.1", "ports", List.of(
                     Map.of("listen_port", port.get(0), "forward_port", 2525, "proxy_protocol_v2", true),
                     Map.of("listen_port", port.get(1), "forward_port", 4465),
@@ -2032,7 +2035,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .contains(String.valueOf(port.get(1))).contains(String.valueOf(port.get(2)));
 
             // 3. A fourth added, one changed, one removed: entries merge by their public port.
-            McpHttpSession.Answer changed = admin.call("site_stream_set", Map.of("code", mail, "ports", List.of(
+            McpHttpSession.Answer changed = admin.call("address_stream_set", Map.of("code", mail, "ports", List.of(
                 Map.of("listen_port", port.get(3), "forward_port", 4993),
                 Map.of("listen_port", port.get(1), "forward_port", 4466),
                 Map.of("listen_port", port.get(2), "remove", true))));
@@ -2040,12 +2043,12 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(siteSettings(mailId).get("ports")).as("step 3: THE ASSERTION, merged by public port")
                 .isEqualTo(Map.of(String.valueOf(port.get(0)), "2525/tcp proxy-v2",
                     String.valueOf(port.get(1)), "4466/tcp", String.valueOf(port.get(3)), "4993/tcp"));
-            assertThat(admin.call("site_stream_set", Map.of("code", mail, "ports", List.of(Map.of("listen_port",
+            assertThat(admin.call("address_stream_set", Map.of("code", mail, "ports", List.of(Map.of("listen_port",
                 port.get(3), "forward_port", 53, "protocol", "udp", "proxy_protocol_v2", true)))).error())
                 .as("step 3: a PROXY v2 header over UDP is refused").isTrue();
 
             // 4. A port this stream holds, asked by another, is refused naming the stream and the port.
-            McpHttpSession.Answer clash = admin.call("site_stream_set", Map.of("name", PREFIX + "clash-" + letters(),
+            McpHttpSession.Answer clash = admin.call("address_stream_set", Map.of("name", PREFIX + "clash-" + letters(),
                 "forward_host", "127.0.0.1", "ports", List.of(Map.of("listen_port", port.get(0), "forward_port",
                     25))));
             assertThat(clash.error()).as("step 4: refused").isTrue();
@@ -2053,7 +2056,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .contains(String.valueOf(port.get(0)));
 
             // 5. A second stream of two ports moved into the first; the emptied one goes to the trash.
-            McpHttpSession.Answer second = admin.call("site_stream_set", Map.of("name", PREFIX + "submission-"
+            McpHttpSession.Answer second = admin.call("address_stream_set", Map.of("name", PREFIX + "submission-"
                 + letters(), "forward_host", "127.0.0.1", "ports", List.of(
                     Map.of("listen_port", port.get(4), "forward_port", 4588),
                     Map.of("listen_port", port.get(5), "forward_port", 4589))));
@@ -2061,7 +2064,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             String submission = found(Pattern.compile("S\\d+"), second.text(), "step 5: the second's code");
             int submissionId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(SiteModel.MODEL_ID,
                 submission)));
-            McpHttpSession.Answer moved = admin.call("site_ports_move", Map.of("code", submission, "into", mail));
+            McpHttpSession.Answer moved = admin.call("address_ports_move", Map.of("code", submission, "into", mail));
             assertThat(moved.error()).as("step 5: " + moved.text()).isFalse();
             assertThat(moved.text()).as("step 5: the answer names the ports moved and both streams").contains(mail)
                 .contains(submission).contains(port.get(4) + ", " + port.get(5)).contains("trash");
@@ -2071,15 +2074,15 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                     String.valueOf(port.get(4)), String.valueOf(port.get(5)));
             assertThat(Models.get(SiteModel.class).find().withTrashed().where(SiteModel.ID.eq(submissionId)).first()
                 .get(SiteModel.DELETED_AT)).as("step 5: the second in the trash").isNotNull();
-            assertThat(admin.call("site_ports_move", Map.of("code", mail, "into", mail)).error())
+            assertThat(admin.call("address_ports_move", Map.of("code", mail, "into", mail)).error())
                 .as("step 5: a stream never takes its own ports").isTrue();
             assertThat(admin.call("describe", Map.of("code", mail)).text()).as("step 5: describe offers the move")
-                .contains("site_stream_set code=" + mail).contains("site_ports_move code=" + mail);
+                .contains("address_stream_set code=" + mail).contains("address_ports_move code=" + mail);
 
             // 6. A stream in the trash is said to be there, with the calls that apply, by describe and read alike; a
             //    port another stream took meanwhile refuses its restore by the argument and the other stream's code.
             String spareName = PREFIX + "spare-" + letters();
-            McpHttpSession.Answer spare = admin.call("site_stream_set", Map.of("name", spareName, "forward_host",
+            McpHttpSession.Answer spare = admin.call("address_stream_set", Map.of("name", spareName, "forward_host",
                 "127.0.0.1", "ports", List.of(Map.of("listen_port", port.get(6), "forward_port", 2222))));
             assertThat(spare.text()).as("step 6: what now exists").contains(" " + spareName + " created");
             String spareCode = found(Pattern.compile("S\\d+"), spare.text(), "step 6: the spare's code");
@@ -2090,18 +2093,18 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 Map<String, Object> asked = tool.equals("read") ? Map.of("codes", List.of(spareCode))
                     : Map.of("code", spareCode);
                 assertThat(admin.call(tool, asked).text()).as("step 6: " + tool + " of a trashed stream")
-                    .contains(spareCode + " is in the trash").contains("site_restore code=" + spareCode)
+                    .contains(spareCode + " is in the trash").contains("address_restore code=" + spareCode)
                     .contains("delete code=" + spareCode + " permanent=true").doesNotContain("Nothing here");
             }
             String takerName = PREFIX + "taker-" + letters();
-            McpHttpSession.Answer taker = admin.call("site_stream_set", Map.of("name", takerName, "forward_host",
+            McpHttpSession.Answer taker = admin.call("address_stream_set", Map.of("name", takerName, "forward_host",
                 "127.0.0.1", "ports", List.of(Map.of("listen_port", port.get(6), "forward_port", 2223))));
             assertThat(taker.error()).as("step 6: " + taker.text()).isFalse();
             String takerCode = found(Pattern.compile("S\\d+"), taker.text(), "step 6: the taker's code");
-            McpHttpSession.Answer blocked = admin.call("site_restore", Map.of("code", spareCode));
+            McpHttpSession.Answer blocked = admin.call("address_restore", Map.of("code", spareCode));
             assertThat(blocked.error()).as("step 6: " + blocked.text()).isTrue();
             assertThat(blocked.text()).as("step 6: by the argument and the holder's code")
-                .contains("ports: ").doesNotContain("settings.").contains("site " + takerCode + " " + takerName);
+                .contains("ports: ").doesNotContain("settings.").contains("address " + takerCode + " " + takerName);
             McpHttpSession.Answer purged = admin.call("delete", Map.of("code", spareCode, "permanent", true));
             assertThat(purged.text()).as("step 6: what was deleted").contains(spareCode + " " + spareName
                 + " deleted");
@@ -2142,12 +2145,12 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             String siteCode = code(SiteModel.MODEL_ID, siteId, TenantConduits.operator());
 
             // 1. A storage that does not exist is refused by its argument, nothing started.
-            McpHttpSession.Answer refused = admin.call("site_files_move", Map.of("code", siteCode, "storage",
+            McpHttpSession.Answer refused = admin.call("address_files_move", Map.of("code", siteCode, "storage",
                 PREFIX + "nowhere-" + tag));
             assertThat(refused.error()).as("step 1: " + refused.text()).isTrue();
 
             // 2. The move is a run the answer names; once it ended the site keeps its files in the storage named.
-            McpHttpSession.Answer started = admin.call("site_files_move", Map.of("code", siteCode, "storage",
+            McpHttpSession.Answer started = admin.call("address_files_move", Map.of("code", siteCode, "storage",
                 PREFIX + "moved-" + tag));
             assertThat(started.error()).as("step 2: " + started.text()).isFalse();
             followed(admin, found(RUN_CODE, started.text(), "step 2: the answer names its run"), "step 2");

@@ -69,7 +69,7 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
             // 1. A new primary zone listing the peer: the peer is asked whether it can, the zone and its link are
             //    written, then the peer makes its copy, a secondary pulling from this server.
             String made = "made-" + tag + ".copy.test";
-            McpHttpSession.Answer created = operator.call("dns_zone_set", Map.of("origin", made,
+            McpHttpSession.Answer created = operator.call("domain_set", Map.of("origin", made,
                 "secondaries", List.of(peerCode)));
             assertThat(created.error()).as("step 1: " + created.text()).isFalse();
             assertThat(linked(made, peerId)).as("step 1: linked here").isTrue();
@@ -80,7 +80,7 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
             // 2. A secondary listed later on a zone that exists makes its copy too.
             String later = "later-" + tag + ".copy.test";
             int laterZone = createZone(later, DnsZoneModel.ROLE_PRIMARY, null);
-            McpHttpSession.Answer added = operator.call("dns_zone_set", Map.of("code", later,
+            McpHttpSession.Answer added = operator.call("domain_set", Map.of("code", later,
                 "secondaries", List.of(peerCode)));
             assertThat(added.error()).as("step 2: " + added.text()).isFalse();
             assertThat(linked(later, peerId)).as("step 2: linked here").isTrue();
@@ -90,7 +90,7 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
             // 3. The peer already keeps a zone of that origin of its own: refused, nothing made here.
             String taken = "taken-" + tag + ".copy.test";
             createZone(copyOf(taken), DnsZoneModel.ROLE_PRIMARY, null);
-            McpHttpSession.Answer conflict = operator.call("dns_zone_set", Map.of("origin", taken,
+            McpHttpSession.Answer conflict = operator.call("domain_set", Map.of("origin", taken,
                 "secondaries", List.of(peerCode)));
             assertThat(conflict.error()).as("step 3: refused " + conflict.text()).isTrue();
             assertThat(conflict.text()).as("step 3: naming the peer and why").contains(peerName)
@@ -102,7 +102,7 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
             AtomicInteger asked = new AtomicInteger();
             relay.serveBy(ADD_PATH, request -> asked.incrementAndGet() <= 2 ? this.resigned(request, peerKey)
                 : StubHost.Answer.status(500, Map.of()));
-            McpHttpSession.Answer failed = operator.call("dns_zone_set", Map.of("origin", failing,
+            McpHttpSession.Answer failed = operator.call("domain_set", Map.of("origin", failing,
                 "secondaries", List.of(peerCode)));
             assertThat(failed.error()).as("step 4: refused " + failed.text()).isTrue();
             assertThat(failed.text()).as("step 4: naming the peer").contains(peerName).contains("did not make");
@@ -113,7 +113,7 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
             // 5. An older Hohenheim, which does not know the route: refused naming it, nothing made.
             relay.serve(ADD_PATH, StubHost.Answer.status(404, Map.of()));
             String older = "older-" + tag + ".copy.test";
-            McpHttpSession.Answer old = operator.call("dns_zone_set", Map.of("origin", older,
+            McpHttpSession.Answer old = operator.call("domain_set", Map.of("origin", older,
                 "secondaries", List.of(peerCode)));
             assertThat(old.error()).as("step 5: refused " + old.text()).isTrue();
             assertThat(old.text()).as("step 5: naming the peer as older").contains(peerName)
@@ -123,7 +123,7 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
             // 6. The peer gone: refused saying it could not be asked, nothing made.
             relay.close();
             String gone = "gone-" + tag + ".copy.test";
-            McpHttpSession.Answer unreached = operator.call("dns_zone_set", Map.of("origin", gone,
+            McpHttpSession.Answer unreached = operator.call("domain_set", Map.of("origin", gone,
                 "secondaries", List.of(peerCode)));
             assertThat(unreached.error()).as("step 6: refused " + unreached.text()).isTrue();
             assertThat(unreached.text()).as("step 6: naming the peer").contains(peerName)

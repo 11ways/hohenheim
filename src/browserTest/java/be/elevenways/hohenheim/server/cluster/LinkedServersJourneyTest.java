@@ -847,11 +847,11 @@ class LinkedServersJourneyTest {
             String addressed = after("site ", kuifje.ask("site carried-addressed"));
             assertThat(kuifje.ask("address " + addressed + " carried.kuifje.test")).startsWith("address ");
             settle(kuifje);
-            McpHttpSession.Answer addresses = master.call("list", Map.of("kind", "address",
+            McpHttpSession.Answer addresses = master.call("list", Map.of("kind", "hostname",
                 "search", "carried.kuifje.test"));
             assertThat(addresses.text()).as("step 3b: Kuifje's address, judged by the list's own base")
                 .contains("carried.kuifje.test").contains("server: Kuifje");
-            assertThat(master.call("list", Map.of("kind", "site", "search", "carried-addressed")).text())
+            assertThat(master.call("list", Map.of("kind", "address", "search", "carried-addressed")).text())
                 .as("step 3b: Kuifje's live site").contains("server: Kuifje");
             //     A base the master cannot judge is told by the holder: Kuifje tells which of its variables the
             //     variables list's base keeps (its own query of an app's variables), and the master lists that one

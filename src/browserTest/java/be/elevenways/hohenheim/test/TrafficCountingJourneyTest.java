@@ -67,7 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * refusal) and a name nobody serves once as unserved, with the access log's own time, and the access log writes the
  * same answers under the same site; the count continues over a restart of the stores; a full queue, a failing disk
  * and stopped stores never slow a request and the dashboard says what they cost; a zone's questions are counted once
- * each and a zone transfer not at all; traffic_read and dns_zone_queries_read read them, every site at once for an
+ * each and a zone transfer not at all; traffic_read and domain_queries_read read them, every site at once for an
  * administrator, refusing a wrong argument by its name and a customer what he does not manage.
  *
  * @author Jelle De Loecker
@@ -323,26 +323,26 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-            McpHttpSession.Answer asked = admin.call("dns_zone_queries_read", Map.of("dns_zone", origin,
+            McpHttpSession.Answer asked = admin.call("domain_queries_read", Map.of("dns_zone", origin,
                 "top", "names"));
             assertThat(asked.error()).as("step 2: " + asked.text()).isFalse();
             assertThat(asked.text()).as("step 2: the totals, the steps per outcome and the names asked")
                 .contains("questions: 3;").contains("answered: 2xx 2, 4xx 1").contains("per DNS outcome")
                 .contains("no_such_name 1").contains("www." + origin + " A");
-            assertThat(admin.call("dns_zone_queries_read", Map.of("dns_zone", origin, "top", "missing_names"))
+            assertThat(admin.call("domain_queries_read", Map.of("dns_zone", origin, "top", "missing_names"))
                 .text()).as("step 2: the missing name").contains("nope." + origin + " A");
-            assertThat(admin.call("dns_zone_queries_read", Map.of("dns_zone", origin, "top", "resolvers")).text())
+            assertThat(admin.call("domain_queries_read", Map.of("dns_zone", origin, "top", "resolvers")).text())
                 .as("step 2: the resolver").contains("127.0.0.1");
 
             // 3. A site's table on a zone is refused by its name; a customer is told nothing of the zone.
-            McpHttpSession.Answer pages = admin.call("dns_zone_queries_read", Map.of("dns_zone", origin,
+            McpHttpSession.Answer pages = admin.call("domain_queries_read", Map.of("dns_zone", origin,
                 "top", "pages"));
             assertThat(pages.error()).as("step 3: " + pages.text()).isTrue();
             assertThat(pages.text()).as("step 3: the refusal names it").contains("top");
             UUID customer = ApiSupport.user("traffic-dns-" + tag + "@hohenheim.local", "Zone customer");
             cleanUp.push(() -> Models.get(UserModel.class).delete(customer));
             McpHttpSession.Answer his = HohenheimMcpTest.presetSession(server, endpoint, customer, "Zone customer")
-                .call("dns_zone_queries_read", Map.of("dns_zone", origin));
+                .call("domain_queries_read", Map.of("dns_zone", origin));
             assertThat(his.error()).as("step 3: " + his.text()).isTrue();
             assertThat(his.text()).as("step 3: nothing of it").doesNotContain("questions:");
         } finally {

@@ -33,8 +33,10 @@ final class HohenheimSignedLinkTools {
 
     /** @return every tool of this class, in the order an assistant is offered them */
     static @NonNull List<McpHostTool> declared() {
-        McpHostTool make = McpCodeTool.builder("site_link_make", HohenheimTools.words("mcp_tool_site_link_make"),
+        McpHostTool make = McpCodeTool.builder("address_link_make", HohenheimTools.words("mcp_tool_site_link_make"),
                 HohenheimTools.writes())
+            // Its records are protected paths, so no noun renames it: its name before "address" named a site answers.
+            .formerlyNamed("site_link_make")
             .subject(PROTECTED_PATH, HohenheimTools.words("mcp_code_site_link_make"))
             .route(SignedLinks.MAKE_LINK, HohenheimSignedLinkTools::made)
             .build();

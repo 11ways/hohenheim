@@ -39,12 +39,15 @@ public class SiteDomainModel extends Model {
         SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID).servedWhile(SiteModel.MODEL_ID,
             () -> SiteModel.ofLiveSite(SiteDomainModel.SITE)));
 
-    /** THE short code a site's address is named by in an assistant's tools: "D12". */
+    /** THE short code a site's hostname is named by in an assistant's tools: "D12". */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
         RecordCodeBehaviour.allocated(MODEL_ID, "D"));
 
     static {
-        AssistantNoun.declare(MODEL_ID, SiteDomainModel.class, "address");
+        // A hostname to an assistant; "address" now names the site (board FO137), so the word it had before is retired:
+        // address_set is refused with a pointer to hostname_set, never run as either (Jelle, 01-12).
+        AssistantNoun.declare(MODEL_ID, SiteDomainModel.class, "hostname");
+        AssistantNoun.retire(MODEL_ID, SiteDomainModel.class, "address");
     }
 
     /** {@link #MATCH_TYPE} value for an exact hostname match. */
@@ -332,7 +335,7 @@ public class SiteDomainModel extends Model {
         SCHEMA.saveAtomically();
         // The hostname is the human title (breadcrumbs, relation pickers) instead of "SiteDomain #id".
         SCHEMA.setDisplayFields(HOSTNAME);
-        // A tool argument naming an address takes its host name as well as its code (game_address_set address).
+        // A tool argument naming a hostname takes its name as well as its code (game_address_set hostname).
         SCHEMA.setArgumentNameField(HOSTNAME);
         SCHEMA.addBeforeValidateHook(context -> {
             Row row = context.getRow();

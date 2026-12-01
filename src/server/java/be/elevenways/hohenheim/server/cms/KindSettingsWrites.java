@@ -121,13 +121,15 @@ public final class KindSettingsWrites {
      * @param id       the kind's id, as a record stores it
      * @param settings the kind's settings an assistant gives by name
      * @param tool     the tool that creates and changes a record of the kind
+     * @param described the tool's description, under a key that stays when the tool's name follows a new word
      * @param thing    what a create makes, as a refusal names it
      * @param needs    the arguments a create cannot do without
      * @param template the change of a template's settings of this kind, null for a family without templates
      */
     public record Kind(@NonNull Family family, @NonNull Identifier id, @NonNull Schema schema,
-                       @NonNull List<Field<?, ?>> settings, @NonNull String tool, @NonNull Microcopy thing,
-                       @NonNull List<String> needs, @NonNull Operation<Void, OperationInput.Values, Integer> create,
+                       @NonNull List<Field<?, ?>> settings, @NonNull String tool, @NonNull Microcopy described,
+                       @NonNull Microcopy thing, @NonNull List<String> needs,
+                       @NonNull Operation<Void, OperationInput.Values, Integer> create,
                        @NonNull Operation<Row, OperationInput.Values, String> change,
                        @Nullable Operation<Row, OperationInput.Values, String> template) {
 
@@ -253,7 +255,8 @@ public final class KindSettingsWrites {
          * @param needs the arguments a create cannot do without besides the name
          */
         public @NonNull Kind kind(@NonNull Identifier id, @NonNull Schema schema, @NonNull String word,
-                                  @NonNull String tool, @NonNull Microcopy thing, @NonNull String @NonNull ... needs) {
+                                  @NonNull String tool, @NonNull Microcopy described, @NonNull Microcopy thing,
+                                  @NonNull String @NonNull ... needs) {
             Objects.requireNonNull(this.creator, "a family declares its writers before its kinds");
             Objects.requireNonNull(this.creates, "a family declares its commands before its kinds");
             List<Field<?, ?>> declared = List.copyOf(this.settings.apply(schema));
@@ -300,8 +303,8 @@ public final class KindSettingsWrites {
             needed.addAll(List.of(needs));
             Operation<Row, OperationInput.Values, String> template = this.templates == null ? null
                 : this.templateChange(word, declared);
-            Kind kind = new Kind(this, id, schema, declared, tool, thing, List.copyOf(needed), create, change,
-                template);
+            Kind kind = new Kind(this, id, schema, declared, tool, described, thing, List.copyOf(needed), create,
+                change, template);
             OperationHandlers.attach(create).handle(call -> this.creator.create(kind,
                 Objects.requireNonNull(call.input()), Objects.requireNonNull(call.access(), "a create has its caller")));
             // A record of another kind is a subject too: its change refuses it in words naming its kind's tool, unless

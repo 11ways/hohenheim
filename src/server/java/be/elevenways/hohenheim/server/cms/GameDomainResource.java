@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.game.GameDomainOperations;
 import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceForm;
@@ -41,13 +42,14 @@ import java.util.Objects;
 public final class GameDomainResource {
 
     /**
-     * A game address's create and change through its page's own form: the address and both apps named by their
+     * A game address's create and change through its page's own form: the hostname and both apps named by their
      * codes, its fallbacks by the proxy's backend names and the switch; the funnel the form's operations run decides
      * as for the panel. The backend's name and port on the proxy are its proxy backend's (proxy_backend_set).
      */
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("game_address", GameDomainModel.MODEL_ID,
             GameDomainOperations.MAPPING, GameDomainModel.ID, HohenheimSlugs.GAME_DOMAINS)
-        .link("address", HohenheimMicrocopy.HELP.of("game_domain"), GameDomainModel.SITE_DOMAIN_ID,
+        .link(ToolArgumentWord.HOSTNAME.word(), HohenheimMicrocopy.HELP.of("game_domain"),
+            GameDomainModel.SITE_DOMAIN_ID,
             SiteDomainModel.MODEL_ID, false)
         .link("backend_app", HohenheimMicrocopy.HELP.of("game_backend"), GameDomainModel.BACKEND_INSTANCE_ID,
             InstanceModel.MODEL_ID, false)

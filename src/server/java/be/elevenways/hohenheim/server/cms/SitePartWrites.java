@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.hohenheim.site.ProtectPath;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.zenit.common.coerce.PrimitiveCoercion;
@@ -72,8 +73,8 @@ import java.util.Set;
  */
 public final class SitePartWrites {
 
-    /** The argument naming the site a part belongs to. */
-    public static final String SITE = "site";
+    /** The argument naming the site a part belongs to, by the board's word for a site (FO137). */
+    public static final String SITE = ToolArgumentWord.ADDRESS.word();
 
     /** The argument giving the people who may pass, each a username and a password. */
     public static final String CREDENTIALS = "credentials";

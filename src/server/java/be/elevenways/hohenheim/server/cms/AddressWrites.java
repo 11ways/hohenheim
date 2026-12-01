@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.tls.HostnameReach;
 import be.elevenways.hohenheim.server.tls.RenewalFailure;
@@ -52,8 +53,8 @@ import java.util.Objects;
  */
 public final class AddressWrites {
 
-    /** The argument naming the site an address belongs to. */
-    public static final String SITE = "site";
+    /** The argument naming the site a hostname belongs to, by the board's word for a site (FO137). */
+    public static final String SITE = ToolArgumentWord.ADDRESS.word();
 
     /** The argument pinning the certificate an address serves. */
     public static final String CERTIFICATE = "certificate";

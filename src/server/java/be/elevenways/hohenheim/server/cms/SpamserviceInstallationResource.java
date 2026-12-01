@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.SystemUserModel;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -65,8 +66,8 @@ public final class SpamserviceInstallationResource extends RowSingleton {
     @Override public @NonNull String standsUnder() { return HohenheimSlugs.SPAMSERVICE; }
     @Override public @NonNull Icon icon() { return Icon.of("download"); }
 
-    /** The argument naming the host account the service runs as, by its code (SU12). */
-    private static final String HOST_ACCOUNT = "host_account";
+    /** The argument naming the server account the service runs as, by its code (SU12). */
+    private static final String HOST_ACCOUNT = ToolArgumentWord.SERVER_ACCOUNT.word();
 
     /** The installation every write of {@link #SET} goes through, as the panel's form saves it. */
     private static final SpamserviceInstallationResource WRITER = new SpamserviceInstallationResource();

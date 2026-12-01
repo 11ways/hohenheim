@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.dns.DelegationVerdict;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.InputType;
+import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.*;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -46,6 +47,11 @@ public class DnsZoneModel extends Model {
     /** THE short code a DNS zone is named by in an assistant's tools: "Z12"; its origin names it too. */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
         RecordCodeBehaviour.allocated(MODEL_ID, "Z").alsoNamedBy(ORIGIN));
+
+    static {
+        // A domain to an assistant (board FO137); tools and kinds named dns_zone before keep answering.
+        AssistantNoun.declare(MODEL_ID, DnsZoneModel.class, "domain", "dns_zone");
+    }
 
     public static final StringField SOA_PRIMARY_NS = SCHEMA.addField(StringField.builder().name("soa_primary_ns")
         .inputName("primary_ns")

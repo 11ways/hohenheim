@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.ProjectAllowancePart;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
@@ -21,8 +23,12 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.MAX_ADDRESSES;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.SERVER;
+import static be.elevenways.hohenheim.server.mcp.ToolArgumentWord.SERVERS;
+
 /**
- * Hohenheim's hand-declared tools over hosts and stacks: a host's admission, trust, client key and leftovers, its
+ * Hohenheim's hand-declared tools over servers and stacks: a server's admission, trust, client key and leftovers, its
  * install media, the image cleanup and a stack's volume purge, each over the operations the panel runs;
  * {@link HohenheimTools} offers them beside its own.
  *
@@ -40,7 +46,6 @@ final class HohenheimHostTools {
     private static final String KIND = "kind";
     private static final String SSH = "ssh";
     private static final String INCUS = "incus";
-    private static final String HOST = "host";
     private static final String REMOVE = "remove";
 
     private HohenheimHostTools() {
@@ -48,15 +53,15 @@ final class HohenheimHostTools {
 
     /** @return every tool of this class, in the order an assistant is offered them */
     static @NonNull List<McpHostTool> declared() {
-        McpHostTool hostSet = McpCodeTool.builder("host_set", HohenheimTools.words("mcp_tool_host_set"),
+        McpHostTool hostSet = McpCodeTool.builder("server_set", HohenheimTools.words("mcp_tool_host_set"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_host_set"))
             .creates(HostingRecordWrites.HOSTS.create(), null, HostModel.NAME.getInputName(),
                 HohenheimTools.words("host_thing"))
             .route(HostingRecordWrites.HOSTS.change(), HohenheimMcpAnswers::changed)
             .build();
-        // admitted checks a host and admits a waiting one; on a paused host it ends the pause (its own step).
-        McpHostTool admission = McpCodeTool.builder("host_admission_set",
+        // admitted checks a server and admits a waiting one; on a paused server it ends the pause (its own step).
+        McpHostTool admission = McpCodeTool.builder("server_admission_set",
                 HohenheimTools.words("mcp_tool_host_admission_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_host"))
             .choice(STATE, HohenheimTools.words("mcp_host_state"), List.of(ADMITTED, PAUSED), null)
@@ -66,21 +71,21 @@ final class HohenheimHostTools {
             .route(HostParts.PAUSE, HohenheimMcpAnswers::said, STATE, PAUSED, MOVE_APPS_OFF, "false")
             .route(HostParts.MOVE_APPS_OFF, HohenheimMcpAnswers::said, STATE, PAUSED, MOVE_APPS_OFF, "true")
             .build();
-        McpHostTool trust = McpCodeTool.builder("host_trust", HohenheimTools.words("mcp_tool_host_trust"),
+        McpHostTool trust = McpCodeTool.builder("server_trust", HohenheimTools.words("mcp_tool_host_trust"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_host"))
             .choice(KIND, HohenheimTools.words("mcp_trust_kind"), List.of(SSH, INCUS), null)
             .route(HostParts.TRUST_SSH, HohenheimMcpAnswers::said, KIND, SSH)
             .route(HostParts.TRUST_INCUS, HohenheimMcpAnswers::said, KIND, INCUS)
             .build();
-        McpHostTool keyReset = McpCodeTool.builder("host_client_key_reset",
+        McpHostTool keyReset = McpCodeTool.builder("server_client_key_reset",
                 HohenheimTools.words("mcp_tool_host_client_key_reset"), HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_host"))
             .choice(KIND, HohenheimTools.words("mcp_client_key_kind"), List.of(SSH, INCUS), null)
             .route(HostParts.NEW_SSH_KEY, HohenheimMcpAnswers::said, KIND, SSH)
             .route(HostParts.NEW_INCUS_CERT, HohenheimMcpAnswers::said, KIND, INCUS)
             .build();
-        McpHostTool leftovers = McpCodeTool.builder("host_leftover_cleanup",
+        McpHostTool leftovers = McpCodeTool.builder("server_leftover_cleanup",
                 HohenheimTools.words("mcp_tool_host_leftover_cleanup"), HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_incus_host"))
             .route(HostParts.CLEAN_LEFTOVERS, HohenheimMcpAnswers::said)
@@ -88,9 +93,10 @@ final class HohenheimHostTools {
         McpHostTool images = McpCodeTool.single("image_cleanup", HohenheimTools.words("mcp_tool_image_cleanup"),
             HohenheimTools.destroys(), StackOperations.RECLAIM_IMAGES, HohenheimMcpAnswers::said);
         // One effect per tool: removing a medium destroys, a fetch only writes; the tool says destroy.
-        McpHostTool media = McpCodeTool.builder("host_media_set", HohenheimTools.words("mcp_tool_host_media_set"),
+        McpHostTool media = McpCodeTool.builder("server_media_set", HohenheimTools.words("mcp_tool_host_media_set"),
                 HohenheimTools.destroys())
-            .subject(HOST, HohenheimTools.words("mcp_code_media_host"))
+            .subject(SERVER.word(), HohenheimTools.words("mcp_code_media_host"))
+            .formerArgument(SERVER.former(), SERVER.word())
             .flag(REMOVE, HohenheimTools.words("mcp_remove_media"))
             .route(HostMediaOperations.FETCH, HohenheimMcpAnswers::said, REMOVE, "false")
             .route(HostMediaOperations.DELETE, HohenheimMcpAnswers::said, REMOVE, "true")
@@ -125,6 +131,10 @@ final class HohenheimHostTools {
         McpHostTool allowanceSet = McpCodeTool.builder("project_allowance_set",
                 HohenheimTools.words("mcp_tool_project_allowance_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_project"))
+            .argument(ProjectAllowancePart.HOSTS.token(), SERVERS.word())
+            .formerArgument(SERVERS.former(), SERVERS.word())
+            .argument(InstanceQuotaModel.MAX_SITES.getInputName(), MAX_ADDRESSES.word())
+            .formerArgument(MAX_ADDRESSES.former(), MAX_ADDRESSES.word())
             .route(ProjectAllowanceParts.SET, HohenheimMcpAnswers::changed)
             .build();
         McpHostTool environmentSet = McpCodeTool.builder("environment_set",
@@ -137,6 +147,7 @@ final class HohenheimHostTools {
         McpHostTool stackSet = McpCodeTool.builder("stack_set", HohenheimTools.words("mcp_tool_stack_set"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_stack_set"))
+            .formerArgument(SERVER.former(), SERVER.word())
             .creates(HostingRecordWrites.STACKS.create(), null, StackModel.NAME.getInputName(),
                 HohenheimTools.words("stack_thing"))
             .route(HostingRecordWrites.STACKS.change(), HohenheimMcpAnswers::changed)
