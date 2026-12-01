@@ -63,6 +63,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * THE write funnel for game-domain mappings, and their materializer: the proxy's servers and forced hosts written
@@ -1787,12 +1788,7 @@ public final class GameDomains {
 
     /** The proxy's observed published host port, or null when it is not deployed. */
     static @Nullable Integer publishedProxyPort(int proxyId) {
-        for (Row claim : PortLedger.claimsOf(InstanceModel.MODEL_ID, proxyId)) {
-            if (!PortLedger.isReleasing(claim)) {
-                return claim.get(PortAllocationModel.PORT);
-            }
-        }
-        return null;
+        return heldProxyPort(proxyId, claim -> true);
     }
 
     /**
@@ -1801,9 +1797,13 @@ public final class GameDomains {
      * outside this host could connect to what they would point at.
      */
     static @Nullable Integer publicProxyPort(int proxyId) {
+        return heldProxyPort(proxyId, claim -> "".equals(claim.get(PortAllocationModel.HOST_IP)));
+    }
+
+    /** @return the port of the proxy's first held (not releasing) ledger claim that {@code which} takes, or null */
+    private static @Nullable Integer heldProxyPort(int proxyId, @NonNull Predicate<Row> which) {
         for (Row claim : PortLedger.claimsOf(InstanceModel.MODEL_ID, proxyId)) {
-            if (!PortLedger.isReleasing(claim)
-                    && "".equals(claim.get(PortAllocationModel.HOST_IP))) {
+            if (!PortLedger.isReleasing(claim) && which.test(claim)) {
                 return claim.get(PortAllocationModel.PORT);
             }
         }
