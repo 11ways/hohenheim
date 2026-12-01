@@ -16,9 +16,10 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The upgrade from the published M013 gives every plain container template its named volumes as volume rows, which
- * its apps get a Hohenheim folder of each from, and takes them out of its settings; another kind's template and an
- * app keep theirs; the rollback writes the rows back into the settings.
+ * The upgrade from the published M013 creates the personal dev handles table, gives every plain container template its
+ * named volumes as volume rows, which its apps get a Hohenheim folder of each from, and takes them out of its settings;
+ * another kind's template and an app keep theirs; the rollback writes the rows back into the settings and drops the
+ * dev handles table, each block undoing only its own.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -57,6 +58,8 @@ class ContainerVolumesMigrationTest {
                 .isEqualTo(1 + upgrade.later());
 
             // 3. The game template's two volumes are rows, no size limit, not exclusive, its settings without them; a
+            //    row of the same name is kept; another kind's template and an app are untouched; dev_handles stands
+            //    with its two unique indexes.
             assertThat(rows(datasource, 1)).as("step 3: one row per named volume")
                 .containsExactly("data=/data quota=null exclusive=false", "logs=/logs quota=null exclusive=false");
             assertThat(settings(datasource, "instance_templates", 1)).as("step 3: the settings lose the key")
@@ -67,17 +70,31 @@ class ContainerVolumesMigrationTest {
                 .containsKey("volumes");
             assertThat(settings(datasource, "instances", 1))
                 .as("step 3: an app keeps its named volumes until its move carries their files").containsKey("volumes");
+            assertThat(objects(datasource, "dev_handles")).as("step 3: the dev handles table and its unique indexes")
+                .containsExactlyInAnyOrder("table dev_handles", "index dev_handles_account_id_unique",
+                    "index dev_handles_handle_unique");
 
-            // 4. The rollback writes each container template's rows back into its settings and drops them.
+            // 4. The rollback writes each container template's rows back into its settings and drops them, and drops
+            //    the dev handles table.
             new MigrationRunner(datasource).rollback(List.of(MigrationKey.of(new M014_ContainerVolumesOnHostFolders())))
                 .requireSuccess();
             assertThat(RawValues.map(settings(datasource, "instance_templates", 1).get("volumes")))
                 .as("step 4: the named volumes are back").containsExactly(Map.entry("data", "/data"),
                     Map.entry("logs", "/logs"));
             assertThat(rows(datasource, 1)).as("step 4: and the rows are gone").isEmpty();
+            assertThat(objects(datasource, "dev_handles")).as("step 4: and the dev handles table is dropped")
+                .isEmpty();
         } finally {
             datasource.close();
         }
+    }
+
+    /** @return "type name" of each table and named index sqlite holds for the table, its auto indexes left out */
+    private static List<String> objects(SqliteDatasource datasource, String table) {
+        return datasource.rawQuery("SELECT type, name FROM sqlite_master WHERE tbl_name = '" + table
+                + "' AND name NOT LIKE 'sqlite_autoindex%'").stream()
+            .map(row -> row.get("type") + " " + row.get("name"))
+            .toList();
     }
 
     /** @return each volume row of the template as "name=path quota=.. exclusive=..", in id order */

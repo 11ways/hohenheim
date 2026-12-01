@@ -222,7 +222,7 @@ those citations are history, not files you will find.
   under `database.migration_integrity=fail`. The rule is ONE declared fact plus a
   committed table: `MigrationIntegrityTest.DEPLOYED_THROUGH` is the highest
   version every install that must keep booting has applied or adopted (`HohenheimMigration.PUBLISHED`,
-  `2026_11_25_000001` since the deploy of 2026-11-25 about 06:15; the baseline was pinned from the day it landed),
+  `2026_11_30_000002` (M013) since its owner's word of 2026-12-01; the baseline was pinned from the day it landed),
   and `src/browserTest/resources/migration-pins.txt` carries one
   `<class><TAB><digest>` line per migration at or below it. Editing a pinned
   migration fails the build naming both digests; a migration below the mark with
