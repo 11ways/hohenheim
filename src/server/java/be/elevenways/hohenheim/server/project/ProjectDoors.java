@@ -16,13 +16,17 @@ import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.render.CmsShellFunctions;
 import be.elevenways.zenit.cms.common.render.CmsTemplateIds;
+import be.elevenways.zenit.cms.server.page.CmsErrorPageProvider;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.routing.Door;
 import be.elevenways.zenit.common.brand.BrandEndpoints;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.result.ErrorResponse;
+import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.Endpoint;
+import be.elevenways.zenit.server.http.ErrorPageProviders;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -54,6 +58,9 @@ import java.util.UUID;
  * @since 0.10.0
  */
 public final class ProjectDoors {
+
+    /** The panels' own error page, which draws a refusal in the shell of the panel pinned on the request. */
+    private static final CmsErrorPageProvider PANEL_ERRORS = new CmsErrorPageProvider();
 
     /** What a host's door is read from: its domain, its site, the site's holders, the project's name. */
     private static final Set<Identifier> READS = Set.of(
@@ -88,6 +95,9 @@ public final class ProjectDoors {
         // At its address the person's own account stands in the address's shell, its rail beside it like every other
         // page there (board FO135); elsewhere it keeps zenit-auth's card.
         AccountFrame.SEAM.install(new AccountFrame(ProjectDoors::accountFrame));
+        // A refusal at the address that names no page of it (/admin, an unserved route) is drawn in the address's own
+        // shell, as one of its own pages' is: one not-found there.
+        ErrorPageProviders.register(ProjectDoors::errorPage);
     }
 
     /**
@@ -95,13 +105,31 @@ public final class ProjectDoors {
      *         account URL names no panel), else zenit-auth's own card
      */
     private static @NonNull Identifier accountFrame(@NonNull Conduit conduit) {
-        Panel manage = GroupDoors.groupOf(Door.of(conduit)) == null ? null
-            : PanelRegistry.getBySlug(HohenheimSlugs.MANAGE);
+        Panel manage = doorPanel(conduit);
         if (manage == null) {
             return AccountFrame.CARD.frame(conduit);
         }
         CmsShellFunctions.pinPanel(conduit, manage);
         return CmsTemplateIds.PAGE_FRAMED;
+    }
+
+    /**
+     * @return a refusal at a project's address on a route naming no page of its panel, drawn as that panel's own
+     *         refusals are, in its shell for whoever may open it; null elsewhere and on the panel's own routes, which
+     *         the panels' error page draws itself
+     */
+    private static @Nullable RenderTemplateResult errorPage(@NonNull Conduit conduit, @NonNull ErrorResponse error) {
+        Panel manage = doorPanel(conduit);
+        if (manage == null || CmsShellFunctions.currentPanel(conduit) == manage) {
+            return null;
+        }
+        CmsShellFunctions.pinPanel(conduit, manage);
+        return PANEL_ERRORS.errorPage(conduit, error);
+    }
+
+    /** @return the panel a project's address serves when the request came through one, else null */
+    private static @Nullable Panel doorPanel(@NonNull Conduit conduit) {
+        return GroupDoors.groupOf(Door.of(conduit)) == null ? null : PanelRegistry.getBySlug(HohenheimSlugs.MANAGE);
     }
 
     /** @return the project group whose door the host is, with the project's name and mark; null when it is none */

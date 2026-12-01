@@ -176,7 +176,11 @@ public enum HohenheimActivityAction implements ActivityAction {
     /** A check passed and admitted the host for the first time. */
     ADMISSION_ADMITTED("admission_admitted"),
     /** A delete that was forced past a failed teardown: the record went, the host may keep leftovers. */
-    FORCED("forced");
+    FORCED("forced"),
+    /** A project was given an address or had one taken from it, by the address's host name. */
+    PROJECT_ADDRESS_CHANGED("project_address_changed"),
+    /** What a project may use was changed: the parts a save changed ({@link ProjectAllowancePart}). */
+    PROJECT_ALLOWANCE_CHANGED("project_allowance_changed");
 
     /** A text key: a name, path, hostname or command as the act named it. */
     public static final String NAME_KEY = "name";
@@ -240,6 +244,12 @@ public enum HohenheimActivityAction implements ActivityAction {
     public static final String SERVER_KEY = "server";
     /** The person a peer act was done for, by the name the forwarding server knows them by. */
     public static final String PERSON_KEY = "person";
+    /** Whether a project's address was taken from it, never given. */
+    public static final String TAKEN_KEY = "taken";
+    /** The parts of what a project may use a save changed, {@link ProjectAllowancePart#stored}. */
+    public static final String PARTS_KEY = "parts";
+    /** How many parts a fact names, which its sentence selects its words by. */
+    public static final String COUNT_KEY = "count";
 
     /** Whether a verb is the cause of a workload's ERROR status, and what its row's detail then holds. */
     public enum ErrorCause {
@@ -480,6 +490,10 @@ public enum HohenheimActivityAction implements ActivityAction {
             case DRAINED -> FactShape.of(FactShape.key(MOVED_KEY, CoreTypes.INTEGER),
                 FactShape.key(REFUSED_KEY, CoreTypes.INTEGER), FactShape.key(COMPLETE_KEY, CoreTypes.BOOLEAN));
             case TAKEN_OVER, HANDED_OVER, TAKE_OVER_UNDONE -> FactShape.of(FactShape.key(SERVER_KEY, CoreTypes.TEXT));
+            case PROJECT_ADDRESS_CHANGED -> FactShape.of(FactShape.key(HOSTNAME_KEY, CoreTypes.TEXT),
+                FactShape.key(TAKEN_KEY, CoreTypes.BOOLEAN));
+            case PROJECT_ALLOWANCE_CHANGED -> FactShape.of(FactShape.wordedKey(PARTS_KEY, ProjectAllowancePart::listed),
+                FactShape.key(COUNT_KEY, CoreTypes.INTEGER));
             case RECORDS_FORWARDED -> FactShape.of(FactShape.key(SERVER_KEY, CoreTypes.TEXT),
                 FactShape.optionalKey(PERSON_KEY, CoreTypes.TEXT));
             case MIGRATED -> FactShape.of(FactShape.key(FROM_KEY, CoreTypes.TEXT),
@@ -546,6 +560,7 @@ public enum HohenheimActivityAction implements ActivityAction {
                  POSTURE_RISK_ACCEPTED, ADMISSION_CORDONED, ADMISSION_UNCORDONED, ADMISSION_ADMITTED ->
                 List.of(HostModel.MODEL_ID);
             case FORCED -> List.of(DatabaseModel.MODEL_ID, DatabaseEngineModel.MODEL_ID);
+            case PROJECT_ADDRESS_CHANGED, PROJECT_ALLOWANCE_CHANGED -> List.of(ProjectModel.MODEL_ID);
             case MOVE_SHARED, BACKUP_DOWNLOADED -> List.of(DatabaseModel.MODEL_ID);
             case RESTORED_BACKUP -> List.of(InstanceModel.MODEL_ID, DatabaseModel.MODEL_ID);
             case DYNDNS_UPDATE, DYNDNS_TOKEN_MINTED, DYNDNS_TOKEN_REVOKED, RELEASED_HOSTNAME_DISABLED ->

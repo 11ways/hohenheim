@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.tls.CertificateExpiry;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -54,7 +55,7 @@ final class DashboardStats {
         AppDirectory.Wording words = AppDirectory.Wording.of(access);
         List<DashboardStat> tiles = new ArrayList<>(4);
         if (AppDirectory.offers(panel, HohenheimSlugs.APPS, access)) {
-            tiles.add(apps(panel, apps, words));
+            tiles.add(apps(panel, apps, words, ClusterLists.shows(access)));
         }
         if (AppDirectory.offers(panel, HohenheimSlugs.HOSTS, access)) {
             tiles.add(hosts(panel, access, words));
@@ -69,9 +70,14 @@ final class DashboardStats {
         return tiles;
     }
 
-    /** Every app, and how many of them are live and how many have a problem, by the verdict their pages lead with. */
+    /**
+     * Every app, and how many of them are live and how many have a problem, by the verdict their pages lead with.
+     *
+     * @param linked whether the Apps list also shows the linked servers' apps: the tile then says its count is this
+     *               server's, the list's own share of the count line it links to
+     */
     private static @NonNull DashboardStat apps(@NonNull Panel panel, @NonNull List<AppDirectory.App> apps,
-                                               AppDirectory.@NonNull Wording words) {
+                                               AppDirectory.@NonNull Wording words, boolean linked) {
         int live = 0;
         for (AppDirectory.App app : apps) {
             if (app.count() == AppDirectory.Count.LIVE) {
@@ -86,7 +92,10 @@ final class DashboardStats {
         if (problems > 0) {
             parts.add(HohenheimMicrocopy.DASHBOARD.of("stat_apps_problem").withArg("count", problems));
         }
-        return tile("apps", words.say(HohenheimMicrocopy.DASHBOARD.of("apps")), String.valueOf(apps.size()),
+        Microcopy label = linked
+            ? HohenheimMicrocopy.DASHBOARD.of("apps_on_server").withArg("server", LinkedServers.ownName())
+            : HohenheimMicrocopy.DASHBOARD.of("apps");
+        return tile("apps", words.say(label), String.valueOf(apps.size()),
             words.join(parts), "cubes",
             panel, HohenheimSlugs.APPS);
     }

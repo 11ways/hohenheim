@@ -2,8 +2,9 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimSources;
-import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.ProjectAllowancePart;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
@@ -40,6 +41,8 @@ import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -81,11 +84,11 @@ import java.util.function.Function;
  */
 public final class ProjectAllowanceParts {
 
-    private static final String TEMPLATES = "templates";
-    private static final String HOSTS = "hosts";
-    private static final String QUOTA = "quota";
+    private static final String TEMPLATES = ProjectAllowancePart.TEMPLATES.token();
+    private static final String HOSTS = ProjectAllowancePart.HOSTS.token();
+    private static final String QUOTA = ProjectAllowancePart.QUOTA.token();
     /** The Databases card, and its switch: whether the project's people may make databases at all. */
-    private static final String DATABASES = "databases";
+    private static final String DATABASES = ProjectAllowancePart.DATABASES.token();
 
     /**
      * The kinds a project's database servers are allowed by, one row each on the card: those a shared server holds,
@@ -128,7 +131,7 @@ public final class ProjectAllowanceParts {
     /** Sets what a project may use: its templates, its hosts, its quota; an entry left out stays as it is. */
     public static final Operation<Row, OperationInput.Values, String> SET = Operation.declare(
             HohenheimIds.id("project_allowance_set"))
-        .happened(OperationSentences.of("project_allowance_set"))
+        .happened(HohenheimActivityAction.PROJECT_ALLOWANCE_CHANGED.happened())
         .label(HohenheimMicrocopy.PROJECT.of("allowance"))
         .description(HohenheimMicrocopy.PROJECT.of("allowance_description"))
         .icon(Icon.of("list-check"))
@@ -190,6 +193,13 @@ public final class ProjectAllowanceParts {
             }
         }
         values.put(ProjectModel.OWN_DATABASE_SERVERS.getName(), allowance.databases().ownServers());
+        values.putAll(capsOf(project));
+        return values;
+    }
+
+    /** @return the caps of the project's group's own limits it has, by the quota tool's names */
+    private static @NonNull Map<String, Object> capsOf(@NonNull Row project) {
+        Map<String, Object> values = new LinkedHashMap<>();
         Row limits = OwnerBudget.INSTANCES.overrideIn(OwnerBudget.INSTANCES.bucketOf(
             HohenheimAccess.packSubjects(Projects.ownerSubjectsOf(project))));
         for (String cap : QUOTA_CAPS) {
@@ -504,15 +514,23 @@ public final class ProjectAllowanceParts {
         ProjectAllowances.Databases after = new ProjectAllowances.Databases(servers, defaults,
             given.contains(own) ? Boolean.TRUE.equals(input.get(own)) : databases.ownServers(),
             given.contains(DATABASES) ? Boolean.TRUE.equals(input.get(DATABASES)) : databases.switchedOn());
-        ProjectAllowances.set(caller, project, new ProjectAllowances.Allowance(
-            given.contains(TEMPLATES) ? ids(input.get(TEMPLATES)) : before.templates(),
-            given.contains(HOSTS) ? ids(input.get(HOSTS)) : before.hosts(), after));
+        Set<Integer> templates = given.contains(TEMPLATES) ? ids(input.get(TEMPLATES)) : before.templates();
+        Set<Integer> hosts = given.contains(HOSTS) ? ids(input.get(HOSTS)) : before.hosts();
         Map<String, Object> caps = new LinkedHashMap<>();
         for (String cap : QUOTA_CAPS) {
             if (given.contains(cap)) {
                 caps.put(cap, input.get(cap));
             }
         }
+        // The parts this save changes, told first so the activity line names them and its mark is the save's own.
+        List<ProjectAllowancePart> changed = changedParts(project, before, templates, hosts, after, caps);
+        if (!changed.isEmpty()) {
+            History.event(Models.get(ProjectModel.class), project.get(ProjectModel.ID),
+                Change.fact(HohenheimActivityAction.PROJECT_ALLOWANCE_CHANGED, Map.of(
+                    HohenheimActivityAction.PARTS_KEY, ProjectAllowancePart.stored(changed),
+                    HohenheimActivityAction.COUNT_KEY, changed.size())));
+        }
+        ProjectAllowances.set(caller, project, new ProjectAllowances.Allowance(templates, hosts, after));
         if (!caps.isEmpty()) {
             InstanceQuotaParts.setLimits(Projects.ownerSubjectsOf(project), caps, false, caller);
         }
@@ -523,6 +541,32 @@ public final class ProjectAllowanceParts {
             said.add(line.name() + ": " + line.value());
         }
         return String.join("\n", said);
+    }
+
+    /** @return the parts of what the project may use that the save changes, in the cards' order */
+    private static @NonNull List<ProjectAllowancePart> changedParts(@NonNull Row project,
+                                                                    ProjectAllowances.@NonNull Allowance before,
+                                                                    @NonNull Set<Integer> templates,
+                                                                    @NonNull Set<Integer> hosts,
+                                                                    ProjectAllowances.@NonNull Databases databases,
+                                                                    @NonNull Map<String, Object> caps) {
+        List<ProjectAllowancePart> changed = new ArrayList<>();
+        if (!templates.equals(before.templates())) changed.add(ProjectAllowancePart.TEMPLATES);
+        if (!hosts.equals(before.hosts())) changed.add(ProjectAllowancePart.HOSTS);
+        if (!databases.equals(before.databases())) changed.add(ProjectAllowancePart.DATABASES);
+        Map<String, Object> current = capsOf(project);
+        for (Map.Entry<String, Object> cap : caps.entrySet()) {
+            if (!Objects.equals(textOf(cap.getValue()), textOf(current.get(cap.getKey())))) {
+                changed.add(ProjectAllowancePart.QUOTA);
+                break;
+            }
+        }
+        return changed;
+    }
+
+    /** @return a cap's value as text, so a stored and a sent number compare whatever their type; null for none */
+    private static @Nullable String textOf(@Nullable Object value) {
+        return value == null ? null : String.valueOf(value);
     }
 
     /** @return the record ids a list of texts names, each a number; anything else names nothing */

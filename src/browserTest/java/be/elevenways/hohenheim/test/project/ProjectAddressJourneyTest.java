@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.project;
 
 import be.elevenways.hawkeye.common.NavigationTransport;
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimParams;
@@ -109,6 +110,8 @@ import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.history.HistoryEntry;
+import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
@@ -328,8 +331,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             .contains(PREFIX + "feeny-game-page").doesNotContain(PREFIX + "other-shop");
         assertThat(door(port, "/admin", sessionToken)).as("step 6: and no operator page").startsWith("HTTP/1.1 404");
         assertThat(door(port, "/admin", member)).as("step 6: THE ASSERTION -- a page the address has not is Feeny's"
-                + " not-found page, one way home and never a bare Home beside it (S3.7)").startsWith("HTTP/1.1 404")
-            .contains(PREFIX + "Feeny").contains("Go to the home page").doesNotContain("<strong>Home</strong>");
+                + " not-found page in its own shell, one way home and never a bare Home beside it (S3.7, S4.3)")
+            .startsWith("HTTP/1.1 404").contains(PREFIX + "Feeny").contains("Servers and sites")
+            .doesNotContain("<title>404 Not Found").doesNotContain("<strong>Home</strong>");
 
         // 7. Someone signed in who is not one of Feeny's people is told so, under Feeny's name, by the account's name
         //    and the address it signed in with, with only the way out.
@@ -645,6 +649,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 ZenitPlacementSurface.HTTP_API).caller(TenantConduits.operator()).subjects(List.of(feeny))
             .form(Map.of("hostname", "nowhere." + DOOR, "remove", true))).value()))
             .as("step 15: an address the project has not is refused in words").isInstanceOf(Violations.class);
+        // The activity names the project and the address each act gave or took, each marked as its act (S4.6).
+        List<String> addressActs = actLines(feeny, HohenheimActivityAction.PROJECT_ADDRESS_CHANGED, 2);
+        assertThat(addressActs.get(0)).as("step 15: THE ASSERTION -- the line names the project and the address given")
+            .contains("gave " + PREFIX + "Feeny the address play." + DOOR);
+        assertThat(addressActs.get(1)).as("step 15: THE ASSERTION -- and the one taken")
+            .contains("took the address play." + DOOR + " from " + PREFIX + "Feeny");
 
         // 16. A Helper with "Console and power" only starts and stops the project's server, and neither reads its
         //     files, changes its configuration nor deletes it, at the address and on the main address alike.
@@ -1098,6 +1108,12 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 Set.of(allowedHost)));
         assertThat(admin.call("read", Map.of("codes", List.of(feenyCode))).text())
             .as("step 26: and read says one server's ceiling").contains("256 MB");
+        // The activity names what each save changed of Feeny's, each line marked as the save (S4.6).
+        List<String> allowanceActs = actLines(feeny, HohenheimActivityAction.PROJECT_ALLOWANCE_CHANGED, 2);
+        assertThat(allowanceActs.get(0)).as("step 26: THE ASSERTION -- the tool's save names its parts")
+            .contains("changed the templates and servers " + PREFIX + "Feeny may use");
+        assertThat(allowanceActs.get(1)).as("step 26: THE ASSERTION -- the tab's names the quota")
+            .contains("changed the quota " + PREFIX + "Feeny may use");
         // On screen each choice says what it chooses in the project's words; the tool keeps naming codes.
         String useTabPage = adminGet("/admin/projects/" + feeny.get(ProjectModel.ID) + "/page/"
             + HohenheimSlugs.Tab.USE).body();
@@ -2662,6 +2678,23 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
     private static String door(int port, String path, String session) throws Exception {
         return ProxyTestSupport.rawRequest(port, DOOR, path, "Cookie: " + sessionCookieHeader(session),
             "Accept: text/html");
+    }
+
+    /**
+     * @return the newest activity headings of the project's acts holding the fact, oldest first, each asserted marked
+     *         as its fact kind marks it (one icon per act)
+     */
+    private static List<String> actLines(Row project, HohenheimActivityAction kind, int count) {
+        List<HistoryEntry> acts = RecordHistory.withFact(Models.get(ProjectModel.class), project.get(ProjectModel.ID),
+            kind);
+        assertThat(acts).as("the project's acts of " + kind).hasSizeGreaterThanOrEqualTo(count);
+        List<String> lines = new ArrayList<>();
+        for (HistoryEntry act : acts.subList(acts.size() - count, acts.size())) {
+            assertThat(HistoryText.mark(act).icon().name()).as("marked as its act: " + kind)
+                .isEqualTo(kind.icon().name());
+            lines.add(HistoryText.heading(act, RecordHistory.reader()).text());
+        }
+        return lines;
     }
 
     /** @return a static site the project owns */

@@ -3327,6 +3327,7 @@
       "scope": "manage_dashboard"
     }
   ],
+  "apps_on_server": {"text": "Apps op {$server}", "scope": "dashboard"},
   "recent_activity": [
     {
       "text": "Recente activiteit",
@@ -4068,7 +4069,7 @@
     "scope": "violations"
   },
   "database_name_invalid": {
-    "text": "Een databasenaam mag alleen letters, cijfers, punt, streepje en liggend streepje bevatten, en moet met een letter of cijfer beginnen",
+    "text": "Een databasenaam mag alleen letters, cijfers, punt, streepje en liggend streepje bevatten, en moet met een letter of cijfer beginnen.",
     "scope": "violations"
   },
   "tenant_site_not_managed": {
@@ -20066,10 +20067,10 @@
   "project_address_and_look": {"scope": "project", "text": "Adres en uiterlijk"},
   "project_addresses_lead": {"scope": "project", "text": "Wie een van deze adressen opent, krijgt de eigen aanmeldpagina van dit project en daarna de dingen van dit project en niets anders. Ze dragen de naam van het project."},
   "project_address_help": {"scope": "project", "text": "Een naam die naar deze server wijst, zoals feeny.example.com."},
-  "project_address_add": [{"text": "Een adres toevoegen", "scope": "project"}, {"text": "{$actor} gaf een project een adres", "scope": "hohenheim", "target": "happened"}],
+  "project_address_add": {"text": "Een adres toevoegen", "scope": "project"},
   "project_address_added": {"scope": "project", "text": "{$address} is nu het adres van dit project."},
-  "project_address_set": {"text": "{$actor} gaf een project een adres of nam er een van weg", "scope": "hohenheim", "target": "happened"},
-  "project_address_remove": [{"scope": "project", "text": "Verwijderen"}, {"text": "{$actor} nam een adres van een project weg", "scope": "hohenheim", "target": "happened"}],
+  "project_address_changed": [{"text": "Projectadres gegeven of weggenomen", "scope": "hohenheim", "target": "history_fact"}, {"text": ".match {$taken :string}\ntrue {{{$actor} nam het adres {$hostname} van {$subject} weg}}\nfalse {{{$actor} gaf {$subject} het adres {$hostname}}}\n* {{{$actor} gaf {$subject} een adres of nam er een van weg}}", "scope": "hohenheim", "target": "happened"}],
+  "project_address_remove": {"scope": "project", "text": "Verwijderen"},
   "project_address_remove_help": {"scope": "project", "text": "Om dit adres in plaats daarvan van het project weg te nemen, zet remove: de naam leidt dan niet meer naar het project, en zijn uitzicht blijft voor een volgend adres."},
   "project_address_remove_confirm": {"scope": "project", "text": "De mensen ervan melden zich niet meer aan op deze naam. De andere adressen van het project blijven."},
   "project_address_removed": {"scope": "project", "text": "{$address} is niet langer het adres van {$project}."},
@@ -20090,9 +20091,9 @@
   "allowance_templates_choose": {"scope": "project", "text": "Waarvan een Maker van {$project} een nieuwe server mag maken."},
   "allowance_hosts_choose": {"scope": "project", "text": "Waar de nieuwe dingen van {$project} draaien."},
   "allowance_none": {"scope": "project", "text": "geen"},
-  "allowance_templates": {"scope": "project", "text": "Sjablonen"},
-  "allowance_hosts": {"scope": "project", "text": "Servers"},
-  "allowance_quota": {"scope": "project", "text": "Quotum"},
+  "allowance_templates": [{"scope": "project", "text": "Sjablonen"}, {"scope": "project", "text": "sjablonen", "case": "sentence"}],
+  "allowance_hosts": [{"scope": "project", "text": "Servers"}, {"scope": "project", "text": "servers", "case": "sentence"}],
+  "allowance_quota": [{"scope": "project", "text": "Quotum"}, {"scope": "project", "text": "quotum", "case": "sentence"}],
   "allowance_quota_help": {"scope": "project", "text": "Wat alle dingen van het project samen mogen gebruiken."},
   "variable_role": [{"text": "Wat het antwoord is", "scope": "hohenheim_field"}, {"text": "Wat het antwoord ook instelt. memory: het geheugen van de nieuwe app in MB, geprijsd op zijn host en beperkt door het plafond per app van de eigenaar.", "scope": "help"}],
   "variable_role_screen": {"text": "Wat het antwoord betekent naast zijn eigen variabele: het geheugen van de server, in MB, is wat de server neemt; de grens per server wordt eraan getoetst, en het geheugen dat het project over heeft, wordt getoond.", "scope": "help"},
@@ -20104,7 +20105,7 @@
   "new_server_memory_both": {"scope": "project", "text": "{$project} heeft nog {$left :bytes} van zijn {$limit :bytes} over. Eén server mag tot {$ceiling :bytes} gebruiken."},
   "new_server_memory_left": {"scope": "project", "text": "{$project} heeft nog {$left :bytes} van zijn {$limit :bytes} over."},
   "new_server_memory_ceiling": {"scope": "project", "text": "Eén server van {$project} mag tot {$ceiling :bytes} gebruiken."},
-  "project_allowance_set": {"scope": "hohenheim", "target": "happened", "text": "{$actor} stelde in wat een project mag gebruiken"},
+  "project_allowance_changed": [{"text": "Wat het project mag gebruiken gewijzigd", "scope": "hohenheim", "target": "history_fact"}, {"text": ".match {$count :integer}\none {{{$actor} wijzigde de {$parts} die {$subject} mag gebruiken}}\nother {{{$actor} wijzigde de {$parts} die {$subject} mag gebruiken}}\n* {{{$actor} stelde in wat {$subject} mag gebruiken}}", "scope": "hohenheim", "target": "happened"}],
   "project_look_name": {"scope": "project", "text": "Naam"},
   "project_look_name_help": {"scope": "project", "text": "Staat op de aanmeldpagina en in het kader van de adressen van dit project. Laat leeg om de naam van het project te houden."},
   "project_mark": {"scope": "project", "text": "Teken"},
@@ -22124,7 +22125,7 @@
   "settings.hohenheim.files.max_site_files_mb.label": "Max. bestanden per site",
   "settings.hohenheim.files.max_site_files_mb.help": "Het meeste dat de eigen bestanden van een site samen mogen bevatten; een upload die dat zou overschrijden wordt geheel geweigerd.",
   "server_column": {"text": "Server", "scope": "app_list"},
-  "held_last_seen": {"text": ".match {$day :string}\ntoday {{Laatst gezien {$at :time}}}\n* {{Laatst gezien {$at :datetime}}}", "scope": "app_list"},
+  "held_last_seen": [{"text": ".match {$day :string}\ntoday {{Laatst gezien {$at :time}}}\n* {{Laatst gezien {$at :datetime}}}", "scope": "app_list"}, {"text": ".match {$day :string}\ntoday {{laatst gezien {$at :time}}}\n* {{laatst gezien {$at :datetime}}}", "scope": "app_list", "case": "sentence"}],
   "held_never_seen": {"text": "Nooit geantwoord", "scope": "app_list"},
   "held_silent": {"text": "{$server} antwoordt niet", "scope": "app_list"},
   "held_band": {"text": ".match {$day :string}\ntoday {{{$server} antwoordt niet sinds {$since :time}. Zijn apps staan er zoals hij ze had toen hij het laatst antwoordde.}}\n* {{{$server} antwoordt niet sinds {$since :datetime}. Zijn apps staan er zoals hij ze had toen hij het laatst antwoordde.}}", "scope": "app_list"},
@@ -22393,7 +22394,7 @@
   "allowance_own_servers": {"text": "Een database mag een eigen server krijgen", "scope": "project"},
   "allowance_own_servers_help": {"text": "Of een database een eigen databaseserver mag krijgen, die geheugen van het project neemt.", "scope": "project"},
   "allowance_own_servers_screen": {"text": "Aan, dan kiest een maker per database. Zo'n database telt mee voor het geheugen van {$project}. Redis bestaat alleen zo.", "scope": "project"},
-  "allowance_databases": {"text": "Databases", "scope": "project"},
+  "allowance_databases": [{"text": "Databases", "scope": "project"}, {"text": "databases", "scope": "project", "case": "sentence"}],
   "allowance_databases_lead": {"text": "De mensen van het project zien en kiezen alleen wat hier aangevinkt is.", "scope": "project"},
   "allowance_databases_may": {"text": "Mag databases maken", "scope": "project"},
   "allowance_databases_may_help": {"text": "Of de mensen van het project databases mogen maken; false laat ze er geen maken en houdt de databaseservers, waar nieuwe heen gaan en een eigen server zoals ze zijn, voor wanneer het weer true is.", "scope": "project"},

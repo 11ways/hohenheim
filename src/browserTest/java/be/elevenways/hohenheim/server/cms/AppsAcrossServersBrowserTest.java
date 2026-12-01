@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.hohenheim.site.SiteTls;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
@@ -36,6 +37,7 @@ import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
@@ -61,6 +63,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -157,6 +160,18 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 .matches("\\d+ apps on 4 servers");
             page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("apps-across-servers.png"))
                 .setFullPage(true));
+            // 4b. The dashboard's Apps tile counts this server's apps, the list's own share of that count line, and
+            //     says so in words while the list holds the linked servers' too: one fact, from the list's one home.
+            int ownApps = AppDirectory.read(Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN)),
+                TenantConduits.operator()).size();
+            navigateToApp("/" + HohenheimSlugs.ADMIN);
+            waitForHydration();
+            Locator tile = page.locator("[data-hh-stat='apps']");
+            BoundedAssertions.assertThat(tile).isVisible();
+            assertThat(tile.innerText()).as("step 4b: THE ASSERTION -- this server's apps, said to be this server's")
+                .contains("Apps on Robbedoes").contains(String.valueOf(ownApps));
+            navigateToApp("/admin/" + HohenheimSlugs.APPS);
+            waitForHydration();
 
             // 5. The Server filter, after the others, offers every server uncounted, this one first, a silent one as
             //    the board words it.

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -48,6 +49,8 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.routing.RouteTarget;
@@ -123,7 +126,7 @@ public final class ProjectAddressParts {
 
     /** Gives a project an address: its people sign in there and find only its things. */
     public static final Operation<Row, AddInput, String> ADD = Operation.declare(HohenheimIds.id("project_address_add"))
-        .happened(OperationSentences.of("project_address_set"))
+        .happened(HohenheimActivityAction.PROJECT_ADDRESS_CHANGED.happened())
         .label(HohenheimMicrocopy.PROJECT.of("project_address_add"))
         .description(HohenheimMicrocopy.PROJECT.of("project_address_add_description"))
         .icon(Icon.of("globe"))
@@ -139,7 +142,7 @@ public final class ProjectAddressParts {
     /** Takes an address from a project: the panel's row action, as the set's {@code remove} does by tool. */
     public static final Operation<Address, Void, String> REMOVE = Operation.declare(
             HohenheimIds.id("project_address_remove"))
-        .happened(OperationSentences.of("project_address_remove"))
+        .happened(HohenheimActivityAction.PROJECT_ADDRESS_CHANGED.happened())
         .label(HohenheimMicrocopy.PROJECT.of("project_address_remove"))
         .icon(Icon.of("xmark"))
         .one(ADDRESS)
@@ -261,6 +264,7 @@ public final class ProjectAddressParts {
      * ({@link AddressWrites#orderOnceCommitted}), so the address answers over HTTPS without a hand-made order.
      */
     static void add(@NonNull Row project, @NonNull String hostname, @NonNull AccessContext caller) {
+        told(project, hostname.trim().toLowerCase(Locale.ROOT), false);
         List<Row> sites = ProjectDoors.addressSitesOf(project);
         int siteId;
         if (!sites.isEmpty()) {
@@ -303,6 +307,7 @@ public final class ProjectAddressParts {
                 .withArg("address", hostname).withArg("project", projectName));
         }
         String name = String.valueOf((Object) address.get(SiteDomainModel.HOSTNAME));
+        told(project, name, true);
         Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the operator's panel");
         ResourceWrites.delete(admin, Objects.requireNonNull(CmsSupport.declaredRowEntry(admin, HohenheimSlugs.DOMAINS),
             "the operator's Domains"), address, caller);
@@ -328,6 +333,16 @@ public final class ProjectAddressParts {
             }
         }
         return said;
+    }
+
+    /**
+     * Tells the project's history that it was given the address or had it taken, first in the act, so the activity
+     * line names the project and the address and is marked as this act.
+     */
+    private static void told(@NonNull Row project, @NonNull String hostname, boolean taken) {
+        History.event(Models.get(ProjectModel.class), project.get(ProjectModel.ID),
+            Change.fact(HohenheimActivityAction.PROJECT_ADDRESS_CHANGED, Map.of(HohenheimActivityAction.HOSTNAME_KEY,
+                hostname, HohenheimActivityAction.TAKEN_KEY, taken)));
     }
 
     /** The address tab's row action that takes an address from its project. */

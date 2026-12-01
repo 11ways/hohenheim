@@ -3327,6 +3327,7 @@
       "scope": "manage_dashboard"
     }
   ],
+  "apps_on_server": {"text": "Apps on {$server}", "scope": "dashboard"},
   "recent_activity": [
     {
       "text": "Recent activity",
@@ -4068,7 +4069,7 @@
     "scope": "violations"
   },
   "database_name_invalid": {
-    "text": "A database name may only contain letters, digits, dot, dash and underscore, and must start with a letter or digit",
+    "text": "A database name may only contain letters, digits, dot, dash and underscore, and must start with a letter or digit.",
     "scope": "violations"
   },
   "tenant_site_not_managed": {
@@ -20066,10 +20067,10 @@
   "project_address_and_look": {"scope": "project", "text": "Address and look"},
   "project_addresses_lead": {"scope": "project", "text": "Whoever opens one of these addresses gets this project's own sign-in page, then this project's things and nothing else. They carry the project's name."},
   "project_address_help": {"scope": "project", "text": "A name that points at this server, such as feeny.example.com."},
-  "project_address_add": [{"text": "Add an address", "scope": "project"}, {"text": "{$actor} gave a project an address", "scope": "hohenheim", "target": "happened"}],
+  "project_address_add": {"text": "Add an address", "scope": "project"},
   "project_address_added": {"scope": "project", "text": "{$address} is now this project's address."},
-  "project_address_set": {"text": "{$actor} gave a project an address or took one from it", "scope": "hohenheim", "target": "happened"},
-  "project_address_remove": [{"scope": "project", "text": "Remove"}, {"text": "{$actor} took an address from a project", "scope": "hohenheim", "target": "happened"}],
+  "project_address_changed": [{"text": "Project address given or taken", "scope": "hohenheim", "target": "history_fact"}, {"text": ".match {$taken :string}\ntrue {{{$actor} took the address {$hostname} from {$subject}}}\nfalse {{{$actor} gave {$subject} the address {$hostname}}}\n* {{{$actor} gave {$subject} an address or took one from it}}", "scope": "hohenheim", "target": "happened"}],
+  "project_address_remove": {"scope": "project", "text": "Remove"},
   "project_address_remove_help": {"scope": "project", "text": "To take this address from the project instead, set remove: the name stops leading to the project, and its look stays for a next address."},
   "project_address_remove_confirm": {"scope": "project", "text": "Its people no longer sign in at this name. The project's other addresses stay."},
   "project_address_removed": {"scope": "project", "text": "{$address} is no longer {$project}'s address."},
@@ -20090,9 +20091,9 @@
   "allowance_templates_choose": {"scope": "project", "text": "What a Creator of {$project} may make a new server from."},
   "allowance_hosts_choose": {"scope": "project", "text": "Where {$project}'s new things run."},
   "allowance_none": {"scope": "project", "text": "none"},
-  "allowance_templates": {"scope": "project", "text": "Templates"},
-  "allowance_hosts": {"scope": "project", "text": "Servers"},
-  "allowance_quota": {"scope": "project", "text": "Quota"},
+  "allowance_templates": [{"scope": "project", "text": "Templates"}, {"scope": "project", "text": "templates", "case": "sentence"}],
+  "allowance_hosts": [{"scope": "project", "text": "Servers"}, {"scope": "project", "text": "servers", "case": "sentence"}],
+  "allowance_quota": [{"scope": "project", "text": "Quota"}, {"scope": "project", "text": "quota", "case": "sentence"}],
   "allowance_quota_help": {"scope": "project", "text": "What all of the project's things may use together."},
   "variable_role": [{"text": "What the answer is", "scope": "hohenheim_field"}, {"text": "What the answer also sets. memory: the new app's memory in MB, priced on its host and limited by the owner's one-app ceiling.", "scope": "help"}],
   "variable_role_screen": {"text": "What the answer means beyond its own variable: the server's memory, in MB, is what the server takes; the one-server limit is checked against it, and the project's memory left is shown.", "scope": "help"},
@@ -20104,7 +20105,7 @@
   "new_server_memory_both": {"scope": "project", "text": "{$project} has {$left :bytes} of its {$limit :bytes} left. One server may take up to {$ceiling :bytes}."},
   "new_server_memory_left": {"scope": "project", "text": "{$project} has {$left :bytes} of its {$limit :bytes} left."},
   "new_server_memory_ceiling": {"scope": "project", "text": "One server of {$project} may take up to {$ceiling :bytes}."},
-  "project_allowance_set": {"scope": "hohenheim", "target": "happened", "text": "{$actor} set what a project may use"},
+  "project_allowance_changed": [{"text": "What the project may use changed", "scope": "hohenheim", "target": "history_fact"}, {"text": ".match {$count :integer}\none {{{$actor} changed the {$parts} {$subject} may use}}\nother {{{$actor} changed the {$parts} {$subject} may use}}\n* {{{$actor} set what {$subject} may use}}", "scope": "hohenheim", "target": "happened"}],
   "project_look_name": {"scope": "project", "text": "Name"},
   "project_look_name_help": {"scope": "project", "text": "Shown on the sign-in page and in the frame of this project's addresses. Leave it empty to keep the project's name."},
   "project_mark": {"scope": "project", "text": "Mark"},
@@ -22124,7 +22125,7 @@
   "settings.hohenheim.files.max_site_files_mb.label": "Max files per site",
   "settings.hohenheim.files.max_site_files_mb.help": "The most one site's own files may hold together; an upload that would pass it is refused whole.",
   "server_column": {"text": "Server", "scope": "app_list"},
-  "held_last_seen": {"text": ".match {$day :string}\ntoday {{Last seen {$at :time}}}\n* {{Last seen {$at :datetime}}}", "scope": "app_list"},
+  "held_last_seen": [{"text": ".match {$day :string}\ntoday {{Last seen {$at :time}}}\n* {{Last seen {$at :datetime}}}", "scope": "app_list"}, {"text": ".match {$day :string}\ntoday {{last seen {$at :time}}}\n* {{last seen {$at :datetime}}}", "scope": "app_list", "case": "sentence"}],
   "held_never_seen": {"text": "Never answered", "scope": "app_list"},
   "held_silent": {"text": "{$server} does not answer", "scope": "app_list"},
   "held_band": {"text": ".match {$day :string}\ntoday {{{$server} does not answer since {$since :time}. Its apps are shown as it had them when it last answered.}}\n* {{{$server} does not answer since {$since :datetime}. Its apps are shown as it had them when it last answered.}}", "scope": "app_list"},
@@ -22393,7 +22394,7 @@
   "allowance_own_servers": {"text": "A database may get a server of its own", "scope": "project"},
   "allowance_own_servers_help": {"text": "Whether a database may get a database server of its own, which takes memory of the project's.", "scope": "project"},
   "allowance_own_servers_screen": {"text": "On, a creator chooses per database. Such a database counts toward {$project}'s memory. Redis exists only this way.", "scope": "project"},
-  "allowance_databases": {"text": "Databases", "scope": "project"},
+  "allowance_databases": [{"text": "Databases", "scope": "project"}, {"text": "databases", "scope": "project", "case": "sentence"}],
   "allowance_databases_lead": {"text": "The project's people see and can pick only what is ticked here.", "scope": "project"},
   "allowance_databases_may": {"text": "May make databases", "scope": "project"},
   "allowance_databases_may_help": {"text": "Whether the project's people may make databases at all; false lets them make none and keeps its database servers, where new ones go and a server of its own as they are, for when it is true again.", "scope": "project"},
