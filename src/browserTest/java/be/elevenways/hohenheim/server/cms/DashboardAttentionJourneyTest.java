@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.server.task.IsolationFindings;
 import be.elevenways.hohenheim.server.task.VerifyWorkloadIsolation;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -142,10 +143,10 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                     .as("step 1: the backups step offers the band item's action").isEqualTo("Choose a backup target");
             }
 
-            // 2. Two apps on the waiting host, each with a site the proxy routes: neither can start, so both sites
-            //    answer an error page. Each app keeps its own verdict, whose cause half names the host.
+            // 2. Two tenant apps on the waiting host, each with a site the proxy routes: neither can start, so both
+            //    sites answer an error page. Each app keeps its own verdict, whose cause half names the host.
             for (int i = 1; i <= 2; i++) {
-                Row instance = instance(PREFIX + "app-" + i, local);
+                Row instance = tenantInstance(PREFIX + "app-" + i, local);
                 instances.add(instance);
                 Row site = setupInstanceSite(PREFIX + "site-" + i, PREFIX + "site-" + i,
                         instance.get(InstanceModel.ID));
@@ -179,8 +180,9 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             assertThat(say(rootOf(unfolded, localHost).heldBack())).as("step 3: the host item says the same")
                 .isEqualTo((baseline + 2) + " apps wait for it");
 
-            // 4. Admitted, but its posture still refuses these apps (trusted only): the host is still their root,
-            //    now in the gate's own words with a way to the host, and their items still fold under it.
+            // 4. Admitted, but its posture still refuses these apps (trusted only takes the operator's own apps, never
+            //    a tenant's): the host is still their root, now in the gate's own words with a way to the host, and
+            //    their items still fold under it.
             Row admittedOnly = Models.get(HostModel.class).findById(local);
             admittedOnly.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
             admittedOnly.set(HostModel.POSTURE, HostModel.POSTURE_TRUSTED_ONLY);
@@ -1260,5 +1262,23 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             InstanceModel.HOST_ID.getName(), serverId).forEach(app::set);
         Models.get(InstanceModel.class).save(app);
         return app;
+    }
+
+    /**
+     * A stopped container charged to a tenant, as a trusted-only host refuses it.
+     *
+     * AIDEV-NOTE: the bucket is written by a set-based update after the save: InstanceQuota's hooks stamp the acting
+     * principal's bucket (the operator's) on every save, which a trusted-only host would accept.
+     */
+    private static Row tenantInstance(String name, int serverId) {
+        Row app = instance(name, serverId);
+        String bucket = OwnerBudget.INSTANCES.bucketOf("user:" + PREFIX + "tenant");
+        int id = app.get(InstanceModel.ID);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.QUOTA_BUCKET, bucket).updateAll();
+        Row stored = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(id)).first();
+        assertThat((String) stored.get(InstanceModel.QUOTA_BUCKET)).as("fixture: %s is charged to a tenant", name)
+            .isEqualTo(bucket);
+        return stored;
     }
 }
