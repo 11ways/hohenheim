@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.host.VolumeBackend;
@@ -33,9 +34,11 @@ import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
@@ -57,6 +60,8 @@ import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.DnsFixtures;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -71,7 +76,9 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -91,6 +98,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.common.edit.FormStep;
 import be.elevenways.zenit.common.edit.SummaryLine;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -121,6 +129,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
@@ -535,6 +544,81 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .as("step 2: THE ASSERTION (P1), its read says it moves first, its volume and by which call")
                 .contains("data").contains("volume_move code=" + appCode);
 
+            // 2b. (R14 U3, U2) Unmoved, it runs on the container that holds its named volumes, never one made anew: a
+            //     restart, a crash's automatic restart and a stop then a start each start that container, its files and
+            //     its game port as they were. Red on fee07841a: the restart stopped it, then refused to start it.
+            int creates = daemon.callCount("create:" + handle);
+            new InstanceService().restart(appId, DeployTrigger.MANUAL);
+            assertThat(List.of(daemon.isRunning(handle), statusOf(appId), daemon.callCount("create:" + handle)))
+                .as("step 2b: THE ASSERTION (U3), restarted on its own container, never made anew")
+                .containsExactly(true, InstanceModel.STATUS_RUNNING, creates);
+            daemon.killWorkload(handle);
+            new InstanceStatusReconciler().reconcile(appId);
+            Poll.until("the crashed unmoved app is started again", Duration.ofSeconds(15),
+                () -> daemon.isRunning(handle) && InstanceModel.STATUS_RUNNING.equals(statusOf(appId)));
+            assertThat(daemon.callCount("create:" + handle))
+                .as("step 2b: THE ASSERTION (U2), its crash brought it back on its own container").isEqualTo(creates);
+            new InstanceService().stop(appId);
+            assertThat(List.of(daemon.isRunning(handle), daemon.exists(handle), statusOf(appId)))
+                .as("step 2b: stopped, its container kept").containsExactly(false, true, InstanceModel.STATUS_STOPPED);
+            new InstanceService().start(appId, DeployTrigger.MANUAL);
+            assertThat(List.of(daemon.isRunning(handle), statusOf(appId), daemon.callCount("create:" + handle),
+                    holdsPort(appId, gamePort), String.valueOf(daemon.filesOf(handle).text("/data/world/level.dat")),
+                    daemon.hasVolume(named)))
+                .as("step 2b: started again on it, its game port, its files and its named volume as they were")
+                .containsExactly(true, InstanceModel.STATUS_RUNNING, creates, true, "seed=42", true);
+
+            // 2c. (R14 U2, U1) An unmoved app whose container is gone could only start made anew: a start is refused
+            //     in words naming the move before anything is touched, its automatic restart the same, which its
+            //     record then says as the cause it is down and the inbox carries. Moved in that error, it keeps the
+            //     error and its cause, never left capturing. Red on fee07841a: a move of an app in error failed.
+            UUID admin = ApiSupport.user(PREFIX + "admin-" + UUID.randomUUID() + "@hohenheim.local", "Upgrade Admin");
+            GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(), true);
+            int gone = namedVolumeApp(PREFIX + "kept-gone");
+            String goneHandle = daemon.seedRunning(gone);
+            running(gone, InstanceModel.STATUS_RUNNING);
+            daemon.filesOf(goneHandle).directory("/data", "1000:1000").file("/data/kept.txt", "kept\n");
+            daemon.removeOutside(goneHandle);
+            Throwable notStarted = catchThrowable(() -> new InstanceService().restart(gone, DeployTrigger.MANUAL));
+            assertThat(notStarted instanceof Violations words ? MicrocopyText.say(words.all().getFirst().message())
+                    : String.valueOf(notStarted))
+                .as("step 2c: THE ASSERTION (U2), refused in words naming the move")
+                .contains(PREFIX + "kept-gone").contains("container is gone").contains("volume_move");
+            assertThat(daemon.callsFor(goneHandle)).as("step 2c: nothing was stopped or made for it")
+                .noneMatch(call -> call.startsWith("stop:") || call.startsWith("create:"));
+            new InstanceStatusReconciler().reconcile(gone);
+            Poll.until("the refused restart of the gone app is recorded", Duration.ofSeconds(15),
+                () -> InstanceModel.STATUS_ERROR.equals(statusOf(gone)));
+            Row down = Models.get(InstanceModel.class).findById(gone);
+            String cause = down.get(InstanceModel.STOPPAGE_CAUSE);
+            assertThat(List.of(String.valueOf(cause), String.valueOf((Object) down.get(InstanceModel.STOPPAGE_DETAIL))))
+                .as("step 2c: THE ASSERTION (U2), its record says why it is down")
+                .satisfiesExactly(
+                    stored -> assertThat(stored).isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED.id()
+                        .getPath()),
+                    detail -> assertThat(detail).contains("container_volumes_not_moved_gone"));
+            Row inboxItem = Poll.value("the inbox item of the refused restart", Duration.ofSeconds(15),
+                () -> Models.get(NotificationInboxModel.class).find().noCache()
+                    .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.DEPLOY_FAILED.token() + ":"
+                        + Alerts.about(InstanceModel.MODEL_ID, gone))).first());
+            assertThat(String.valueOf((Object) inboxItem.get(NotificationInboxModel.TITLE))
+                    + " " + inboxItem.get(NotificationInboxModel.BODY))
+                .as("step 2c: THE ASSERTION (U2), the inbox says it is down and what to do")
+                .contains(PREFIX + "kept-gone").contains("volume_move");
+            Object goneMoved = OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_VOLUMES,
+                    CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TestAccessContexts.allAllowed())
+                .subjects(List.of(Models.get(InstanceModel.class).findById(gone)))).value();
+            assertThat(((InstanceOperations.VolumesMoved) goneMoved).volumes())
+                .as("step 2c: THE ASSERTION (U1), an app in error moves").containsExactly("data");
+            Row moved2 = Models.get(InstanceModel.class).findById(gone);
+            assertThat(List.of(statusOf(gone), String.valueOf((Object) moved2.get(InstanceModel.STOPPAGE_CAUSE)),
+                    daemon.exists(goneHandle), daemon.isRunning(goneHandle), daemon.hasVolume(goneHandle + "-vol-data"),
+                    String.valueOf(daemon.filesOf(goneHandle).text("/data/kept.txt"))))
+                .as("step 2c: THE ASSERTION (U1), in error as it was with its cause, its container made and not"
+                    + " started, its files on its folder")
+                .containsExactly(InstanceModel.STATUS_ERROR, String.valueOf(cause), true, false, false, "kept\n");
+
             // 3. The move, as its row action and volume_move run it: its one volume carried, every entry checked,
             //    though its world is larger than the archive size setting allows a backup's archive.
             Object result = OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_VOLUMES,
@@ -775,7 +859,18 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             // 8. An engine an older Hohenheim deployed on a named volume: its deploy is refused naming the move, which
             //    carries every file with its owner and mode onto its folder, marked in place, and leaves no named
             //    volume, as an app's move does.
-            int kept = legacyEngine(databaseRecord(PREFIX + "kept-db"));
+            Row keptDatabase = databaseRecord(PREFIX + "kept-db");
+            int kept = legacyEngine(keptDatabase);
+            // (R14 P3) A dedicated database's read says it moves first, by its own code, and its status.
+            int keptDatabaseId = keptDatabase.get(DatabaseModel.ID);
+            Map<String, String> databaseRead = HohenheimMcpTest.readLines(DatabaseModel.MODEL_ID, keptDatabaseId,
+                TenantConduits.operator());
+            assertThat(String.valueOf(databaseRead.get(InstanceOperationHandlers.MUST_MOVE)))
+                .as("step 8: THE ASSERTION (P3), its read says it moves first, by its own code")
+                .contains("volume_move code=" + RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID,
+                    String.valueOf(keptDatabaseId)));
+            assertThat(databaseRead).as("step 8: and its status, the one verdict")
+                .containsKey(DatabaseParts.STATUS_LINE);
             String keptHandle = FakeDockerDaemon.handleOf(kept);
             daemon.filesOf(keptHandle).directory("/var", "0:0").directory("/var/lib", "0:0")
                 .directory("/var/lib/postgresql", "0:0").directory(POSTGRES_DATA, "70:70")
@@ -815,6 +910,32 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             daemon.filesOf(FakeDockerDaemon.handleOf(serverEngine)).directory("/var", "0:0")
                 .directory("/var/lib", "0:0").directory("/var/lib/postgresql", "0:0").directory(POSTGRES_DATA, "70:70")
                 .file(POSTGRES_DATA + "/PG_VERSION", "17\n").owned(POSTGRES_DATA + "/PG_VERSION", "70:70", 0600);
+            // 9a. (R14 U2) Its engine stopped while unmoved: brought back on the container that holds its named
+            //     volume, never one made anew, and its read says it runs. Once that container is gone, its restart is
+            //     refused and its read says it is down, never active.
+            String engineHandle = FakeDockerDaemon.handleOf(serverEngine);
+            daemon.seedRunning(serverEngine, ManagedDatabase.Engine.POSTGRES.port(), 0);
+            running(serverEngine, InstanceModel.STATUS_RUNNING);
+            int engineCreates = daemon.callCount("create:" + engineHandle);
+            daemon.killWorkload(engineHandle);
+            new InstanceStatusReconciler().reconcile(serverEngine);
+            Poll.until("the crashed unmoved engine is started again", Duration.ofSeconds(15),
+                () -> daemon.isRunning(engineHandle) && InstanceModel.STATUS_RUNNING.equals(statusOf(serverEngine)));
+            assertThat(daemon.callCount("create:" + engineHandle))
+                .as("step 9a: THE ASSERTION (U2), back on its own container").isEqualTo(engineCreates);
+            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+                    .get(DatabaseParts.STATUS_LINE))
+                .as("step 9a: its read says it runs")
+                .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("running")));
+            daemon.removeOutside(engineHandle);
+            new InstanceStatusReconciler().reconcile(serverEngine);
+            Poll.until("the refused restart of the gone engine is recorded", Duration.ofSeconds(15),
+                () -> InstanceModel.STATUS_ERROR.equals(statusOf(serverEngine)));
+            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator()))
+                .as("step 9a: THE ASSERTION (U2), its read says it is down after an error, and that it moves first")
+                .hasEntrySatisfying(DatabaseParts.STATUS_LINE, status -> assertThat(status)
+                    .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("stopped_after_error"))))
+                .containsKey(InstanceOperationHandlers.MUST_MOVE);
             assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
                     .get(InstanceOperationHandlers.MUST_MOVE))
                 .as("step 9: THE ASSERTION (P1), its read says it moves first, by its own code")

@@ -610,7 +610,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /**
      * {@link #seedRunning(int)} publishing {@code containerPort} on {@code hostPort}, as a deploy of the record's ports
-     * at that time left it; nothing listens there. A container port of 0 publishes nothing.
+     * at that time left it; nothing listens there. A container port of 0 publishes nothing. Started again after a stop,
+     * the container publishes the same host port, as the daemon keeps a container's binding.
      *
      * @return the container's handle
      */
@@ -620,6 +621,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         Workload workload = new Workload(handle, labels, "fake", containerPort);
         workload.running = true;
         workload.hostPort = hostPort;
+        workload.requestedPort = hostPort;
         this.workloads.put(handle, workload);
         this.filesOf(handle).relabel(labels);
         return handle;

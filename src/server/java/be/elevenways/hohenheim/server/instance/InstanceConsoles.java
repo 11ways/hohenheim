@@ -1013,7 +1013,7 @@ public final class InstanceConsoles {
         Blast.log("CONSOLE: instance", instanceId, "crashed (exit " + exitCode
             + ", no observed stop); crash policy restart -> redeploying");
         try {
-            new InstanceService(leases, () -> {}).deploy(instanceId);
+            new InstanceService(leases, () -> {}).bringUp(instanceId);
         } catch (Violations refused) {
             Blast.log("CONSOLE: crash restart of instance", instanceId, "refused:",
                 refused.getMessage());

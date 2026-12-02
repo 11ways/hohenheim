@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceScheduleOperations;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
@@ -78,12 +79,16 @@ final class HohenheimAppPartTools {
         return List.of(volumeSet, volumeMove, configFileSet, scheduleSet, scheduleRun);
     }
 
-    /** What a volume move carried: the volumes, then the entries and bytes it checked in their folders. */
+    /**
+     * What a volume move carried: the volumes, then the entries and bytes it checked in their folders, and once that
+     * the build before the folders cannot serve the app any more (R14: its rollback serves it empty).
+     */
     private static @NonNull McpResponse moved(@NonNull McpToolContext context,
                                               InstanceOperations.@Nullable VolumesMoved moved) {
         return moved == null ? McpResponse.create().line("nothing moved")
             : McpResponse.create().line("moved to Hohenheim folders: " + String.join(", ", moved.volumes())
-                + "; checked " + moved.entries() + " entries, " + moved.bytes() + " bytes");
+                + "; checked " + moved.entries() + " entries, " + moved.bytes() + " bytes")
+                .line(context.access().text(HohenheimMicrocopy.INSTANCE.of("volumes_moved_no_way_back")));
     }
 
     /** The run a schedule_run made, by its code and how it ended, or that the chain already runs. */

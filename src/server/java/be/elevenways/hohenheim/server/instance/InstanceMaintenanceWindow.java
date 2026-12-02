@@ -62,7 +62,9 @@ final class InstanceMaintenanceWindow {
      *
      * @param protectedStatus the status that holds the record while the work runs
      * @param stopFirst       stop the workload through the ordinary stop funnel first
-     * @param settledStatus   the status the record ends in when the work succeeded
+     * @param settledStatus   the status the record ends in when the work succeeded; {@code error} only where the
+     *                        record was found in it, put back with its stored cause
+     *                        ({@link InstanceOperationGuard#stampSettled})
      * @param redeploy        start the workload again after the window (a stopped one)
      * @param onFailure       what a failed work leaves behind
      */
@@ -114,7 +116,7 @@ final class InstanceMaintenanceWindow {
             endAfterFailure(instances, resolved, plan, failure);
             throw failure;
         }
-        InstanceOperationGuard.stamp(instances.leases(), instanceId, resolved.serverId(),
+        InstanceOperationGuard.stampSettled(instances.leases(), instanceId, resolved.serverId(),
             plan.settledStatus(), name);
         if (plan.redeploy()) {
             TenantWrites.inAuthorizedOperation(() -> instances.deploy(instanceId));
@@ -131,13 +133,13 @@ final class InstanceMaintenanceWindow {
             case HOLD_ERROR -> InstanceModel.STATUS_ERROR;
         };
         try {
-            if (InstanceModel.STATUS_ERROR.equals(ended)) {
+            if (plan.onFailure() == Failure.HOLD_ERROR) {
                 // Held in error past the point of no return: the restore's own failure is what the record says.
                 InstanceOperationGuard.stampError(instances.leases(), instanceId, resolved.serverId(),
                     resolved.row().get(InstanceModel.NAME), HohenheimActivityAction.WORKLOAD_RESTORE_FAILED,
                     failure.getMessage());
             } else {
-                InstanceOperationGuard.stamp(instances.leases(), instanceId, resolved.serverId(), ended,
+                InstanceOperationGuard.stampSettled(instances.leases(), instanceId, resolved.serverId(), ended,
                     resolved.row().get(InstanceModel.NAME));
             }
         } catch (RuntimeException stampFailed) {

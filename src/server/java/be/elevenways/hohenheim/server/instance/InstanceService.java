@@ -191,6 +191,24 @@ public final class InstanceService {
     }
 
     /**
+     * How a deploy lane brings a workload up: the one fact on which an app whose named volumes are not moved yet
+     * ({@link ContainerVolumeMoves}) is refused or started.
+     *
+     * AIDEV-NOTE: R14 U2, U3 (2026-12-02): such an app runs only on the container that holds its named volumes, which
+     * only a move makes anew. A start of it (a power start or restart, an automatic restart after a crash or a reboot)
+     * starts that container as the build before the folders left it; a lane that makes the workload anew is refused
+     * before anything changes. Any other app is deployed the same way either way.
+     */
+    public enum Bring {
+
+        /** Up as it is: an unmoved app's own container is started; refused, before anything stops, when it is gone. */
+        START,
+
+        /** Made anew from its spec: refused for an unmoved app before anything changes. */
+        RENEW
+    }
+
+    /**
      * THE deploy verb, and the one place a kind decides what deploying it MEANS.
      *
      * AIDEV-NOTE: three lanes, chosen here and nowhere else. A release-managed record
@@ -216,7 +234,7 @@ public final class InstanceService {
      * permissive classification. The word survives only where the deploy is RECORDED.
      */
     public @NonNull InstanceStatus deploy(int instanceId, @NonNull DeployTrigger trigger) {
-        return operation(instanceId, () -> deployNow(instanceId, trigger));
+        return operation(instanceId, () -> deployNow(instanceId, trigger, Bring.RENEW));
     }
 
     /**
@@ -236,14 +254,14 @@ public final class InstanceService {
         return operation(instanceId, () -> {
             Row row = liveRow(instanceId);
             if (row == null || !WorkspaceBuilds.deploysSource(row)) {
-                return deployNow(instanceId, trigger);
+                return deployNow(instanceId, trigger, Bring.START);
             }
             if (!InstanceModel.STATUS_CREATED.equals(row.get(InstanceModel.STATUS))) {
-                admitDeploy(instanceId, trigger);
-                return deployWorkloadNow(instanceId, trigger, null, false);
+                admitDeploy(instanceId, trigger, Bring.START);
+                return deployWorkloadNow(instanceId, trigger, null, false, Bring.START);
             }
             try {
-                return deployNow(instanceId, trigger);
+                return deployNow(instanceId, trigger, Bring.START);
             } catch (RuntimeException failed) {
                 if (liveStatus(instanceId).state() == ContainerState.RUNNING) {
                     stop(instanceId);
@@ -251,6 +269,16 @@ public final class InstanceService {
                 throw failed;
             }
         });
+    }
+
+    /**
+     * THE automatic bring-back of a workload that stopped with nobody asking (a crash, a reboot): its deploy on the
+     * system's trigger, which starts an unmoved app's own container ({@link Bring#START}).
+     *
+     * @throws Violations naming why it did not come back
+     */
+    public @NonNull InstanceStatus bringUp(int instanceId) {
+        return operation(instanceId, () -> deployNow(instanceId, DeployTrigger.SYSTEM, Bring.START));
     }
 
     /**
@@ -278,11 +306,11 @@ public final class InstanceService {
         InstanceOperationGuard.requireDatabasesReady(instanceId);
     }
 
-    /** {@link #deploy(int, DeployTrigger)}'s body; the caller holds the operation lock. */
-    private @NonNull InstanceStatus deployNow(int instanceId, @NonNull DeployTrigger trigger) {
+    /** {@link #deploy(int, DeployTrigger)}'s body, bringing it up as {@code bring} says; the caller holds the lock. */
+    private @NonNull InstanceStatus deployNow(int instanceId, @NonNull DeployTrigger trigger, @NonNull Bring bring) {
         // Above the fold, so all three lanes and every surface -- row action, automation
         // API, schedule chain -- answer the same way.
-        admitDeploy(instanceId, trigger);
+        admitDeploy(instanceId, trigger, bring);
         // A release-managed record owns no container: deploying it means checking the
         // source out and converging a RELEASE. The branch is here, after the gate and
         // before any driver work, so every existing power surface deploys an application
@@ -300,12 +328,24 @@ public final class InstanceService {
         if (WorkspaceBuilds.deploysSource(liveRow(instanceId))) {
             return new WorkspaceBuilds(this).deploy(instanceId, null, null, trigger).status();
         }
-        return deployWorkloadNow(instanceId, trigger, null, false);
+        return deployWorkloadNow(instanceId, trigger, null, false, bring);
     }
 
-    /** The admission every deploy of {@link #deploy} and {@link #restart} asks first, and the databases it needs up. */
-    private void admitDeploy(int instanceId, @NonNull DeployTrigger trigger) {
+    /**
+     * The admission every deploy of {@link #deploy} and {@link #restart} asks first, then whether an app whose named
+     * volumes are not moved can be brought up as {@code bring} says, and only then the databases it needs up: a refused
+     * one starts nothing (R14).
+     */
+    private void admitDeploy(int instanceId, @NonNull DeployTrigger trigger, @NonNull Bring bring) {
         requireDeployAdmitted(instanceId);
+        Row row = liveRow(instanceId);
+        if (row != null && ContainerVolumeMoves.unmoved(row)) {
+            Resolved resolved = resolve(instanceId);
+            switch (bring) {
+                case RENEW -> ContainerVolumeMoves.requireMoved(resolved.handler(), instanceId, resolved.settings());
+                case START -> ContainerVolumeMoves.existingToStart(resolved);
+            }
+        }
         startAttachedDatabases(instanceId, trigger);
     }
 
@@ -348,7 +388,7 @@ public final class InstanceService {
                     }
                     Blast.log("INSTANCE: starting database workload", servingId, "before instance", instanceId);
                     ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.DATABASE_START,
-                        () -> deploy(servingId, trigger));
+                        () -> start(servingId, trigger));
                 });
             } catch (RuntimeException failed) {
                 Blast.log("INSTANCE: could not start database workload", servingId, "before instance", instanceId,
@@ -367,7 +407,7 @@ public final class InstanceService {
                                                   @NonNull RestoreVolumes restoreVolumes) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.CONFIG);
         return operation(instanceId,
-            () -> deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, restoreVolumes, false));
+            () -> deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, restoreVolumes, false, Bring.RENEW));
     }
 
     /**
@@ -476,7 +516,7 @@ public final class InstanceService {
 
     /** {@link #deployWorkload(int)} on a named trigger; the workload half enforces it too. */
     @NonNull InstanceStatus deployWorkload(int instanceId, @NonNull DeployTrigger trigger) {
-        return operation(instanceId, () -> deployWorkloadNow(instanceId, trigger, null, false));
+        return operation(instanceId, () -> deployWorkloadNow(instanceId, trigger, null, false, Bring.RENEW));
     }
 
     /**
@@ -484,11 +524,12 @@ public final class InstanceService {
      *
      * @param haltFirst whether the running workload is halted after the whole admission and before the create: the
      *                  restart of a record that owns its container, which never writes {@code stopped}
+     * @param bring     whether an app whose named volumes are not moved starts the container it has or is refused
      */
     private @NonNull InstanceStatus deployWorkloadNow(int instanceId,
                                                       @NonNull DeployTrigger trigger,
                                                       @Nullable RestoreVolumes restoreVolumes,
-                                                      boolean haltFirst) {
+                                                      boolean haltFirst, @NonNull Bring bring) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
         // Read BEFORE resolve derives the environment (InstanceDatabaseLinks.credentialGenerations says why), and
         // recorded on the attachments once the workload is up: what its health compares a password change against.
@@ -520,8 +561,18 @@ public final class InstanceService {
                 resolved.handler().isolation(),
                 resolved.row().get(InstanceModel.QUOTA_BUCKET));
         }
-        // A restart's stop half: after every gate above, so a refused restart leaves the workload running.
-        if (haltFirst) {
+        // An app whose named volumes are not moved: made anew it is refused, started it starts the container it has,
+        // and one whose container is gone is refused; each decided here, before anything is stopped (R14 U2, U3).
+        InstanceStatus existing = switch (bring) {
+            case RENEW -> {
+                ContainerVolumeMoves.requireMoved(resolved.handler(), instanceId, resolved.settings());
+                yield null;
+            }
+            case START -> ContainerVolumeMoves.existingToStart(resolved);
+        };
+        // A restart's stop half: after every gate above, so a refused restart leaves the workload running. Its own
+        // container running is halted too: started again, it runs anew as a deploy would have made it.
+        if (haltFirst || (existing != null && existing.running())) {
             haltForRestart(resolved, instanceId);
         }
         InstanceConsoles.Watch watch = null;
@@ -540,8 +591,14 @@ public final class InstanceService {
             // quota and ownership, the runtime image built if the host does not have it.
             // Before create, because a bind whose source does not exist is silently
             // created root-owned by the daemon. A restore's folders take its files only.
-            prepareHost(resolved, instanceId, restoreVolumes == null);
-            String handle = createPrepared(resolved, instanceId, spec);
+            // An unmoved app's own container is started as it is: nothing is prepared or made anew for it.
+            String handle;
+            if (existing == null) {
+                prepareHost(resolved, instanceId, restoreVolumes == null);
+                handle = createPrepared(resolved, instanceId, spec);
+            } else {
+                handle = resolved.spec().handle();
+            }
             if (restoreVolumes != null) {
                 restoreVolumes.restore(resolved);
             }
@@ -1481,14 +1538,23 @@ public final class InstanceService {
      * its own second half there. No such surface exists -- a forge push never restarts.
      */
     public void restart(int instanceId, @NonNull DeployTrigger trigger) {
+        restart(instanceId, trigger, Bring.START);
+    }
+
+    /**
+     * {@link #restart(int, DeployTrigger)}, its deploy half bringing the workload up as {@code bring} says: a
+     * restart that must run the workload anew (a container following its app's new version) is {@link Bring#RENEW},
+     * refused before its halt for an app whose named volumes are not moved.
+     */
+    public void restart(int instanceId, @NonNull DeployTrigger trigger, @NonNull Bring bring) {
         // ONE hold across both halves: another operation must not land between the stop
         // and the start and find the workload down for a reason nobody recorded.
         operation(instanceId, () -> {
             Row row = liveRow(instanceId);
             if (row != null && !InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))
                     && !WorkspaceBuilds.deploysSource(row)) {
-                admitDeploy(instanceId, trigger);
-                deployWorkloadNow(instanceId, trigger, null, true);
+                admitDeploy(instanceId, trigger, bring);
+                deployWorkloadNow(instanceId, trigger, null, true, bring);
             } else {
                 stop(instanceId);
                 deploy(instanceId, trigger);

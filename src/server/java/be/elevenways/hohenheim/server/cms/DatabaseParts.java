@@ -541,8 +541,13 @@ public final class DatabaseParts {
             .handle(call -> new ContainerVolumeMoves().moveOwned(DatabaseModel.MODEL_ID,
                 call.subject().get(DatabaseModel.ID)));
         // A database server's read says it moves first, and how, while its engine keeps a named volume (to whoever may
-        // move it), and its folder: where it is mounted, its use and how its files are written (R9).
-        RecordReadLines.register(DatabaseEngineModel.MODEL_ID, DatabaseParts.class, DatabaseParts::serverReadLines);
+        // move it), and its folder: where it is mounted, its use and how its files are written (R9). Its status is the
+        // one verdict of what it does (R14 U2: it read "active" while its engine was down); a dedicated database's
+        // read says the same of its own engine (R14 P3).
+        RecordReadLines.register(DatabaseEngineModel.MODEL_ID, DatabaseParts.class,
+            Set.of(DatabaseEngineModel.STATUS.getName()), DatabaseParts::serverReadLines);
+        RecordReadLines.register(DatabaseModel.MODEL_ID, DatabaseParts.class, Set.of(DatabaseModel.STATUS.getName()),
+            DatabaseParts::databaseReadLines);
         OperationHandlers.attach(CHANGE_PASSWORD)
             .availability(Availability.batch((databases, access) -> passwordUnavailable(databases)))
             .handle(call -> {
@@ -563,11 +568,19 @@ public final class DatabaseParts {
                                                                                    @NonNull AccessContext access) {
         Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
         boolean movable = MOVE_ENGINE_VOLUMES.gate().admits(access);
-        for (String key : keys) {
-            Integer id = RawValues.parsedInt(key);
-            Row engine = id == null ? null : OwnedInstances.soleOwnedBy(DatabaseEngineModel.MODEL_ID, id);
-            if (engine == null) continue;
+        List<Row> servers = Models.get(DatabaseEngineModel.class).find()
+            .where(DatabaseEngineModel.ID.in(idsOf(keys))).all();
+        Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(servers);
+        for (Row server : servers) {
+            int id = server.get(DatabaseEngineModel.ID);
+            String key = String.valueOf(id);
             List<RecordReadLines.Line> said = new ArrayList<>();
+            said.add(statusLine(verdicts.apply(server), access));
+            Row engine = OwnedInstances.soleOwnedBy(DatabaseEngineModel.MODEL_ID, id);
+            if (engine == null) {
+                lines.put(key, said);
+                continue;
+            }
             Microcopy move = movable ? ContainerVolumeMoves.toMove(DatabaseEngineModel.MODEL_ID, id) : null;
             if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
                 access.text(move)));
@@ -579,9 +592,55 @@ public final class DatabaseParts {
                 said.add(InstanceVolumes.readLine(volume, null, handler != null && handler.volumesOverwrittenInPlace(),
                     backend, access));
             }
-            if (!said.isEmpty()) lines.put(key, said);
+            lines.put(key, said);
         }
         return lines;
+    }
+
+    /**
+     * What a read of databases says of each one's status, the one verdict of what it does, and, while its own engine
+     * keeps a named volume, that it moves first and how (to whoever may move it).
+     *
+     * @return per database key, its lines
+     */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> databaseReadLines(
+            @NonNull Collection<String> keys, @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        boolean movable = MOVE_DATABASE_VOLUMES.gate().admits(access);
+        List<Row> databases = Models.get(DatabaseModel.class).find()
+            .where(DatabaseModel.ID.in(idsOf(keys))).all();
+        Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
+        for (Row database : databases) {
+            int id = database.get(DatabaseModel.ID);
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            said.add(statusLine(verdicts.apply(database), access));
+            Microcopy move = movable ? ContainerVolumeMoves.toMove(DatabaseModel.MODEL_ID, id) : null;
+            if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
+                access.text(move)));
+            lines.put(String.valueOf(id), said);
+        }
+        return lines;
+    }
+
+    /** @return a read's status line: what the verdict says the record does, and why where it does not serve */
+    private static RecordReadLines.@NonNull Line statusLine(@NonNull DatabaseVerdict verdict,
+                                                          @NonNull AccessContext access) {
+        String state = access.text(verdict.state().label());
+        return new RecordReadLines.Line(STATUS_LINE, verdict.reason() == null ? state
+            : state + ": " + access.text(verdict.reason()));
+    }
+
+    /** The name of a database's or a database server's status line in a read. */
+    public static final String STATUS_LINE = "status";
+
+    /** @return the record ids among a read's keys, a key that is no id left out */
+    private static @NonNull List<Integer> idsOf(@NonNull Collection<String> keys) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) ids.add(id);
+        }
+        return ids;
     }
 
     private DatabaseParts() {

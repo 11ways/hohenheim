@@ -939,6 +939,8 @@ public final class FakeNativeDaemons {
      */
     static final class FakeNativeKind implements InstanceKindHandler {
 
+        @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
         static final Identifier ID = Identifier.of("hohenheim", "fake_native");
         static final Schema SETTINGS_SCHEMA = new Schema();
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(
@@ -1027,6 +1029,8 @@ public final class FakeNativeDaemons {
      * prune has a filesystem payload to fail on.
      */
     static final class FakeVolumeSnapshotKind implements InstanceKindHandler {
+
+        @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
 
         static final Identifier ID = Identifier.of("hohenheim", "fake_volume_snapshot");
 
@@ -1279,6 +1283,8 @@ public final class FakeNativeDaemons {
 
     /** A kind whose runtime has NO native export/import: the migrate_unsupported lane. */
     static final class FakeVolumeKind implements InstanceKindHandler {
+
+        @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
 
         static final Identifier ID = Identifier.of("hohenheim", "fake_volume_only");
 

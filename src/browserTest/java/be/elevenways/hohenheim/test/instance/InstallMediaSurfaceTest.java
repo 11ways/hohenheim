@@ -1117,6 +1117,8 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
     /** An incus-runtime kind whose runtime carries devices, media AND publish. */
     private static final class FakeMediaKind implements InstanceKindHandler {
 
+        @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
         static final Identifier ID = Identifier.of("hohenheim", "fake_media_capable");
         static final Schema SETTINGS_SCHEMA = new Schema();
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(

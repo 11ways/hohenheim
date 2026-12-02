@@ -363,6 +363,37 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     }
 
     /**
+     * What an install an older Hohenheim deployed may hold of this kind in Docker named volumes, which decides whether
+     * a move carries them ({@code ContainerVolumeMoves}).
+     *
+     * AIDEV-NOTE: declared by EVERY kind (no default), so a new kind cannot forget it; the named-volume drift step
+     * (InstanceKindNamedVolumesDriftTest) holds each declaration to what the kind does. Since 2026-12-02 (R14 U4): no
+     * kind may mount a new empty folder over data an older deploy left in a named volume.
+     */
+    enum NamedVolumes {
+
+        /**
+         * An older deploy mounted named volumes that this build mounts as Hohenheim folders: the one move carries them
+         * ({@link #namedVolumesToMove} names them), its deploy is refused naming the move until it ran, and its read
+         * says it moves first.
+         */
+        MOVED,
+
+        /**
+         * Mounts Docker named volumes by design and keeps doing so (a stack service: compose-shaped, its volumes
+         * scoped to its stack's name so they outlive every container, docs/architecture-stacks.md): nothing moves, and
+         * its read says nothing of it.
+         */
+        KEPT,
+
+        /** No older Hohenheim's deploy mounted a named volume for it: its data was a folder, or a disk of its own. */
+        NONE
+    }
+
+    /** @return what an older Hohenheim's deploy of this kind may have left in Docker named volumes */
+    @NonNull NamedVolumes namedVolumes();
+
+    /**
      * One Docker named volume an older deploy of a folder-mounting kind made, that its move has not carried onto its
      * Hohenheim folder yet.
      *
@@ -377,14 +408,19 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      * ({@code ContainerVolumeMoves}): what the move reads, a deploy is refused for and a delete with data removes.
      *
      * AIDEV-NOTE: the default reads the settings' {@code volumes} key, named {@code <handle>-vol-<name>} on the daemon:
-     * the plain container's old shape. A kind that kept its named volume elsewhere (a database container's
-     * {@code data_volume}) says it here, the one derivation of its old names.
+     * the plain container's old shape, and only for a kind whose named volumes move ({@link NamedVolumes#MOVED}): a
+     * stack service's own {@code volumes} key names volumes it keeps. A kind that kept its named volume elsewhere (a
+     * database container's {@code data_volume}) says it here, the one derivation of its old names.
      *
      * @return volume name to its named volume, in declaration order; empty for a kind that mounts no folders
      */
     default @NonNull Map<String, NamedVolume> namedVolumesToMove(int instanceId, @NonNull Map<String, ?> settings) {
         Map<String, NamedVolume> named = new LinkedHashMap<>();
-        if (!this.supportsVolumes()) {
+        boolean moves = switch (this.namedVolumes()) {
+            case MOVED -> this.supportsVolumes();
+            case KEPT, NONE -> false;
+        };
+        if (!moves) {
             return named;
         }
         String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);

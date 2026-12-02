@@ -95,9 +95,9 @@ public final class PrivilegedHelperCheck {
     /**
      * What a server's read says of its helper: its stored check, asked again first, through the one ask Check
      * again runs ({@link #askAndStore}), when it is older than the host facts' freshness
-     * ({@code capacity.facts_max_age_hours}, {@link HostPreflight#measuredRecently}) or was never asked (F37: the read
-     * said the answer of the last start).
-     *
+     * ({@code capacity.facts_max_age_hours}, {@link HostPreflight#measuredRecently}), was never asked (F37: the read
+     * said the answer of the last start), or did not pass: a helper installed since is read at once, never after the
+     * facts' age (R14 P1: the read said "no privileged helper" after its install until admission was run).
      * @return per server key its line; a root controller's server says nothing of a helper
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
@@ -116,7 +116,8 @@ public final class PrivilegedHelperCheck {
         for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
             Row read = server;
             Instant asked = HostPreflight.storedCheckAt(server, NAME);
-            if (asked == null || !HostPreflight.measuredRecently(asked)) {
+            if (asked == null || !HostPreflight.measuredRecently(asked)
+                    || !HostPreflight.storedPassed(server, NAME)) {
                 askAndStore(server);
                 Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
                 read = fresh == null ? server : fresh;

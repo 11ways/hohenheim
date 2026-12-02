@@ -160,6 +160,8 @@ public final class FakeDeviceDaemon {
      */
     static final class Kind implements InstanceKindHandler {
 
+        @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
         static final Identifier ID = Identifier.of("hohenheim", "fake_device_capable");
         static final Schema SETTINGS_SCHEMA = new Schema();
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(

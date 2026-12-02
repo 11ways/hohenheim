@@ -135,6 +135,8 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
 
     @Override public boolean volumesOverwrittenInPlace() { return this.real.volumesOverwrittenInPlace(); }
 
+    @Override public @NonNull NamedVolumes namedVolumes() { return this.real.namedVolumes(); }
+
     @Override
     public @NonNull Map<String, NamedVolume> namedVolumesToMove(int instanceId, @NonNull Map<String, ?> settings) {
         return this.real.namedVolumesToMove(instanceId, settings);

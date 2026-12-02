@@ -99,6 +99,9 @@ public final class StaticSiteKind implements InstanceKindHandler {
 
     @Override public @NonNull Identifier typeId() { return ID; }
 
+    /** Owns no container and declares no volume. */
+    @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
     @Override public @NonNull String getDisplayName() { return "Static site"; }
 
     @Override public Icon getIcon() { return Icon.of("file-lines"); }

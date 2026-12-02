@@ -162,6 +162,9 @@ public final class WorkspaceKind implements InstanceKindHandler {
 
     @Override public @NonNull Identifier typeId() { return ID; }
 
+    /** Its home has been a Hohenheim folder since the kind exists; never a named volume. */
+    @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
     @Override public @NonNull String getDisplayName() { return "Workspace"; }
 
     @Override public Icon getIcon() { return Icon.of("code"); }

@@ -89,6 +89,12 @@ printf '%s\n' "$script" >> "$REMOTE_SCRIPTS"
 log() { printf '%s\n' "$1" >> "$SSH_LOG"; }
 
 case "$script" in
+    *"@@moved"*)
+        log "moved-check"
+        printf '@@moved\n'
+        [ -z "${FAKE_MOVED:-}" ] || printf '%s\n' "$FAKE_MOVED"
+        printf '@@end\n'
+        ;;
     *"@@space"*)
         log "space"
         root_kib=10000000
@@ -495,6 +501,26 @@ expect "rollback restores the settings the older jar read" "$(cat "$REMOTE_SCRIP
     "cp -a '/root/hohenheim-preflight-20260902-wave4/settings' '/opt/hohenheim/settings'"
 expect "rollback keeps the newer settings aside" "$(cat "$REMOTE_SCRIPTS")" \
     "mv '/opt/hohenheim/settings' '/opt/hohenheim/settings.rolled-back-"
+expect "rollback first reads what moved since the preflight" "$(cat "$SSH_LOG")" "moved-check"
+expect "rollback compares against the preflight's database copy" "$(cat "$REMOTE_SCRIPTS")" \
+    "pre='/root/hohenheim-preflight-20260902-wave4/hohenheim.db.at-swap'"
+expect "rollback says nothing moved" "$OUT" "nothing moved onto Hohenheim folders since the preflight"
+
+# --- 9b. rollback refused after a volume move (R14) ---------------------------
+
+if OUT="$(FAKE_MOVED=$'1 web\n3 dbengine-mysql-local' run_lane --rollback testbox --preflight /root/test)"; then
+    no "a rollback over moved workloads is refused"
+else
+    expect "the refusal names each moved workload" "$OUT" "instance 1 web"
+    expect "the refusal names the moved database server's engine" "$OUT" "instance 3 dbengine-mysql-local"
+    expect "the refusal says the way is forward" "$OUT" "The way back is forward"
+    expect "the refusal names the override" "$OUT" "--rollback-despite-moves"
+    expect "nothing was swapped" "$(cat "$SSH_LOG")" "rollback-swap" no
+fi
+OUT="$(FAKE_MOVED='1 web' run_lane --rollback testbox --preflight /root/test --rollback-despite-moves)" \
+    || no "the override rolls back all the same"
+expect "the override says what it serves empty" "$OUT" "rolling back despite these moves"
+expect "the override did the swap" "$(cat "$SSH_LOG")" "rollback-swap"
 
 if OUT="$(run_lane --rollback testbox 2>&1)"; then
     no "rollback without --preflight is refused"

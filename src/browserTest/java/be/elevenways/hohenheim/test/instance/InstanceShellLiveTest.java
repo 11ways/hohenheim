@@ -526,6 +526,8 @@ class InstanceShellLiveTest {
      */
     private static final class LiveShellKind implements InstanceKindHandler {
 
+        @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
         static final Identifier ID = Identifier.of("hohenheim", "live_shell_workload");
         static final Schema SETTINGS_SCHEMA = new Schema();
 

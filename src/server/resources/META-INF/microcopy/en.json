@@ -12524,6 +12524,7 @@
     "scope": "violations"
   },
   "container_volumes_not_moved": {"text": "App {$name} still keeps its volumes ({$volumes}) as Docker named volumes, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move).", "scope": "violations"},
+  "container_volumes_not_moved_gone": {"text": "{$name} cannot be started: its container is gone, and its data stays on Docker named volumes, which Hohenheim no longer deploys a container over. Nothing was changed: run \"{$operation}\" on it (by tool: volume_move with code {$code}), which makes its container again and carries its data onto Hohenheim folders.", "scope": "violations"},
   "container_volumes_nothing_to_move": {"text": "App {$name} keeps no Docker named volumes; its volumes are Hohenheim folders already", "scope": "violations"},
   "container_volumes_name_taken": {"text": "App {$name} already has a Hohenheim folder named {$volume} (at {$path}); remove it in the Volumes tab before moving its named volume of that name", "scope": "violations"},
   "container_volumes_move_failed": {"text": "Moving the volumes of {$name} failed, its Docker named volumes kept: {$reason}", "scope": "violations"},
@@ -19067,6 +19068,14 @@
     "text": "{$name} exited again and again without anyone stopping it, so it is not restarted automatically until its next deploy. Its console output may say why.",
     "scope": "alert"
   },
+  "restart_refused_subject": {
+    "text": "{$name} is down and was not started again",
+    "scope": "alert"
+  },
+  "restart_refused_body": {
+    "text": "{$name} stopped without anyone stopping it, and its automatic restart was refused: {$reason}",
+    "scope": "alert"
+  },
   "spamservice_outage_subject": {
     "text": "Abuse protection cannot reach Spamservice",
     "scope": "alert"
@@ -22514,6 +22523,7 @@
   "move_volumes": {"text": "Move volumes to Hohenheim folders", "scope": "instance"},
   "move_volumes_confirm": {"text": "Move the Docker named volumes of this app onto Hohenheim folders? A running app stops for the copy and starts again; every file keeps its owner and mode, and each named volume goes once its folder holds the same files.", "scope": "instance"},
   "volumes_moved_toast": {"text": "{$name}: {$volumes} on Hohenheim folders, {$entries :number} entries checked", "scope": "instance"},
+  "volumes_moved_no_way_back": {"text": "From this move on, the Hohenheim build before Hohenheim folders can no longer serve this app: its data is in folders that build does not know, so a rollback to it would start this app on new, empty named volumes. The way back is forward.", "scope": "instance"},
   "move_instance_volumes": {"text": "{$actor} moved the volumes of {$subject} to Hohenheim folders", "scope": "hohenheim", "target": "happened"},
   "move_instance_volumes_description": {"text": "Moves a container app's Docker named volumes onto Hohenheim folders (quota, snapshots, live backups): the app stops for the copy, every file keeps its owner and mode, the folders are checked against the named volumes, which then go.", "scope": "hohenheim"},
   "move_database_engine_volumes": {"text": "{$actor} moved the data of database server {$subject} to its Hohenheim folder", "scope": "hohenheim", "target": "happened"},

@@ -437,7 +437,8 @@ public final class InstanceStatusReconciler {
 
         @Override
         public void run(@NonNull InstanceService instances, int instanceId) {
-            instances.deploy(instanceId);
+            // A bring-back, never a rebuild: an app whose named volumes are not moved starts the container it has.
+            instances.bringUp(instanceId);
         }
 
         @Override

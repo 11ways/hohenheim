@@ -251,6 +251,34 @@ public final class ContainerVolumeMoves {
     }
 
     /**
+     * Whether a start of the workload starts the container it has, as the build before the folders left it over its
+     * named volumes: an app whose named volumes are not moved runs only on them, and only a move makes its container
+     * anew (R14 U2, U3). Asked before anything is stopped.
+     *
+     * @return the daemon's status of the container to start; null for an app with nothing to move, which a start
+     *         deploys as every start does
+     * @throws Violations {@code container_volumes_not_moved_gone} when the container is gone, which only a deploy
+     *                    would make again; {@code instance_unreachable} when the daemon could not be asked
+     */
+    static @Nullable InstanceStatus existingToStart(@NonNull Resolved resolved) {
+        Row app = resolved.row();
+        if (!unmoved(app)) {
+            return null;
+        }
+        InstanceStatus live = resolved.liveStatus();
+        return switch (live.state()) {
+            case RUNNING, STOPPED -> live;
+            case UNREACHABLE -> throw refusal("instance_unreachable", app, null);
+            case ABSENT -> {
+                OwnedInstances.Known known = OwnedInstances.knownAs(app);
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("container_volumes_not_moved_gone")
+                    .withArg("name", known.said()).withArg("operation", InstanceOperations.MOVE_VOLUMES.label())
+                    .withArg("code", String.valueOf(known.code())));
+            }
+        };
+    }
+
+    /**
      * Declares, on a record restored from a backup made while its volumes were named volumes, a folder for each, and
      * takes the named volumes out of its settings: the backup's daemon tars land in them.
      */
@@ -329,8 +357,9 @@ public final class ContainerVolumeMoves {
             throw refusal("instance_unreachable", stored, null);
         }
         boolean wasRunning = live.running();
-        // The status word a failed move leaves: the one it found (a never deployed app stays created), running when it
-        // ran and was brought back.
+        // The status word the move leaves: the one it found, whatever it was (a never deployed app stays created, one
+        // in error keeps its error and its stored cause), stopped while the window works when it ran, and running once
+        // brought back (R14 U1: an app in error could not be moved and was left capturing).
         String before = String.valueOf((Object) stored.get(InstanceModel.STATUS));
         String settled = wasRunning ? InstanceModel.STATUS_STOPPED : before;
         Path stagingRoot = InstanceBackups.stagingRoot();
@@ -441,8 +470,8 @@ public final class ContainerVolumeMoves {
                 // rival's) and it is started on them below as every committed move starts it, never left down.
                 ended = failed;
                 try {
-                    InstanceOperationGuard.stamp(this.instances.leases(), instanceId, resolved.serverId(), settled,
-                        stored.get(InstanceModel.NAME));
+                    InstanceOperationGuard.stampSettled(this.instances.leases(), instanceId, resolved.serverId(),
+                        settled, stored.get(InstanceModel.NAME));
                 } catch (RuntimeException fenced) {
                     failed.addSuppressed(fenced);
                 }

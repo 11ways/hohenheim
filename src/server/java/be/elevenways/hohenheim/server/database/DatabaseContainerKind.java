@@ -124,6 +124,10 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
+    /** An older Hohenheim kept a persistent engine's data in the named volume its settings' data_volume names. */
+    @Override
+    public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.MOVED; }
+
     @Override
     public @NonNull String getDisplayName() { return "Database container"; }
 

@@ -660,6 +660,11 @@ public final class HostPreflight {
         return parseInstant(storedCheckField(server, checkName, "at"));
     }
 
+    /** @return whether a server's stored check of this name passed; false for one never stored */
+    public static boolean storedPassed(@NonNull Row server, @NonNull String checkName) {
+        return STATUS_PASS.equals(storedCheckField(server, checkName, "status"));
+    }
+
     private static @Nullable Object storedCheckField(@NonNull Row server,
                                                      @NonNull String checkName,
                                                      @NonNull String field) {

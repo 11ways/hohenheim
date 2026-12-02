@@ -154,6 +154,10 @@ public final class ReleaseKind implements InstanceKindHandler {
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
+    /** Its mounts are its application's Hohenheim folders, host paths, since the release engine was keyed to it. */
+    @Override
+    public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
     @Override
     public @NonNull String getDisplayName() { return "Release"; }
 

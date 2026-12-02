@@ -180,6 +180,10 @@ public final class DockerContainerKind implements InstanceKindHandler {
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
+    /** An older Hohenheim mounted its settings' volumes as named volumes {@code <handle>-vol-<name>}. */
+    @Override
+    public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.MOVED; }
+
     @Override
     public @NonNull String getDisplayName() { return "Docker container"; }
 

@@ -57,6 +57,8 @@ STAMP="$(date -u +%Y%m%d-%H%M%S)"
 DRY_RUN="no"
 UPLOAD_STREAMS="1"
 MODE="deploy"
+# Whether --rollback goes on although workloads moved onto Hohenheim folders since its preflight (R14).
+ROLLBACK_DESPITE_MOVES="no"
 ZENIT_DEV="${ZENIT_DEV_BIN:-zenit-dev}"
 CONFIG_PATH="${ZENIT_DEV_CONFIG:-$HOME/.config/zenit-dev/config.json}"
 REPO_CONFIG="$(cd "$(dirname "$0")/.." && pwd)/.zenit-dev.json"
@@ -114,7 +116,13 @@ Options:
                          verified by its sha256 as always. For a path that loses
                          packets, where one connection crawls
   --dry-run              print the plan, execute nothing
-  --rollback             swap <preflight>/rollback.jar back in and restart
+  --rollback             swap <preflight>/rollback.jar back in and restart; refused,
+                         with nothing changed, when an app or database server moved
+                         its Docker named volumes onto Hohenheim folders since that
+                         preflight: the older build would serve it empty
+  --rollback-despite-moves
+                         roll back all the same (only for an operator who knows
+                         what each moved workload will do on the older build)
   --help                 this text
 
 The deployments entry may declare "keepPreflights" (default 5): after a deploy
@@ -140,6 +148,7 @@ while [ $# -gt 0 ]; do
         --java) JAVA_BIN="${2:-}"; shift 2 ;;
         --upload-streams) UPLOAD_STREAMS="${2:-}"; shift 2 ;;
         --rollback) MODE="rollback"; shift ;;
+        --rollback-despite-moves) ROLLBACK_DESPITE_MOVES="yes"; shift ;;
         --dry-run) DRY_RUN="yes"; shift ;;
         --help|-h) usage; exit 0 ;;
         -*) fail "Unknown option: $1 (--help for usage)" ;;
@@ -469,6 +478,39 @@ $SUDO journalctl -u '$SERVICE' -n 40 --no-pager 2>&1 | tail -40"
 # --- rollback mode ----------------------------------------------------------
 
 if [ "$MODE" = "rollback" ]; then
+    # A workload moved onto Hohenheim folders since the preflight is one the older build cannot serve: its database
+    # copy still says named volume, so its next deploy there mounts a new, empty one while the files sit in the folder
+    # (R14). The moved ones are those whose settings named a named volume in the preflight's database copy taken at the
+    # swap (hohenheim.db.at-swap, the state the older build left; hohenheim.db.pre where the lane stopped before its
+    # swap) and no longer do: only a move (or a restore of a backup made before one) takes those keys away.
+    # AIDEV-NOTE: the two keys are NamedVolumeSettings.KEY and DatabaseContainerKind.LEGACY_DATA_VOLUME, the settings
+    # a move takes away (InstanceKindHandler.withoutNamedVolumes); InstanceKindNamedVolumesDriftTest holds them here.
+    step "Rollback check: what moved onto Hohenheim folders since $PREFLIGHT_DIR"
+    MOVED_REPORT="$(remote "set -e
+pre='$PREFLIGHT_DIR/hohenheim.db.at-swap'
+$SUDO test -f \"\$pre\" || pre='$PREFLIGHT_DIR/hohenheim.db.pre'
+$SUDO test -f \"\$pre\"
+echo '@@moved'
+$SUDO sqlite3 -readonly '$DB_PATH' \"ATTACH DATABASE '\$pre' AS pre; SELECT n.id || ' ' || coalesce(n.name, '')
+ FROM main.instances AS n JOIN pre.instances AS p ON p.id = n.id WHERE n.deleted_at IS NULL
+ AND (json_type(p.settings, '\$.volumes') IS NOT NULL OR json_type(p.settings, '\$.data_volume') IS NOT NULL)
+ AND json_type(n.settings, '\$.volumes') IS NULL AND json_type(n.settings, '\$.data_volume') IS NULL
+ ORDER BY n.id;\"
+echo '@@end'")" \
+        || fail "could not read what moved since $PREFLIGHT_DIR (its database copy and $DB_PATH); nothing was changed"
+    MOVED="$(section "$MOVED_REPORT" moved)"
+    if [ -z "$MOVED" ]; then
+        info "nothing moved onto Hohenheim folders since the preflight"
+    elif [ "$ROLLBACK_DESPITE_MOVES" = "yes" ]; then
+        warn "rolling back despite these moves (--rollback-despite-moves); the older build serves them empty:"
+        printf '%s\n' "$MOVED" | sed 's/^/     instance /'
+    else
+        fail "since $PREFLIGHT_DIR these apps and database servers moved their Docker named volumes onto Hohenheim folders:
+$(printf '%s\n' "$MOVED" | sed 's/^/     instance /')
+   The build in $ROLLBACK_JAR keeps their data on named volumes: its next deploy of each mounts a new, empty one,
+   so it serves them empty while their files sit in their folders. Nothing was changed. The way back is forward:
+   fix and deploy the newer build. Only an operator who knows what each one will do: --rollback-despite-moves"
+    fi
     step "Rollback: $ROLLBACK_JAR -> $REMOTE_JAR"
     OUT="$(remote "set -e
 $SUDO test -f '$ROLLBACK_JAR' || { echo '@@missing'; exit 3; }

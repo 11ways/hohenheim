@@ -125,6 +125,10 @@ public final class SystemContainerKind implements InstanceKindHandler {
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
+    /** An Incus guest: its rootfs is its state and its folders are disk devices; no Docker volume was ever made. */
+    @Override
+    public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
     @Override
     public @NonNull String getDisplayName() { return "System container (LXC)"; }
 

@@ -218,6 +218,13 @@ public final class StackServiceKind implements InstanceKindHandler {
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
+    /**
+     * Compose-shaped: its volumes are Docker named volumes scoped to its stack's name, kept across every container
+     * (docs/architecture-stacks.md); nothing moves them.
+     */
+    @Override
+    public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.KEPT; }
+
     @Override
     public @NonNull String getDisplayName() { return "Stack service"; }
 

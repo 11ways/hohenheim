@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.host.HostLeases;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.security.IsolationUnenforceable;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -189,6 +191,24 @@ final class InstanceOperationGuard {
     }
 
     /**
+     * {@link #stamp} of the status an operation's window found and puts back: an {@code error} it found is put back
+     * with the cause the record already stores, never a new one, any other status as {@link #stamp} writes it.
+     *
+     * AIDEV-NOTE: R14 U1: a volume move of an app in error ended its window with {@link #stamp}, which refuses ERROR,
+     * and left the app {@code capturing}. Putting back what was found is no new error, so it names no cause.
+     *
+     * @throws Violations {@code instance_fenced_out}
+     */
+    static void stampSettled(@NonNull HostLeases leases, int instanceId, int serverId,
+                             @NonNull String status, @NonNull Object instanceName) {
+        if (!InstanceModel.STATUS_ERROR.equals(status)) {
+            stamp(leases, instanceId, serverId, status, instanceName);
+            return;
+        }
+        write(leases, instanceId, serverId, status, instanceName, null, null, false);
+    }
+
+    /**
      * {@link #stamp} of {@code error}, stamping what caused it on the record in the same statement (where its health
      * reads it, WorkloadErrors) and recording it on the record's activity.
      *
@@ -207,8 +227,9 @@ final class InstanceOperationGuard {
     }
 
     /**
-     * A crash restart the start gates refused leaves the record ERROR with that refusal as its cause, instead of a log
-     * line nobody reads: the workload stays down, and its app read "Not running" (or still "Running") with no reason.
+     * A crash restart the start gates refused leaves the record ERROR with that refusal as its cause, and an inbox
+     * item saying it, instead of a log line nobody reads: the workload stays down, and its app read "Not running" (or
+     * still "Running") with no reason.
      * Only while the record still holds a status the restart was attempted from; a start that got further stamped its
      * own outcome. The observed port claims go as on every crash settle: the daemon said the workload is gone.
      *
@@ -231,6 +252,13 @@ final class InstanceOperationGuard {
         stampError(leases, instanceId, serverId, instanceName, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
             refused.getMessage());
         PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
+        // Nobody watched this restart: what keeps the workload down must find an operator (R14 U2: it reached none).
+        String said = OwnedInstances.knownAs(row).said();
+        Alerts.trySend(NotificationEvents.DEPLOY_FAILED, Alerts.about(InstanceModel.MODEL_ID, instanceId),
+            HohenheimMicrocopy.ALERT.of("restart_refused_subject").withArg("name", said),
+            HohenheimMicrocopy.ALERT.of("restart_refused_body").withArg("name", said)
+                .withArg("reason", refused instanceof Violations words && !words.all().isEmpty()
+                    ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused))));
         return true;
     }
 

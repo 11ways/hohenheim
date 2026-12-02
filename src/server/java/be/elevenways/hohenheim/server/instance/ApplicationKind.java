@@ -254,6 +254,9 @@ public final class ApplicationKind implements InstanceKindHandler {
 
     @Override public @NonNull Identifier typeId() { return ID; }
 
+    /** Owns no container; its volumes are Hohenheim folders its releases bind. */
+    @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
     @Override public @NonNull String getDisplayName() { return "Application"; }
 
     @Override public Icon getIcon() { return Icon.of("rocket"); }

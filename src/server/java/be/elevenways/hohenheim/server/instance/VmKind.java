@@ -185,6 +185,10 @@ public final class VmKind implements InstanceKindHandler {
     @Override
     public @NonNull Identifier typeId() { return ID; }
 
+    /** An Incus machine: its disks are its own and its folders disk devices; no Docker volume was ever made. */
+    @Override
+    public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
     @Override
     public @NonNull String getDisplayName() { return "Virtual machine"; }
 

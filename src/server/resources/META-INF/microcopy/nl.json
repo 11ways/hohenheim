@@ -12524,6 +12524,7 @@
     "scope": "violations"
   },
   "container_volumes_not_moved": {"text": "App {$name} houdt zijn volumes ({$volumes}) nog als benoemde Docker-volumes, die Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move).", "scope": "violations"},
+  "container_volumes_not_moved_gone": {"text": "{$name} kan niet gestart worden: zijn container is weg, en zijn gegevens staan op benoemde Docker-volumes, waarover Hohenheim geen container meer deployt. Er werd niets gewijzigd: voer er \"{$operation}\" op uit (met een tool: volume_move met code {$code}), dat zijn container opnieuw maakt en zijn gegevens naar Hohenheim-mappen verhuist.", "scope": "violations"},
   "container_volumes_nothing_to_move": {"text": "App {$name} houdt geen benoemde Docker-volumes; zijn volumes zijn al Hohenheim-mappen", "scope": "violations"},
   "container_volumes_name_taken": {"text": "App {$name} heeft al een Hohenheim-map met de naam {$volume} (op {$path}); verwijder die in het tabblad Volumes voor u zijn benoemde volume met die naam verplaatst", "scope": "violations"},
   "container_volumes_move_failed": {"text": "Het verplaatsen van de volumes van {$name} is mislukt, de benoemde Docker-volumes blijven: {$reason}", "scope": "violations"},
@@ -19067,6 +19068,14 @@
     "text": "{$name} stopte keer op keer zonder dat iemand het stopte, dus het wordt niet meer automatisch herstart tot de volgende deploy. De console-uitvoer zegt misschien waarom.",
     "scope": "alert"
   },
+  "restart_refused_subject": {
+    "text": "{$name} ligt stil en werd niet opnieuw gestart",
+    "scope": "alert"
+  },
+  "restart_refused_body": {
+    "text": "{$name} stopte zonder dat iemand het stopte, en zijn automatische herstart werd geweigerd: {$reason}",
+    "scope": "alert"
+  },
   "spamservice_outage_subject": {
     "text": "Misbruikbescherming bereikt Spamservice niet",
     "scope": "alert"
@@ -22514,6 +22523,7 @@
   "move_volumes": {"text": "Volumes naar Hohenheim-mappen verplaatsen", "scope": "instance"},
   "move_volumes_confirm": {"text": "De benoemde Docker-volumes van deze app naar Hohenheim-mappen verplaatsen? Een draaiende app stopt voor de kopie en start daarna opnieuw; elk bestand houdt zijn eigenaar en modus, en elk benoemd volume verdwijnt zodra zijn map dezelfde bestanden bevat.", "scope": "instance"},
   "volumes_moved_toast": {"text": "{$name}: {$volumes} op Hohenheim-mappen, {$entries :number} items gecontroleerd", "scope": "instance"},
+  "volumes_moved_no_way_back": {"text": "Vanaf deze verhuizing kan de Hohenheim-versie van voor de Hohenheim-mappen deze app niet meer bedienen: zijn gegevens staan in mappen die die versie niet kent, dus een terugrol ernaar zou deze app starten op nieuwe, lege benoemde volumes. De weg terug is vooruit.", "scope": "instance"},
   "move_instance_volumes": {"text": "{$actor} verplaatste de volumes van {$subject} naar Hohenheim-mappen", "scope": "hohenheim", "target": "happened"},
   "move_instance_volumes_description": {"text": "Verplaatst de benoemde Docker-volumes van een container-app naar Hohenheim-mappen (quota, snapshots, live back-ups): de app stopt voor de kopie, elk bestand houdt zijn eigenaar en modus, de mappen worden vergeleken met de benoemde volumes, die daarna verdwijnen.", "scope": "hohenheim"},
   "move_database_engine_volumes": {"text": "{$actor} verplaatste de gegevens van databaseserver {$subject} naar zijn Hohenheim-map", "scope": "hohenheim", "target": "happened"},
