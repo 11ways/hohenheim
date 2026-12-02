@@ -51,6 +51,23 @@ and says so: for trying Hohenheim out. On btrfs the installer switches the root'
 enable`), without which a size limit cannot be judged against what a folder holds; the server's page says when it is
 off. `--sftp` switches SFTP for app files on in a freshly seeded `local.dry`; it is host-only power and off otherwise.
 
+### Supported disk layouts
+
+In production the volume root is its own mounted btrfs (or ZFS) filesystem or subvolume; its parents (`<prefix>`,
+`<prefix>/data`) then exist before the installer runs, root-owned, and the installer gives each to the service user
+(itself only, said in the log) and leaves the volume root root-owned `0755`.
+
+1. **A separate filesystem at the volume root**: a partition or disk made btrfs (or a ZFS dataset) and mounted at
+   `/opt/hohenheim/data/volumes` by fstab; everything else stays on the system disk.
+2. **One btrfs for the whole machine, in subvolumes**: `/` (`@`), `/var/lib/docker` (`@docker`, and
+   `/var/lib/containerd` as `@containerd`), optionally `/opt/hohenheim` (`@hohenheim`), and the volume root as its own
+   subvolume mounted at `/opt/hohenheim/data/volumes` (`@volumes`), each an fstab line with `subvol=`.
+
+A snapshot of a parent subvolume does NOT contain the app folders: btrfs snapshots are not recursive, and every app
+folder, folder snapshot and database folder is its own nested subvolume, so a snapshot of `@volumes` holds empty
+directories where they were (R15, 2026-12-02). App data is restored through Hohenheim's own backups and folder
+snapshots, never by putting a parent subvolume's snapshot back.
+
 Debian 12/13 first (Debian 13 trixie is what it is proven on); it runs as root,
 takes no input (`DEBIAN_FRONTEND=noninteractive` throughout) and is
 re-runnable: every step checks its own precondition, prints `skip:` when it is
@@ -83,9 +100,11 @@ What each step does, in order:
    firewall role (the SSH brute-force watcher tails sshd's journal; the unit
    also declares `SupplementaryGroups=systemd-journal` so the membership
    survives a service-user re-creation).
-6. **Layout** -- `settings/ data/ public/ logs/ tmp/` plus
-   `/var/log/hohenheim`, `0750` and owned by the service user; the prefix is
-   `0711` and `settings/` is `0700`.
+6. **Layout** -- the directories the install owns: the prefix `0711`, `data/ public/ logs/ tmp/` and
+   `/var/log/hohenheim` `0750`, `settings/` `0700`, all the service user's. A directory found there already (a mounted
+   filesystem's root, the parent of a mounted volume root) ends the same: the log says what it was and what it is
+   made, and only the directory itself is re-owned. One holding files of another owner (an earlier install's data)
+   is refused at the host preflight, naming each, before anything changes.
 7. **Sudoers and the privileged helper** -- for the proxy/firewall roles, the
    instances role, `--volume-root-size` or the firewall role: the helper
    `/usr/local/libexec/hohenheim/hohenheim-helper` (root:root 0755) and
@@ -165,7 +184,12 @@ What each step does, in order:
 16. **Service** -- enable, start (or restart when the jar/unit moved), then poll
     `/api/health` for up to 120s ON THE BOUND ADDRESS (`--panel-bind`; a wildcard
     bind is probed over the matching loopback, an IPv6 literal bracketed) and
-    fail loudly with the journal command.
+    fail loudly with the journal command. "health: OK" also needs this start's
+    `Datasource:` journal line to name the control database outside a temporary
+    folder (`<prefix>/hohenheim.db` on a fresh install). The controller itself
+    refuses to start on a SQLite file it cannot write or one in the JVM's
+    `/tmp/hsperfdata_<user>` folder, where a JVM started in a folder its user
+    cannot read lands (R15: a root-owned `0711` prefix).
 17. **Next steps** -- prints the admin bootstrap and the manual remainder.
 
 What it deliberately does NOT do: create the first administrator (there is no

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -26,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Boot accepts SQLite and PostgreSQL and refuses every other engine, whichever key names it, and the url is resolved
  * ONCE, by the framework's precedence (zenit's database.url, else hohenheim's deprecated path/url fallback), for the
- * server and for the restore lane alike.
+ * server and for the restore lane alike. A SQLite file boot would lose or cannot write is refused before it is opened.
  *
  * AIDEV-NOTE: until 2026-11-28 boot refused everything but SQLite, because the route-claim registry's overlap refusal
  * rode SQLite's single-writer serialization; the claim space now holds a zenit lease on both engines
@@ -74,6 +75,50 @@ class DatabaseEngineGuardTest {
             assertThat(HohenheimDatabase.datasource())
                 .as("step 3: a refused boot must not have swapped the datasource")
                 .isSameAs(datasourceBefore);
+
+            // 3b. A SQLite file in a folder this process cannot write is refused in words before anything is opened:
+            //     the installer once left a pre-mounted /opt/hohenheim root-owned (R15).
+            Path readOnly = Files.createTempDirectory("hohenheim-read-only");
+            Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                ServerSettings.VALUES.setValue(ServerSettings.Database.URL,
+                    "jdbc:sqlite:" + readOnly.resolve("hohenheim.db"));
+                assertThatThrownBy(HohenheimDatabase::init)
+                    .as("step 3b: a control database in an unwritable folder is refused at boot")
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("cannot write its control database " + readOnly.resolve("hohenheim.db"))
+                    .hasMessageContaining("its folder " + readOnly + " is owned by")
+                    .hasMessageContaining("Nothing was opened");
+            } finally {
+                Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwx------"));
+            }
+            assertThat(HohenheimDatabase.datasource())
+                .as("step 3b: and the datasource was not swapped").isSameAs(datasourceBefore);
+
+            // 3c. The JVM's performance-data folder /tmp/hsperfdata_<user>, where a JVM started in an unreadable folder
+            //     lands (R15: the fallback database in a temporary folder, gone at the next restart), is refused as the
+            //     database's folder, in a file: URI too, and as the settings root. Nothing is made there: the refusal
+            //     comes before anything is opened.
+            Path perfData = Path.of("/tmp", "hsperfdata_hohenheim-guard-test");
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL,
+                "jdbc:sqlite:" + perfData.resolve("hohenheim.db"));
+            assertThatThrownBy(HohenheimDatabase::init)
+                .as("step 3c: a control database in the JVM's performance-data folder is refused at boot")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("would be read from " + perfData + ", the JVM's own performance-data folder")
+                .hasMessageContaining("lost at the next restart. Nothing was opened.");
+            assertThatThrownBy(() -> HohenheimDatabase.requireDurableFile(
+                    "jdbc:sqlite:file:" + perfData.resolve("hohenheim.db") + "?mode=rwc", Path.of("/srv/hohenheim")))
+                .as("step 3c: a file: URI there is the same file")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("would be read from " + perfData);
+            assertThatThrownBy(() -> HohenheimDatabase.requireDurableFile("jdbc:sqlite:hohenheim.db", perfData))
+                .as("step 3c: and so is a settings root there, whatever file the fallback names")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("would be read from " + perfData);
+            assertThat(perfData).as("step 3c: and nothing was made there").doesNotExist();
+            assertThat(HohenheimDatabase.datasource())
+                .as("step 3c: and the datasource was not swapped").isSameAs(datasourceBefore);
 
             // 4. A PostgreSQL database.url boots: an empty database takes the whole chain, and Hohenheim's models
             //    read through it. The lanes that replace or copy the SQLite FILE say they are not available there.

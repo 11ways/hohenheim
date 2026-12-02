@@ -452,24 +452,19 @@ public final class ControlPlaneBackups {
         // THE resolution the server opens (zenit's database.url, else hohenheim's fallback);
         // a second copy of that precedence here is how a restore replaces the wrong file.
         String url = HohenheimDatabase.resolution().url();
-        String prefix = "jdbc:sqlite:";
-        if (!url.startsWith(prefix)) {
+        if (!url.startsWith("jdbc:sqlite:")) {
             throw new IllegalStateException(
                 "database.url is '" + url + "', which is not a jdbc:sqlite: file URL;"
                 + " there is no database FILE on this engine: its restore fills an empty database and its"
                 + " rehearsal copies the live one into an empty scratch database");
         }
-        String path = url.substring(prefix.length());
-        int query = path.indexOf('?');
-        if (query >= 0) {
-            path = path.substring(0, query);
-        }
-        if (path.isBlank() || path.startsWith(":")) {
+        Path file = HohenheimDatabase.sqliteFile(url);
+        if (file == null) {
             throw new IllegalStateException(
                 "database.url '" + url + "' does not name a SQLite FILE; a control-plane"
                 + " restore needs a file path to replace");
         }
-        return Path.of(path);
+        return file;
     }
 
     /**

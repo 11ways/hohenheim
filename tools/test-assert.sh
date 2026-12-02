@@ -10,9 +10,12 @@ FAILED=0
 ok() { PASSED=$((PASSED + 1)); printf 'ok   %s\n' "$1"; }
 no() { FAILED=$((FAILED + 1)); printf 'FAIL %s\n' "$1"; }
 
+# AIDEV-NOTE: matched in bash, never `printf | grep -q`: under pipefail that pipeline failed whenever grep found the
+# needle and exited before printf had written the rest of a haystack past one stdio buffer (printf then died of
+# SIGPIPE, PIPESTATUS "141 0"), so a needle that WAS there read as missing, about one run in twenty under load.
 expect() {
     local label="$1" haystack="$2" needle="$3" mode="${4:-yes}"
-    if printf '%s' "$haystack" | /usr/bin/grep -qF -- "$needle"; then
+    if [[ "$haystack" == *"$needle"* ]]; then
         [ "$mode" = "yes" ] && ok "$label" || no "$label (unexpected: $needle)"
     else
         [ "$mode" = "yes" ] && no "$label (missing: $needle)" || ok "$label"

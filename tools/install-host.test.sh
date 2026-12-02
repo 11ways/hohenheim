@@ -40,6 +40,7 @@ expect "no role creates a spamservice account" "$PLAN" "useradd --system --user-
 expect "no spamservice launch grant is written" "$PLAN" "hohenheim-spamservice" no
 expect "no unrestricted root binaries are granted" "$PLAN" "/usr/bin/chown" no
 expect "the health probe follows the loopback bind" "$PLAN" "poll http://127.0.0.1:3000/api/health"
+expect "health is judged on where the control database is too" "$PLAN" "then read the Datasource line of this start: health is OK only on a control database outside a temporary folder, /opt/hohenheim/hohenheim.db on a fresh install"
 expect "writes the systemd unit" "$PLAN" "write /etc/systemd/system/hohenheim.service"
 expect "the unit boots from a class-data archive beside the jar" "$PLAN" "class-data archive /opt/hohenheim/hohenheim-server.jsa"
 expect "runs migrations" "$PLAN" "--run-migrations"
@@ -121,7 +122,8 @@ expect "a fresh install seeds zenit's database.url" "$PLAN" "fresh install: the 
 expect "a fresh install writes local.dry" "$PLAN" "write $WORK/fresh/settings/local.dry"
 mkdir -p "$WORK/existing/settings"
 printf '{ "database": { "path": "/srv/elsewhere/hohenheim.db" } }\n' > "$WORK/existing/settings/hohenheim.dry"
-PLAN="$(plan_of --roles proxy --prefix "$WORK/existing")"
+# Its files are the service user's: a dry run as another user stands its uid in for that user's.
+PLAN="$(INSTALL_HOST_DRY_RUN_SERVICE_UID="$(id -u)" plan_of --roles proxy --prefix "$WORK/existing")"
 expect "an existing host keeps its database location" "$PLAN" "existing install: the database keeps the location its settings already name"
 expect "an existing host is not given a database.url" "$PLAN" "fresh install:" no
 expect "an existing hohenheim.dry is left for the server to move" "$PLAN" "hohenheim.dry exists: the server moves its keys into local.dry on first boot"
@@ -129,6 +131,43 @@ if /usr/bin/grep -qF "/srv/elsewhere/hohenheim.db" "$WORK/existing/settings/hohe
     ok "the dry run did not rewrite the existing hohenheim.dry"
 else
     no "the dry run did not rewrite the existing hohenheim.dry"
+fi
+
+# 2c. Directories found where the installer makes its own (a pre-mounted filesystem's root, the parent of a mounted
+#     volume root): each is corrected and said, itself only; one holding another owner's files is refused first.
+#     Here "another owner" is this test's user, the service user (hohenheim) owning nothing on this machine.
+mkdir -p "$WORK/found/data/volumes" "$WORK/found/lost+found"
+chmod 0755 "$WORK/found" "$WORK/found/data"
+PLAN="$(plan_of --roles instances --volume-root-size 4 --prefix "$WORK/found")"
+expect "a found prefix is not skipped" "$PLAN" "skip: $WORK/found exists" no
+expect "a found prefix says what it was and what it is made" "$PLAN" "$WORK/found was found as $(id -un):$(id -gn) 755; it is made hohenheim:hohenheim 0711, itself only"
+expect "a found prefix is given to the service user" "$PLAN" "PLAN: chown hohenheim:hohenheim $WORK/found"
+expect "a found data parent of the volume root says what it was and what it is made" "$PLAN" "$WORK/found/data was found as $(id -un):$(id -gn) 755; it is made hohenheim:hohenheim 0750, itself only"
+expect "a found data parent is given to the service user" "$PLAN" "PLAN: chown hohenheim:hohenheim $WORK/found/data"
+expect "and gets its mode" "$PLAN" "PLAN: chmod 0750 $WORK/found/data"
+expect "the volume root below it stays root's" "$PLAN" "PLAN: chown root:root $WORK/found/data/volumes"
+expect "a missing owned directory is made with its mode" "$PLAN" "PLAN: install -d -o hohenheim -g hohenheim -m 0700 $WORK/found/settings"
+expect "nothing is re-owned recursively" "$PLAN" "chown -R" no
+chmod 0750 "$WORK/found/data"
+PLAN="$(INSTALL_HOST_DRY_RUN_SERVICE_UID="$(id -u)" plan_of --roles instances --volume-root-size 4 --prefix "$WORK/found")"
+expect "a found directory already right is said so" "$PLAN" "skip: $WORK/found/data is hohenheim's, mode 0750"
+expect "a found prefix of the right owner gets only its mode" "$PLAN" "$WORK/found was found as $(id -un):$(id -gn) 755; it is made hohenheim:hohenheim 0711"
+mkdir -p "$WORK/old/data"
+printf 'an earlier install\n' > "$WORK/old/hohenheim.db"
+if OUT="$(plan_of --roles proxy --prefix "$WORK/old")"; then
+    no "a found directory holding another owner's files is refused"
+else
+    expect "a found directory holding another owner's files is refused in words" "$OUT" "$WORK/old exists, is not hohenheim's"
+    expect "the refusal names each foreign entry and its owner" "$OUT" "$WORK/old/hohenheim.db (owner $(id -un))"
+    expect "its own owned directories are not foreign" "$OUT" "$WORK/old/data (owner" no
+    expect "the refusal says what to do" "$OUT" "chown -R hohenheim:hohenheim $WORK/old, which re-owns everything in it); otherwise move it aside"
+    expect "before anything changed" "$OUT" "Nothing was changed"
+    expect "nothing was planned before the refusal" "$OUT" "PLAN:" no
+fi
+if OUT="$(plan_of --roles instances --volume-root-size 4 --prefix "$WORK/vr" --volume-root "$WORK/vr/data")"; then
+    no "a volume root that is an owned directory is refused"
+else
+    expect "a volume root that is an owned directory is refused in words" "$OUT" "is a directory this installer gives to hohenheim; the volume root stays root's"
 fi
 
 # 3. Refusals.

@@ -317,6 +317,53 @@ if [ "$OS_ID" = "debian" ] && [ -n "$OS_MAJOR" ] && [ "$OS_MAJOR" -lt "$DEBIAN_O
     info "WARNING: Debian $OS_MAJOR ($CODENAME) is past its long-term support and gets no security updates; every package this installer needs is present, so it installs none. Upgrade the host to Debian $DEBIAN_OLDEST_SUPPORTED or later."
 fi
 
+# THE directories this install owns, each as <mode>:<path>; whether a run makes one or finds one (a mount's root
+# among them), it ends as the service user's with that mode. The volume root is not one: it stays root's (section 8).
+OWNED_DIRS=("0711:$PREFIX" "0750:$PREFIX/data" "0750:$PREFIX/public" "0750:$PREFIX/logs" "0750:$PREFIX/tmp"
+    "0700:$SETTINGS_DIR" "0750:/var/log/hohenheim")
+VOLUME_IMAGE="$PREFIX/volumes.btrfs"
+FOUND_DIRS=()
+# The service user's ids as this run compares owners with; empty before the user exists. A dry run as another user
+# cannot see a service user's files, so INSTALL_HOST_DRY_RUN_SERVICE_UID stands in for its uid there, only there.
+service_ids() {
+    SERVICE_UID="$(id -u "$SERVICE_USER" 2>/dev/null || true)"
+    SERVICE_GID="$(id -g "$SERVICE_USER" 2>/dev/null || true)"
+    if [ "$DRY_RUN" = "yes" ] && [ -n "${INSTALL_HOST_DRY_RUN_SERVICE_UID:-}" ]; then
+        SERVICE_UID="$INSTALL_HOST_DRY_RUN_SERVICE_UID"
+        SERVICE_GID="$(id -g "$SERVICE_UID" 2>/dev/null || true)"
+    fi
+}
+service_ids
+# Whether $1 is one of OWNED_DIRS.
+owned_dir() {
+    local entry
+    for entry in "${OWNED_DIRS[@]}"; do
+        [ "${entry#*:}" != "$1" ] || return 0
+    done
+    return 1
+}
+# A found directory is re-owned itself, never what it holds: one holding anything of another owner (an earlier
+# install's data) is refused here, before anything changes. Its own owned directories, the volume root, the loop
+# image and a mount's lost+found are the install's or the filesystem's, never foreign.
+for entry in "${OWNED_DIRS[@]}"; do
+    dir="${entry#*:}"
+    [ "$dir" != "$VOLUME_ROOT_DIR" ] || fail "--volume-root $VOLUME_ROOT_DIR is a directory this installer gives to $SERVICE_USER; the volume root stays root's. Nothing was changed. Name a directory of its own, such as $PREFIX/data/volumes."
+    [ ! -d "$dir" ] || FOUND_DIRS+=("$dir")
+    [ -d "$dir" ] && [ "$(stat -c %u "$dir")" != "$SERVICE_UID" ] || continue
+    foreign=""
+    while IFS= read -r found; do
+        path="${found#* }"
+        if [ "${found%% *}" = "$SERVICE_UID" ] || owned_dir "$path" || [ "$path" = "$VOLUME_ROOT_DIR" ] \
+                || [ "$path" = "$VOLUME_IMAGE" ] || [ "${path##*/}" = "lost+found" ]; then
+            continue
+        fi
+        foreign="$foreign
+     $path (owner $(stat -c %U "$path"))"
+    done < <(find "$dir" -mindepth 1 -maxdepth 1 -printf '%U %p\n')
+    [ -z "$foreign" ] || fail "$dir exists, is not $SERVICE_USER's ($(stat -c '%U:%G %a' "$dir")) and holds what another owner left:$foreign
+   This installer would re-own $dir itself only, never what is in it. Nothing was changed. If it is this host's own earlier install, you may give all of it over yourself (chown -R $SERVICE_USER:$SERVICE_USER $dir, which re-owns everything in it); otherwise move it aside. Then run this again."
+done
+
 # Reports the codename an apt repository actually publishes, falling back to
 # bookworm when a fresh Debian release has no suite there yet.
 repo_codename() {
@@ -412,20 +459,26 @@ fi
 # --- 6. directory layout ----------------------------------------------------
 
 step "Directory layout"
-for dir in "$PREFIX" "$PREFIX/data" "$PREFIX/public" "$PREFIX/logs" "$PREFIX/tmp" "$SETTINGS_DIR"; do
-    if [ -d "$dir" ]; then
-        skip "$dir exists"
+# Every directory of OWNED_DIRS ends as the service user's with its mode: made when missing, corrected when found
+# otherwise (a mount's root included), and said, never skipped (R15: a pre-mounted /opt/hohenheim left root's).
+service_ids
+for entry in "${OWNED_DIRS[@]}"; do
+    mode="${entry%%:*}"
+    dir="${entry#*:}"
+    if [ ! -d "$dir" ]; then
+        run install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m "$mode" "$dir"
+    elif [ "$(stat -c '%u:%g %a' "$dir")" = "$SERVICE_UID:$SERVICE_GID ${mode#0}" ]; then
+        skip "$dir is $SERVICE_USER's, mode $mode"
     else
-        run install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$dir"
+        how="was made by useradd as"
+        for found in "${FOUND_DIRS[@]}"; do
+            [ "$found" != "$dir" ] || how="was found as"
+        done
+        info "$dir$(mountpoint -q "$dir" 2>/dev/null && printf ' (a mounted filesystem)' || true) $how $(stat -c '%U:%G %a' "$dir"); it is made $SERVICE_USER:$SERVICE_USER $mode, itself only"
+        run chown "$SERVICE_USER:$SERVICE_USER" "$dir"
+        run chmod "$mode" "$dir"
     fi
 done
-run chmod 0711 "$PREFIX"
-run chmod 0700 "$SETTINGS_DIR"
-if [ -d /var/log/hohenheim ]; then
-    skip "/var/log/hohenheim exists"
-else
-    run install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 /var/log/hohenheim
-fi
 
 fi
 
@@ -984,7 +1037,7 @@ fi
 # --- 8. volume root ---------------------------------------------------------
 
 step "Volume root"
-VOLUME_IMAGE="$PREFIX/volumes.btrfs"
+# VOLUME_IMAGE is set in the preflight, which keeps it out of the found directories' foreign content.
 VOLUME_MOUNT="$VOLUME_ROOT_DIR"
 if [ -z "$VOLUME_ROOT_GB" ] && [ "$VOLUME_ROOT_GIVEN" = "no" ]; then
     skip "neither --volume-root nor --volume-root-size given: apps get no folders until a btrfs or ZFS filesystem is mounted at $VOLUME_MOUNT"
@@ -1455,13 +1508,36 @@ if [ "$DRY_RUN" = "no" ]; then
         fi
         sleep 2
     done
-    if [ "$healthy" = "yes" ]; then
-        info "health: OK"
-    else
+    # An answering panel says nothing of WHERE its control database is (R15: it answered on one in its private /tmp),
+    # so the verdict also reads the Datasource line this start of the controller logged.
+    invocation="$(systemctl show -p InvocationID --value "$SERVICE_NAME" 2>/dev/null || true)"
+    opened="$(journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$invocation" 2>/dev/null \
+        | sed -e 's/\x1b\[[0-9;]*m//g' -n -e 's/.*Datasource: \(jdbc:.*\) (\(database\.url\|fallback[^)]*\)).*/\1/p' \
+        | head -1 || true)"
+    # A relative SQLite file is opened against the controller's working directory, so it is judged there.
+    case "$opened" in
+        jdbc:sqlite:/*|jdbc:sqlite::*|jdbc:sqlite:file:*|"") ;;
+        jdbc:sqlite:*)
+            cwd="$(readlink "/proc/$(systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null)/cwd" 2>/dev/null || true)"
+            [ -z "$cwd" ] || opened="jdbc:sqlite:$cwd/${opened#jdbc:sqlite:}"
+            ;;
+    esac
+    case "$opened" in
+        "jdbc:sqlite:$DB_PATH") db_ok="yes" ;;
+        jdbc:sqlite:/tmp/*|jdbc:sqlite:/var/tmp/*) db_ok="no" ;;
+        # A fresh install named $DB_PATH itself; an existing one keeps the absolute file its settings name.
+        jdbc:sqlite:/*) [ -z "$LOCAL_DATABASE_BLOCK" ] && db_ok="yes" || db_ok="no" ;;
+        jdbc:sqlite:*|"") db_ok="no" ;;
+        *) db_ok="yes" ;;
+    esac
+    if [ "$healthy" != "yes" ]; then
         fail "the service did not answer $PANEL_PROBE; see: journalctl -u $SERVICE_NAME -n 80"
+    elif [ "$db_ok" != "yes" ]; then
+        fail "the service answers, but its control database is ${opened:-not named in its log}, not $DB_PATH: a database elsewhere is not the one this run migrated, and one in a temporary folder is lost at the next restart. See: journalctl -u $SERVICE_NAME -n 80 | grep -E 'Datasource|settings'. If the controller did not start in $PREFIX or did not read $SETTINGS_DIR, give $PREFIX and its directories to $SERVICE_USER; if database.url in $SETTINGS_DIR/local.dry names that file, point it at $DB_PATH. Then run this again."
     fi
+    info "health: OK; control database: ${opened#jdbc:sqlite:}"
 else
-    printf '   PLAN: poll %s for up to 120s\n' "$PANEL_PROBE"
+    printf '   PLAN: poll %s for up to 120s, then read the Datasource line of this start: health is OK only on a control database outside a temporary folder, %s on a fresh install\n' "$PANEL_PROBE" "$DB_PATH"
 fi
 
 # --- 16. what the operator still has to do ----------------------------------

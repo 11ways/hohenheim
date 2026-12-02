@@ -16,6 +16,9 @@ import be.elevenways.zenit.server.setting.ServerSettings;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +78,7 @@ public class HohenheimDatabase {
         String fallback = fallbackUrl();
         DatasourceFactory.Resolution resolved = resolution(fallback);
         requireProvenEngine(DatabaseEngine.forUrl(resolved.url()), resolved.url());
+        requireDurableFile(resolved.url(), ServerZenitRuntime.SETTINGS_ROOT);
         // Make this the framework's default datasource so model singletons resolve it. Done here
         // (not just at boot) so test classes that re-init with a fresh DB stay in sync. The
         // framework resolves the SAME inputs again, so what it opens is what was checked.
@@ -114,6 +118,115 @@ public class HohenheimDatabase {
             return legacyUrl.trim();
         }
         return "jdbc:sqlite:" + Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.PATH);
+    }
+
+    /** Where HotSpot keeps its performance-data folders, whatever java.io.tmpdir says. */
+    private static final Path PERF_DATA_PARENT = Path.of("/tmp");
+
+    /** The name prefix of a performance-data folder. */
+    private static final String PERF_DATA_FOLDER = "hsperfdata_";
+
+    /**
+     * Refuses a SQLite control database this process would lose or cannot write; every other url passes.
+     *
+     * AIDEV-NOTE: HotSpot's perf-data setup changes into /tmp/hsperfdata_<user> and cannot change back when the folder
+     * the JVM started in is not readable by its user (it saves that folder with open(".")), so user.dir, zenit's
+     * settings root and a relative SQLite file all land there, local.dry is not found and the fallback database is made
+     * in a temporary folder: under the unit's PrivateTmp it is gone at the next restart (R15, 2026-12-02: a pre-mounted,
+     * root-owned 0711 /opt/hohenheim; reproduced on JDK 25 with a 0311 working directory). Refused here, before
+     * anything is opened, never quietly served.
+     *
+     * @param settingsRoot the settings root this process resolved ({@link ServerZenitRuntime#SETTINGS_ROOT})
+     * @throws IllegalStateException naming the file, the reason and the repair
+     */
+    public static void requireDurableFile(@NonNull String url, @NonNull Path settingsRoot) {
+        Path file = sqliteFile(url);
+        if (file == null) {
+            return;
+        }
+        file = file.toAbsolutePath().normalize();
+        String user = System.getProperty("user.name");
+        Path drifted = perfDataFolder(settingsRoot.toAbsolutePath().normalize());
+        if (drifted == null) {
+            drifted = perfDataFolder(file);
+        }
+        if (drifted != null) {
+            throw new IllegalStateException("Hohenheim's settings and control database would be read from " + drifted
+                + ", the JVM's own performance-data folder (the control database " + file + "). The JVM moves there"
+                + " as it starts when the folder it was started in cannot be read by its user (" + user + "), and a"
+                + " database there is lost at the next restart. Nothing was opened. Give the folder the service starts"
+                + " in (the unit's WorkingDirectory, the install prefix) to " + user + " (chown " + user + ":" + user
+                + " <folder>, chmod 0711 <folder>), then start it again.");
+        }
+        Path folder = file.getParent();
+        String reason = null;
+        if (folder == null || !Files.isDirectory(folder)) {
+            reason = "its folder " + folder + " does not exist";
+        } else if (!Files.isWritable(folder)) {
+            reason = "its folder " + folder + " is owned by " + ownerOf(folder) + " and " + user + " cannot write"
+                + " there";
+        } else if (Files.exists(file) && !Files.isWritable(file)) {
+            reason = "the file is owned by " + ownerOf(file) + " and " + user + " cannot write it";
+        }
+        if (reason != null) {
+            throw new IllegalStateException("Hohenheim cannot write its control database " + file + ": " + reason
+                + ". Nothing was opened. Make that folder and the file " + user + "'s (chown " + user + ":" + user
+                + "), or point database.url in settings/local.dry at a file " + user + " can write, then start it"
+                + " again.");
+        }
+    }
+
+    /**
+     * The file of a SQLite file url (a {@code file:} URI's path too), its query left out, relative as written.
+     *
+     * @return null for any other engine or an in-memory database
+     */
+    public static @Nullable Path sqliteFile(@NonNull String url) {
+        String prefix = "jdbc:sqlite:";
+        if (!url.startsWith(prefix)) {
+            return null;
+        }
+        String path = url.substring(prefix.length());
+        String query = "";
+        int mark = path.indexOf('?');
+        if (mark >= 0) {
+            query = path.substring(mark + 1);
+            path = path.substring(0, mark);
+        }
+        if (path.startsWith("file:")) {
+            if (("&" + query).contains("&mode=memory")) {
+                return null;
+            }
+            path = path.substring("file:".length());
+            if (path.startsWith("//")) {
+                int slash = path.indexOf('/', 2);
+                path = slash < 0 ? "" : path.substring(slash);
+            }
+        }
+        if (path.isBlank() || path.startsWith(":")) {
+            return null;
+        }
+        return Path.of(path);
+    }
+
+    /** @return the performance-data folder directly in {@link #PERF_DATA_PARENT} that {@code path} is or lies in */
+    private static @Nullable Path perfDataFolder(@NonNull Path path) {
+        for (Path at = path; at != null; at = at.getParent()) {
+            Path name = at.getFileName();
+            if (name != null && name.toString().startsWith(PERF_DATA_FOLDER) && PERF_DATA_PARENT.equals(at.getParent())) {
+                return at;
+            }
+        }
+        return null;
+    }
+
+    /** @return the owner of {@code path}, or "an owner that cannot be read" */
+    private static @NonNull String ownerOf(@NonNull Path path) {
+        try {
+            return Files.getOwner(path).getName();
+        } catch (IOException | UnsupportedOperationException unreadable) {
+            return "an owner that cannot be read";
+        }
     }
 
     public static SqlDatasource datasource() {
