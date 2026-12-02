@@ -164,6 +164,18 @@ else
     expect "before anything changed" "$OUT" "Nothing was changed"
     expect "nothing was planned before the refusal" "$OUT" "PLAN:" no
 fi
+if OUT="$(plan_of --roles proxy --prefix "$WORK/old/")"; then
+    no "a prefix written with a trailing slash is refused alike"
+else
+    expect "a prefix written with a trailing slash names its foreign entry alike" "$OUT" "$WORK/old/hohenheim.db (owner $(id -un))"
+    expect "and still knows its own owned directories" "$OUT" "$WORK/old/data (owner" no
+fi
+ln -s "$WORK/old" "$WORK/linked"
+if OUT="$(plan_of --roles proxy --prefix "$WORK/linked")"; then
+    no "a prefix that is a link to another owner's install is refused"
+else
+    expect "a prefix that is a link is judged by what it points at" "$OUT" "$WORK/linked/hohenheim.db (owner $(id -un))"
+fi
 if OUT="$(plan_of --roles instances --volume-root-size 4 --prefix "$WORK/vr" --volume-root "$WORK/vr/data")"; then
     no "a volume root that is an owned directory is refused"
 else

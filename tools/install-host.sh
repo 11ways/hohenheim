@@ -193,6 +193,8 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 
+# Trailing slashes are dropped once, so every path built from the prefix compares equal to what find and stat print.
+PREFIX="${PREFIX%"${PREFIX##*[!/]}"}"
 SETTINGS_DIR="$PREFIX/settings"
 VOLUME_ROOT_DIR="${VOLUME_ROOT_DIR:-$PREFIX/data/volumes}"
 HELPER_DIR="/usr/local/libexec/hohenheim"
@@ -349,7 +351,7 @@ for entry in "${OWNED_DIRS[@]}"; do
     dir="${entry#*:}"
     [ "$dir" != "$VOLUME_ROOT_DIR" ] || fail "--volume-root $VOLUME_ROOT_DIR is a directory this installer gives to $SERVICE_USER; the volume root stays root's. Nothing was changed. Name a directory of its own, such as $PREFIX/data/volumes."
     [ ! -d "$dir" ] || FOUND_DIRS+=("$dir")
-    [ -d "$dir" ] && [ "$(stat -c %u "$dir")" != "$SERVICE_UID" ] || continue
+    [ -d "$dir" ] && [ "$(stat -L -c %u "$dir")" != "$SERVICE_UID" ] || continue
     foreign=""
     while IFS= read -r found; do
         path="${found#* }"
@@ -359,8 +361,8 @@ for entry in "${OWNED_DIRS[@]}"; do
         fi
         foreign="$foreign
      $path (owner $(stat -c %U "$path"))"
-    done < <(find "$dir" -mindepth 1 -maxdepth 1 -printf '%U %p\n')
-    [ -z "$foreign" ] || fail "$dir exists, is not $SERVICE_USER's ($(stat -c '%U:%G %a' "$dir")) and holds what another owner left:$foreign
+    done < <(find -H "$dir" -mindepth 1 -maxdepth 1 -printf '%U %p\n')
+    [ -z "$foreign" ] || fail "$dir exists, is not $SERVICE_USER's ($(stat -L -c '%U:%G %a' "$dir")) and holds what another owner left:$foreign
    This installer would re-own $dir itself only, never what is in it. Nothing was changed. If it is this host's own earlier install, you may give all of it over yourself (chown -R $SERVICE_USER:$SERVICE_USER $dir, which re-owns everything in it); otherwise move it aside. Then run this again."
 done
 
@@ -467,14 +469,14 @@ for entry in "${OWNED_DIRS[@]}"; do
     dir="${entry#*:}"
     if [ ! -d "$dir" ]; then
         run install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m "$mode" "$dir"
-    elif [ "$(stat -c '%u:%g %a' "$dir")" = "$SERVICE_UID:$SERVICE_GID ${mode#0}" ]; then
+    elif [ "$(stat -L -c '%u:%g %a' "$dir")" = "$SERVICE_UID:$SERVICE_GID ${mode#0}" ]; then
         skip "$dir is $SERVICE_USER's, mode $mode"
     else
         how="was made by useradd as"
         for found in "${FOUND_DIRS[@]}"; do
             [ "$found" != "$dir" ] || how="was found as"
         done
-        info "$dir$(mountpoint -q "$dir" 2>/dev/null && printf ' (a mounted filesystem)' || true) $how $(stat -c '%U:%G %a' "$dir"); it is made $SERVICE_USER:$SERVICE_USER $mode, itself only"
+        info "$dir$(mountpoint -q "$dir" 2>/dev/null && printf ' (a mounted filesystem)' || true) $how $(stat -L -c '%U:%G %a' "$dir"); it is made $SERVICE_USER:$SERVICE_USER $mode, itself only"
         run chown "$SERVICE_USER:$SERVICE_USER" "$dir"
         run chmod "$mode" "$dir"
     fi
@@ -1514,9 +1516,20 @@ if [ "$DRY_RUN" = "no" ]; then
     opened="$(journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$invocation" 2>/dev/null \
         | sed -e 's/\x1b\[[0-9;]*m//g' -n -e 's/.*Datasource: \(jdbc:.*\) (\(database\.url\|fallback[^)]*\)).*/\1/p' \
         | head -1 || true)"
-    # A relative SQLite file is opened against the controller's working directory, so it is judged there.
+    # A SQLite url is judged by its file, as the controller's boot check reads it: its query left out, a file: URI's
+    # path taken; a relative file is opened against the controller's working directory, so it is judged there.
     case "$opened" in
-        jdbc:sqlite:/*|jdbc:sqlite::*|jdbc:sqlite:file:*|"") ;;
+        jdbc:sqlite:*)
+            body="${opened#jdbc:sqlite:}"
+            body="${body%%\?*}"
+            case "$body" in
+                file:*) body="${body#file:}"; case "$body" in //*) body="/${body#//*/}" ;; esac ;;
+            esac
+            opened="jdbc:sqlite:$body"
+            ;;
+    esac
+    case "$opened" in
+        jdbc:sqlite:/*|jdbc:sqlite::*|"") ;;
         jdbc:sqlite:*)
             cwd="$(readlink "/proc/$(systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null)/cwd" 2>/dev/null || true)"
             [ -z "$cwd" ] || opened="jdbc:sqlite:$cwd/${opened#jdbc:sqlite:}"
