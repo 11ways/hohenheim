@@ -277,6 +277,32 @@ class InstanceVolumesTest {
                 .expectedVersion(changed.get(InstanceVolumeModel.VERSION)).patch(Map.of("name", "renamed"))))
                 .as("step 5: the volume name is immutable").isInstanceOf(Violations.class);
 
+            // 5b. (R10 N2) A limit below what its folder holds now, by its backend's own accounting, is refused in
+            //     words naming that size before anything is set: the folder would stop writing at once. The stored
+            //     limit and the folder's stay. Red on e78d9259: it was taken, and the folder could no longer write.
+            Path journeyFolder = storage.directoryOf(HostModel.nameOf(HostModel.localHostId()), journeyPath);
+            try {
+                Files.write(journeyFolder.resolve("world.dat"), new byte[2 * 1024 * 1024]);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            Row current = volumes.findById(created.value());
+            Throwable below = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                    VolumeOperations.UPDATE, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+                .subjectKeys(List.of(key)).expectedVersion(current.get(InstanceVolumeModel.VERSION))
+                .patch(Map.of("size_limit_mb", 1))));
+            assertThat(below).as("step 5b: THE ASSERTION, refused").isInstanceOf(Violations.class);
+            var refusal = ((Violations) below).all().getFirst().message();
+            assertThat(List.of(refusal.key(), String.valueOf(refusal.args().get("used")),
+                    String.valueOf(refusal.args().get("limit"))))
+                .as("step 5b: naming the size the folder holds and the limit asked")
+                .containsExactly("volume_limit_below_used", String.valueOf(2L * 1024 * 1024),
+                    String.valueOf(1024L * 1024));
+            assertThat(volumes.findById(created.value()).get(InstanceVolumeModel.QUOTA_BYTES))
+                .as("step 5b: the stored limit stays").isEqualTo(128L * 1024L * 1024L);
+            assertThat(FakeHostVolumes.SEEN).as("step 5b: and its folder never took the lower one")
+                .doesNotContain("quota " + journeyPath + " " + 1024L * 1024L);
+
             // 6. A volume declared overwritten in place (no copy-on-write) on a btrfs host: its folder is made so
             //    before its first file, and its read and row say it.
             setBackend(VolumeBackend.BTRFS);

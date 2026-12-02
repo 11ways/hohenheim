@@ -52,9 +52,9 @@ class ShutdownStepTest {
         //    and the ingress opens last.
         assertThat(ServerMain.bootSteps()).extracting(HostStep::name)
             .as("step 1: the steps after the boot stages")
-            .containsExactly("docker probe", "stack recovery", "database adoption", "instance recovery",
-                "build recovery", "database dump recovery", "release recovery", "shutdown registration", "spamservice",
-                "proxy listeners", "dns", "sftp server");
+            .containsExactly("docker probe", "privileged helper", "stack recovery", "database adoption",
+                "instance recovery", "build recovery", "database dump recovery", "release recovery",
+                "shutdown registration", "spamservice", "proxy listeners", "dns", "sftp server");
 
         // 2. Stop: the ingress first, so no viewer subscribes to the stats streams after it; what it counted is written
         //    next (traffic totals, 4bc90ff59), then what it feeds, then the workers; the host leases last, while the

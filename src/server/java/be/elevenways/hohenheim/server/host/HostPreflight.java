@@ -78,7 +78,7 @@ public final class HostPreflight {
      */
     public static final Set<String> DOCKER_BATTERY = Set.of("daemon", "api_version",
         CONTAINER_KERNEL_CHECK, "cgroup_pids_controller", "pids_limit_enforced", "seccomp",
-        "no_new_privs", "userns_remap", "lsm", "network_headroom", "nftables");
+        "no_new_privs", "userns_remap", "lsm", "network_headroom", "nftables", PrivilegedHelperCheck.NAME);
 
     /**
      * One named probe. Only {@code required} checks decide the verdict.
@@ -168,6 +168,7 @@ public final class HostPreflight {
             }
             store(serverName, report, DOCKER_BATTERY);
         }
+        PrivilegedHelperCheck.askAndStore(server);
         if (report.daemonFailure() == null && report.check("daemon") != null) {
             DiskSpace disk = HostDisk.measure(serverName);
             if (disk != null) {
@@ -782,16 +783,7 @@ public final class HostPreflight {
             factsAt.put(fact.getKey(), at);
         }
         for (Check check : report.checks()) {
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("status", check.status());
-            entry.put("required", check.required());
-            entry.put("detail", check.detail());
-            if (check.found() != null) {
-                entry.put(PreflightFinding.TOKEN_KEY, check.found().finding().token());
-                entry.put(PreflightFinding.ARGS_KEY, new LinkedHashMap<>(check.found().args()));
-            }
-            entry.put("at", at);
-            checkMap.put(check.name(), entry);
+            checkMap.put(check.name(), entryOf(check, at));
         }
         capabilities.put(CHECKS_KEY, checkMap);
         capabilities.put(FACTS_AT_KEY, factsAt);
@@ -812,6 +804,39 @@ public final class HostPreflight {
             "server", serverName,
             "passed", report.passed(),
             "checks", checkMap.size()));
+    }
+
+    /**
+     * Store one check's answer on the host record beside the others, the verdict and the probe stamp left as the last
+     * battery stored them: a check that is asked on its own ({@link PrivilegedHelperCheck}).
+     *
+     * @param check the answer, null to take the check's stored entry away (it was not asked of this host)
+     */
+    public static void storeCheck(@NonNull Row server, @NonNull String name, @Nullable Check check) {
+        Map<String, Object> capabilities = new LinkedHashMap<>(storedMap(server, null));
+        Map<String, Object> checkMap = new LinkedHashMap<>(storedMap(server, CHECKS_KEY));
+        if (check == null) {
+            checkMap.remove(name);
+        } else {
+            checkMap.put(name, entryOf(check, Now.instant().toString()));
+        }
+        capabilities.put(CHECKS_KEY, checkMap);
+        server.set(HostModel.CAPABILITIES, capabilities);
+        Models.get(HostModel.class).save(server);
+    }
+
+    /** @return one check as the host record stores it */
+    private static @NonNull Map<String, Object> entryOf(@NonNull Check check, @NonNull String at) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("status", check.status());
+        entry.put("required", check.required());
+        entry.put("detail", check.detail());
+        if (check.found() != null) {
+            entry.put(PreflightFinding.TOKEN_KEY, check.found().finding().token());
+            entry.put(PreflightFinding.ARGS_KEY, new LinkedHashMap<>(check.found().args()));
+        }
+        entry.put("at", at);
+        return entry;
     }
 
     /**

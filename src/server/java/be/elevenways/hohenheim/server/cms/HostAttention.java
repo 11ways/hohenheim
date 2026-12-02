@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
@@ -127,6 +128,26 @@ public final class HostAttention {
                 verdict.remedyAction(name))
                 .about(AttentionSubject.host(id), heldBackText(held))
                 .forStage(OnboardingStage.ADMISSION));
+        }
+    }
+
+    /**
+     * Every server whose privileged helper is missing or older than this controller ({@link PrivilegedHelperCheck}):
+     * its finding names the command that brings it level. A root controller's server stores no such check.
+     */
+    static void helpersBehind(@NonNull List<AttentionItem> items) {
+        for (Row server : Models.get(HostModel.class).find().all()) {
+            String status = HostPreflight.storedCheckStatus(server, PrivilegedHelperCheck.NAME);
+            if (!HostPreflight.STATUS_WARN.equals(status)) {
+                continue;
+            }
+            int id = server.get(HostModel.ID);
+            items.add(item(AttentionSeverity.WARNING, "server",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("helper_behind")
+                    .withArg("host", String.valueOf((Object) server.get(HostModel.NAME))),
+                HostPreflight.storedFinding(server, PrivilegedHelperCheck.NAME),
+                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host"))
+                .about(AttentionSubject.host(id), null));
         }
     }
 

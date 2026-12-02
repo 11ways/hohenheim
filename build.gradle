@@ -260,6 +260,12 @@ tasks.named('processServerResources') {
     dependsOn 'runtimeImageManifest'
     from('images') { into 'hohenheim-images' }
     from(runtimeImageManifest) { into 'hohenheim-images' }
+    // The host installer rides the jar too, so a server's privileged helper is brought level from the deployed jar
+    // (HostInstallerCommand, --host-installer) and install-host.sh stays the one home of the helper's text.
+    from('tools') {
+        include 'install-host.sh'
+        into 'hohenheim-host'
+    }
 }
 
 // --- JAR Tasks ---

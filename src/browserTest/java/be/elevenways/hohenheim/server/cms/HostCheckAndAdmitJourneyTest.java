@@ -6,11 +6,14 @@ import be.elevenways.hohenheim.host.HostPreflightReportView;
 import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.host.PreflightStatus;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.cli.HostInstallerCommand;
 import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -131,6 +134,35 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
         stored.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
         assertThat(check.labelFor(stored).key()).as("step 4: an admitted host is checked again")
             .isEqualTo("check_again");
+
+        // 5. (R10 N0) Its privileged helper: one older than this Hohenheim is a warning on its page and in the
+        //    attention list, naming the one command that brings it level from the deployed jar, which carries the
+        //    installer; a level one passes, and a root controller's server says nothing of a helper. Red on e78d9259:
+        //    nothing asked the helper, and nothing said it was older.
+        Row server = Models.get(HostModel.class).findById(host.get(HostModel.ID));
+        String command = PrivilegedHelperCheck.levelCommand(server);
+        assertThat(command).as("step 5: the installer printed from the jar into a private file, then its helper-only"
+                + " mode run over ssh from a copy there")
+            .startsWith("f=$(mktemp) && java -jar ")
+            .contains(" " + HostInstallerCommand.FLAG + " > \"$f\" && ssh 'operator@check-journey.invalid' ")
+            .contains("--helper-only --volume-root");
+        assertThat(HostInstallerCommand.installer()).as("step 5: the jar carries the installer of this helper version")
+            .contains("\nHELPER_VERSION=" + PrivilegedHelper.VERSION + "\n").contains("--helper-only)");
+        HostPreflight.storeCheck(server, PrivilegedHelperCheck.NAME,
+            PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(1), command));
+        Row behind = Models.get(HostModel.class).findById(host.get(HostModel.ID));
+        assertThat(say(HostPreflight.storedFinding(behind, PrivilegedHelperCheck.NAME), EN))
+            .as("step 5: THE ASSERTION, the page's finding says it is older and how to bring it level")
+            .contains("version 1, older than the version " + PrivilegedHelper.VERSION).contains(command);
+        String title = "The privileged helper on check-journey is missing or older than this Hohenheim";
+        assertThat(AttentionCollector.hosts()).as("step 5: and the attention list says so")
+            .anySatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
+        HostPreflight.storeCheck(behind, PrivilegedHelperCheck.NAME,
+            PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.VERSION), command));
+        assertThat(AttentionCollector.hosts()).as("step 5: a level helper raises nothing")
+            .noneSatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
+        assertThat(PrivilegedHelperCheck.of(null, command)).as("step 5: a root controller says nothing of a helper")
+            .isNull();
     }
 
     @Test

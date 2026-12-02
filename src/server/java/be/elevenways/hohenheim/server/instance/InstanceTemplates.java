@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
@@ -629,22 +630,22 @@ public final class InstanceTemplates {
     }
 
     /**
-     * Copy the template's volume declarations onto the instance.
+     * Copy the template's volume declarations onto the instance, each folder made on its host as it is declared.
      *
-     * AIDEV-NOTE: the DECLARATIONS, which is the whole contract. The
-     * host directories behind them are minted by the first deploy through
-     * {@link InstanceVolumes#mountsFor}, on the backend that host actually has -- a create
-     * never touches a filesystem, and there is no template-side content to carry over
-     * (a template's authored content is its {@code instance_template_files}).
+     * AIDEV-NOTE: a declared folder EXISTS from the moment its row does (R10 N1): files its owner puts in before the
+     * first deploy (an import's upload and unpack) need it, and they are the owner's, so that deploy lays nothing of
+     * the image under them (InstanceService.prepareHost). The folder is made by the one home that makes folders
+     * ({@link InstanceVolumes#declareOnHost}); a host that cannot make one refuses the create in words, and
+     * {@link #completeOrDestroy} takes the folders made so far away again.
      */
     private static void copyVolumes(int instanceId, @NonNull List<Row> declared) {
         for (Row volume : declared) {
-            InstanceVolumes.declare(instanceId,
+            InstanceVolumes.declareOnHost(instanceId,
                 volume.get(InstanceTemplateVolumeModel.NAME),
                 volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH),
                 volume.get(InstanceTemplateVolumeModel.QUOTA_BYTES),
                 Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)),
-                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)), null);
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)));
         }
     }
 
@@ -655,17 +656,28 @@ public final class InstanceTemplates {
      * above, so what lands here is a write that failed for its own reasons; a create that
      * kept a half-built record would be the silent-success shape this whole funnel exists
      * to avoid. A destroy that itself fails is logged BESIDE the original refusal rather
-     * than replacing it -- the operator must read what the create refused.
+     * than replacing it -- the operator must read what the create refused. The folders the create made go with
+     * it: an ordinary destroy keeps folders as the data of a record that lived, and this record never did.
      */
     public static void completeOrDestroy(int instanceId, @NonNull Runnable work) {
         try {
             work.run();
         } catch (RuntimeException | Error refused) {
+            Row made = Models.get(InstanceModel.class).findById(instanceId);
             try {
                 new InstanceService().destroy(instanceId);
             } catch (RuntimeException | Error compensation) {
                 Blast.log("TEMPLATE: instance", instanceId, "kept after a refused create"
                     + " step; destroy failed:", compensation.getMessage());
+            }
+            // Apart from the destroy: its folders hold nothing of a record that lived, whether or not the row went.
+            try {
+                if (made != null) {
+                    InstanceVolumes.destroyAll(instanceId, HostModel.canonicalNameOf(made.get(InstanceModel.HOST_ID)));
+                }
+            } catch (RuntimeException | Error kept) {
+                Blast.log("TEMPLATE: the folders of instance", instanceId, "stay after a refused create:",
+                    kept.getMessage());
             }
             throw refused;
         }

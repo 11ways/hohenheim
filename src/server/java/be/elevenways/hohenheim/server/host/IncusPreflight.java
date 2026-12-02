@@ -81,7 +81,7 @@ public final class IncusPreflight {
      */
     public static final Set<String> BATTERY = Set.of("daemon", "resources", "trusted",
         "driver_lxc", "storage_pool", "managed_network", "network_acl",
-        KERNEL_LANE_CHECK, USERNS_CHECK, SECCOMP_CHECK, "lsm", LAN_PARENT_CHECK);
+        KERNEL_LANE_CHECK, USERNS_CHECK, SECCOMP_CHECK, "lsm", LAN_PARENT_CHECK, PrivilegedHelperCheck.NAME);
 
     /**
      * Whether {@code checkName}'s required-ness on this host is decided by the posture

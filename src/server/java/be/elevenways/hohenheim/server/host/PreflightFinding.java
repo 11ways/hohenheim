@@ -86,7 +86,10 @@ public enum PreflightFinding {
     LAN_PARENT_MANAGED,
     LAN_PARENT_UNSUPPORTED,
     LAN_PARENT_DOWN,
-    LAN_PARENT_UNREADABLE;
+    LAN_PARENT_UNREADABLE,
+    HELPER_LEVEL,
+    HELPER_MISSING,
+    HELPER_OLDER;
 
     /** The stored check entry's key holding the finding's token. */
     public static final String TOKEN_KEY = "finding";

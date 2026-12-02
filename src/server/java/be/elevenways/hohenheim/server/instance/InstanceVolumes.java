@@ -305,12 +305,37 @@ public final class InstanceVolumes {
             return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null);
         }
         Long held = stored == null ? null : stored.get(InstanceVolumeModel.QUOTA_BYTES);
+        if (stored != null) {
+            requireLimitAboveUsed(operations, hostPath, name, quotaBytes, held);
+        }
         Row saved = declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion);
         materialize(operations, hostPath, quotaBytes, ownerUid, written, name, server);
         if ((quotaBytes == null || quotaBytes <= 0) && held != null && held > 0) {
             operations.setQuota(hostPath, null);
         }
         return saved;
+    }
+
+    /**
+     * Refuses a new or lowered size limit below what the folder holds now, read off its backend's own accounting: the
+     * backend would take it and stop every write at once (R10 N2).
+     *
+     * AIDEV-NOTE: a raised limit, or one taken away, is never refused, also on a folder already over its limit: that is
+     * the way out. A folder its backend cannot measure (no quota accounting on it yet) is not refused either, because a
+     * limit set too low can always be raised again ({@link VolumeOperations#setQuota}).
+     *
+     * @throws Violations {@code volume_limit_below_used} naming the used size and the limit, before anything changed
+     */
+    private static void requireLimitAboveUsed(@NonNull VolumeOperations operations, @NonNull String hostPath,
+                                              @NonNull String name, @Nullable Long limit, @Nullable Long held) {
+        if (limit == null || limit <= 0 || (held != null && held > 0 && limit >= held)) {
+            return;
+        }
+        long used = operations.usage(hostPath);
+        if (used > limit) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_limit_below_used")
+                .withArg("name", name).withArg("used", used).withArg("limit", limit));
+        }
     }
 
     /** @return the owner's declaration of that name, null for none */

@@ -38,6 +38,7 @@ import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
+import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -430,6 +431,27 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         catchThrowable(() -> new InstanceService().deploy(appId));
         assertThat(daemon.filesOf(handle).exists("/data/eula.txt")).as("step 11: nothing laid in again").isFalse();
         assertThat(daemon.callCount("first-use:/data:" + handle)).as("step 11: no second first use").isEqualTo(1);
+
+        // 12. (R10 N1) A server imported onto the same template, made by the create its tool (app_create_from_template)
+        //     runs and never deployed: its folder is on its host at once, so its owner's world goes in before the first
+        //     deploy, and that deploy finds the world whole, lays nothing of the image under it and records the folder
+        //     as filled. Red on e78d9259: the folder was made first at the deploy, so the upload had nowhere to go.
+        int importedId = new InstanceTemplates().createFromTemplate(minecraft, PREFIX + "imported", hostId,
+            Map.of(InstanceTemplateOperations.MEMORY_RESERVED.getName(), 256),
+            operator);
+        assertThat(Files.isDirectory(storage.directoryOf(PREFIX + "host",
+                InstanceVolumes.hostPathFor(importedId, "data"))))
+            .as("step 12: THE ASSERTION, its folder exists before anything of it ran").isTrue();
+        String imported = FakeDockerDaemon.handleOf(importedId);
+        daemon.filesOf(imported).file("/data/world/level.dat", "his world\n").file("/data/eula.txt", "eula=true\n");
+        catchThrowable(() -> new InstanceService().deploy(importedId));
+        assertThat(List.of(String.valueOf(daemon.filesOf(imported).text("/data/world/level.dat")),
+                String.valueOf(daemon.filesOf(imported).text("/data/eula.txt"))))
+            .as("step 12: his files whole, his own EULA kept").containsExactly("his world\n", "eula=true\n");
+        assertThat(daemon.callCount("first-use:/data:" + imported)).as("step 12: nothing of the image poured in")
+            .isZero();
+        assertThat(InstanceVolumes.unfilled(importedId)).as("step 12: the folder is recorded as filled, by him")
+            .isEmpty();
     }
 
     /**

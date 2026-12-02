@@ -38,8 +38,10 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,8 +67,15 @@ class InstanceTemplateVolumeSurfaceTest extends HohenheimTestBase {
     private static final String VARIABLES = HohenheimSlugs.INSTANCE_TEMPLATE_VARIABLES;
     private static final String FILES = HohenheimSlugs.INSTANCE_TEMPLATE_FILES;
 
+    /** A create makes its copied folders on its host: hermetic ones here. */
+    @BeforeAll
+    static void storage() throws IOException {
+        FakeHostVolumes.install();
+    }
+
     @AfterAll
     static void cleanUp() {
+        FakeHostVolumes.uninstall();
         Model instances = Models.get(InstanceModel.class);
         for (Row row : instances.find().withTrashed().where(InstanceModel.NAME.startsWith(PREFIX)).all()) {
             int instanceId = row.get(InstanceModel.ID);

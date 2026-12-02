@@ -32,6 +32,7 @@ VOLUME_ROOT_DIR=""
 SWAP_SIZE=""
 WITH_DOCKER="no"
 DRY_RUN="no"
+HELPER_ONLY="no"
 
 ROLE_NAMES="proxy dns firewall stacks databases instances"
 role_proxy="false"; role_dns="false"; role_firewall="false"
@@ -99,6 +100,8 @@ Options:
                             puts a login page on a raw port)
   --prefix <dir>            install root (default /opt/hohenheim)
   --dry-run                 print the plan, execute nothing
+  --helper-only             install or update only the privileged helper and its sudoers grant
+                            (what a server's page asks after an upgrade); needs no --jar or --roles
   --help                    this text
 
 Root surface: the service user gets NO unrestricted root binary. Every nftables
@@ -132,14 +135,17 @@ while [ $# -gt 0 ]; do
         --prefix) PREFIX="${2:-}"; shift 2 ;;
         --with-docker) WITH_DOCKER="yes"; shift ;;
         --dry-run) DRY_RUN="yes"; shift ;;
+        --helper-only) HELPER_ONLY="yes"; shift ;;
         --help|-h) usage; exit 0 ;;
         *) fail "Unknown option: $1 (--help for usage)" ;;
     esac
 done
 
-[ -n "$JAR_PATH" ] || fail "--jar is required"
-[ -f "$JAR_PATH" ] || fail "No such jar: $JAR_PATH"
-[ -n "$ROLES_RAW" ] || fail "--roles is required (e.g. --roles proxy,dns,firewall)"
+if [ "$HELPER_ONLY" = "no" ]; then
+    [ -n "$JAR_PATH" ] || fail "--jar is required"
+    [ -f "$JAR_PATH" ] || fail "No such jar: $JAR_PATH"
+    [ -n "$ROLES_RAW" ] || fail "--roles is required (e.g. --roles proxy,dns,firewall)"
+fi
 
 # An unknown role name is refused rather than ignored: a silently dropped role
 # is an install that looks complete and runs half the product.
@@ -202,6 +208,10 @@ UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
 printf 'Hohenheim host installer%s\n' "$([ "$DRY_RUN" = yes ] && printf ' (dry run)' || true)"
 info "prefix=$PREFIX user=$SERVICE_USER panel port=$PANEL_PORT"
 info "roles: proxy=$role_proxy dns=$role_dns firewall=$role_firewall stacks=$role_stacks databases=$role_databases instances=$role_instances"
+
+# --helper-only skips straight to the helper of section 7: the host is installed already, and its jar was
+# upgraded past the helper it has.
+if [ "$HELPER_ONLY" = "no" ]; then
 
 # --- 1. host preflight ------------------------------------------------------
 
@@ -393,6 +403,8 @@ else
     run install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 /var/log/hohenheim
 fi
 
+fi
+
 # --- 7. sudoers grants and the privileged helper ---------------------------
 
 step "Sudoers grants"
@@ -463,6 +475,9 @@ SPAMSERVICE_ROOT='@SPAMSERVICE_ROOT@'
 SPAMSERVICE_USER='@SPAMSERVICE_USER@'
 MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
+# The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
+# can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
+HELPER_VERSION=2
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -481,6 +496,7 @@ usage() {
     printf '       hohenheim-helper spamservice-own <path>\n' >&2
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
     printf '       hohenheim-helper nft-list table inet <table> | chain inet <table> <chain> | table bridge incus\n' >&2
+    printf '       hohenheim-helper helper-version\n' >&2
     exit 64
 }
 
@@ -629,7 +645,15 @@ case "$verb" in
         enter "$VOLUME_ROOT" "${rel%/*}"
         leaf="${rel##*/}"
         [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
-        btrfs qgroup limit "$2" "./$leaf"
+        btrfs subvolume show "./$leaf" >/dev/null 2>&1 || refuse "'$1' is not a subvolume"
+        # The limit goes to the subvolume's quota group by its id on the volume root, never by its path: btrfs
+        # charges a change by path to the subvolume itself, so a folder over its limit could never be given a higher
+        # one, nor none (BtrfsVolumeOperations.setQuota runs the same commands).
+        qgroup="$(btrfs inspect-internal rootid "./$leaf")"
+        case "$qgroup" in
+            ''|*[!0-9]*) refuse "'$1' has no quota group id" ;;
+        esac
+        btrfs qgroup limit "$2" "0/$qgroup" "$VOLUME_ROOT"
         ;;
     volume-in-place)
         # The no-copy-on-write attribute on the subvolume's directory, which every file made in it inherits: a
@@ -905,6 +929,10 @@ case "$verb" in
         esac
         nft list "$@"
         ;;
+    helper-version)
+        [ $# -eq 0 ] || usage
+        printf '%s\n' "$HELPER_VERSION"
+        ;;
     *)
         usage
         ;;
@@ -916,7 +944,8 @@ HELPER_BODY="${HELPER_BODY//@SPAMSERVICE_ROOT@/$SPAMSERVICE_ROOT}"
 HELPER_BODY="${HELPER_BODY//@SPAMSERVICE_USER@/$SPAMSERVICE_USER}
 "
 
-if [ "$NEED_VOLUMES" = "yes" ] || [ "$NEED_SPAMSERVICE" = "yes" ] || [ "$NEED_NFT" = "yes" ]; then
+if [ "$HELPER_ONLY" = "yes" ] || [ "$NEED_VOLUMES" = "yes" ] || [ "$NEED_SPAMSERVICE" = "yes" ] \
+        || [ "$NEED_NFT" = "yes" ]; then
     # Grant first, helper second: the controller switches to the helper the moment the
     # file is executable, so the narrow grant must already be live by then.
     write_sudoers hohenheim-helper "$SERVICE_USER ALL=(root) NOPASSWD: $HELPER_PATH
@@ -947,6 +976,12 @@ for old_grant in hohenheim-volumes hohenheim-nft; do
         skip "no pre-helper $old_grant grant present"
     fi
 done
+
+if [ "$HELPER_ONLY" = "yes" ]; then
+    step "Done"
+    info "the privileged helper and its sudoers grant are level with this installer; nothing else was touched"
+    exit 0
+fi
 
 # The managed Spamservice runs as its own unprivileged account: SystemUsers launches it
 # with sudo -n --preserve-env -u #uid -g #gid -- /usr/bin/prlimit ..., which needs this

@@ -104,19 +104,35 @@ class VolumeOperationsTest {
             .doesNotContain("mkdir -p '" + volume + "'");
 
         // 2. QUOTA: enabled on the filesystem first (a no-op where it already is), then
-        //    limited on the subvolume. Without the enable the FIRST volume on a fresh host
-        //    silently has no cap.
+        //    limited on the subvolume's quota group, named by its id on the volume root. Without the enable the FIRST
+        //    volume on a fresh host silently has no cap.
         btrfs.setQuota(volume, 5L * 1024 * 1024 * 1024);
         assertThat(shell.last())
             .as("step 2: quota enable precedes the limit, and the limit is in bytes")
             .contains("btrfs quota enable '/srv/data/volumes'")
-            .contains("btrfs qgroup limit 5368709120 '" + volume + "'");
+            .contains("btrfs inspect-internal rootid '" + volume + "'")
+            .contains("btrfs qgroup limit 5368709120 \"0/$qgroup\" '/srv/data/volumes'");
 
         // 3. A cleared cap is the word btrfs uses, not a zero.
         btrfs.setQuota(volume, null);
         assertThat(shell.last())
             .as("step 3: a null cap clears the limit")
-            .contains("btrfs qgroup limit none '" + volume + "'");
+            .contains("btrfs qgroup limit none \"0/$qgroup\" '/srv/data/volumes'");
+
+        // 3b. (R10 N2) A folder over its limit, on a shell answering as btrfs does: a limit change naming the
+        //     subvolume's PATH is refused ("Disk quota exceeded", the transaction is charged to the full subvolume),
+        //     one naming its quota group on the volume root works. Raising and removing its limit both work. Red on
+        //     e78d9259: the limit named the path, and only root could free the folder by hand.
+        FakeShell overLimit = new FakeShell(script -> script.contains("qgroup limit")
+                && script.matches("(?s).*qgroup limit \\S+ '" + volume + "'.*")
+            ? new HostShell.Result(1, "ERROR: unable to limit requested quota group: Disk quota exceeded")
+            : new HostShell.Result(0, script.contains("rootid") ? "3324\n" : ""));
+        VolumeOperations full = VolumeOperations.forBackend(VolumeBackend.BTRFS, overLimit);
+        full.setQuota(volume, 20L * 1024 * 1024 * 1024);
+        full.setQuota(volume, null);
+        assertThat(overLimit.all()).as("step 3b: THE ASSERTION, a higher limit and then none were taken by its group")
+            .contains("btrfs qgroup limit 21474836480 \"0/$qgroup\" '/srv/data/volumes'")
+            .contains("btrfs qgroup limit none \"0/$qgroup\" '/srv/data/volumes'");
 
         // 4. SNAPSHOT lands in a sibling .snapshots tree, read-only. A snapshot inside the
         //    volume would be copied by the next snapshot, forever.
@@ -234,8 +250,8 @@ class VolumeOperationsTest {
         VolumeOperations btrfs = VolumeOperations.forBackend(VolumeBackend.BTRFS, shell);
         String volume = "/srv/data/volumes/42/home";
         String helper = HostShell.quote(PrivilegedHelper.PATH);
-        Function<String, String> probe = verb -> "if [ -x " + helper
-            + " ] && grep -qxF '    " + verb + ")' " + helper + "; then sudo -n " + helper + " ";
+        Function<String, String> probe = verb -> "if [ -x " + helper + " ]; then if grep -qxF '    " + verb + ")' "
+            + helper + "; then sudo -n " + helper + " ";
 
         // 1. own: the helper verb with the path and uid as separate quoted arguments when the
         //    installed helper answers that verb, the legacy chown only in the else branch.
@@ -243,7 +259,10 @@ class VolumeOperationsTest {
         assertThat(shell.last())
             .as("step 1: own calls the helper's volume-own verb when the helper answers it")
             .startsWith(probe.apply("volume-own") + "volume-own '" + volume + "' '100042'; else ")
-            .contains("sudo -n chown 100042:100042 '" + volume + "'");
+            .contains("sudo -n chown 100042:100042 '" + volume + "'")
+            .as("step 1: an installed helper that lacks the verb refuses it in words, never the legacy commands")
+            .contains("; else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi;"
+                + " else sudo -n chown");
 
         // 2. Every other operation names its own verb the same way; a create first asks whether the folder is there,
         //    in the same shell call, and a folder that was not reads as made by it.
@@ -252,8 +271,10 @@ class VolumeOperationsTest {
             .startsWith("if [ -e '" + volume + "' ]; then echo hohenheim-volume-kept; fi; "
                 + probe.apply("volume-create") + "volume-create '" + volume + "'; else ");
         btrfs.setQuota(volume, 1024L);
-        assertThat(shell.last()).as("step 2: quota carries the limit")
-            .startsWith(probe.apply("volume-quota") + "volume-quota '" + volume + "' '1024'; else ");
+        assertThat(shell.last()).as("step 2: quota carries the limit, and asks the helper's version that does it now")
+            .startsWith("if [ -x " + helper + " ]; then if grep -qxF '    volume-quota)' " + helper
+                + " && [ \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + ")\" -ge 2 ] 2>/dev/null;"
+                + " then sudo -n " + helper + " volume-quota '" + volume + "' '1024'; else ");
         String snapshot = btrfs.snapshot(volume, "pre");
         assertThat(shell.last()).as("step 2: snapshot carries its target")
             .startsWith(probe.apply("volume-snapshot") + "volume-snapshot '" + volume + "' '" + snapshot

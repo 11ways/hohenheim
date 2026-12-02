@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.dns.SecondaryZoneService;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.host.HostLeases;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -89,6 +90,9 @@ public class ServerMain {
             // trusts it (a missing socket used to degrade completely silently); a
             // node without the stacks role never constructs a DockerClient here.
             HostStep.always("docker probe", DockerHealth::probeAtBoot),
+            // Whether this machine's privileged helper does what this jar asks of it: a deploy swaps the jar and never
+            // the helper, so the server's page and the attention list say a missing or older one from the start.
+            HostStep.always("privileged helper", PrivilegedHelperCheck::askLocal),
             HostStep.on(HohenheimRoles.Role.STACKS, "stack recovery",
                 "stack runtime not started, interrupted-deploy sweep skipped", ServerMain::recoverStacks),
             HostStep.on(HohenheimRoles.Role.DATABASES, "database adoption",

@@ -22,8 +22,10 @@ import be.elevenways.zenit.common.orm.field.LongField;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,20 +41,25 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * AIDEV-NOTE: the defect this closes. {@code instance_template_volumes} existed, was
  * cascade-deleted with its template, and was read by NOTHING -- an instance created from a
  * template that declares volumes came up with an empty Volumes tab, no quota and no bind,
- * and every surface reported the create as a success. The copy is DECLARATIONS only: the
- * host directories behind them are minted by the first deploy on the backend that host
- * actually has, and a template carries no volume CONTENT to bring along (its authored
- * content is {@code instance_template_files}, which {@code copyFiles} already carried).
+ * and every surface reported the create as a success. A template carries no volume CONTENT
+ * to bring along (its authored content is {@code instance_template_files}, which
+ * {@code copyFiles} already carried); each copied declaration's folder is made on the host
+ * by the create itself (R10 N1), so an owner's files can go in before the first deploy.
  *
- * Hermetic: a create reaches no daemon and no filesystem, so both halves -- the copy
- * and every refusal -- are proven without a host.
+ * Hermetic: the host's folders are {@link FakeHostVolumes}, and a create reaches no daemon.
  */
 class InstanceTemplateVolumeCopyTest extends HohenheimHttpTestBase {
 
     private static final String PREFIX = "tpl-volume-";
 
+    @BeforeAll
+    static void storage() throws IOException {
+        FakeHostVolumes.install();
+    }
+
     @AfterAll
     static void cleanUp() {
+        FakeHostVolumes.uninstall();
         Model instances = Models.get(InstanceModel.class);
         for (Row row : instances.find().withTrashed().where(InstanceModel.NAME.startsWith(PREFIX)).all()) {
             int instanceId = row.get(InstanceModel.ID);
@@ -119,6 +126,8 @@ class InstanceTemplateVolumeCopyTest extends HohenheimHttpTestBase {
             .containsEntry(InstanceVolumes.hostPathFor(instanceId, "data"), "/var/lib/app")
             .containsEntry(InstanceVolumes.hostPathFor(instanceId, "cache"), "/var/cache/app")
             .hasSize(2);
+        assertThat(FakeHostVolumes.SEEN).as("step 4: the create made the folders on the host, the quota'd one limited")
+            .contains("quota " + InstanceVolumes.hostPathFor(instanceId, "data") + " " + 256L * 1024L * 1024L);
 
         // 5. FALSIFIED: a template of the same kind declaring NO volumes creates an
         //    instance declaring none, so step 2 is the declarations being carried rather

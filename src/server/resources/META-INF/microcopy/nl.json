@@ -16315,6 +16315,7 @@
     "text": "Zet \"userns-remap\": \"default\" in /etc/docker/daemon.json en herstart Docker, zodat root in een container geen root op de host is.",
     "scope": "server_overview"
   },
+  "fix_privileged_helper": {"text": "Voer het commando uit dat de bevinding noemt, op de machine waarop Hohenheim draait; het installeert of werkt alleen de helper en zijn sudoers-toelating bij, uit de jar die Hohenheim draait.", "scope": "server_overview"},
   "fix_lsm": {
     "text": "Schakel AppArmor of SELinux in op de host, zodat containers afgeschermd draaien.",
     "scope": "server_overview"
@@ -18074,6 +18075,7 @@
     "text": "Root in een container is geen root op de host",
     "scope": "host_check"
   },
+  "check_privileged_helper": {"text": "Bevoorrechte helper", "scope": "host_check"},
   "check_lsm": {
     "text": "Containers afgeschermd (AppArmor of SELinux)",
     "scope": "host_check"
@@ -18439,6 +18441,9 @@
     "text": "Een firewallwijziging werd toegepast en uit de kernel teruggelezen",
     "scope": "host_check"
   },
+  "finding_helper_level": {"text": "Zijn bevoorrechte helper is versie {$installed}, wat deze Hohenheim ervan vraagt.", "scope": "host_check"},
+  "finding_helper_missing": {"text": "Hij heeft geen bevoorrechte helper, dus zijn mappen, momentopnames en firewallwerk lopen alleen via brede sudo-toelatingen of helemaal niet. Installeer hem met: {$command}", "scope": "host_check"},
+  "finding_helper_older": {"text": "Zijn bevoorrechte helper is versie {$installed}, ouder dan versie {$needed} die deze Hohenheim ervan vraagt: wat alleen de nieuwere kan, wordt geweigerd tot hij bij is. Werk hem bij met: {$command}", "scope": "host_check"},
   "finding_nft_refused": {
     "text": "nftables weigerde een firewallwijziging: {$error}",
     "scope": "host_check"
@@ -19403,6 +19408,7 @@
     "text": "Zijn database {$name} is {$state}.",
     "scope": "app_health"
   },
+  "helper_behind": {"text": "De bevoorrechte helper op {$host} ontbreekt of is ouder dan deze Hohenheim", "scope": "attention_title"},
   "isolation_unenforced": [
     {
       "text": "Firewallregels per app staan uit op {$host}",
@@ -22622,6 +22628,7 @@
   "snapshot_pause_unanswered": {"text": "{$name} zei niet binnen {$within :duration style=hours precision=second} dat het opslaan gepauzeerd was ({$lines}), dus werd er geen snapshot genomen; het opslaan werd hervat.", "scope": "violations"},
   "snapshot_resume_failed": {"text": "Het opslaan van {$name} kon na de snapshot niet hervat worden ({$reason}): stuur nu {$lines} naar zijn console, anders worden zijn wijzigingen niet opgeslagen.", "scope": "violations"},
   "volume_in_place_fixed": {"text": "Volume {$name} zegt al of zijn bestanden ter plaatse overschreven worden, en zijn map kan bestanden bevatten die de wijziging niet zou bereiken. Maak een nieuw volume met de gewenste markering en kopieer de bestanden erin.", "scope": "violations"},
+  "volume_limit_below_used": {"text": "Volume {$name} bevat nu {$used :bytes}, meer dan een groottelimiet van {$limit :bytes}: het zou meteen niet meer kunnen schrijven. Er is niets gewijzigd. Geef het een limiet van minstens {$used :bytes}, of verwijder er eerst bestanden uit.", "scope": "violations"},
   "volume_in_place_unsupported": {"text": "Volume {$name} kan niet ter plaatse overschreven worden op host '{$host}': zijn volumeopslag is {$backend}, dat elke schrijfactie kopieert. Laat het daar uit, of gebruik een host met een btrfs-volumemap.", "scope": "violations"},
   "volume_in_place_failed": {"text": "De volumemap '{$path}' kon niet ter plaatse overschrijfbaar gemaakt worden op de {$backend}-backend: {$reason}", "scope": "violations"},
   "volume_in_place": [{"text": "Ter plaatse overschreven (geen copy-on-write)", "scope": "hohenheim_field"}, {"text": "Zijn bestanden worden ter plaatse overschreven in plaats van bij elke schrijfactie gekopieerd, zoals de bestanden van een database dat willen. Gezegd wanneer het volume gemaakt wordt en daarna vast: zijn map wordt zo gemaakt voor zijn eerste bestand. Snapshots werken nog: elk blok wordt een keer gekopieerd, de eerste keer dat het na een snapshot verandert. Niet op een host met een ZFS-volumemap, dat elke schrijfactie kopieert.", "scope": "help"}],

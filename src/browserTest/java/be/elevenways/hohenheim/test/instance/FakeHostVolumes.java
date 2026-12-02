@@ -155,9 +155,22 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             }
         }
 
+        /** As the backend's own accounting: the bytes its files hold, -1 for a folder that is not there. */
         @Override
         public long usage(@NonNull String hostPath) {
-            return -1;
+            Path directory = dir(hostPath);
+            if (!Files.isDirectory(directory)) {
+                return -1;
+            }
+            try (Stream<Path> walk = Files.walk(directory)) {
+                long bytes = 0;
+                for (Path file : walk.filter(Files::isRegularFile).toList()) {
+                    bytes += Files.size(file);
+                }
+                return bytes;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
 
         @Override

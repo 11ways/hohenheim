@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.TestWorkloads;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -215,7 +216,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         """;
 
     @Test
-    void aFabricBackendJoinsAnOperatorsProxyByToolsAlone() {
+    void aFabricBackendJoinsAnOperatorsProxyByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         String tag = HohenheimMcpTest.letters();
@@ -243,8 +244,10 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try {
             HostFixtures.makeLocalPlaceable(16L * 1024);
-            // The Fabric template declares a volume: an app made from it needs a host whose volumes can quota.
+            // The Fabric template declares a volume: an app made from it needs a host whose volumes can quota, and its
+            // create makes the folder there, on a hermetic storage.
             HostFixtures.giveLocalVolumeQuota();
+            FakeHostVolumes.install();
             // 1. Refused in words, nothing written: an app whose package declares no proxy file takes no backends,
             //    and a proxy lacking the volume its package keeps velocity.toml in has no file to write.
             assertThat(refusal(admin, "proxy_backend_set", Map.of("proxy_app", strayCode, "name", "lobby",
@@ -381,6 +384,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 .as("step 6: not in the recorded changes").doesNotContain(secret);
             assertThat(String.join("\n", answers)).as("step 6: not in an answer").doesNotContain(secret);
         } finally {
+            FakeHostVolumes.uninstall();
             local.restore();
             for (Row made : Models.get(GameDomainModel.class).findByProxyId(proxy)) {
                 GameDomains.deleteAuthorized(operator, made.get(GameDomainModel.ID));

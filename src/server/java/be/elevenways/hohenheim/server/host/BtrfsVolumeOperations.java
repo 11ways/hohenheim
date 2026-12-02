@@ -52,13 +52,22 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
                 + " || " + this.sudo + "btrfs subvolume create " + quoted + "; }", hostPath), hostPath);
     }
 
+    /**
+     * AIDEV-NOTE: the limit is given to the subvolume's quota group by its id on the volume root, never by the
+     * subvolume's path: btrfs opens a transaction charged to the subvolume a path names, so on a folder over its limit
+     * every change of it failed with "Disk quota exceeded", raising and removing it included (R10 N2). The id form
+     * works on such a folder. The helper's {@code volume-quota} verb runs the same commands.
+     */
     @Override
     public void setQuota(@NonNull String hostPath, @Nullable Long bytes) {
         String quoted = HostShell.quote(hostPath);
+        String root = HostShell.quote(mountpointOf(hostPath));
         String limit = bytes == null || bytes <= 0 ? "none" : String.valueOf(bytes);
         run(privileged(PrivilegedHelper.Verb.VOLUME_QUOTA,
-            this.sudo + "btrfs quota enable " + HostShell.quote(mountpointOf(hostPath)) + " >/dev/null 2>&1;"
-                + " " + this.sudo + "btrfs qgroup limit " + limit + " " + quoted, hostPath, limit),
+            this.sudo + "btrfs quota enable " + root + " >/dev/null 2>&1;"
+                + " " + this.sudo + "btrfs subvolume show " + quoted + " >/dev/null"
+                + " && qgroup=$(" + this.sudo + "btrfs inspect-internal rootid " + quoted + ")"
+                + " && " + this.sudo + "btrfs qgroup limit " + limit + " \"0/$qgroup\" " + root, hostPath, limit),
             "volume_quota_failed", hostPath);
     }
 

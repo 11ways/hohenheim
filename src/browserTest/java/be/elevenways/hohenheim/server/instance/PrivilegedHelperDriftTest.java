@@ -4,9 +4,11 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceManager;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -31,7 +33,7 @@ class PrivilegedHelperDriftTest {
     private static final Pattern VERB_ARM = Pattern.compile("(?m)^    ([a-z]+(?:-[a-z]+)+)\\)\\s*$");
 
     @Test
-    void theInstalledHelperAnswersExactlyWhatTheControllerSends() throws IOException {
+    void theInstalledHelperAnswersExactlyWhatTheControllerSends() throws Exception {
         String script = Files.readString(SCRIPT);
 
         // 1. The script installs the helper at the path the controller calls and the
@@ -79,5 +81,18 @@ class PrivilegedHelperDriftTest {
             .as("step 5: nor a bare nft grant")
             .doesNotContain("NOPASSWD: $NFT_BIN")
             .doesNotContain("write_sudoers hohenheim-nft");
+
+        // 6. (R10 N0) One helper version on both sides, and its text pinned to it: a change of what the helper does
+        //    that keeps its version would leave every server's page saying an older helper is level. Change the
+        //    helper, raise HELPER_VERSION and PrivilegedHelper.VERSION together, then pin the new text here.
+        assertThat(script).as("step 6: the script's helper says the controller's version")
+            .contains("\nHELPER_VERSION=" + PrivilegedHelper.VERSION + "\n");
+        String opening = "HELPER_BODY=\"$(cat <<'HELPER'\n";
+        int start = script.indexOf(opening) + opening.length();
+        String body = script.substring(start, script.indexOf("\nHELPER\n)\"", start));
+        assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(body.getBytes(StandardCharsets.UTF_8))))
+            .as("step 6: the helper's text is the one its version was pinned with")
+            .isEqualTo("2 14396bad315150add494d0633d21f59a91db5cf789b937bb4f1fa144e501cbf7");
     }
 }
