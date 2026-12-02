@@ -243,12 +243,14 @@ def runtimeImageManifest = layout.buildDirectory.file('generated/runtime-images/
 tasks.register('runtimeImageManifest') {
     inputs.dir('images')
     outputs.file(runtimeImageManifest)
+    // Captured while the build configures: a task action reads no project, so the configuration cache can keep it.
+    def imagesRoot = file('images').toPath()
+    def imageFiles = fileTree('images')
     doLast {
-        def root = file('images').toPath()
         def target = runtimeImageManifest.get().asFile
         target.parentFile.mkdirs()
-        target.text = fileTree('images').files
-                .collect { root.relativize(it.toPath()).toString() }
+        target.text = imageFiles.files
+                .collect { imagesRoot.relativize(it.toPath()).toString() }
                 .sort()
                 .join('\n') + '\n'
     }
@@ -367,6 +369,7 @@ ext.browserTestForks = Math.min(Math.max(Runtime.runtime.availableProcessors() -
 
 // What every browser lane carries, keyed by its own task name so a --continue run of a sibling lane never wipes this
 // one's evidence.
+def truncationsOf = { String laneName -> file("${buildDir}/live-lane-truncations/${laneName}") }
 def browserLaneDefaults = { Test lane ->
     // The live lane's host policy. Unset means "report every skip, fail on none"; a host
     // that declares what it can satisfy (e.g. -Dhohenheim.live.require=docker-socket,netns)
@@ -380,10 +383,32 @@ def browserLaneDefaults = { Test lane ->
     // by every lane and deliberately NOT wiped: its job is to survive the invocation
     // that wrote it, so a killed worker's leaked networks are reaped next run.
     lane.systemProperty 'hohenheim.namespace.dir', "${buildDir}/live-lane-namespaces"
+    // Captured while the build configures: a task action reads no project, so the configuration cache can keep it.
+    def truncations = truncationsOf(lane.name)
     lane.doFirst {
-        delete "${buildDir}/live-lane-truncations/${lane.name}"
+        truncations.deleteDir()
     }
-    lane.finalizedBy 'reportTruncatedBrowserTests'
+    lane.finalizedBy "report${lane.name.capitalize()}Truncations"
+}
+
+// Each lane's own reporter. A task timeout kills the worker JVM mid-test; Gradle prints the killed test as SKIPPED and
+// the worker's own shutdown banner never reaches the captured log (its pipe is gone by teardown), so this finalizer --
+// which runs on task FAILURE too, that being the point -- reads what the worker left on disk and says it where the log
+// is actually read.
+//
+// AIDEV-NOTE: one reporter per lane, finalizing that lane alone, so it reads only the markers of a Test task of ITS
+// build, after it ended. A sibling lane's markers are its live JVMs' progress (zenit-dev may run each lane in its own
+// build at once, two-phase test runs, 2026-10-19 run 2942): reading them printed "KILLED IN FLIGHT" for tests that
+// went on to pass. It asks no task graph and no project while it runs, which the configuration cache needs.
+['browserTest', 'browserTestHttp', 'browserTestStandalone', 'browserTestSolo'].each { laneName ->
+    def truncations = truncationsOf(laneName)
+    tasks.register("report${laneName.capitalize()}Truncations") {
+        doLast {
+            if (truncations.directory) {
+                truncations.eachFile { marker -> System.err.print(marker.text) }
+            }
+        }
+    }
 }
 
 // --- Browser Test Task ---
@@ -552,36 +577,11 @@ task browserTestSolo(type: Test) {
     }
 }
 
-// Surfaces LiveLaneReport's truncation markers in the build output. A task timeout kills
-// the worker JVM mid-test; Gradle prints the killed test as SKIPPED and the worker's own
-// shutdown banner never reaches the captured log (its pipe is gone by teardown), so this
-// finalizer -- which runs on task FAILURE too, that being the point -- reads what the
-// worker left on disk and says it where the log is actually read.
-//
-// AIDEV-NOTE: only the lanes whose Test task RAN in this build, after it ended. zenit-dev runs
-// each lane in its own build at once (two-phase test runs, 2026-10-19 run 2942): a sibling
-// build's markers are its live JVMs' progress, and reading them printed "KILLED IN FLIGHT"
-// for tests that went on to pass. A lane's markers and its verdicts now come from one task.
-task reportTruncatedBrowserTests {
-    doLast {
-        def ran = gradle.taskGraph.allTasks.findAll { it instanceof Test && it.project == project
-            && it.state.executed && !it.state.skipped }*.name as Set
-        ['browserTest', 'browserTestHttp', 'browserTestStandalone', 'browserTestSolo'].findAll { ran.contains(it) }
-            .each { lane ->
-                def dir = file("${buildDir}/live-lane-truncations/${lane}")
-                if (dir.directory) {
-                    dir.eachFile { marker -> System.err.print(marker.text) }
-                }
-            }
-    }
-}
 
 // --- Clean ---
 tasks.named('clean') {
-    doFirst {
-        delete(layout.buildDirectory.dir('generated-sources/hawkeye'))
-        delete(layout.buildDirectory.dir('generated/teavm'))
-        delete('public/cms.js')
-        delete('public/hohenheim.css')
-    }
+    delete(layout.buildDirectory.dir('generated-sources/hawkeye'))
+    delete(layout.buildDirectory.dir('generated/teavm'))
+    delete('public/cms.js')
+    delete('public/hohenheim.css')
 }
