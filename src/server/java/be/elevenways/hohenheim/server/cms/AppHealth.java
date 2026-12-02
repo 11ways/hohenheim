@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.proxy.RoutingProblem;
 import be.elevenways.hohenheim.server.proxy.StreamBindFailure;
@@ -533,9 +534,14 @@ final class AppHealth {
         // cause its dashboard item folds under. An application's is its serving release's (ApplicationReleases).
         AttentionSubject root = status == InstanceStatus.ERROR ? WorkloadErrors.rootOf(runtime) : null;
         RecordHealth health = switch (status) {
-            case RUNNING -> nextStartRefused(changesNotLiveOr(instance, facts, runningVerdict(facts.sitesByInstance
-                .get(instance.get(InstanceModel.ID)), facts.sites, () -> facts.deployedAt(instance), delegated,
-                viewer)), refusal);
+            // A record this controller has not judged since it started is coming back, never running on an older
+            // process's word (R12/R13 P11: a reboot read running for containers that were gone).
+            case RUNNING -> InstanceStatusReconciler.comingBack(runtime)
+                ? RecordHealth.unknown(HohenheimMicrocopy.APP_HEALTH.of("coming_back"))
+                    .detail(HohenheimMicrocopy.APP_HEALTH.of("coming_back_detail"))
+                : nextStartRefused(changesNotLiveOr(instance, facts, runningVerdict(facts.sitesByInstance
+                    .get(instance.get(InstanceModel.ID)), facts.sites, () -> facts.deployedAt(instance), delegated,
+                    viewer)), refusal);
             // What stopped it, as its recorded cause says (the dashboard item's detail too), the failure's own message
             // as the band's technical line; a tenant reads the sentence without the daemon's own message.
             case ERROR -> {

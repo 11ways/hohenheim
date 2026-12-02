@@ -159,7 +159,7 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
         Row behind = Models.get(HostModel.class).findById(host.get(HostModel.ID));
         assertThat(say(HostPreflight.storedFinding(behind, PrivilegedHelperCheck.NAME), EN))
             .as("step 5: THE ASSERTION, the page's finding says it is older and how to bring it level")
-            .contains("version 1, older than the version " + PrivilegedHelper.VERSION).contains(command);
+            .contains("version 1, older than the version " + PrivilegedHelper.needed()).contains(command);
         String title = "The privileged helper on check-journey does not do what this Hohenheim asks of it";
         assertThat(AttentionCollector.hosts()).as("step 5: and the attention list says so")
             .anySatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
@@ -169,6 +169,28 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
             .noneSatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
         assertThat(PrivilegedHelperCheck.of(null, command)).as("step 5: a root controller says nothing of a helper")
             .isNull();
+
+        // 5a. (R13) A helper older than the newest text but lacking nothing this Hohenheim calls is no finding to act
+        //     on: it passes, with a quiet line that a newer one exists and the command, and the attention list says
+        //     nothing. Red on fee07841a: version 2 read "older than the version 3" and stood in the attention list,
+        //     though version 3 only removed a verb.
+        assertThat(PrivilegedHelper.needed()).as("step 5a: every verb this Hohenheim calls is done by an older one")
+            .isLessThan(PrivilegedHelper.VERSION);
+        HostPreflight.Check sufficient = PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(
+            PrivilegedHelper.needed()), command);
+        assertThat(sufficient.status()).as("step 5a: THE ASSERTION, it passes").isEqualTo(HostPreflight.STATUS_PASS);
+        assertThat(say(Objects.requireNonNull(sufficient.found()).words(), EN))
+            .as("step 5a: the quiet line says a newer one exists, and how to update")
+            .contains("version " + PrivilegedHelper.needed() + ", which does all this Hohenheim asks of it")
+            .contains("Version " + PrivilegedHelper.VERSION + " exists").contains(command).doesNotContain("older");
+        HostPreflight.storeCheck(Models.get(HostModel.class).findById(host.get(HostModel.ID)),
+            PrivilegedHelperCheck.NAME, sufficient);
+        assertThat(AttentionCollector.hosts()).as("step 5a: and the attention list says nothing")
+            .noneSatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
+        assertThat(say(PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.needed() - 1),
+                command).found().words(), EN))
+            .as("step 5a: one a verb needs more of is older than what that verb needs")
+            .contains("older than the version " + PrivilegedHelper.needed());
 
         // 5b. (F37) A helper sudo refuses to run is said as its missing grant, with the command that grants it, never
         //     as "older". Red on eb5e8894: a helper sudo refused read as version 1.

@@ -1,8 +1,11 @@
 package be.elevenways.hohenheim.server.files;
 
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -65,6 +68,24 @@ public sealed interface FileRoot {
             case App app -> HohenheimAccess.hasInstanceCapability(access, app.instanceId(), capability);
             case Site site -> HohenheimAccess.canManageSite(access, site.siteId());
         };
+    }
+
+    /**
+     * Measures the stored use of this tree's folders again, as the disk sweep does, after a verb that removed or added
+     * much through Hohenheim: a read said an app's folder held a 2.4 GB archive deleted long before (R13 N3). A site's
+     * stored files keep no measured use.
+     */
+    default void measureAgain() {
+        switch (this) {
+            case App app -> {
+                Row instance = Models.get(InstanceModel.class).findById(app.instanceId());
+                if (instance != null) {
+                    InstanceVolumes.refreshUsage(app.instanceId(),
+                        HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)));
+                }
+            }
+            case Site site -> { }
+        }
     }
 
     /**

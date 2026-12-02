@@ -88,6 +88,7 @@ expect "an app role checks and admits the local host after migrating" "$PLAN" "-
 expect "the next steps answer the check's outcome" "$PLAN" "--check-local-host runs every check on the local host"
 expect "the loop file is said to be one, with the production way" "$PLAN" "btrfs LOOP FILE"
 expect "the volume root's size accounting is switched on" "$PLAN" "btrfs quota enable /opt/hohenheim/data/volumes"
+expect "and the log says so, which it did not (R13 N2)" "$PLAN" "btrfs quota accounting is on at /opt/hohenheim/data/volumes"
 expect "the next steps name the loop file and the real disk" "$PLAN" "mount a btrfs partition or disk at"
 expect "the next steps use the server tools" "$PLAN" "host_set posture" no
 expect "no retired host tool names" "$PLAN" "host_admission_set" no
@@ -100,6 +101,8 @@ if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --volume-root 
 else
     expect "a volume root with no btrfs or ZFS mounted there is refused in words" "$OUT" "is not a mounted btrfs or ZFS filesystem"
     expect "before anything changed" "$OUT" "Nothing was changed"
+    # R13 N1: stat -f named an ext4 root "ext2/ext3"; the refusal names what the mount table says.
+    expect "the filesystem found is named as the mount table names it" "$OUT" "found: $(findmnt -n -o FSTYPE --target "$WORK")"
 fi
 PLAN="$(plan_of --roles instances --volume-root-size 4 --sftp --prefix "$WORK/sftp")"
 expect "--sftp seeds SFTP on" "$PLAN" "SFTP for app files: on"

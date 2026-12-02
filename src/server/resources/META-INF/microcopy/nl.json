@@ -20812,7 +20812,7 @@
   "mcp_tool_power": {"text": "Start, stopt of herstart een app (AP12), of stopt een stack (ST2). Het starten van een app brengt ze op zoals een deploy; stoppen houdt haar gegevens, volumes en poorten. Het herstarten (of starten) van een application voert de release die ze dient opnieuw uit, zonder te herbouwen of haar pre-deploy-commando, tenzij haar bron of instellingen sindsdien wijzigden: dan wordt het een nieuwe release die het commando uitvoert. Een stack stopt alleen, afhankelijken eerst, volumes behouden; deploy start hem. Het loopt terwijl de aanroep wacht, zonder run om te volgen. Antwoordt de toestand achteraf.", "scope": "hohenheim"},
   "mcp_code_power": {"text": "De app of stack om te starten, stoppen of herstarten.", "scope": "hohenheim"},
   "mcp_action": {"text": "Of er gestart, gestopt of herstart wordt; een app die al in de gevraagde toestand is, blijft zoals ze is.", "scope": "hohenheim"},
-  "mcp_tool_back_up": {"text": "Maakt nu een back-up. Van een app (AP12) worden de volumes gekopieerd, terwijl de aanroep wacht, de mappen gelezen uit een snapshot op een moment waarop de app stilgehouden wordt zoals haar soort of spelpakket zegt (haar opslaan gepauzeerd, of alleen voor dat moment gestopt), naar het back-updoel uit haar instellingen; geweigerd zonder doel, of voor een app gebouwd vanuit een repository. Een database (DB12, alleen beheerders) wordt op de achtergrond gedumpt naar het back-updoel voor databases van deze Hohenheim, als een run. Hoeveel er bewaard worden, is een Back-upinstelling voor elke app. Antwoordt zodra de back-up van een app gemaakt is, of met de code van de run van een databasedump (RUN12), die run_read volgt.", "scope": "hohenheim"},
+  "mcp_tool_back_up": {"text": "Maakt nu een back-up. Van een app (AP12) worden de volumes op de achtergrond gekopieerd, als een run, de mappen gelezen uit een snapshot op een moment waarop de app stilgehouden wordt zoals haar soort of spelpakket zegt (haar opslaan gepauzeerd, of alleen voor dat moment gestopt), naar het back-updoel uit haar instellingen; geweigerd zonder doel, of voor een app gebouwd vanuit een repository. Een database (DB12, alleen beheerders) wordt op de achtergrond gedumpt naar het back-updoel voor databases van deze Hohenheim, als een run. Hoeveel er bewaard worden, is een Back-upinstelling voor elke app. Antwoordt meteen met de code van zijn run (RUN12), die run_read volgt tot die de gemaakte back-up of dump noemt.", "scope": "hohenheim"},
   "mcp_code_back_up": {"text": "De app of database om te back-uppen.", "scope": "hohenheim"},
   "mcp_tool_app_exec": {"text": "Voert een commando uit in de draaiende app, naast haar hoofdproces; het commando kan de gegevens van de app lezen en wijzigen. Met console gaat de regel naar het hoofdproces van de app, alsof hij in haar console getypt werd (die van een game); een regel gelijk aan het stopcommando van het sjabloon telt als een bewuste stop, zodat de app niet als gecrasht herstart wordt. Een commando dat langer dan twee minuten loopt, wordt als mislukt beantwoord, maar kan in de app blijven lopen. Antwoordt de exitcode en de laatste 16 KiB uitvoer, of met console alleen dat de regel verzonden is.", "scope": "hohenheim"},
   "mcp_code_exec": {"text": "De app waarin het commando loopt.", "scope": "hohenheim"},
@@ -21156,7 +21156,7 @@
   "app_file_read_path_help": {"text": "Het bestand om te lezen of de map om te tonen, als absoluut pad: onder de volumes van een app, of in de eigen bestanden van een site; weggelaten, het eerste volume of de top van de site.", "scope": "hohenheim"},
   "app_file_path_help": {"text": "Een absoluut pad: onder de volumes van een app (/data/config.yml), of in de eigen bestanden van een site (/releases/app.dmg).", "scope": "hohenheim"},
   "app_file_content": {"text": "Inhoud", "scope": "hohenheim"},
-  "app_file_content_help": {"text": "De nieuwe tekst van het bestand; weggelaten, wordt het bestand leeg geschreven.", "scope": "hohenheim"},
+  "app_file_content_help": {"text": "De nieuwe tekst van het bestand, precies zo geschreven: lege regels, spaties, regeleinden en een ontbrekende laatste regelovergang blijven. Weggelaten, wordt het bestand leeg geschreven.", "scope": "hohenheim"},
   "app_file_to": {"text": "Nieuw pad", "scope": "hohenheim"},
   "app_file_to_help": {"text": "Het nieuwe absolute pad, in de volumes van dezelfde app of de bestanden van dezelfde site; iets dat er al staat, wordt geweigerd.", "scope": "hohenheim"},
   "app_file_read": {"text": "Bestand lezen", "scope": "hohenheim"},
@@ -22660,5 +22660,12 @@
   "spam_service_set": {"text": "{$actor} koos de spamdienst die deze Hohenheim gebruikt", "scope": "hohenheim", "target": "happened"},
   "spam_service_test": {"text": "{$actor} testte de spamdienst", "scope": "hohenheim", "target": "happened"},
   "spam_service_address": {"text": "Adres", "scope": "hohenheim_field"},
-  "spam_service_use": {"text": "Spamdienst", "scope": "hohenheim_field"}
+  "spam_service_use": {"text": "Spamdienst", "scope": "hohenheim_field"},
+  "coming_back": {"text": "Komt terug", "scope": "app_health"},
+  "coming_back_detail": {"text": "Hohenheim is opnieuw gestart en heeft nog niet gecontroleerd of het nog draait; die controle, die apps terugbrengt, doet het als eerste.", "scope": "app_health"},
+  "read_coming_back": {"text": "komt terug: Hohenheim is opnieuw gestart en heeft het nog niet gecontroleerd", "scope": "app_health"},
+  "finding_helper_update_available": {"text": "Zijn bevoorrechte helper is versie {$installed}, die alles doet wat deze Hohenheim ervan vraagt. Versie {$newest} bestaat; die laat alleen weg wat deze Hohenheim niet meer aanroept. Werk hem bij wanneer het past met: {$command}", "scope": "host_check"},
+  "back_up_app_now": {"text": "Nu een back-up maken, op de achtergrond", "scope": "instance"},
+  "back_up_app_now_step": {"text": "De volumes van de app naar haar back-updoel kopieren", "scope": "instance"},
+  "back_up_app_now_done": {"text": "Back-up gemaakt als {$backup}", "scope": "instance"}
 }

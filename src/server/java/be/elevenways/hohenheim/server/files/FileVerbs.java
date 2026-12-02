@@ -89,9 +89,11 @@ public final class FileVerbs {
         record(root, HohenheimActivityAction.FILES_RENAME, from);
     }
 
+    /** Deletes the entry, then measures the tree's folders again: what it held is no longer their use. */
     public void delete(@NonNull FileRoot root, @NonNull String path) {
         this.files.delete(root, path);
         record(root, HohenheimActivityAction.FILES_DELETE, path);
+        root.measureAgain();
     }
 
     /** Unpacks the archive at {@code archive} into the folder at {@code folder}; records the archive's path. */
@@ -99,6 +101,7 @@ public final class FileVerbs {
                                                    @NonNull String folder, @NonNull ProgressSink progress) {
         InstanceFiles.Archived unpacked = this.files.extract(root, archive, folder, progress);
         record(root, HohenheimActivityAction.FILES_EXTRACT, archive);
+        root.measureAgain();
         return unpacked;
     }
 
@@ -107,6 +110,7 @@ public final class FileVerbs {
                                                 @NonNull String archive, @NonNull ProgressSink progress) {
         InstanceFiles.Archived packed = this.files.pack(root, folder, archive, progress);
         record(root, HohenheimActivityAction.FILES_ARCHIVE, archive);
+        root.measureAgain();
         return packed;
     }
 

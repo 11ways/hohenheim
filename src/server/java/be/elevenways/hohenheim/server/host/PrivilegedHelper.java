@@ -127,6 +127,18 @@ public final class PrivilegedHelper {
     }
 
     /**
+     * The lowest helper version that does every verb this controller calls: the highest {@link Verb#since}. A helper
+     * at it lacks nothing, though {@link #VERSION} may be newer (a version raised only to drop a verb no longer used).
+     */
+    public static int needed() {
+        int needed = 1;
+        for (Verb verb : Verb.values()) {
+            needed = Math.max(needed, verb.since());
+        }
+        return needed;
+    }
+
+    /**
      * Where a non-root controller stands with the helper of one server.
      *
      * @param installed the installed helper's version: 0 for none, 1 for one that predates {@link Verb#HELPER_VERSION}
@@ -140,9 +152,17 @@ public final class PrivilegedHelper {
             this(installed, true);
         }
 
-        /** @return whether the installed helper does all this controller asks of it */
+        /**
+         * @return whether the installed helper does all this controller asks of it: no verb it calls needs more
+         *         ({@link #needed}), whatever newer text exists
+         */
         public boolean level() {
-            return this.granted && this.installed >= VERSION;
+            return this.granted && this.installed >= needed();
+        }
+
+        /** @return whether it does all this controller asks and a newer helper text still exists */
+        public boolean newerExists() {
+            return level() && this.installed < VERSION;
         }
 
         public boolean missing() {

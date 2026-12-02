@@ -142,6 +142,17 @@ public final class InstanceOperationHandlers {
                 .applies(InstanceOperationHandlers::authored)
                 .availability((row, access) -> InstanceBackups.backupRefusal(row))
             .handle(InstanceOperationHandlers::backup);
+        OperationHandlers.attach(InstanceOperations.BACK_UP_NOW).source(SUBJECTS)
+                .applies(InstanceOperationHandlers::authored)
+                .availability((row, access) -> InstanceBackups.backupRefusal(row))
+            .handle(call -> {
+                Integer backup = backup(call);
+                // The backup it made, by its code: what a read of the run says once it is done.
+                call.reportStepDone(HohenheimMicrocopy.INSTANCE.of("back_up_app_now_done").withArg("backup",
+                    Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
+                        String.valueOf(backup)))));
+                return backup;
+            });
         // Only an app whose source is bound to a git provider has somewhere to register a webhook; the provider kind
         // and a working HTTPS address decide whether it can now (GitWebhookProvisioning).
         OperationHandlers.attach(InstanceOperations.CONNECT_WEBHOOK).source(SUBJECTS)
@@ -310,8 +321,11 @@ public final class InstanceOperationHandlers {
                 Models.get(InstanceVariableModel.class).findByInstanceId(instanceId(call)))));
         // An app's variables are rows of their own, never a field of its form: a read of the app names the call that
         // lists them (plain ones with their values, secret ones as set) to whoever may read them. A game app's read
-        // says its package's actions and its server's figures too (GameReads), to whoever reads the app.
-        RecordReadLines.register(InstanceModel.MODEL_ID, InstanceOperationHandlers.class, (keys, access) -> {
+        // says its package's actions and its server's figures too (GameReads), to whoever reads the app. Its status is
+        // said here, the stored one, unless this controller has not judged it since it started: then it is coming back
+        // (R12/R13 P11: a reboot left reads saying running for containers that were gone).
+        RecordReadLines.register(InstanceModel.MODEL_ID, InstanceOperationHandlers.class,
+                Set.of(InstanceModel.STATUS.getName()), (keys, access) -> {
             Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
             if (InstanceVariableOperations.LIST_VARIABLES.gate().admits(access)) {
                 for (String key : keys) {
@@ -330,6 +344,13 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             List<Row> apps = KeyedRows.byText(Models.get(InstanceModel.class).find(), InstanceModel.ID, keys).values()
                 .stream().flatMap(List::stream).toList();
+            for (Row app : apps) {
+                lines.computeIfAbsent(String.valueOf((Object) app.get(InstanceModel.ID)), nothing -> new ArrayList<>())
+                    .add(0, new RecordReadLines.Line(InstanceModel.STATUS.getName(),
+                        InstanceStatusReconciler.comingBack(app)
+                            ? access.text(HohenheimMicrocopy.APP_HEALTH.of("read_coming_back"))
+                            : String.valueOf((Object) app.get(InstanceModel.STATUS))));
+            }
             stopLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             memoryLines(apps, access).forEach((key, line) ->

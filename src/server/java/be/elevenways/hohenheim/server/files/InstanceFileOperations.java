@@ -73,11 +73,15 @@ public final class InstanceFileOperations {
         .required()
         .build();
 
-    /** A written file's new text. */
+    /**
+     * A written file's new text, kept byte for byte.
+     *
+     * AIDEV-NOTE: plain text, never {@code .lines()}: a text of one entry per line travels as a list whose blank
+     * entries and final newline the shared coercion leaves out on purpose (R12/R13 P10), and a file is no list.
+     */
     public static final TextField CONTENT = TextField.builder("content")
         .label(HohenheimMicrocopy.HOHENHEIM.of("app_file_content"))
         .help(HohenheimMicrocopy.HOHENHEIM.of("app_file_content_help"))
-        .lines()
         .build();
 
     /** Where a move puts the file or folder. */

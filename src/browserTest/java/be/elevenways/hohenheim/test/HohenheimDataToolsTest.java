@@ -241,6 +241,19 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .as("step 5f: the read names that storage as the installation's default")
                 .contains("backups go to: " + storageCode + " " + dumps.name() + ", this installation's default");
 
+            // 5g. (R11 P3) back_up of an app holds no tool call for a whole backup: it answers at once with the code of
+            //     its run, and the run's read says when it is done. Red on fee07841a: the call waited for the backup
+            //     and answered no run.
+            McpHttpSession.Answer appBackup = admin.call("back_up", Map.of("code", appCode));
+            assertThat(appBackup.error()).as("step 5g: " + appBackup.text()).isFalse();
+            Matcher appRun = RUN_CODE.matcher(appBackup.text());
+            assertThat(appRun.find()).as("step 5g: THE ASSERTION, the answer names its run: " + appBackup.text())
+                .isTrue();
+            assertThat(appBackup.text()).as("step 5g: started on the app").contains(appCode + ": " + appRun.group());
+            assertThat(HohenheimMcpTest.followed(admin, appRun.group(), "step 5g").text())
+                .as("step 5g: its read says it ended").doesNotContain("status: " + OperationRunStatus.RUNNING
+                    .storageKey());
+
             // 6. A backup target on a folder of this machine is tested by its code.
             Path folder = Files.createTempDirectory("hh-data-tools");
             cleanUp.push(() -> folder.toFile().delete());

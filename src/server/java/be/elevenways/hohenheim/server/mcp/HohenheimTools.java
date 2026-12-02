@@ -203,9 +203,10 @@ public final class HohenheimTools extends McpToolCollection {
             .route(InstanceOperations.RESTART, HohenheimMcpAnswers::power, ACTION, "restart")
             .route(StackOperations.STOP, null, ACTION, "stop")
             .build();
+        // An app's backup answers its run at once, as a database's does: a whole backup outlasts a tool call (R11 P3).
         McpHostTool backUp = McpCodeTool.builder("back_up", words("mcp_tool_back_up"), writes())
             .code(words("mcp_code_back_up"))
-            .route(InstanceOperations.BACKUP, null)
+            .route(InstanceOperations.BACK_UP_NOW, null)
             .route(DatabaseParts.BACK_UP_NOW, null)
             .build();
         McpHostTool exec = McpCodeTool.builder("app_exec", words("mcp_tool_app_exec"), writes())

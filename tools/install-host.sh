@@ -210,12 +210,18 @@ for root_dir in "$VOLUME_ROOT_DIR"; do
     esac
 done
 
+# The filesystem a path lies on, as the mount table names it (ext4, btrfs, zfs): stat -f names a filesystem by its
+# magic number, which ext2, ext3 and ext4 share, so it said "ext2/ext3" of an ext4 root (R13 N1).
+fs_type() {
+    findmnt -n -o FSTYPE --target "$1" 2>/dev/null || stat -f -c %T "$1" 2>/dev/null || true
+}
+
 # A volume root given without a loop file to make there must be a real btrfs or ZFS filesystem mounted at it
 # BEFORE anything changes: a plain folder there gives every app folder no size limit and no snapshot.
 if [ "$HELPER_ONLY" = "no" ] && [ "$VOLUME_ROOT_GIVEN" = "yes" ] && [ -z "$VOLUME_ROOT_GB" ]; then
-    root_type="$(stat -f -c %T "$VOLUME_ROOT_DIR" 2>/dev/null || true)"
+    root_type="$(fs_type "$VOLUME_ROOT_DIR")"
     if ! mountpoint -q "$VOLUME_ROOT_DIR" 2>/dev/null || { [ "$root_type" != btrfs ] && [ "$root_type" != zfs ]; }; then
-        fail "--volume-root $VOLUME_ROOT_DIR is not a mounted btrfs or ZFS filesystem (found: ${root_type:-nothing there}). Nothing was changed. Make a btrfs filesystem on a spare partition or disk and mount it there first (mkfs.btrfs /dev/<partition>, an fstab line, mount $VOLUME_ROOT_DIR), then run this again; or add --volume-root-size <GB> to make a loop file there instead, for trying Hohenheim out."
+        fail "--volume-root $VOLUME_ROOT_DIR is not a mounted btrfs or ZFS filesystem (found: ${root_type:-nothing there}$(mountpoint -q "$VOLUME_ROOT_DIR" 2>/dev/null || [ -z "$root_type" ] || printf ', the filesystem of a folder that is no mount point')). Nothing was changed. Make a btrfs filesystem on a spare partition or disk and mount it there first (mkfs.btrfs /dev/<partition>, an fstab line, mount $VOLUME_ROOT_DIR), then run this again; or add --volume-root-size <GB> to make a loop file there instead, for trying Hohenheim out."
     fi
 fi
 JAR_TARGET="$PREFIX/hohenheim-server.jar"
@@ -286,7 +292,7 @@ if [ "$WITH_DOCKER" = "yes" ] && ! command -v docker >/dev/null 2>&1; then
     DOCKER_MISSING="yes"
 fi
 BTRFS_MISSING="no"
-if { [ -n "$VOLUME_ROOT_GB" ] || [ "$(stat -f -c %T "$VOLUME_ROOT_DIR" 2>/dev/null || true)" = btrfs ]; } \
+if { [ -n "$VOLUME_ROOT_GB" ] || [ "$(fs_type "$VOLUME_ROOT_DIR")" = btrfs ]; } \
         && ! dpkg -s btrfs-progs >/dev/null 2>&1; then
     BTRFS_MISSING="yes"
 fi
@@ -989,7 +995,7 @@ else
         run apt-get install -y -qq btrfs-progs
     fi
     if [ -z "$VOLUME_ROOT_GB" ]; then
-        info "volume root: $VOLUME_MOUNT, a mounted $(stat -f -c %T "$VOLUME_MOUNT" 2>/dev/null || true) filesystem"
+        info "volume root: $VOLUME_MOUNT, a mounted $(fs_type "$VOLUME_MOUNT") filesystem"
     else
         info "the volume root is a ${VOLUME_ROOT_GB} GB btrfs LOOP FILE, $VOLUME_IMAGE, on this host's own disk: for trying Hohenheim out. For production, mount a btrfs partition or disk at $VOLUME_MOUNT and run this with --volume-root $VOLUME_MOUNT and no --volume-root-size."
         if [ -f "$VOLUME_IMAGE" ]; then
@@ -1020,8 +1026,10 @@ else
     # A btrfs volume root counts what each folder holds only with its quota accounting on, and a fresh one has it
     # off: a size limit could not be judged against a folder's use (R12 B2). This is the one place a volume root is
     # prepared, so it is switched on here; enabling it again is a no-op. Hohenheim's host check says when it is off.
-    if [ -n "$VOLUME_ROOT_GB" ] || [ "$(stat -f -c %T "$VOLUME_MOUNT" 2>/dev/null || true)" = btrfs ]; then
+    if [ -n "$VOLUME_ROOT_GB" ] || [ "$(fs_type "$VOLUME_MOUNT")" = btrfs ]; then
         run btrfs quota enable "$VOLUME_MOUNT"
+        # Said in the install log too, which showed nothing of it (R13 N2).
+        info "btrfs quota accounting is on at $VOLUME_MOUNT: each app folder's use is counted, so its size limit can be judged"
     fi
     # ROOT-owned, 0755: every volume directory below it is created and handed out by the
     # privileged helper, and a root owned by the service user would let that user rename

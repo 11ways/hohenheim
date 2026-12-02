@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
@@ -347,6 +348,18 @@ class InstanceVolumesTest {
                 .containsExactly(String.valueOf(2L * 1024 * 1024), true);
             assertThat(MicrocopyText.say(InstanceVolumes.useWords(measured))).as("step 5e: its read says it")
                 .doesNotContain("not measured");
+
+            // 5f. (R13 N3) A delete through Hohenheim measures the app's folders again at its end (FileVerbs: delete,
+            //     unpack, pack), so a read never keeps the use of what it removed until the next sweep. Red on
+            //     fee07841a: the read kept a 2.4 GB archive's size after its delete for the rest of the rehearsal.
+            try {
+                Files.delete(journeyFolder.resolve("world.dat"));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            FileRoot.app(ownerId).measureAgain();
+            assertThat((Long) volumes.findById(created.value()).get(InstanceVolumeModel.USED_BYTES))
+                .as("step 5f: THE ASSERTION, its use measured again").isZero();
 
             // 6. A volume declared overwritten in place (no copy-on-write) on a btrfs host: its folder is made so
             //    before its first file, and its read and row say it.

@@ -20812,7 +20812,7 @@
   "mcp_tool_power": {"text": "Starts, stops or restarts an app (AP12), or stops a stack (ST2). An app's start brings it up as a deploy does; stop keeps its data, volumes and ports. An application's restart (or start) runs the release it serves again, without rebuilding or its pre-deploy command, unless its source or settings changed since: then it becomes a new release that runs the command. A stack only stops, dependents first, volumes kept; deploy starts it. It runs while the call waits, with no run to follow. Answers the state afterwards.", "scope": "hohenheim"},
   "mcp_code_power": {"text": "The app or stack to start, stop or restart.", "scope": "hohenheim"},
   "mcp_action": {"text": "Whether to start, stop or restart; an app already in the asked state is left as it is.", "scope": "hohenheim"},
-  "mcp_tool_back_up": {"text": "Takes a backup now. An app (AP12) has its volumes copied, while the call waits, its folders read from one snapshot instant at which the app is held still as its kind or game package says (its saving paused, or stopped for that instant only), to the backup target chosen in its settings; refused without one, or for an app built from a repository. A database (DB12, administrators only) is dumped in the background to this Hohenheim's database backup target, as a run. How many are kept is one Backups setting for every app. Answers once an app's backup is made, or the code of a database dump's run (RUN12), which run_read follows.", "scope": "hohenheim"},
+  "mcp_tool_back_up": {"text": "Takes a backup now. An app (AP12) has its volumes copied in the background, as a run, its folders read from one snapshot instant at which the app is held still as its kind or game package says (its saving paused, or stopped for that instant only), to the backup target chosen in its settings; refused without one, or for an app built from a repository. A database (DB12, administrators only) is dumped in the background to this Hohenheim's database backup target, as a run. How many are kept is one Backups setting for every app. Answers at once with the code of its run (RUN12), which run_read follows until it says the backup or dump it made.", "scope": "hohenheim"},
   "mcp_code_back_up": {"text": "The app or database to back up.", "scope": "hohenheim"},
   "mcp_tool_app_exec": {"text": "Runs one command inside the running app, beside its main process; the command can read and change the app's data. With console the line goes to the app's main process instead, as if typed in its console (a game's); a line equal to the template's stop command counts as a deliberate stop, so the app is not restarted as crashed. A command that runs longer than two minutes is answered as failed, yet it may keep running inside the app. Answers the exit code and the last 16 KiB of output, or with console only that the line was sent.", "scope": "hohenheim"},
   "mcp_code_exec": {"text": "The app to run the command in.", "scope": "hohenheim"},
@@ -21156,7 +21156,7 @@
   "app_file_read_path_help": {"text": "The file to read or the folder to list, as an absolute path: under an app's volumes, or in a site's own files; left out, the first volume or the site's top.", "scope": "hohenheim"},
   "app_file_path_help": {"text": "An absolute path: under an app's volumes (/data/config.yml), or in a site's own files (/releases/app.dmg).", "scope": "hohenheim"},
   "app_file_content": {"text": "Content", "scope": "hohenheim"},
-  "app_file_content_help": {"text": "The file's new text; left out, the file is written empty.", "scope": "hohenheim"},
+  "app_file_content_help": {"text": "The file's new text, written exactly as given: blank lines, spaces, line endings and a missing final newline are kept. Left out, the file is written empty.", "scope": "hohenheim"},
   "app_file_to": {"text": "New path", "scope": "hohenheim"},
   "app_file_to_help": {"text": "The new absolute path, in the same app's volumes or site's files; something already there is refused.", "scope": "hohenheim"},
   "app_file_read": {"text": "Read file", "scope": "hohenheim"},
@@ -22660,5 +22660,12 @@
   "spam_service_set": {"text": "{$actor} chose the spam service this Hohenheim uses", "scope": "hohenheim", "target": "happened"},
   "spam_service_test": {"text": "{$actor} tested the spam service", "scope": "hohenheim", "target": "happened"},
   "spam_service_address": {"text": "Address", "scope": "hohenheim_field"},
-  "spam_service_use": {"text": "Spam service", "scope": "hohenheim_field"}
+  "spam_service_use": {"text": "Spam service", "scope": "hohenheim_field"},
+  "coming_back": {"text": "Coming back", "scope": "app_health"},
+  "coming_back_detail": {"text": "Hohenheim started again and has not checked yet whether it still runs; that check, which brings apps back, is the first thing it does.", "scope": "app_health"},
+  "read_coming_back": {"text": "coming back: Hohenheim started again and has not checked it yet", "scope": "app_health"},
+  "finding_helper_update_available": {"text": "Its privileged helper is version {$installed}, which does all this Hohenheim asks of it. Version {$newest} exists; it only drops what this Hohenheim no longer calls. Update it when convenient with: {$command}", "scope": "host_check"},
+  "back_up_app_now": {"text": "Back up now, in the background", "scope": "instance"},
+  "back_up_app_now_step": {"text": "Back the app's volumes up to its backup target", "scope": "instance"},
+  "back_up_app_now_done": {"text": "Backed up as {$backup}", "scope": "instance"}
 }

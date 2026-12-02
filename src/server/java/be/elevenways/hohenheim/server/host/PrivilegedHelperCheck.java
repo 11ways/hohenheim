@@ -50,14 +50,19 @@ public final class PrivilegedHelperCheck {
             return null;
         }
         if (standing.level()) {
-            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_PASS, false,
-                PreflightFinding.HELPER_LEVEL.with("installed", standing.installed()));
+            // A helper that lacks nothing is no finding to act on: a newer text only drops what this Hohenheim no
+            // longer calls, so it is a quiet line with the command, never the attention list (R13: version 2 read
+            // "behind" a version 3 that only removed a verb).
+            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_PASS, false, standing.newerExists()
+                ? PreflightFinding.HELPER_UPDATE_AVAILABLE.with("installed", standing.installed(), "newest",
+                    PrivilegedHelper.VERSION, "command", command)
+                : PreflightFinding.HELPER_LEVEL.with("installed", standing.installed()));
         }
         PreflightFinding.Found found = standing.missing()
             ? PreflightFinding.HELPER_MISSING.with("command", command)
             : standing.ungranted() ? PreflightFinding.HELPER_UNGRANTED.with("command", command)
             : PreflightFinding.HELPER_OLDER.with("installed", standing.installed(), "needed",
-                PrivilegedHelper.VERSION, "command", command);
+                PrivilegedHelper.needed(), "command", command);
         return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false, found);
     }
 

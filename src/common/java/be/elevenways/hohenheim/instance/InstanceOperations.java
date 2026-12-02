@@ -155,6 +155,30 @@ public final class InstanceOperations {
         .register();
 
     /**
+     * {@link #BACKUP} as a background run, for a caller that cannot hold its call for a whole backup: the run's code
+     * answers at once and its read says when it is done (R11 P3: back_up held a tool call for four minutes and
+     * answered no run). Answers the backup's id, as BACKUP does.
+     *
+     * AIDEV-NOTE: a twin of BACKUP, not BACKUP made background, for the reason {@code DatabaseParts.BACK_UP_NOW} is
+     * one: BACKUP is a schedule step, and a step's outcome is its handler's answer, which a queued run has none of
+     * (SchedulePlacements refuses a background operation). Both run the one funnel, InstanceBackups.backupNow.
+     */
+    public static final Operation<Row, Void, Integer> BACK_UP_NOW =
+        Operation.declare(HohenheimIds.id("back_up_instance_now"))
+            .happened(OperationSentences.of("backup_instance"))
+            .label(HohenheimMicrocopy.INSTANCE.of("back_up_app_now"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("backup_instance_description"))
+            .icon(Icon.of("box-archive"))
+            .one(INSTANCE)
+            .gate(gate(HohenheimCapabilities.BACKUPS))
+            .result(Integer.class)
+            .command(COMMAND_FACET)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .background(OperationSteps.of(
+                OperationSteps.step("back_up", HohenheimMicrocopy.INSTANCE.of("back_up_app_now_step"))))
+            .register();
+
+    /**
      * Registers the app's push webhook at the git provider its source is bound to; true when it was created rather
      * than brought up to date. Gated on CONFIG, as it stores the webhook secret when the app has none and changes what
      * the forge sends where, and an operator verb besides ({@link HohenheimSources#OPERATOR}).

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimActivityAction;
@@ -15,12 +16,16 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler.Verdict;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.task.ReconcileInstanceStatus;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.RecordStatus;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.task.ScheduleDeclaration;
+import be.elevenways.zenit.common.task.ScheduleKind;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -452,6 +457,31 @@ class InstanceStatusReconcileTest {
             assertThat(InstanceModel.stoppageCauseOf(Models.get(InstanceModel.class).findById(id)))
                 .as("step 3: a restarted workload stores no exit cause")
                 .isNull();
+
+            // 4. (R12/R13 P11) After a controller start every word the record holds is an earlier process's: until
+            //    this sweep judged it, its read says it is coming back, never running. Red on fee07841a: the read said
+            //    the stored "running" for about 25 s while no container existed.
+            Instant before = Instant.parse("2020-01-01T00:00:00Z");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                .assign(InstanceModel.STATUS_OBSERVED_AT, before).assign(InstanceModel.UPDATED_AT, before)
+                .assign(InstanceModel.STARTED_AT, before).updateAll();
+            assertThat(InstanceStatusReconciler.comingBack(Models.get(InstanceModel.class).findById(id)))
+                .as("step 4: not judged since this controller started").isTrue();
+            assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+                .get(InstanceModel.STATUS.getName()))
+                .as("step 4: THE ASSERTION, its read says it is coming back, in words")
+                .startsWith("coming back").doesNotContain(InstanceModel.STATUS_RUNNING);
+
+            // 5. The sweep judges it: the daemon answers running, and the read says running again.
+            assertThat(reconciler.reconcile(id).verdict()).as("step 5: confirmed").isEqualTo(Verdict.CONFIRMED);
+            assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+                .get(InstanceModel.STATUS.getName())).as("step 5: judged, it reads running")
+                .isEqualTo(InstanceModel.STATUS_RUNNING);
+
+            // 6. That sweep is the first thing after a start, not the next two-minute tick. Red on fee07841a: a
+            //    fallback cron only.
+            assertThat(new ReconcileInstanceStatus().schedules()).extracting(ScheduleDeclaration::kind)
+                .as("step 6: THE ASSERTION, it fires at boot").contains(ScheduleKind.BOOT_AND_CRON);
         });
     }
 

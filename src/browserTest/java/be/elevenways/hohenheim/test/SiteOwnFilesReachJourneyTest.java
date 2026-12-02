@@ -377,6 +377,25 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         assertThat(storage.resolve(SiteFiles.prefixOf(siteId)).resolve("docs/Read me.txt"))
             .as("step 2: stored under the site's keys").hasContent("hello " + tag);
 
+        // 2b. (R12/R13 P10) A file's content is text kept byte for byte, never a list of lines: the tool asks for one
+        //     text, and blank lines, trailing spaces, CRLF and a missing final newline are written and read back as
+        //     sent. Red on fee07841a: content was declared one entry per line, so its schema asked for a list whose
+        //     blank entries and final newline the shared coercion left out.
+        Map<?, ?> writeArguments = (Map<?, ?>) own.tools().stream()
+            .filter(tool -> "file_write".equals(tool.get("name"))).findFirst().orElseThrow()
+            .get("inputSchema");
+        assertThat(((Map<?, ?>) ((Map<?, ?>) writeArguments.get("properties")).get("content")).get("type"))
+            .as("step 2b: THE ASSERTION, the content is one text").isEqualTo("string");
+        String exact = "first line  \r\n\r\n\n  indented\t\n\nlast line, no newline " + tag;
+        McpHttpSession.Answer exactWrite = own.call("file_write", Map.of("code", code, "path", "/docs/exact.txt",
+            "content", exact));
+        assertThat(exactWrite.error()).as("step 2b: " + exactWrite.text()).isFalse();
+        assertThat(Files.readAllBytes(storage.resolve(SiteFiles.prefixOf(siteId)).resolve("docs/exact.txt")))
+            .as("step 2b: written byte for byte").isEqualTo(exact.getBytes(StandardCharsets.UTF_8));
+        assertThat(own.call("file_read", Map.of("code", code, "path", "/docs/exact.txt")).text())
+            .as("step 2b: and read back equal").contains(exact);
+        assertThat(own.call("file_delete", Map.of("code", code, "path", "/docs/exact.txt")).error())
+            .as("step 2b: the folder holds only step 2's file again").isFalse();
         // 3. A folder reads as its entries, a file as its text.
         McpHttpSession.Answer listing = own.call("file_read", Map.of("code", code, "path", "/docs"));
         assertThat(listing.error()).as("step 3: " + listing.text()).isFalse();

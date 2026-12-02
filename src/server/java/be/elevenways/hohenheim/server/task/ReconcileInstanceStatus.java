@@ -61,8 +61,13 @@ public class ReconcileInstanceStatus extends ScheduledTask {
         // DockerReconciler.sweepAll already uses) is the answer there, NOT a rarer sweep.
         //
         // Gated on INSTANCES: the role that owns the workloads whose status this is.
+        //
+        // AIDEV-NOTE: boot AND cron since R12/R13 P11: after a reboot every record still claims what it ran, and the
+        // crash policy's restart is this sweep's correction, so its first run is the first thing after start, never
+        // the next two-minute tick; until it judged a record, that record's reads say it is coming back
+        // (InstanceStatusReconciler.comingBack).
         return HohenheimRoles.schedulesWhen(
-            List.of(ScheduleDeclaration.fallback("*/2 * * * *")),
+            List.of(ScheduleDeclaration.bootAndCron("*/2 * * * *")),
             HohenheimRoles.Role.INSTANCES);
     }
 

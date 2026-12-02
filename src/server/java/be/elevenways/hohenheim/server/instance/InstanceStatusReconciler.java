@@ -502,4 +502,32 @@ public final class InstanceStatusReconciler {
         return state == null || InstanceModel.INSTALL_NONE.equals(state)
             || InstanceModel.INSTALL_INSTALLED.equals(state);
     }
+
+    /**
+     * Whether a record claims a live workload this controller has not judged since it started: every word it holds
+     * about it was written by an earlier process, so it may name a container a reboot took away (R12/R13 P11). Its
+     * reads say it is coming back until this sweep, which fires first at boot, observes it or a deploy stamps it.
+     *
+     * AIDEV-NOTE: {@link BootSettle#processStart}'s cross-controller caveat holds here too, harmlessly: a read is no
+     * write, and the controller running the workloads' host stamps {@code status_observed_at} every sweep. A row read
+     * without those columns is not judged at all (false), never said to be coming back on a guess.
+     */
+    public static boolean comingBack(@NonNull Row instance) {
+        Object status = instance.get(InstanceModel.STATUS);
+        if (!InstanceModel.STATUS_RUNNING.equals(status) && !InstanceModel.STATUS_STARTING.equals(status)) {
+            return false;
+        }
+        if (!instance.has(InstanceModel.STATUS_OBSERVED_AT.getName())
+                || !instance.has(InstanceModel.UPDATED_AT.getName())
+                || !instance.has(InstanceModel.STARTED_AT.getName())) {
+            return false;
+        }
+        for (Instant written : new Instant[] {instance.get(InstanceModel.STATUS_OBSERVED_AT),
+                instance.get(InstanceModel.UPDATED_AT), instance.get(InstanceModel.STARTED_AT)}) {
+            if (BootSettle.writtenByThisProcess(written)) {
+                return false;
+            }
+        }
+        return true;
+    }
 }
