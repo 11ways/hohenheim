@@ -17,6 +17,8 @@
     every refusal drew an empty page with nothing but the tabs on it. -#}
 {% declare error: String = "" %}
 {% declare maxFileSize: String = "" %}
+{#- A site's own files: their limit, their use, where they are kept and the room left there (SiteFiles.Room). -#}
+{% declare siteRoom: String = "" %}
 {% declare editPath: String = "" %}
 {% declare editContent: String = "" %}
 {% declare actionTarget: RouteTarget %}
@@ -59,6 +61,7 @@
     {% /if %}
 
     {% if error != "" %}<pl-alert variant="destructive" data-files-error="1">{{ error }}</pl-alert>{% /if %}
+    {% if siteRoom != "" %}<p data-site-files-room="1">{{ siteRoom }}</p>{% /if %}
 
     {% if volumes %}
         <pl-breadcrumb>

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.tls;
 
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.net.Hostnames;
+import be.elevenways.hohenheim.server.dns.AuthoritativeAddresses;
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.protoblast.common.cache.Cache;
@@ -37,6 +38,7 @@ import java.util.concurrent.TimeoutException;
  * NAT) is a name that resolves elsewhere UNKNOWN: its public address may be the one the name resolves to. Resolution
  * goes through core's installed outbound network (the system resolver; an OutboundFixture in a test), the one every
  * outbound fetch resolves with.
+ * The certificate pre-check is the exception: it asks the name's own nameservers ({@link #atSource}), never a cache.
  *
  * @author Jelle De Loecker
  * @since  0.2.0
@@ -99,7 +101,8 @@ public final class HostnameReach {
      * Where {@code hostname} points, reusing an answer from the last minute, waiting at most {@link #LOOKUP_WAIT_MS}.
      *
      * AIDEV-NOTE: for what an operator READS (a wizard summary, a list cell), where a lookup per render would resolve
-     * DNS on every page. A decision that acts on the answer (the certificate order's pre-check) calls {@link #of}.
+     * DNS on every page. A decision that acts on the answer (the certificate order's pre-check) calls
+     * {@link #atSource}, which asks the name's own nameservers instead of any cache.
      */
     public static @NonNull Reach recent(@NonNull String hostname) {
         return recent(hostname, LOOKUP_WAIT_MS);
@@ -186,8 +189,7 @@ public final class HostnameReach {
     public static void forget(@NonNull String hostname) {
         RECENT.remove(hostname.trim().toLowerCase(Locale.ROOT));
     }
-
-    /** @return where {@code hostname} points, judged against this host's own addresses */
+    /** @return where {@code hostname} points by the system resolver, judged against this host's own addresses */
     public static @NonNull Reach of(@NonNull String hostname) {
         Own own = ownAddresses();
         InetAddress[] resolved;
@@ -197,14 +199,52 @@ public final class HostnameReach {
             return new Reach(Verdict.UNRESOLVED, List.of(), own.declared());
         }
         List<String> addresses = new ArrayList<>();
-        boolean here = false;
         for (InetAddress address : resolved) {
-            String text = address.getHostAddress();
-            addresses.add(text);
-            here |= own.addresses().contains(text);
+            addresses.add(address.getHostAddress());
         }
+        return judged(addresses, own);
+    }
+
+    /**
+     * Where the name's own nameservers say it points.
+     *
+     * @param reach     the agreed answer judged as {@link #of} judges one, or null when it is not settled
+     * @param asked     what each nameserver answered, null when nothing was asked
+     */
+    public record AtSource(@Nullable Reach reach, AuthoritativeAddresses.@Nullable Asked asked) {
+    }
+
+    /**
+     * Where {@code hostname} points NOW, by its own nameservers ({@link AuthoritativeAddresses}): the answer a decision
+     * acts on. A host that declares no public address refuses nothing on reach, so nothing is asked for it.
+     *
+     * @return the agreed answer judged against this host's addresses; unsettled (no reach) when the servers that
+     *     answered disagree or none answered
+     */
+    public static @NonNull AtSource atSource(@NonNull String hostname) {
+        Own own = ownAddresses();
+        if (!own.declared()) {
+            return new AtSource(new Reach(Verdict.UNKNOWN, List.of(), false), null);
+        }
+        AuthoritativeAddresses.Asked asked = AuthoritativeAddresses.of(hostname);
+        if (asked.zone() == null) {
+            return new AtSource(new Reach(Verdict.UNRESOLVED, List.of(), true), asked);
+        }
+        AuthoritativeAddresses.Answer agreed = asked.agreed();
+        if (agreed == null || agreed.addresses() == null || agreed.alias() != null) {
+            return new AtSource(null, asked);
+        }
+        return new AtSource(judged(agreed.addresses(), own), asked);
+    }
+
+    /** @return the verdict for a name resolving to these addresses, against this host's own */
+    private static @NonNull Reach judged(@NonNull List<String> addresses, @NonNull Own own) {
         if (addresses.isEmpty()) {
             return new Reach(Verdict.UNRESOLVED, List.of(), own.declared());
+        }
+        boolean here = false;
+        for (String address : addresses) {
+            here |= own.addresses().contains(address);
         }
         Verdict verdict = here ? Verdict.POINTS_HERE
             : own.comparable() ? Verdict.POINTS_ELSEWHERE : Verdict.UNKNOWN;

@@ -114,13 +114,9 @@ public class HohenheimEndpoints {
         .build();
 
     // --- Rate limits: expensive or upstream-quota-bound operations. ---
-    // The LE request burns Let's Encrypt quota; db dump/restore stream whole
-    // databases; deploys spawn builds. Keyed per principal (per IP for
-    // anonymous rejects) so one runaway client cannot starve the rest.
-    public static final RateLimitPolicy LE_REQUEST_LIMIT =
-        RateLimitPolicy.of(5, Duration.ofHours(1))
-            .keyBy(RateLimitPolicy.KeyBy.PRINCIPAL_OR_IP)
-            .named("hh_le_request");
+    // Db dump/restore stream whole databases; deploys spawn builds. Keyed per principal (per IP for anonymous
+    // rejects) so one runaway client cannot starve the rest. The certificate order budget lives with the orders
+    // (server tls CertificateOrderBudget), where who the caller is decides it.
 
     private static final RateLimitPolicy DOWNLOAD_LIMIT =
         RateLimitPolicy.of(30, Duration.ofMinutes(1))

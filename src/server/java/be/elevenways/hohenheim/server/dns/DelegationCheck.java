@@ -104,48 +104,12 @@ public final class DelegationCheck {
     public @NonNull Report check(@NonNull Name origin, @NonNull List<String> ourNs, long ourSerial) {
         List<Finding> findings = new ArrayList<>();
 
-        List<InetSocketAddress> parents;
-        try {
-            parents = this.lookup.parentNameservers(origin);
-        }
-        catch (Exception e) {
-            parents = List.of();
-        }
-        Message referral = null;
-        for (InetSocketAddress parent : parents) {
-            referral = query(parent, origin, Type.NS);
-            if (referral != null) {
-                break;
-            }
-        }
-        if (referral == null) {
+        Map<String, List<InetSocketAddress>> delegated = delegationOf(origin);
+        if (delegated == null) {
             return report(findings, new Finding(DelegationVerdict.PARENT_UNREACHABLE, plain(origin)));
-        }
-
-        // The parent answers a delegation as a referral (AUTHORITY) or, when it also hosts
-        // the child, authoritatively (ANSWER); glue rides ADDITIONAL either way.
-        Map<String, List<InetSocketAddress>> delegated = new LinkedHashMap<>();
-        for (int section : new int[] {Section.ANSWER, Section.AUTHORITY}) {
-            for (Record record : referral.getSection(section)) {
-                if (record instanceof NSRecord ns && record.getName().equals(origin)) {
-                    delegated.computeIfAbsent(plain(ns.getTarget()), k -> new ArrayList<>());
-                }
-            }
         }
         if (delegated.isEmpty()) {
             return report(findings, new Finding(DelegationVerdict.NOT_DELEGATED, plain(origin)));
-        }
-        for (Record record : referral.getSection(Section.ADDITIONAL)) {
-            List<InetSocketAddress> glue = delegated.get(plain(record.getName()));
-            if (glue == null) {
-                continue;
-            }
-            if (record instanceof ARecord a) {
-                glue.add(new InetSocketAddress(a.getAddress(), this.lookup.nameserverPort()));
-            }
-            else if (record instanceof AAAARecord aaaa) {
-                glue.add(new InetSocketAddress(aaaa.getAddress(), this.lookup.nameserverPort()));
-            }
         }
 
         TreeSet<String> ours = new TreeSet<>();
@@ -168,12 +132,7 @@ public final class DelegationCheck {
                 if (inBailiwick) {
                     findings.add(new Finding(DelegationVerdict.MISSING_GLUE, name));
                 }
-                try {
-                    addresses = this.lookup.addressesOf(Name.fromString(name + "."));
-                }
-                catch (Exception e) {
-                    addresses = List.of();
-                }
+                addresses = addressesOf(name);
             }
             Long served = null;
             for (InetSocketAddress address : addresses) {
@@ -204,6 +163,66 @@ public final class DelegationCheck {
         return new Report(worst, List.copyOf(findings));
     }
 
+    /**
+     * The zone's delegation as its PARENT's servers hand it out, recursion off: each delegated nameserver by its name,
+     * with the glue addresses the referral carried (empty for a name that came without glue).
+     *
+     * @return the delegated servers, empty when the parent delegates nothing at that name, or null when no parent
+     *         server answered
+     */
+    @Nullable Map<String, List<InetSocketAddress>> delegationOf(@NonNull Name origin) {
+        List<InetSocketAddress> parents;
+        try {
+            parents = this.lookup.parentNameservers(origin);
+        }
+        catch (Exception e) {
+            parents = List.of();
+        }
+        Message referral = null;
+        for (InetSocketAddress parent : parents) {
+            referral = query(parent, origin, Type.NS);
+            if (referral != null) {
+                break;
+            }
+        }
+        if (referral == null) {
+            return null;
+        }
+        // The parent answers a delegation as a referral (AUTHORITY) or, when it also hosts
+        // the child, authoritatively (ANSWER); glue rides ADDITIONAL either way.
+        Map<String, List<InetSocketAddress>> delegated = new LinkedHashMap<>();
+        for (int section : new int[] {Section.ANSWER, Section.AUTHORITY}) {
+            for (Record record : referral.getSection(section)) {
+                if (record instanceof NSRecord ns && record.getName().equals(origin)) {
+                    delegated.computeIfAbsent(plain(ns.getTarget()), k -> new ArrayList<>());
+                }
+            }
+        }
+        for (Record record : referral.getSection(Section.ADDITIONAL)) {
+            List<InetSocketAddress> glue = delegated.get(plain(record.getName()));
+            if (glue == null) {
+                continue;
+            }
+            if (record instanceof ARecord a) {
+                glue.add(new InetSocketAddress(a.getAddress(), this.lookup.nameserverPort()));
+            }
+            else if (record instanceof AAAARecord aaaa) {
+                glue.add(new InetSocketAddress(aaaa.getAddress(), this.lookup.nameserverPort()));
+            }
+        }
+        return delegated;
+    }
+
+    /** @return the addresses a delegated nameserver without glue resolves to, empty when it resolves to none */
+    @NonNull List<InetSocketAddress> addressesOf(@NonNull String nameserver) {
+        try {
+            return this.lookup.addressesOf(Name.fromString(nameserver + "."));
+        }
+        catch (Exception e) {
+            return List.of();
+        }
+    }
+
     /** @return the SOA serial the server answers AUTHORITATIVELY, or null for anything else */
     private static @Nullable Long authoritativeSerial(@NonNull InetSocketAddress server,
                                                       @NonNull Name origin) {
@@ -220,8 +239,7 @@ public final class DelegationCheck {
     }
 
     /** A non-recursive query; null on transport failure or a server error rcode. */
-    private static @Nullable Message query(@NonNull InetSocketAddress server, @NonNull Name name,
-                                           int type) {
+    static @Nullable Message query(@NonNull InetSocketAddress server, @NonNull Name name, int type) {
         try {
             SimpleResolver resolver = new SimpleResolver(server);
             resolver.setTimeout(QUERY_TIMEOUT);

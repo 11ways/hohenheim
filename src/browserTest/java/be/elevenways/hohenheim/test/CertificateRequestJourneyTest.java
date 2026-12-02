@@ -8,8 +8,11 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
+import be.elevenways.hohenheim.server.dns.DelegationLookup;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.tls.AcmeProblem;
+import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
+import be.elevenways.hohenheim.server.tls.HostnameReach;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -17,21 +20,28 @@ import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.http.RateLimitMiddleware;
+import be.elevenways.zenit.server.operation.CallerBudgets;
 import be.elevenways.zenit.test.support.OutboundFixture;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Getting a Let's Encrypt certificate from the admin: offered dead while Let's Encrypt is off, refused before any
- * order when a name visibly points elsewhere, the typed input kept, and failures told as sentences.
+ * order when the name's own nameservers say it points elsewhere or do not agree, never on what a resolver's cache
+ * still holds, the typed input kept, a refused order costing nothing, and failures told as sentences.
  *
- * AIDEV-NOTE: nothing here reaches Let's Encrypt: every step is refused before AcmeService places an order.
+ * AIDEV-NOTE: nothing here reaches Let's Encrypt: every step is refused before AcmeService places an order. The
+ * name's nameservers are two loopback servers (127.0.0.1 and 127.0.0.2 on one port) its parent delegates to.
  *
  * @author Jelle De Loecker
  * @since  0.2.0
@@ -61,6 +71,10 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
         var servers = Models.get(HostModel.class);
         Row local = servers.findById(HostModel.localHostId());
         String declared = local.get(HostModel.PUBLIC_IPV4);
+        DelegationLookup lookupWas = DelegationLookup.SEAM.installed();
+        FakeNameserver ns1 = null;
+        FakeNameserver ns2 = null;
+        FakeNameserver parent = null;
         try {
             // 1. Let's Encrypt is switched off: the certificate list offers the request dead, with the reason, and a
             //    submit is refused before anything is written.
@@ -73,23 +87,68 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
             HttpResponse<String> off = request("off.request-journey.test");
             assertThat(off.statusCode()).as("step 1: a submit while off is refused").isGreaterThanOrEqualTo(400);
             assertThat(certificateNamed("off.request-journey.test")).as("step 1: and no order was written").isNull();
-
-            // 2. Switched on, a name that resolves to an address this host does not declare is refused before an
-            //    order, with where it points, and the typed name is kept in the redrawn input.
+            // 2. Switched on, a name its own nameservers say points to an address this host does not declare is refused
+            //    before an order, with where it points, and the typed name is kept in the redrawn input.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, true);
             local.set(HostModel.PUBLIC_IPV4, "203.0.113.10");
             servers.save(local);
-            try (OutboundFixture elsewhereDns = OutboundFixture.route("elsewhere.request-journey.test", 9)) {
-                String pointsTo = elsewhereDns.publicAddress().getHostAddress();
-                HttpResponse<String> elsewhere = request("elsewhere.request-journey.test");
-                assertThat(elsewhere.statusCode()).as("step 2: refused as input").isEqualTo(422);
-                assertThat(elsewhere.body()).as("step 2: naming where the name points")
-                    .contains("elsewhere.request-journey.test does not point here yet, it points to " + pointsTo);
-                assertThat(elsewhere.body()).as("step 2: the typed name is redrawn")
-                    .contains("elsewhere.request-journey.test");
+            ns1 = FakeNameserver.started();
+            ns2 = FakeNameserver.startedOn("127.0.0.2", ns1.port());
+            parent = FakeNameserver.parent("test", "request-journey.test", Map.of(
+                "ns1.request-journey.test", "127.0.0.1", "ns2.request-journey.test", "127.0.0.2"));
+            FakeDelegationLookup lookup = new FakeDelegationLookup(ns1.port());
+            lookup.parents = List.of(parent.address());
+            DelegationLookup.SEAM.install(lookup);
+            // The order budget is spent to its last order: a refusal that spent one would leave none.
+            AccessContext operator = TenantConduits.operator();
+            for (int earlier = 1; earlier < CertificateOrderBudget.OPERATOR.requests(); earlier++) {
+                CallerBudgets.spend(CertificateOrderBudget.OPERATOR, operator, "test:spent_by_earlier_orders");
             }
-            assertThat(certificateNamed("elsewhere.request-journey.test")).as("step 2: and no order was written")
-                .isNull();
+            String elsewhereName = "elsewhere.request-journey.test";
+            for (FakeNameserver ns : List.of(ns1, ns2)) {
+                ns.serveAddresses("request-journey.test", 1, Map.of(elsewhereName, "198.51.100.7"));
+            }
+            HttpResponse<String> elsewhere = request(elsewhereName);
+            assertThat(elsewhere.statusCode()).as("step 2: refused as input").isEqualTo(422);
+            assertThat(elsewhere.body()).as("step 2: naming where its nameservers say the name points")
+                .contains(elsewhereName + " does not point here yet, it points to 198.51.100.7");
+            assertThat(elsewhere.body()).as("step 2: the typed name is redrawn").contains(elsewhereName);
+            assertThat(certificateNamed(elsewhereName)).as("step 2: and no order was written").isNull();
+
+            // 2b. A name whose nameservers both answer this host while the host's resolver still holds the old
+            //     address (the Feeny move): the pre-check lets it through, and the next check refuses it instead.
+            String movedName = "moved.request-journey.test";
+            for (FakeNameserver ns : List.of(ns1, ns2)) {
+                ns.serveAddresses("request-journey.test", 2, Map.of(movedName, "203.0.113.10"));
+            }
+            try (OutboundFixture cached = OutboundFixture.route(movedName, 9)) {
+                assertThat(HostnameReach.of(movedName).verdict()).as("step 2b: the resolver still says elsewhere")
+                    .isEqualTo(HostnameReach.Verdict.POINTS_ELSEWHERE);
+                HttpResponse<String> moved = request(movedName);
+                assertThat(moved.body()).as("step 2b: not refused for where it points")
+                    .doesNotContain("does not point here").contains("does not serve " + movedName);
+            }
+
+            // 2c. Nameservers that disagree: refused, naming what each answered.
+            String splitName = "split.request-journey.test";
+            ns1.serveAddresses("request-journey.test", 3, Map.of(splitName, "203.0.113.10"));
+            ns2.serveAddresses("request-journey.test", 3, Map.of(splitName, "198.51.100.7"));
+            HttpResponse<String> split = request(splitName);
+            assertThat(split.statusCode()).as("step 2c: refused as input").isEqualTo(422);
+            assertThat(split.body()).as("step 2c: naming what each answered")
+                .contains("The nameservers of " + splitName + " do not give one answer for where it points yet")
+                .contains("ns1.request-journey.test: 203.0.113.10").contains("ns2.request-journey.test: 198.51.100.7");
+
+            // 2d. A nameserver that cannot be reached settles nothing, even where the other answers this host:
+            //     refused, naming what each answered.
+            ns2.stop();
+            HttpResponse<String> silent = request(splitName);
+            assertThat(silent.statusCode()).as("step 2d: refused as input").isEqualTo(422);
+            assertThat(silent.body()).as("step 2d: naming the one that answered and the silent one")
+                .contains("ns1.request-journey.test: 203.0.113.10").contains("ns2.request-journey.test: no answer");
+
+            // 2e. THE ASSERTION of the budget: none of these refusals spent an order, so the last one is still there.
+            assertThat(CertificateOrderBudget.spent(operator)).as("step 2e: an order is still left").isNull();
 
             // 3. A certificate with no manual DNS-01 order waiting offers no "Verify DNS", and says so.
             Row issued = Models.get(CertificateModel.class).createEmptyRow();
@@ -119,6 +178,11 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
             local = servers.findById(HostModel.localHostId());
             local.set(HostModel.PUBLIC_IPV4, declared);
             servers.save(local);
+            DelegationLookup.SEAM.restoreInstalled(lookupWas);
+            RateLimitMiddleware.limiter().clear();
+            for (FakeNameserver ns : Arrays.asList(ns1, ns2, parent)) {
+                if (ns != null) ns.stop();
+            }
         }
     }
 

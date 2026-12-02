@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.dns;
 
+import be.elevenways.protoblast.common.platform.PlatformSeam;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.xbill.DNS.Name;
 
@@ -13,6 +14,10 @@ import java.util.List;
  * loopback listeners.
  */
 public interface DelegationLookup {
+
+    /** The lookup the certificate pre-check asks a name's own nameservers through; a test points it at loopback. */
+    PlatformSeam<DelegationLookup> SEAM = PlatformSeam.withDefault(DelegationLookup.class,
+        SystemDelegationLookup.INSTANCE);
 
     /**
      * @return the parent zone's authoritative nameservers for {@code zone}, empty when the

@@ -16046,7 +16046,11 @@
     "scope": "certificate_request_error"
   },
   "order_budget_spent": {
-    "text": "U hebt zoveel certificaten besteld als een uur toelaat.",
+    "text": "U hebt zoveel certificaatbestellingen geplaatst als u voorlopig mag; de volgende kan over {$wait :duration style=hours precision=second}.",
+    "scope": "certificate_request_error"
+  },
+  "nameservers_unsettled": {
+    "text": "De naamservers van {$hostname} geven nog geen eensluidend antwoord over waar het naartoe wijst, dus werd niets besteld: {$answers}. Bestel opnieuw zodra ze allemaal het adres van deze server antwoorden.",
     "scope": "certificate_request_error"
   },
   "does_not_point_here": {
@@ -16841,7 +16845,7 @@
     "scope": "put_online"
   },
   "outcome_https_limited_note": {
-    "text": "Online op {$address} via HTTP. U hebt zoveel certificaten besteld als een uur toelaat; bestel dit later opnieuw vanaf het adres.",
+    "text": "Online op {$address} via HTTP. {$reason} Bestel dit dan opnieuw vanaf het adres.",
     "scope": "put_online"
   },
   "outcome_https_passthrough_note": {
@@ -22064,11 +22068,18 @@
   "storage": {"text": "Opslag", "scope": "hohenheim_field"},
   "files_kept_in": {"text": "Bestanden bewaard in", "scope": "hohenheim_field"},
   "site_storage": {"text": "De opslag waarin de eigen bestanden van deze site bewaard worden, een opslag genoemd bij haar code (BT3); leeg is de eigen map met sitebestanden van deze installatie. Kiest u een andere zonder Bestanden verplaatsen, dan blijven de bestanden waar ze zijn: de site serveert ze verder en zet nieuwe bestanden in de gekozen opslag.", "scope": "help"},
+  "own_files_limit": [
+    {"text": "Limiet eigen bestanden", "scope": "hohenheim_field"},
+    {"text": "Het meeste dat de eigen bestanden van deze site samen mogen bevatten; een upload die erover gaat wordt geheel geweigerd. Leeg neemt de standaard van deze server (Standaard bestanden per site in de instellingen). Alleen een beheerder wijzigt dit, en nooit tot onder wat de bestanden nu bevatten.", "scope": "help"}
+  ],
+  "site_room": {"text": ".match {$own :string}\nown {{Bewaard in {$place}: {$used :bytes} van de limiet van deze site van {$limit :bytes}, die een beheerder wijzigt; daar is {$free :bytes} vrij.}}\n* {{Bewaard in {$place}: {$used :bytes} van de standaardlimiet van deze server van {$limit :bytes}, die een beheerder voor deze site wijzigt; daar is {$free :bytes} vrij.}}", "scope": "instance_files"},
+  "site_room_unknown_free": {"text": ".match {$own :string}\nown {{Bewaard in {$place}: {$used :bytes} van de limiet van deze site van {$limit :bytes}, die een beheerder wijzigt; die opslag zegt niet hoeveel ruimte ze nog heeft.}}\n* {{Bewaard in {$place}: {$used :bytes} van de standaardlimiet van deze server van {$limit :bytes}, die een beheerder voor deze site wijzigt; die opslag zegt niet hoeveel ruimte ze nog heeft.}}", "scope": "instance_files"},
   "site_lead": {"text": "Deze bestanden worden op de adressen van deze site geserveerd, op hetzelfde pad: /releases/app.dmg hier is https://uw-adres/releases/app.dmg.", "scope": "instance_files"},
   "site_files_storage": {"text": "de opslag waarin de bestanden van deze site bewaard worden is niet beschikbaar op deze server", "scope": "site_fault"},
   "site_files_not_permitted": {"text": "U mag de bestanden van deze site niet bereiken", "scope": "violations"},
   "files_tree_path_refused": {"text": "Dat pad kan hier geen bestand bevatten: begin met /, laat de map bestaan en gebruik geen deel dat . of .. is of met een punt begint", "scope": "violations"},
-  "site_files_full": {"text": "Deze upload zou de bestanden van de site over hun limiet van {$bytes :bytes} brengen; verwijder eerst bestanden", "scope": "violations"},
+  "site_files_full": {"text": "Deze upload van {$incoming :bytes} zou de bestanden van de site over hun limiet van {$bytes :bytes} brengen, waarvan {$used :bytes} gebruikt is; verwijder eerst bestanden, of vraag een beheerder van deze server de Limiet eigen bestanden van de site te verhogen", "scope": "violations"},
+  "site_files_limit_below_use": {"text": "De bestanden van de site bevatten nu {$used :bytes}, meer dan een limiet van {$limit :bytes}; verwijder eerst bestanden of kies een grotere limiet", "scope": "violations"},
   "site_files_off": {"text": "Deze site serveert geen eigen bestanden; zet eerst Eigen bestanden serveren aan", "scope": "violations"},
   "site_files_storage_missing": {"text": "De opslag {$storage} waarin deze site haar bestanden bewaart is niet beschikbaar op deze server", "scope": "violations"},
   "sharing": {"text": "Delen en downloads", "scope": "form_section"},
@@ -22113,8 +22124,8 @@
   "column_last_fetched": {"text": "Laatst opgehaald", "scope": "traffic_screen"},
   "settings.hohenheim.files.site_files_directory.label": "Map met sitebestanden",
   "settings.hohenheim.files.site_files_directory.help": "De map op deze host met de bestanden van elke site die eigen bestanden serveert en geen andere opslag noemt.",
-  "settings.hohenheim.files.max_site_files_mb.label": "Max. bestanden per site",
-  "settings.hohenheim.files.max_site_files_mb.help": "Het meeste dat de eigen bestanden van een site samen mogen bevatten; een upload die dat zou overschrijden wordt geheel geweigerd.",
+  "settings.hohenheim.files.max_site_files_mb.label": "Standaard bestanden per site",
+  "settings.hohenheim.files.max_site_files_mb.help": "De limiet van de eigen bestanden van een site die er zelf geen noemt (Limiet eigen bestanden); een beheerder geeft een site meer of minder op de site zelf.",
   "server_column": {"text": "Server", "scope": "app_list"},
   "held_last_seen": [{"text": ".match {$day :string}\ntoday {{Laatst gezien {$at :time}}}\n* {{Laatst gezien {$at :datetime}}}", "scope": "app_list"}, {"text": ".match {$day :string}\ntoday {{laatst gezien {$at :time}}}\n* {{laatst gezien {$at :datetime}}}", "scope": "app_list", "case": "sentence"}],
   "held_never_seen": {"text": "Nooit geantwoord", "scope": "app_list"},

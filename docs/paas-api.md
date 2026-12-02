@@ -890,7 +890,8 @@ write the zone of every name (a stream-only name needs no route), else HTTP-01, 
 hostname that reaches its port 80; a wildcard needs DNS-01. The order is synchronous: **201** with the status when
 issued, **202** with the status when the order failed (the row exists, `failure` says why, and the renewal sweep
 retries it with the usual backoff). Rate limits: `hh_certificate_order` (20 per 10 minutes) on both writes, and an
-order that reaches the CA spends one of the key's `hh_le_request` orders (5 per hour), after the replay check: a
+order that reaches the CA spends one of the key's certificate orders (`hh_le_request_operator`, 50 per hour, for an
+administrator; `hh_le_request`, 5 per hour, for anyone else; `CertificateOrderBudget`), after the replay check: a
 refused order or a replay spends none,
 `hh_paas_read` on the reads.
 
@@ -945,11 +946,11 @@ serves the certificate; nothing about it is a requester-held order.
 The answer is the certificate projection above: **201** when issued, **202** when the
 order is written and waiting (a manual DNS-01 order). Poll `GET /api/v1/certificates/{id}`
 (`hoh certificate <id>`). A refused order is a 422 whose code is the dialog's: the input
-refusals above, `invalid_hostnames`, `does_not_point_here` / `does_not_resolve` (an
-HTTP-01 name that visibly points elsewhere), `proxy_unavailable`, the authority's
-`hostname_not_served` / `hostname_not_managed` / `excluded_hostnames`, and the CA's own
-failure in its sentence. Rate limits: `hh_certificate_order` on the route, beside the
-operation's own `hh_le_request` budget (5 per hour per principal) the panel's orders spend.
+refusals above, `invalid_hostnames`, `does_not_point_here` / `does_not_resolve` /
+`nameservers_unsettled` (an HTTP-01 name its own nameservers say points elsewhere, or do not agree on),
+`proxy_unavailable`, the authority's `hostname_not_served` / `hostname_not_managed` / `excluded_hostnames`, and
+the CA's own failure in its sentence. Rate limits: `hh_certificate_order` on the route, beside the certificate order
+budget (`CertificateOrderBudget`: 50 per hour for an administrator, 5 for anyone else) the panel's orders spend.
 ## Environment variables are admin-only
 
 Project membership plus instance-manage scope would NOT be enough here.

@@ -13,13 +13,10 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.DnsZonePeerModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.cms.DnsAttention;
-import be.elevenways.hohenheim.server.dns.AxfrResponder;
 import be.elevenways.hohenheim.server.dns.DelegationCheck;
-import be.elevenways.hohenheim.server.dns.DelegationLookup;
 import be.elevenways.hohenheim.server.dns.DnsDelegationHealth;
 import be.elevenways.hohenheim.server.dns.DnsFederationTrace;
 import be.elevenways.hohenheim.server.dns.DnsNotifier;
-import be.elevenways.hohenheim.server.dns.DnsResponder;
 import be.elevenways.hohenheim.server.dns.DnsSecondaryFreshness;
 import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
@@ -40,19 +37,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.xbill.DNS.ARecord;
-import org.xbill.DNS.DClass;
-import org.xbill.DNS.NSRecord;
 import org.xbill.DNS.Name;
-import org.xbill.DNS.Record;
-import org.xbill.DNS.SOARecord;
 import org.xbill.DNS.TSIG;
 import org.xbill.DNS.Type;
 import org.xbill.DNS.ZoneTransferIn;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -408,7 +399,7 @@ class DnsFederationHealthTest {
         FakeNameserver staleNs = FakeNameserver.serving(ORIGIN, 1);
         Row channel = subscribe("delegation-watch", NotificationEvents.DNS_DELEGATION_BROKEN);
         Models.get(DeliveryModel.class).find().delete();
-        TestLookup lookup = new TestLookup(ownPort);
+        FakeDelegationLookup lookup = new FakeDelegationLookup(ownPort);
         lookup.parents = List.of(parent.address());
         lookup.addresses.put("ns2.elsewhere.test", List.of(staleNs.address()));
         DelegationCheck check = new DelegationCheck(lookup);
@@ -522,101 +513,6 @@ class DnsFederationHealthTest {
     // ------------------------------------------------------------------
     // Fixtures
     // ------------------------------------------------------------------
-
-    /** A lookup that answers from maps, and glues onto this instance's own listener port. */
-    private static final class TestLookup implements DelegationLookup {
-        List<InetSocketAddress> parents = List.of();
-        final Map<String, List<InetSocketAddress>> addresses = new HashMap<>();
-        private final int port;
-
-        TestLookup(int port) {
-            this.port = port;
-        }
-
-        @Override
-        public List<InetSocketAddress> parentNameservers(Name zone) {
-            return this.parents;
-        }
-
-        @Override
-        public List<InetSocketAddress> addressesOf(Name nameserver) {
-            return this.addresses.getOrDefault(nameserver.toString(true), List.of());
-        }
-
-        @Override
-        public int nameserverPort() {
-            return this.port;
-        }
-    }
-
-    /** A detached nameserver on loopback whose zone content can be swapped between steps. */
-    private static final class FakeNameserver {
-        private final DnsZoneStore store = DnsZoneStore.createDetached();
-        private final DnsServer server;
-
-        private FakeNameserver() throws Exception {
-            this.server = new DnsServer(new DnsResponder(this.store),
-                new AxfrResponder(this.store, (zone, requested) -> null));
-            this.server.start("127.0.0.1", 0);
-        }
-
-        /** A server answering {@code origin} authoritatively at the given serial. */
-        static FakeNameserver serving(String origin, long serial) throws Exception {
-            FakeNameserver fake = new FakeNameserver();
-            fake.serve(origin, serial);
-            return fake;
-        }
-
-        /** A parent-zone server delegating {@code child} to the given NS names (value = glue A, or null). */
-        static FakeNameserver parent(String parentOrigin, String child, Map<String, String> delegation)
-                throws Exception {
-            FakeNameserver fake = new FakeNameserver();
-            fake.delegate(parentOrigin, child, delegation);
-            return fake;
-        }
-
-        void serve(String origin, long serial) throws Exception {
-            Name originName = Name.fromString(origin + ".");
-            List<Record> records = new ArrayList<>();
-            records.add(new SOARecord(originName, DClass.IN, 3600,
-                Name.fromString("ns1." + origin + "."), Name.fromString("hostmaster." + origin + "."),
-                serial, 7200, 3600, 1209600, 300));
-            records.add(new NSRecord(originName, DClass.IN, 3600, Name.fromString("ns1." + origin + ".")));
-            records.add(new ARecord(Name.fromString("www." + origin + "."), DClass.IN, 3600,
-                InetAddress.getByName("198.51.100.20")));
-            this.store.injectPrimarySnapshot(DnsZoneStore.snapshotFromTransfer(9100, origin, records));
-        }
-
-        void delegate(String parentOrigin, String child, Map<String, String> delegation) throws Exception {
-            Name parentName = Name.fromString(parentOrigin + ".");
-            Name childName = Name.fromString(child + ".");
-            List<Record> records = new ArrayList<>();
-            records.add(new SOARecord(parentName, DClass.IN, 3600,
-                Name.fromString("a.parent.test."), Name.fromString("hostmaster.parent.test."),
-                1, 7200, 3600, 1209600, 300));
-            records.add(new NSRecord(parentName, DClass.IN, 3600, Name.fromString("a.parent.test.")));
-            for (Map.Entry<String, String> entry : delegation.entrySet()) {
-                Name ns = Name.fromString(entry.getKey() + ".");
-                records.add(new NSRecord(childName, DClass.IN, 3600, ns));
-                if (entry.getValue() != null) {
-                    records.add(new ARecord(ns, DClass.IN, 3600, InetAddress.getByName(entry.getValue())));
-                }
-            }
-            this.store.injectPrimarySnapshot(DnsZoneStore.snapshotFromTransfer(9200, parentOrigin, records));
-        }
-
-        int port() {
-            return this.server.getUdpPort();
-        }
-
-        InetSocketAddress address() {
-            return new InetSocketAddress("127.0.0.1", port());
-        }
-
-        void stop() {
-            this.server.stop();
-        }
-    }
 
     private static Row zone() {
         return Models.get(DnsZoneModel.class).findById(zoneId);

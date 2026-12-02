@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.test;
 
-import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.CallerBudgets;
@@ -55,8 +55,8 @@ class RateLimitBudgetIsolationTest extends HohenheimHttpTestBase {
         // 2. The admin's hour of orders is spent, as the orders of earlier classes of a combined run spend it, and the
         //    same malformed order is now refused 429 before its email is judged.
         AccessContext admin = TenantConduits.operator();
-        for (int i = 0; i < HohenheimEndpoints.LE_REQUEST_LIMIT.requests(); i++) {
-            CallerBudgets.spend(HohenheimEndpoints.LE_REQUEST_LIMIT, admin, "test:spent_by_earlier_orders");
+        for (int i = 0; i < CertificateOrderBudget.OPERATOR.requests(); i++) {
+            CallerBudgets.spend(CertificateOrderBudget.OPERATOR, admin, "test:spent_by_earlier_orders");
         }
         assertThat(request().statusCode()).as("step 2: the spent budget refuses the admin within this test")
             .isEqualTo(429);

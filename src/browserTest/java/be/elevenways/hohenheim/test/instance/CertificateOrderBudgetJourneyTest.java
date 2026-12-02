@@ -1,6 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
-import be.elevenways.hohenheim.HohenheimEndpoints;
+import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.CertificateModel;
@@ -35,7 +35,10 @@ import be.elevenways.zenit.server.http.RateLimitMiddleware;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.CallerBudgets;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.hohenheim.test.ApiSupport;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -52,21 +55,25 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Every way to order a certificate spends one hourly budget of the caller's: the certificate list's order, an
- * address row's, hostname_set, the panel's "Add address" form and the "Put online" wizard. Only an order that reaches
- * the certificate authority spends it: one Hohenheim refuses itself costs nothing. Once it is spent, the orders are
- * refused, while an address is still made and its answer, toast or outcome says why it has no certificate.
+ * Every way to order a certificate spends one budget of the caller's: the certificate list's order, an address row's,
+ * hostname_set, the panel's "Add address" form and the "Put online" wizard. Only an order that reaches the certificate
+ * authority spends it: one Hohenheim refuses itself costs nothing. An administrator's budget carries a server move
+ * (CertificateOrderBudget.OPERATOR), anyone else's stays small. Once it is spent, the orders are refused saying when
+ * the next is possible, while an address is still made and its answer, toast or outcome says why it has no
+ * certificate.
  *
- * AIDEV-NOTE: the hour is spent by manual DNS-01 orders, the one order the fake CA answers at once without any
- * challenge being met: each asks it for an order and waits for its records. Nothing after them reaches the CA.
+ * AIDEV-NOTE: the hour is spent by two manual DNS-01 orders, the one order the fake CA answers at once without any
+ * challenge being met, after the rest of the administrator's budget is spent as earlier orders would have. Nothing
+ * after them reaches the CA.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
  */
 class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
 
-    /** What an answer says when the budget, and nothing else, kept the certificate from being ordered. */
-    private static final String SPENT = "You have ordered as many certificates as an hour allows.";
+    /** How an answer starts when the budget, and nothing else, kept the certificate from being ordered. */
+    private static final String SPENT = "You have placed as many certificate orders as you may for now; the next is "
+        + "possible in ";
 
     @Test
     void everyOrderPathSharesTheCallersHourAndAnAddressIsStillMade() throws Exception {
@@ -103,9 +110,9 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
-            // 1. Orders Hohenheim refuses itself spend nothing: one more than the hour allows is refused for its email,
-            //    never for the budget.
-            for (int order = 1; order <= HohenheimEndpoints.LE_REQUEST_LIMIT.requests() + 1; order++) {
+            // 1. Orders Hohenheim refuses itself spend nothing: more than a person's whole budget is refused for its
+            //    email, never for the budget.
+            for (int order = 1; order <= CertificateOrderBudget.PERSON.requests() + 1; order++) {
                 McpHttpSession.Answer refused = admin.call("certificate_order", Map.of("hostnames",
                     List.of("refused" + order + "." + zone), "email", "not-an-email"));
                 assertThat(refused.error()).as("step 1: order " + order + " is refused " + refused.text()).isTrue();
@@ -113,8 +120,23 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             }
             assertThat(ca.requestCount("/new-order")).as("step 1: none of them asked the CA").isZero();
 
-            // 1b. The hour's orders, each reaching the CA: a manual DNS-01 order that then waits for its records.
-            for (int order = 1; order <= HohenheimEndpoints.LE_REQUEST_LIMIT.requests(); order++) {
+            // 1a. An administrator spends the administrator's budget, enough for a server move; a project's person
+            //     a small one of his own.
+            AccessContext operator = TenantConduits.operator();
+            UUID person = ApiSupport.user("order-budget-" + tag + "@live.test");
+            AccessContext personal = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(person, "p-" + person)));
+            assertThat(List.of(CertificateOrderBudget.of(operator), CertificateOrderBudget.of(personal)))
+                .as("step 1a: whose budget each spends").containsExactly(CertificateOrderBudget.OPERATOR,
+                    CertificateOrderBudget.PERSON);
+            assertThat(List.of(CertificateOrderBudget.OPERATOR.requests(), CertificateOrderBudget.PERSON.requests()))
+                .as("step 1a: 50 an hour for the administrator, 5 for a person").containsExactly(50, 5);
+
+            // 1b. The hour's orders: all but the last two spent as earlier orders would have, then two that each reach
+            //     the CA, a manual DNS-01 order that waits for its records.
+            for (int earlier = 1; earlier <= CertificateOrderBudget.OPERATOR.requests() - 2; earlier++) {
+                CallerBudgets.spend(CertificateOrderBudget.OPERATOR, operator, "test:spent_by_earlier_orders");
+            }
+            for (int order = 1; order <= 2; order++) {
                 String spending = "spend" + order + "." + zone;
                 hostnames.add(spending);
                 // A name is ordered only for an address this installation serves.
@@ -125,15 +147,16 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
                 assertThat(waiting.error()).as("step 1b: order " + order + " is placed " + waiting.text()).isFalse();
             }
             int ordered = ca.requestCount("/new-order");
-            assertThat(ordered).as("step 1b: each asked the CA once")
-                .isEqualTo(HohenheimEndpoints.LE_REQUEST_LIMIT.requests());
+            assertThat(ordered).as("step 1b: each asked the CA once").isEqualTo(2);
 
-            // 2. The next order from the certificate list is refused, and nothing is written.
+            // 2. The next order from the certificate list is refused, saying when the next is possible, and nothing is
+            //    written.
             String sixth = "sixth." + zone;
             hostnames.add(sixth);
             McpHttpSession.Answer listed = admin.call("certificate_order", Map.of("hostnames", List.of(sixth)));
             assertThat(listed.error()).as("step 2: refused " + listed.text()).isTrue();
-            assertThat(listed.text()).as("step 2: for the budget, not the email").doesNotContain("email");
+            assertThat(listed.text()).as("step 2: for the budget, saying when").contains(SPENT)
+                .doesNotContain("email");
             assertThat(CertificateCoverage.coveringCertificate(sixth)).as("step 2: no certificate").isNull();
 
             // 3. hostname_set with the wizard's default: the address is made, and the answer says the hour's orders
@@ -169,10 +192,10 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             FlashNotice toast = popFlash(added);
             assertThat(toast).as("step 5: a toast").isNotNull();
             assertThat(toastText(toast, "en")).as("step 5: in English")
-                .isEqualTo("Address " + byPanel + " is added. It has no certificate yet. " + SPENT
-                    + " Once that is solved, use Get a certificate on its row.");
+                .startsWith("Address " + byPanel + " is added. It has no certificate yet. " + SPENT)
+                .endsWith(". Once that is solved, use Get a certificate on its row.");
             assertThat(toastText(toast, "nl")).as("step 5: in Dutch")
-                .contains("U hebt zoveel certificaten besteld als een uur toelaat.");
+                .contains("U hebt zoveel certificaatbestellingen geplaatst als u voorlopig mag; de volgende kan over ");
             assertThat(Models.get(SiteDomainModel.class).find().where(SiteDomainModel.HOSTNAME.eq(byPanel)).first())
                 .as("step 5: the address is made").isNotNull();
             assertThat(CertificateCoverage.coveringCertificate(byPanel)).as("step 5: no certificate").isNull();
@@ -181,7 +204,6 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             //    hour's orders are spent.
             String byWizard = "wizard." + zone;
             hostnames.add(byWizard);
-            AccessContext operator = TenantConduits.operator();
             Map<String, Object> form = new LinkedHashMap<>();
             form.put(SiteModel.NAME.getName(), "budget-" + tag);
             form.put(PutOnline.HOSTNAME.getName(), byWizard);

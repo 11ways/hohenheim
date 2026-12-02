@@ -1874,8 +1874,9 @@ public class HohenheimSettings {
             .hostOnly()
             .defaultValue(4096)
             .byteSize(ByteUnit.MEGABYTE)
-            .description("The most one site's own files may hold together. An upload that would pass it is refused "
-                + "whole; the files already kept stay")
+            .description("The limit of a site's own files when the site names none of its own (its Own files limit, "
+                + "which an administrator sets on the site). An upload that would pass a site's limit is refused whole; "
+                + "the files already kept stay")
             .build();
     }
 

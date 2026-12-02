@@ -215,6 +215,7 @@ final class HohenheimDataTools {
         } else {
             response.line("binary file, " + read.size() + " bytes: not shown as text");
         }
+        if (read.room() != null) response.line(context.text().words(read.room().words()));
         return response.untrustedLine("volumes: ", "volumes", String.join(", ", read.roots()));
     }
 }

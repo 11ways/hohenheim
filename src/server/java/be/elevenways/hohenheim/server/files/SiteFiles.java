@@ -5,21 +5,29 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
+import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.BlastThread;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.data.DataItem;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.home.ReadThroughStorage;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.server.storage.StoredObject;
+import be.elevenways.zenit.server.storage.StorageReadings;
+import be.elevenways.zenit.server.storage.StorageRoom;
 import be.elevenways.zenit.server.storage.Storages;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.io.IOException;
 import java.time.Instant;
@@ -27,6 +35,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Where a static-files site that serves its own files keeps them: a folder of keys ({@code sites/<id>/}) in the
@@ -38,13 +47,23 @@ import java.util.Map;
  * them as Hohenheim and an upload never runs anything. The limit is counted over the stored objects themselves
  * ({@link #usedBytes}), never a disk measure, so an S3 storage counts the same way.
  *
+ * AIDEV-NOTE: the limit is a fact OF THE SITE ({@link StaticUpstreamKind#OWN_FILES_LIMIT_MB}), an administrator's
+ * setting its manager reads but never changes (SiteManagerSettings fails closed); a site naming none takes this
+ * server's default ({@code files.max_site_files_mb}) at the moment it is read. Every reader (the file manager, so the
+ * panel's upload, SFTP and the file tools) asks {@link #limitBytesOf}; a save lowering it below what the files hold
+ * is refused before anything is written ({@link #refuseLimitBelowUse}).
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
+@BlastAutoLoad
 public final class SiteFiles {
 
     /** The storage name of the installation's own site files, a local folder following its setting. */
     public static final String STORAGE = "hohenheim-site-files";
+
+    /** Read by the autoload index, which loads the class and so registers the limit's save check at boot. */
+    public static final Object LOADED = new Object();
 
     /**
      * The settings key naming the storages a site still reads the files it did not move from, newest first: written
@@ -58,6 +77,10 @@ public final class SiteFiles {
     private record Usage(long bytes, @NonNull Instant counted) {}
 
     private static final Map<Integer, Usage> USAGE = BlastThread.createConcurrentHashMap();
+
+    static {
+        SiteModel.SCHEMA.addBeforeValidateHook(SiteFiles::refuseLimitBelowUse);
+    }
 
     private SiteFiles() {
     }
@@ -238,9 +261,53 @@ public final class SiteFiles {
         return items;
     }
 
-    /** @return the most bytes one site's files may hold together */
-    public static long limitBytes() {
-        return ByteUnit.MEGABYTE.bytes(HohenheimSettings.positiveOrDefault(HohenheimSettings.Files.MAX_SITE_FILES_MB));
+    /** @return the most bytes the site's own files may hold together: its own limit, else this server's default */
+    public static long limitBytesOf(@Nullable Map<String, Object> settings) {
+        Integer own = ownLimitMbOf(settings);
+        return ByteUnit.MEGABYTE.bytes(own != null ? own
+            : HohenheimSettings.positiveOrDefault(HohenheimSettings.Files.MAX_SITE_FILES_MB));
+    }
+
+    /** @return the limit the site's settings name, in MB, or null when it takes this server's default */
+    public static @Nullable Integer ownLimitMbOf(@Nullable Map<String, Object> settings) {
+        Integer named = settings == null ? null
+            : RawValues.parsedInt(settings.get(StaticUpstreamKind.OWN_FILES_LIMIT_MB.getName()));
+        return named != null && named > 0 ? named : null;
+    }
+
+    /**
+     * What a reader of the site's files is told of their room: the limit, what the files hold, where they are kept
+     * and how much the place keeping them has left.
+     *
+     * @param ownLimit  whether the site names its own limit, else it takes this server's default
+     * @param place     the folder of this server's own site files, else the storage's name
+     * @param freeBytes what the place keeping them has left, null when its storage cannot tell (an S3 bucket)
+     */
+    public record Room(long limitBytes, boolean ownLimit, long usedBytes, @NonNull String place,
+                       @Nullable Long freeBytes) {
+
+        /** @return the one sentence every reader is shown, the panel's Files tab and the file tools alike */
+        public @NonNull Microcopy words() {
+            Microcopy said = HohenheimMicrocopy.INSTANCE_FILES.of(this.freeBytes == null ? "site_room_unknown_free"
+                    : "site_room").withArg("used", this.usedBytes).withArg("limit", this.limitBytes)
+                .withArg("place", this.place).withArg("own", this.ownLimit ? "own" : "default");
+            return this.freeBytes == null ? said : said.withArg("free", this.freeBytes);
+        }
+    }
+
+    /**
+     * @return the room of the site's own files, counted as an upload counts it
+     * @throws Violations {@code site_files_off} or {@code site_files_storage_missing}
+     */
+    public static @NonNull Room roomOf(int siteId) throws IOException {
+        Map<String, Object> settings = RawValues.map(requireSite(siteId).get(SiteModel.SETTINGS));
+        long used = usedBytes(servedTree(siteId, settings), siteId);
+        String storage = storageNameOf(settings);
+        Long free = StorageReadings.room(storageNamed(storage)).map(StorageRoom::freeBytes).orElse(null);
+        String place = STORAGE.equals(storage) ? Path.of(Objects.requireNonNull(Zenit.SETTINGS_VALUES.getValue(
+            HohenheimSettings.Files.SITE_FILES_DIRECTORY), "the site files folder has a default"))
+            .toAbsolutePath().normalize().toString() : storage;
+        return new Room(limitBytesOf(settings), ownLimitMbOf(settings) != null, used, place, free);
     }
 
     /**
@@ -261,23 +328,62 @@ public final class SiteFiles {
     }
 
     /**
-     * Refuses a write that would take the site's files past the limit, else counts it as held until {@link #forget}.
+     * Refuses a write that would take the site's files past the site's limit, else counts it as held until
+     * {@link #forget}.
      *
      * AIDEV-NOTE: the admitted size is added to the count at once, under this class's lock, so two uploads at the same
      * moment are judged together rather than each against the count without the other.
      *
      * @param incoming the size of the file written
      * @param replaced the stored object the write replaces, or null
-     * @throws Violations {@code site_files_full}
+     * @throws Violations {@code site_files_full}, naming the limit, what is kept and who raises it
      */
     static synchronized void requireRoom(@NonNull StoredFileTree tree, int siteId, long incoming,
                                          @Nullable StoredObject replaced) throws IOException {
-        long limit = limitBytes();
-        long after = usedBytes(tree, siteId) - (replaced == null ? 0 : replaced.size()) + incoming;
+        long limit = limitBytesOf(RawValues.map(requireSite(siteId).get(SiteModel.SETTINGS)));
+        long used = usedBytes(tree, siteId);
+        long after = used - (replaced == null ? 0 : replaced.size()) + incoming;
         if (after > limit) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_full").withArg("bytes", limit));
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_full").withArg("bytes", limit)
+                .withArg("used", used).withArg("incoming", incoming));
         }
         USAGE.put(siteId, new Usage(after, USAGE.get(siteId).counted()));
+    }
+
+    /**
+     * A save that names a limit below what the site's files hold is refused on that setting, before anything is
+     * written; a save leaving the limit as it was is never judged, so a site over a lowered default keeps saving.
+     *
+     * @throws Violations {@code site_files_limit_below_use}
+     */
+    private static void refuseLimitBelowUse(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || context.isCreate() || !row.isWritten(SiteModel.SETTINGS)) {
+            return;
+        }
+        Row stored = StoredRows.of(Models.get(SiteModel.class), row);
+        if (stored == null || !servesOwnFiles(stored)) {
+            return;
+        }
+        Map<String, Object> before = RawValues.map(stored.get(SiteModel.SETTINGS));
+        Map<String, Object> after = RawValues.map(row.get(SiteModel.SETTINGS));
+        long limit = limitBytesOf(after);
+        if (!servesOwnFiles(after) || limit >= limitBytesOf(before)) {
+            return;
+        }
+        int siteId = stored.get(SiteModel.ID);
+        long used;
+        try {
+            used = servedTree(siteId, before).storedBytes();
+        } catch (IOException unreadable) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_storage_missing")
+                .withArg("storage", storageNameOf(before)));
+        }
+        if (used > limit) {
+            throw Violations.ofField("settings." + StaticUpstreamKind.OWN_FILES_LIMIT_MB.getName(),
+                ownLimitMbOf(after), HohenheimMicrocopy.VIOLATIONS.of("site_files_limit_below_use")
+                    .withArg("limit", limit).withArg("used", used));
+        }
     }
 
     /** Forgets the counted usage of a site whose files changed. */

@@ -52,6 +52,7 @@ import be.elevenways.zenit.server.http.ReturnTarget;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -195,6 +196,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
             vars.put("crumbs", this.crumbsOf(panel, root, listing));
             String parent = parentWithin(listing);
             vars.put("parentPath", parent);
+            this.putRoom(vars, conduit, root);
             vars.put("parentTarget", parent.isEmpty() ? null : this.browseTarget(panel, root, parent));
             List<Map<String, Object>> entries = new ArrayList<>();
             for (InstanceFiles.Entry entry : listing.entries()) {
@@ -233,6 +235,21 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
             vars.put("error", HandlerSupport.messageOf(conduit, refused));
         }
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_FILES, vars);
+    }
+
+    /** A site's own files say their limit, their use, where they are kept and the room left there. */
+    private void putRoom(@NonNull Map<String, Object> vars, @NonNull Conduit conduit, @NonNull FileRoot root) {
+        switch (root) {
+            case FileRoot.App app -> {
+            }
+            case FileRoot.Site site -> {
+                try {
+                    vars.put("siteRoom", SiteFiles.roomOf(site.siteId()).words().asString(conduit));
+                } catch (IOException unreadable) {
+                    // The listing read the same storage and answered; a count that fails now is left unsaid.
+                }
+            }
+        }
     }
 
     private @NonNull RouteTarget actionTarget(@NonNull FileRoot root) {

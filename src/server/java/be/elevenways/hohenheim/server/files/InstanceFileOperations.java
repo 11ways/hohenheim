@@ -27,6 +27,8 @@ import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -113,9 +115,10 @@ public final class InstanceFileOperations {
      * What a read found: a folder's entries, or a file's text (null for a binary file, whose size alone is said).
      *
      * @param roots every volume mount point of the app
+     * @param room  a site's own files: their limit, use and where they are kept; null for an app
      */
     public record Read(@NonNull String path, @Nullable List<InstanceFiles.Entry> entries, @Nullable String text,
-                       long size, @NonNull List<String> roots) {
+                       long size, @NonNull List<String> roots, SiteFiles.@Nullable Room room) {
     }
 
     private static final OperationInput<PathInput> READ_INPUT = OperationInput.of(
@@ -416,12 +419,27 @@ public final class InstanceFileOperations {
         if (path != null && !path.isEmpty() && leaf == null) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_found"));
         }
+        SiteFiles.Room room = roomOf(root);
         if (leaf == null || "DIRECTORY".equals(leaf.kind())) {
             InstanceFiles.Listing listing = files.list(root, path);
-            return new Read(listing.path(), listing.entries(), null, 0, listing.volumeRoots());
+            return new Read(listing.path(), listing.entries(), null, 0, listing.volumeRoots(), room);
         }
         byte[] content = files.read(root, path);
-        return new Read(path, null, textOf(content), content.length, files.volumeRoots(root));
+        return new Read(path, null, textOf(content), content.length, files.volumeRoots(root), room);
+    }
+
+    /** @return a site's room, which every read of its files says; null for an app's volumes */
+    private static SiteFiles.@Nullable Room roomOf(@NonNull FileRoot root) {
+        return switch (root) {
+            case FileRoot.App app -> null;
+            case FileRoot.Site site -> {
+                try {
+                    yield SiteFiles.roomOf(site.siteId());
+                } catch (IOException unreadable) {
+                    throw new UncheckedIOException(unreadable);
+                }
+            }
+        };
     }
 
     /** @return the bytes as UTF-8 text, null for bytes that are no text (a NUL or an invalid sequence) */

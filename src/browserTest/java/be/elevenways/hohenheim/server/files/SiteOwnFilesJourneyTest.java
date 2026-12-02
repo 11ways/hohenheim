@@ -8,7 +8,15 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
+import be.elevenways.hohenheim.server.cms.SiteKindWrites;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
+import be.elevenways.hohenheim.test.HohenheimMcpTest;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
+import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -28,6 +36,8 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.server.storage.Storages;
@@ -43,6 +53,7 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -65,7 +76,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * A static-files site serving its own files: files put through the one file manager land in the storage under the
  * site's own keys and are served at the same paths through the proxy, a range as a range, a large file streamed;
  * whoever manages the site reaches them, nobody else. Moved to another storage they follow; left behind by a
- * change of storage they keep being served, listed and deleted until a later move consolidates them.
+ * change of storage they keep being served, listed and deleted until a later move consolidates them. Their limit is
+ * the site's own, set by an administrator with the address's tool, read by its manager, never lowered below use.
  */
 class SiteOwnFilesJourneyTest {
 
@@ -138,16 +150,85 @@ class SiteOwnFilesJourneyTest {
             .as("step 5: a dot name is refused").isEqualTo("files_tree_path_refused");
         assertThat(Files.exists(storage.resolve("sites/" + siteId + "/.env"))).as("step 5: nothing stored").isFalse();
 
-        // 6. The limit counts the stored bytes: an upload past it is refused whole.
+        // 6. A site naming no limit of its own takes this server's default: an upload past it is refused whole, and
+        //    the refusal names the limit, what is used and the upload, and who raises it.
         Integer previousLimit = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Files.MAX_SITE_FILES_MB);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Files.MAX_SITE_FILES_MB, 1);
+        String siteCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(siteId)));
+        URI endpoint = URI.create("http://127.0.0.1:" + APP.port() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = HohenheimMcpTest.presetSession(mcp, endpoint,
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        Path tooBig = Files.createTempFile("hh-too-big", ".bin");
+        Files.write(tooBig, new byte[1024 * 1024]);
         try {
-            Path tooBig = Files.createTempFile("hh-too-big", ".bin");
-            Files.write(tooBig, new byte[1024 * 1024]);
-            assertThat(keyOf(catchThrowable(() -> verbs.uploadFrom(root, "/releases/too-big.bin", tooBig, false,
-                1L << 30)))).as("step 6: past the limit").isEqualTo("site_files_full");
+            Microcopy full = messageOf(catchThrowable(() -> verbs.uploadFrom(root, "/releases/too-big.bin", tooBig,
+                false, 1L << 30)));
+            assertThat(full.key()).as("step 6: past the default limit").isEqualTo("site_files_full");
+            assertThat(full.args().asMap()).as("step 6: naming the limit, what is used and the upload")
+                .containsEntry("bytes", 1024L * 1024).containsEntry("used", (long) installer.length)
+                .containsEntry("incoming", 1024L * 1024);
             assertThat(Files.exists(storage.resolve("sites/" + siteId + "/releases/too-big.bin")))
                 .as("step 6: nothing landed").isFalse();
+
+            // 6b. Where its files are read, the site says its limit is the server's default, what is used, where the
+            //     files are kept and how much room that place has left.
+            SiteFiles.Room room = SiteFiles.roomOf(siteId);
+            assertThat(room).as("step 6b: the default limit, the bytes kept, the folder, its free room")
+                .extracting(SiteFiles.Room::limitBytes, SiteFiles.Room::ownLimit, SiteFiles.Room::usedBytes)
+                .containsExactly(1024L * 1024, false, (long) installer.length);
+            assertThat(room.place()).as("step 6b: kept in this server's folder of site files").isEqualTo(Path.of(
+                Objects.requireNonNull(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Files.SITE_FILES_DIRECTORY)))
+                .toAbsolutePath().normalize().toString());
+            assertThat(room.freeBytes()).as("step 6b: the room left there").isNotNull().isPositive();
+            McpHttpSession.Answer read = admin.call("file_read", Map.of("code", siteCode, "path", "/"));
+            assertThat(read.error()).as("step 6b: " + read.text()).isFalse();
+            assertThat(read.text()).as("step 6b: the file tool says it")
+                .contains("Kept in " + room.place() + ": ").contains("of this server's default limit of")
+                .contains("free there");
+
+            // 6c. An administrator gives this site a limit of its own with the address's own tool: the same upload
+            //     lands, and the read says the site's own limit.
+            McpHttpSession.Answer raised = admin.call("address_static_files_set", Map.of("code", siteCode,
+                "own_files_limit_mb", 2));
+            assertThat(raised.error()).as("step 6c: " + raised.text()).isFalse();
+            assertThat(SiteFiles.ownLimitMbOf(settingsOf(siteId))).as("step 6c: the site's own limit").isEqualTo(2);
+            verbs.uploadFrom(root, "/releases/too-big.bin", tooBig, false, 1L << 30);
+            assertThat(storage.resolve("sites/" + siteId + "/releases/too-big.bin")).as("step 6c: it landed")
+                .hasSize(1024L * 1024);
+            assertThat(admin.call("file_read", Map.of("code", siteCode, "path", "/")).text())
+                .as("step 6c: the read names the site's own limit").contains("of this site's limit of");
+
+            // 6d. A limit below what the files hold is refused in words, and nothing changes.
+            McpHttpSession.Answer below = admin.call("address_static_files_set", Map.of("code", siteCode,
+                "own_files_limit_mb", 1));
+            assertThat(below.error()).as("step 6d: refused " + below.text()).isTrue();
+            assertThat(below.text()).as("step 6d: saying the files hold more").contains("more than a limit of");
+            assertThat(SiteFiles.ownLimitMbOf(settingsOf(siteId))).as("step 6d: unchanged").isEqualTo(2);
+
+            // 6e. The site's manager reads the limit where he reads the files, and cannot raise it.
+            UUID reader = ApiSupport.user("site-files-limit-reader@live.test");
+            RecordGrants.grant(GrantSubjectType.USER, reader, SiteModel.MODEL_ID, siteId,
+                HohenheimCapabilities.MANAGE, true);
+            UserPrincipal readerPrincipal = new UserPrincipal(reader, "user-" + reader);
+            AccessContext readerAccess = AccessContext.of(TenantConduits.stubFor(readerPrincipal));
+            Row siteRow = Objects.requireNonNull(Models.get(SiteModel.class).findById(siteId));
+            TenantConduits.as(readerPrincipal, () -> {
+                InstanceFileOperations.Read readBy = (InstanceFileOperations.Read) OperationPipeline.invoke(
+                    OperationRequest.of(InstanceFileOperations.READ_SITE, McpToolSurface.MCP_TOOL)
+                        .caller(readerAccess).subjects(List.of(siteRow)).form(Map.of("path", "/"))).value();
+                assertThat(Objects.requireNonNull(readBy).room()).as("step 6e: the manager reads the site's own limit")
+                    .extracting(SiteFiles.Room::limitBytes, SiteFiles.Room::ownLimit)
+                    .containsExactly(2L * 1024 * 1024, true);
+                Throwable frozen = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                        SiteKindWrites.STATIC_FILES.change(), McpToolSurface.MCP_TOOL).caller(readerAccess)
+                    .subjects(List.of(siteRow))
+                    .form(Map.of(StaticUpstreamKind.OWN_FILES_LIMIT_MB.getInputName(), 100))));
+                assertThat(keyOf(frozen)).as("step 6e: only an administrator changes it")
+                    .isEqualTo("tenant_field_frozen");
+            });
+            assertThat(SiteFiles.ownLimitMbOf(settingsOf(siteId))).as("step 6e: unchanged").isEqualTo(2);
+            verbs.delete(root, "/releases/too-big.bin");
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Files.MAX_SITE_FILES_MB, previousLimit);
         }
@@ -357,13 +438,24 @@ class SiteOwnFilesJourneyTest {
         return Arrays.stream(threads.getThreadAllocatedBytes(ids)).filter(bytes -> bytes > 0).sum();
     }
 
+    /** @return the site's settings as stored */
+    private static Map<String, Object> settingsOf(int siteId) {
+        return RawValues.map(Objects.requireNonNull(Models.get(SiteModel.class).findById(siteId))
+            .get(SiteModel.SETTINGS));
+    }
+
     private static String keyOf(Throwable thrown) {
-        if (!(thrown instanceof Violations violations)) {
-            return String.valueOf(thrown);
+        Microcopy said = messageOf(thrown);
+        return said == null ? String.valueOf(thrown) : said.key();
+    }
+
+    /** @return the words of the first violation a refusal carries, null for anything else */
+    private static Microcopy messageOf(Throwable thrown) {
+        if (thrown instanceof Violations violations) {
+            for (Violation violation : violations) {
+                return violation.message();
+            }
         }
-        for (Violation violation : violations) {
-            return violation.message().key();
-        }
-        return "none";
+        return null;
     }
 }

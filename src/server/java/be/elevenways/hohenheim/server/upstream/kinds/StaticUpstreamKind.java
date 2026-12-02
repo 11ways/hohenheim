@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
 import be.elevenways.hohenheim.server.sitetype.StaticFileHandler;
 import be.elevenways.hohenheim.server.upstream.TenantUpstreams;
 import be.elevenways.hohenheim.server.upstream.UpstreamKindHandler;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.*;
@@ -27,6 +28,7 @@ import java.util.Map;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.PathKind;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.validation.validator.Range;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.List;
@@ -63,6 +65,16 @@ public class StaticUpstreamKind implements UpstreamKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("files_kept_in"))
             .help(HohenheimMicrocopy.HELP.of("site_storage"))
             .attribute(SiteManagerSettings.MANAGER_CHANGES, true).build());
+
+    /**
+     * The most a site's own files may hold together, in MB ("Own files limit"); blank takes this server's default
+     * ({@code files.max_site_files_mb}) as it stands. An administrator's setting: its manager reads it on the Files tab
+     * and in the file tools, and a save naming less than the files hold is refused (SiteFiles).
+     */
+    public static final IntegerField OWN_FILES_LIMIT_MB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("own_files_limit_mb").validator(Range.of(1, Integer.MAX_VALUE))
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("own_files_limit"))
+            .help(HohenheimMicrocopy.HELP.of("own_files_limit")).byteSize(ByteUnit.MEGABYTE).build());
 
     public static final StringField ROOT_PATH = SETTINGS_SCHEMA.addField(
         PathField.builder("root_path").browserSource(HohenheimPaths.SERVER_FILES, PathKind.DIRECTORY)

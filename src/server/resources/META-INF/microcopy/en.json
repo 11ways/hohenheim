@@ -16046,7 +16046,11 @@
     "scope": "certificate_request_error"
   },
   "order_budget_spent": {
-    "text": "You have ordered as many certificates as an hour allows.",
+    "text": "You have placed as many certificate orders as you may for now; the next is possible in {$wait :duration style=hours precision=second}.",
+    "scope": "certificate_request_error"
+  },
+  "nameservers_unsettled": {
+    "text": "The nameservers of {$hostname} do not give one answer for where it points yet, so no order was placed: {$answers}. Order again once they all answer this server's address.",
     "scope": "certificate_request_error"
   },
   "does_not_point_here": {
@@ -16841,7 +16845,7 @@
     "scope": "put_online"
   },
   "outcome_https_limited_note": {
-    "text": "Live at {$address} over HTTP. You have ordered as many certificates as an hour allows; order this one again later from the address.",
+    "text": "Live at {$address} over HTTP. {$reason} Order this one again from the address then.",
     "scope": "put_online"
   },
   "outcome_https_passthrough_note": {
@@ -22064,11 +22068,18 @@
   "storage": {"text": "Storage", "scope": "hohenheim_field"},
   "files_kept_in": {"text": "Files kept in", "scope": "hohenheim_field"},
   "site_storage": {"text": "The storage this site's own files are kept in, a storage named by its code (BT3); empty is this installation's own folder of site files. Choosing another without Move files leaves the files where they are: the site keeps serving them and puts new files in the one chosen.", "scope": "help"},
+  "own_files_limit": [
+    {"text": "Own files limit", "scope": "hohenheim_field"},
+    {"text": "The most this site's own files may hold together; an upload past it is refused whole. Blank takes this server's default (Max files per site in the settings). Only an administrator changes it, and never below what the files hold now.", "scope": "help"}
+  ],
+  "site_room": {"text": ".match {$own :string}\nown {{Kept in {$place}: {$used :bytes} of this site's limit of {$limit :bytes}, which an administrator changes; {$free :bytes} free there.}}\n* {{Kept in {$place}: {$used :bytes} of this server's default limit of {$limit :bytes}, which an administrator changes for this site; {$free :bytes} free there.}}", "scope": "instance_files"},
+  "site_room_unknown_free": {"text": ".match {$own :string}\nown {{Kept in {$place}: {$used :bytes} of this site's limit of {$limit :bytes}, which an administrator changes; that storage does not say how much room it has left.}}\n* {{Kept in {$place}: {$used :bytes} of this server's default limit of {$limit :bytes}, which an administrator changes for this site; that storage does not say how much room it has left.}}", "scope": "instance_files"},
   "site_lead": {"text": "These files are served at this site's addresses, at the same paths: /releases/app.dmg here is https://your-address/releases/app.dmg.", "scope": "instance_files"},
   "site_files_storage": {"text": "the storage this site's files are kept in is not available on this server", "scope": "site_fault"},
   "site_files_not_permitted": {"text": "You are not allowed to reach this site's files", "scope": "violations"},
   "files_tree_path_refused": {"text": "That path cannot hold a file here: start it with /, keep its folder existing, and use no part that is . or .. or starts with a dot", "scope": "violations"},
-  "site_files_full": {"text": "This upload would take the site's files past their limit of {$bytes :bytes}; delete files first", "scope": "violations"},
+  "site_files_full": {"text": "This upload of {$incoming :bytes} would take the site's files past their limit of {$bytes :bytes}, of which {$used :bytes} is used; delete files first, or ask an administrator of this server to raise the site's Own files limit", "scope": "violations"},
+  "site_files_limit_below_use": {"text": "The site's files hold {$used :bytes} now, more than a limit of {$limit :bytes}; delete files first or choose a larger limit", "scope": "violations"},
   "site_files_off": {"text": "This site does not serve files of its own; turn on Serve its own files first", "scope": "violations"},
   "site_files_storage_missing": {"text": "The storage {$storage} this site keeps its files in is not available on this server", "scope": "violations"},
   "sharing": {"text": "Sharing and downloads", "scope": "form_section"},
@@ -22113,8 +22124,8 @@
   "column_last_fetched": {"text": "Last fetched", "scope": "traffic_screen"},
   "settings.hohenheim.files.site_files_directory.label": "Folder of site files",
   "settings.hohenheim.files.site_files_directory.help": "The folder on this host keeping the files of every site that serves its own files and names no other storage.",
-  "settings.hohenheim.files.max_site_files_mb.label": "Max files per site",
-  "settings.hohenheim.files.max_site_files_mb.help": "The most one site's own files may hold together; an upload that would pass it is refused whole.",
+  "settings.hohenheim.files.max_site_files_mb.label": "Default files per site",
+  "settings.hohenheim.files.max_site_files_mb.help": "The limit of a site's own files when the site names none of its own (Own files limit); an administrator gives a site more or less on the site itself.",
   "server_column": {"text": "Server", "scope": "app_list"},
   "held_last_seen": [{"text": ".match {$day :string}\ntoday {{Last seen {$at :time}}}\n* {{Last seen {$at :datetime}}}", "scope": "app_list"}, {"text": ".match {$day :string}\ntoday {{last seen {$at :time}}}\n* {{last seen {$at :datetime}}}", "scope": "app_list", "case": "sentence"}],
   "held_never_seen": {"text": "Never answered", "scope": "app_list"},

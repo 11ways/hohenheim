@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
-import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -17,6 +16,7 @@ import be.elevenways.hohenheim.server.tls.AcmeService;
 import be.elevenways.hohenheim.server.tls.CertificateAuthority;
 import be.elevenways.hohenheim.server.tls.CommandDnsTxtPublisher;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
+import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
 import be.elevenways.hohenheim.server.tls.HostnameReach;
 import be.elevenways.hohenheim.server.tls.SigningRequest;
 import be.elevenways.protoblast.common.Blast;
@@ -36,7 +36,6 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.Authorizer;
-import be.elevenways.zenit.server.operation.CallerBudgets;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -123,15 +122,14 @@ public final class CertificateOperationHandlers {
             ? null : HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("letsencrypt_disabled");
     }
 
-    /** @return why the caller may place no order now, the hour's orders spent ({@link #order}), or null */
+    /** @return why the caller may place no order now and when the next is possible ({@link #order}), or null */
     static @Nullable Microcopy orderBudgetSpent(@NonNull AccessContext access) {
-        return CallerBudgets.spent(HohenheimEndpoints.LE_REQUEST_LIMIT, access)
-            ? HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("order_budget_spent") : null;
+        return CertificateOrderBudget.spent(access);
     }
 
-    /** Refuses at once, taking nothing, when the caller's orders of the hour are spent ({@link #order}). */
+    /** Refuses at once, taking nothing, when the caller's orders are spent ({@link #order}). */
     private static void refuseSpentBudget(@NonNull AccessContext access) {
-        if (CallerBudgets.spent(HohenheimEndpoints.LE_REQUEST_LIMIT, access)) spendBudget(access);
+        if (CertificateOrderBudget.spent(access) != null) spendBudget(access);
     }
 
     /**
@@ -175,10 +173,11 @@ public final class CertificateOperationHandlers {
     }
 
     /**
-     * Places one order, new or written back into {@code reissue}, spending one of the caller's orders of the hour.
+     * Places one order, new or written back into {@code reissue}, spending one of the caller's orders.
      *
-     * AIDEV-NOTE: the order budget (LE_REQUEST_LIMIT) of every order with a key held here: the certificate list's and
-     * an address row's request, a re-issue, the "Put online" wizard and an address's own create all come here, so they
+     * AIDEV-NOTE: the order budget (CertificateOrderBudget) of every order with a key held here: the certificate
+     * list's and an address row's request, a re-issue, the "Put online" wizard and an address's own create all come
+     * here, so they
      * share one budget, and a create that orders nothing spends nothing. A spent budget refuses at once, before the
      * input is judged; the order is SPENT by AcmeService only once every check has passed and the CA is about to be
      * asked ({@link CertificateAuthority.Requester#spendOrder}), so an order refused here (its email, its names, Let's
@@ -516,10 +515,22 @@ public final class CertificateOperationHandlers {
         }
     }
 
-    /** HTTP-01 needs each name to reach this proxy: refuse before an order a name that visibly points elsewhere. */
+    /**
+     * HTTP-01 needs each name to reach this proxy: refuse before an order a name its own nameservers say points
+     * elsewhere, or about which they do not agree. Nothing is spent: the order budget is spent only once the CA is
+     * asked.
+     *
+     * AIDEV-NOTE: the name's OWN nameservers are asked (HostnameReach.atSource), never the host's caching resolver:
+     * on Feeny (2026-12-02) a name both nameservers already answered with Feeny's address was refused for the old one
+     * its resolver kept for the record's TTL.
+     */
     private static void refuseUnreachable(@NonNull List<String> hostnames) {
         for (String hostname : hostnames) {
-            Microcopy unreachable = unreachable(hostname, HostnameReach.of(hostname));
+            HostnameReach.AtSource source = HostnameReach.atSource(hostname);
+            Microcopy unreachable = source.reach() != null ? unreachable(hostname, source.reach())
+                : HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("nameservers_unsettled")
+                    .withArg("hostname", hostname)
+                    .withArg("answers", Objects.requireNonNull(source.asked(), "an unsettled answer was asked").said());
             if (unreachable != null) {
                 throw refused(unreachable);
             }

@@ -1047,7 +1047,8 @@ final class PutOnlineHandlers {
             return message("https_refused_note").withArg("address", hostname);
         } catch (DomainRefusal limited) {
             if (!limited.is(ZenitRefusalReason.RATE_LIMITED)) throw limited;
-            return message("https_limited_note").withArg("address", hostname);
+            return message("https_limited_note").withArg("address", hostname)
+                .withArg("reason", Objects.requireNonNull(limited.words(), "the order budget says when"));
         }
     }
 

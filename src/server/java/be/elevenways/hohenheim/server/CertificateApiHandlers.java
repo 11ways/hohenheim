@@ -51,8 +51,9 @@ import java.util.function.ToIntFunction;
  *
  * AIDEV-NOTE: the address order is the row action's operation ({@link CertificateOperations#REQUEST_FOR_DOMAIN}) run
  * through the pipeline, so its applicability (an exact, included name on a site this proxy terminates TLS for), its
- * admin-only authorizer, its availability and its hh_le_request budget are the panel's. The one thing asked here is
- * that authorizer's own refusal ({@code CertificateOperationHandlers.adminRefusal}), once the site is admitted and
+ * admin-only authorizer, its availability and its order budget (CertificateOrderBudget) are the panel's. The one
+ * thing asked here is that authorizer's own refusal ({@code CertificateOperationHandlers.adminRefusal}), once the
+ * site is admitted and
  * BEFORE the address is looked up, so a refused key cannot tell a known address from an unknown one.
  *
  * @author Jelle De Loecker
