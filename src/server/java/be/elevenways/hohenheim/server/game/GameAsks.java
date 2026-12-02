@@ -393,8 +393,15 @@ public final class GameAsks {
             if (!this.canAsk(asking)) {
                 return null;
             }
-            String root = OwnedFileParts.volumeRoot(InstanceVolumes.declaredPaths(asking.instanceId()),
-                Objects.requireNonNull(asking.settings().get(VOLUME), "canAsk holds a volume"));
+            String root;
+            try {
+                root = OwnedFileParts.volumeRoot(InstanceVolumes.declaredPaths(asking.instanceId()),
+                    Objects.requireNonNull(asking.settings().get(VOLUME), "canAsk holds a volume"));
+            } catch (RuntimeException unreadable) {
+                // Its folders cannot be named now: no answer for this ask, as a file that cannot be read is none, and
+                // never the end of the round's other asks (a port's ping still reads).
+                return null;
+            }
             if (root == null) {
                 return null;
             }
