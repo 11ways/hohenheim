@@ -192,22 +192,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         try {
             for (Row instance : Models.get(InstanceModel.class).find()
                     .where(InstanceModel.HOST_ID.eq(hostId)).all()) {
-                int id = instance.get(InstanceModel.ID);
-                PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, id);
-                String source = instance.get(InstanceModel.GENERATED_BY);
-                if (source == null) {
-                    GameAddresses.set(id, null);
-                    InstanceRowCleanup.delete(id);
-                } else {
-                    // An engine instance its database owns: removed inside that owner's scope, as the guard demands.
-                    OwnedInstances.inScope(source,
-                        Objects.requireNonNull(Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL))),
-                        instance.get(InstanceModel.GENERATED_FOR_ID),
-                        () -> {
-                            InstanceRowCleanup.delete(id);
-                            return null;
-                        });
-                }
+                removeInstance(instance);
             }
             Models.get(DatabaseModel.class).find().where(DatabaseModel.HOST_ID.eq(hostId)).delete();
             Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.HOST_ID.eq(hostId)).delete();
@@ -216,6 +201,26 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             FakeDockerDaemon.restore();
             FakeHostVolumes.uninstall();
             daemon.close();
+        }
+    }
+
+    /** Removes an app of the shared host with its port claims and game address. */
+    private static void removeInstance(Row instance) throws Exception {
+        int id = instance.get(InstanceModel.ID);
+        PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, id);
+        String source = instance.get(InstanceModel.GENERATED_BY);
+        if (source == null) {
+            GameAddresses.set(id, null);
+            InstanceRowCleanup.delete(id);
+        } else {
+            // An engine instance its database owns: removed inside that owner's scope, as the guard demands.
+            OwnedInstances.inScope(source,
+                Objects.requireNonNull(Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL))),
+                instance.get(InstanceModel.GENERATED_FOR_ID),
+                () -> {
+                    InstanceRowCleanup.delete(id);
+                    return null;
+                });
         }
     }
 
@@ -699,6 +704,18 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .assign(InstanceModel.BACKUP_TARGET_ID, null).updateAll();
             HardDeletes.byId(Models.get(BackupTargetModel.class), targetId);
             HardDeletes.byId(Models.get(HostModel.class), otherHost);
+            // Step 9's server holds its engine's memory on the shared host, which later journeys put apps on.
+            Row keptServer = Models.get(DatabaseEngineModel.class).find()
+                .where(DatabaseEngineModel.NAME.eq(PREFIX + "kept-server")).first();
+            if (keptServer != null) {
+                int keptServerId = keptServer.get(DatabaseEngineModel.ID);
+                for (Row instance : Models.get(InstanceModel.class).find()
+                        .where(InstanceModel.GENERATED_FOR_MODEL.eq(DatabaseEngineModel.MODEL_ID.toString()))
+                        .where(InstanceModel.GENERATED_FOR_ID.eq(keptServerId)).all()) {
+                    removeInstance(instance);
+                }
+                HardDeletes.byId(Models.get(DatabaseEngineModel.class), keptServerId);
+            }
         }
     }
 
