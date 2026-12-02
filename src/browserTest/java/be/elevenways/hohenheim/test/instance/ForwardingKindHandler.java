@@ -69,6 +69,9 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     @Override public @NonNull Map<String, Object> releaseSettings() { return this.real.releaseSettings(); }
     @Override public boolean deploysSource(@NonNull Row instance) { return this.real.deploysSource(instance); }
     @Override public boolean generatedOnly() { return this.real.generatedOnly(); }
+    @Override public boolean isApp() { return this.real.isApp(); }
+    @Override public @NonNull Microcopy madeFrom(@NonNull Map<String, Object> settings) { return this.real.madeFrom(settings); }
+    @Override public @Nullable Microcopy madeFromNote() { return this.real.madeFromNote(); }
     @Override public @NonNull Set<String> supportedRuntimes() { return this.real.supportedRuntimes(); }
 
     @Override
