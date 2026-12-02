@@ -373,17 +373,18 @@ class LinkedServersJourneyTest {
             assertThat(titled(masterList(HohenheimSlugs.SITES, OWN_SITE), OWN_SITE))
                 .as("step 2: the master's own site beside it").isNotNull();
             //    That page, the page a website of the master's opens, is drawn from what Kuifje told: Kuifje's app
-            //    under its name, its server named, never the master's own app of that number; the tabs that show what
-            //    runs on Kuifje say they wait and are not offered (its Addresses tab is: step 2b), and its switch is
-            //    offered, as it runs where the site lives (step 2b).
+            //    under its name, its server named, never the master's own app of that number; the site's tabs that
+            //    show what runs on Kuifje say they wait and are not offered (its Addresses tab is: step 2b, and so are
+            //    the redirects Kuifje keeps of it), and its switch is offered, as it runs where the site lives (2b).
             HttpResponse<String> typed = asAdministrator(heldPage);
             assertThat(typed.statusCode()).as("step 2: the master's page of Kuifje's app").isEqualTo(200);
             assertThat(typed.body()).as("step 2: Kuifje's app, by Kuifje's facts").contains("later-site")
                 .contains("Kuifje").doesNotContain(OWN_SITE)
-                .contains("Logs, console, files, backups and history wait");
+                .contains("Files, protection, traffic, access log and history wait");
             assertThat(pagesLinked(typed.body(), "/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made))
-                .as("step 2: the overview and the Addresses tab, no other")
-                .containsExactlyInAnyOrder(RecordOverview.SLUG, SiteParts.DOMAINS_TAB);
+                .as("step 2: the overview and the Addresses tab, besides only the kept redirects")
+                .contains(RecordOverview.SLUG, SiteParts.DOMAINS_TAB)
+                .isSubsetOf(RecordOverview.SLUG, SiteParts.DOMAINS_TAB, HohenheimSlugs.REDIRECTS);
             assertThat(asAdministrator("/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made).statusCode())
                 .as("step 2: the master serves no form of Kuifje's site").isEqualTo(404);
             //    Its state settles: with nothing changed on Kuifje, two reads answer the same generations, so a
@@ -1026,13 +1027,14 @@ class LinkedServersJourneyTest {
             assertThat(shown.statusCode()).as("step 8: the master's page of Kuifje's app").isEqualTo(200);
             assertThat(shown.body()).as("step 8: by Kuifje's facts").contains("carried-app")
                 .contains(ForkedHohenheim.FAKE_HOST).contains("Kuifje")
-                .contains("Logs, console, files, backups and history wait")
+                .contains("Console, logs, files, deploys and history wait")
                 .contains("restart_instance").contains("stop_instance").doesNotContain("rollback_instance")
                 .doesNotContain(InstanceOperations.APP_UPDATE.id().getPath());
             assertThat(pagesLinked(shown.body(), appBase))
                 .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps")
                 .contains(HohenheimSlugs.Tab.STATS).isSubsetOf(RecordOverview.SLUG, HohenheimSlugs.Tab.STATS,
-                    HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES);
+                    HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES, HohenheimSlugs.Tab.BACKUPS,
+                    HohenheimSlugs.Tab.PROVISIONING);
             assertThat(asAdministrator(appBase + "/page/deployments").statusCode())
                 .as("step 8: a tab that shows what runs on Kuifje is not served").isEqualTo(404);
             assertThat(asAdministrator(appBase).statusCode()).as("step 8: nor is a form of it").isEqualTo(404);

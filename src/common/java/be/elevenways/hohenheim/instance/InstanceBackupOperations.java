@@ -89,7 +89,7 @@ public final class InstanceBackupOperations {
 
     /**
      * Takes a fresh backup of the backup's instance, then replaces the instance's data with the backup's; answers the
-     * fresh backup's id.
+     * fresh backup's id. It runs where its backup lives: a linked server's backup restores on that server.
      */
     public static final Operation<Row, Void, Integer> RESTORE_BACKUP_IN_PLACE =
         Operation.declare(HohenheimIds.id("restore_backup_in_place"))
@@ -100,7 +100,7 @@ public final class InstanceBackupOperations {
             .one(BACKUP)
             .verb(HohenheimVerbs.RESTORE_IN_PLACE)
             .gate(OperationGate.open())
-            .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE)
+            .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .result(Integer.class)
             .command(COMMAND)
             .rateLimit(HohenheimEndpoints.DEPLOY_LIMIT)

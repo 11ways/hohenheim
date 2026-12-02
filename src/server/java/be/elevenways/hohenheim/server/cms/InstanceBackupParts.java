@@ -27,6 +27,7 @@ import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
@@ -35,6 +36,7 @@ import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.widget.common.WidgetTree;
@@ -77,10 +79,33 @@ public final class InstanceBackupParts {
      * with the backups of an instance it deleted is the operator's call.
      */
     public static @NonNull PanelResource<Row> admin() {
-        return base(HohenheimIds.id("instance_backup"), instanceParent().survivingArchive())
+        return base(HohenheimIds.id("instance_backup"), instanceParent().survivingArchive(), HELD)
             .actions(restores())
             .tabs(ResourceTabs.<Row>of(List.of(overview())).withHistory().withContributions())
             .build();
+    }
+
+    /**
+     * The backups of every server this one manages, as each keeps them: each drawn from its kept values alone, its
+     * instance a relation the framework titles from the workloads kept of that server; its restore in place runs on
+     * that server (it runs where its subject lives), as that server tells each offers it. Why one failed is that
+     * server's daemon's own text and stays there (the Backups tab's failure column reads none for it).
+     */
+    private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("instance_backup"),
+            access -> List.copyOf(ClusterLists.rows(Models.get(InstanceBackupModel.class),
+                InstanceBackupModel.MODEL_ID)),
+            "held_band_backups", "list_backup_count")
+        .cells(InstanceBackupParts::heldCell)
+        .actsOnHeld()
+        .build();
+
+    /** @return a held backup's cell: what it carries from its kept values, else its own value */
+    private static @Nullable Object heldCell(@NonNull Row backup, @NonNull ColumnSpec column) {
+        return switch (column.name()) {
+            case DATA_DISKS_COLUMN -> dataDisksText(backup);
+            case HOST_VOLUMES_COLUMN -> hostVolumesText(backup);
+            default -> column.source() == null ? null : backup.get(column.source().getName());
+        };
     }
 
     /**
@@ -89,7 +114,8 @@ public final class InstanceBackupParts {
      * delegated surface, which also 404s its routes.
      */
     public static @NonNull PanelResource<Row> manage() {
-        return ManageTwin.reached(base(ManageTwin.id("instance_backup"), instanceParent()).actions(restores()),
+        return ManageTwin.reached(base(ManageTwin.id("instance_backup"), instanceParent(), null)
+                .actions(restores()),
                 TenantScopes.INSTANCE_BACKUPS, ResourceTabs.<Row>of(List.of(overview())).withContributions())
             .build();
     }
@@ -251,7 +277,8 @@ public final class InstanceBackupParts {
      * overview's details card, never in the title.
      */
     private static PanelResource.@NonNull Builder<Row> base(@NonNull Identifier id,
-                                                            @NonNull ResourceParent<Row> parent) {
+                                                            @NonNull ResourceParent<Row> parent,
+                                                            @Nullable HeldRecords<Row> held) {
         ColumnSpec dataDisks = ColumnSpec.virtual(DATA_DISKS_COLUMN,
                 HohenheimMicrocopy.INSTANCE_BACKUP.of(DATA_DISKS_COLUMN))
             .absent(HohenheimMicrocopy.INSTANCE_BACKUP.of("data_disks_none")).build();
@@ -261,8 +288,8 @@ public final class InstanceBackupParts {
         ColumnSpec instance = ColumnSpec.fromField(InstanceBackupModel.INSTANCE_ID)
             .relation(RelationPick.of(InstanceBackupModel.INSTANCE_ID, InstanceModel.MODEL_ID).build()).build();
         return LEDGER_LIST.resource(id, parent, List.of(dataDisks, hostVolumes, instance), false, List.of(),
-            list -> list.computed(dataDisks, (backup, request) -> dataDisksText(backup))
-                .computed(hostVolumes, (backup, request) -> hostVolumesText(backup)));
+            list -> ClusterLists.listing(list.computed(dataDisks, (backup, request) -> dataDisksText(backup))
+                .computed(hostVolumes, (backup, request) -> hostVolumesText(backup)), held));
     }
 
     /** Both restores, in the order a row's menu offers them. */

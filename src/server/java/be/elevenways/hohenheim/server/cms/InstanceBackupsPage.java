@@ -31,6 +31,7 @@ import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -100,7 +101,11 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
                 (backup, request) -> WithheldFailure.of(request.conduit()).shown(backup.get(InstanceBackupModel.ERROR)))
             .column(HohenheimSlugs.INSTANCE_SNAPSHOTS, SubjectType.record(InstanceSnapshotModel.REF),
                 failureColumn(), (snapshot, request) -> WithheldFailure.of(request.conduit())
-                    .shown(snapshot.get(InstanceSnapshotModel.ERROR)));
+                    .shown(snapshot.get(InstanceSnapshotModel.ERROR)))
+            // A linked server's workload opens it too: its backups section lists the backups that server keeps of
+            // it (InstanceBackupParts' held records), each restoring in place there. Its snapshots and schedules are
+            // no kinds a master keeps (SharedKindsDriftTest), so those sections are not drawn for it.
+            .servingHeld();
         this.sections = operator ? tab.headerLink(HohenheimSlugs.INSTANCE_BACKUPS, backupTargetLink()) : tab;
     }
 
@@ -109,21 +114,30 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
     @Override public @NonNull String slug() { return HohenheimSlugs.Tab.BACKUPS; }
     @Override public @NonNull Icon icon() { return Icon.of("box-archive"); }
 
+    /** A linked server's workload opens it too: the backups that server keeps of it ({@link ChildList#servingHeld}). */
+    @Override
+    public boolean servesHeld() {
+        return true;
+    }
+
     @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row instance) {
         Conduit conduit = request.conduit();
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", instance.get(InstanceModel.NAME));
+        // A linked server's workload is its kept record: its id names another server's instance here, so neither its
+        // attached databases nor its backup target are read of this server (its Databases tab lists the kept ones).
+        boolean held = instance instanceof HeldRow;
         vars.put("sections", ChildListSections.embedded(request,
             CmsSupport.rowEntry(request.panel(), HohenheimSlugs.INSTANCES), instance, this.sections));
         vars.put("panelSlug", request.panelSlug());
         vars.put("databasesAfter", HohenheimSlugs.INSTANCE_BACKUPS);
-        vars.put("databases", attachedDatabases(request, instance.get(InstanceModel.ID)));
+        vars.put("databases", held ? List.of() : attachedDatabases(request, instance.get(InstanceModel.ID)));
         vars.put("leads", Map.of(
             HohenheimSlugs.INSTANCE_BACKUPS, lead(conduit, "backups_lead"),
             HohenheimSlugs.INSTANCE_SNAPSHOTS, lead(conduit, "snapshots_lead"),
             HohenheimSlugs.INSTANCE_SCHEDULES, lead(conduit, "schedules_lead")));
-        vars.put("noTarget", !InstanceBackups.hasTarget(instance));
+        vars.put("noTarget", !held && !InstanceBackups.hasTarget(instance));
         vars.put("head", recordHead(conduit));
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_BACKUPS, vars);
     }

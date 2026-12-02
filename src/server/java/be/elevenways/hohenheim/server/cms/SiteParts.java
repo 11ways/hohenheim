@@ -158,14 +158,16 @@ public final class SiteParts {
 
     /**
      * The Redirects tab: the framework's child list over the panel's redirect entry (its /manage twin there), under
-     * the site. Like protection, only a site that answers HTTP itself has one.
+     * the site. Like protection, only a site that answers HTTP itself has one. A linked server's site opens it too: it
+     * lists the redirects that server keeps of it, offering no add, edit or remove.
      *
      * @param redirects the redirect entry of the panel the tab is in
      */
     private static @NonNull ChildList<Row> redirects(@NonNull PanelResource<Row> redirects) {
         return ChildList.<Row>of(redirects)
             .label(HohenheimMicrocopy.SITE_REDIRECT.of("plural"))
-            .visibleWhen((site, access) -> servesHttp(site));
+            .visibleWhen((site, access) -> servesHttp(site))
+            .servingHeld();
     }
 
     private SiteParts() {

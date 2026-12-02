@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.resource.ChildList;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
@@ -18,11 +19,13 @@ import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.common.data.RowScope;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.cms.common.schema.SortSpec;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -45,14 +48,32 @@ public final class InstanceVariableParts {
     public static final RowScope ROWS = RowScope.within(HohenheimIds.id("instance_variable_rows"),
         () -> InstanceVariableModel.INSTANCE_ID.isNotNull());
 
-    /** The Provisioning tab's embedded section over this entry. */
-    public static final ChildList<Row> PROVISIONING = ChildList.sections(HohenheimSlugs.Tab.PROVISIONING,
-        HohenheimMicrocopy.TEMPLATE_CONTENTS.of("variables"), HohenheimSlugs.INSTANCE_VARIABLES);
+    /**
+     * The Provisioning tab's embedded section over this entry; a linked server's workload's lists the variables that
+     * server keeps of it ({@link #HELD}).
+     */
+    public static final ChildList<Row> PROVISIONING = ChildList.<Row>sections(HohenheimSlugs.Tab.PROVISIONING,
+        HohenheimMicrocopy.TEMPLATE_CONTENTS.of("variables"), HohenheimSlugs.INSTANCE_VARIABLES).servingHeld();
+
+    /**
+     * The instance-owned variables of every server this one manages ({@link #ROWS}), as each keeps them: a plain one's
+     * value its kept value, a secret one's never (StoredDocumentValues.withoutSecrets keeps it home), its key and kind
+     * as kept; a held variable opens nothing and offers no action.
+     */
+    private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("instance_variable"),
+            access -> ClusterLists.rows(Models.get(InstanceVariableModel.class), InstanceVariableModel.MODEL_ID)
+                .stream().<Row>map(row -> row).filter(row -> row.get(InstanceVariableModel.INSTANCE_ID) != null)
+                .toList(),
+            "held_band_variables", "list_variable_count")
+        .cells((row, column) -> VALUE_COLUMN.equals(column.name()) ? plainValue(row)
+            : column.source() == null ? null : row.get(column.source().getName()))
+        .build();
 
     private InstanceVariableParts() {}
 
     /** The identity, nav placement, parent, reads and list both twins share. */
-    private static PanelResource.@NonNull Builder<Row> entry(@NonNull Identifier id) {
+    private static PanelResource.@NonNull Builder<Row> entry(@NonNull Identifier id,
+                                                            @Nullable HeldRecords<Row> held) {
         TableSpec<Row> table = tableSpec();
         return PanelResource.builder(Objects.requireNonNull(id, "id cannot be null"), HohenheimSlugs.INSTANCE_VARIABLES,
                 SubjectType.record(InstanceVariableModel.REF))
@@ -64,9 +85,10 @@ public final class InstanceVariableParts {
             .parent(ResourceParent.of(HohenheimSlugs.INSTANCES, InstanceVariableModel.INSTANCE_ID)
                 .tab(HohenheimSlugs.Tab.PROVISIONING))
             .reads(ResourceReads.rows())
-            .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL).search(InstanceVariableModel.KEY)
+            .list(ClusterLists.listing(ResourceList.rows(table).chrome(ListChrome.MINIMAL)
+                .search(InstanceVariableModel.KEY)
                 .computed(Objects.requireNonNull(table.column(VALUE_COLUMN)),
-                    (row, request) -> plainValue(row))
+                    (row, request) -> plainValue(row)), held)
                 .build());
     }
 
@@ -78,12 +100,12 @@ public final class InstanceVariableParts {
      * panel's only resource over the model.
      */
     public static @NonNull PanelResource<Row> admin() {
-        return entry(HohenheimIds.id("instance_variable")).scope(ROWS).pickerSource().build();
+        return entry(HohenheimIds.id("instance_variable"), HELD).scope(ROWS).pickerSource().build();
     }
 
     /** The /manage entry: the values of instances the viewer may view. */
     public static @NonNull PanelResource<Row> manage() {
-        return ManageTwin.reached(entry(ManageTwin.id("instance_variable")), TenantScopes.INSTANCE_VARIABLES,
+        return ManageTwin.reached(entry(ManageTwin.id("instance_variable"), null), TenantScopes.INSTANCE_VARIABLES,
             ResourceTabs.none()).build();
     }
 

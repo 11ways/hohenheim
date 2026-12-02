@@ -25,6 +25,7 @@ import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
@@ -57,17 +58,42 @@ public final class InstanceProvisioningPage implements RecordTab.Rendered<Row> {
     /**
      * Only where it has something to offer: a template, an install step, variables or config files already there, or a
      * driver that can write a config file into the workload (WorkloadLane.CONFIG_FILES). A plain virtual machine has
-     * none of these, and an empty tab with an Add file its driver refuses was all it showed.
+     * none of these, and an empty tab with an Add file its driver refuses was all it showed. A linked server's
+     * workload is judged by what this server keeps of that server, never by this server's rows of its id.
      */
     @Override
     public boolean visibleFor(@NonNull Row record, @NonNull AccessContext access) {
+        if (InstanceKinds.offers(record, WorkloadLane.CONFIG_FILES)
+                || record.get(InstanceModel.TEMPLATE_ID) != null
+                || InstanceModel.isNotableInstallState(record.get(InstanceModel.INSTALL_STATE))) {
+            return true;
+        }
+        if (record instanceof KeptRow kept) {
+            String key = ClusterLists.sibling(kept, kept.key());
+            return ClusterLists.grouped(Models.get(InstanceVariableModel.class), InstanceVariableModel.MODEL_ID,
+                    InstanceVariableModel.INSTANCE_ID.getName()).containsKey(key)
+                || !keptFiles(kept).isEmpty();
+        }
         Integer instanceId = record.get(InstanceModel.ID);
-        return InstanceKinds.offers(record, WorkloadLane.CONFIG_FILES)
-            || record.get(InstanceModel.TEMPLATE_ID) != null
-            || InstanceModel.isNotableInstallState(record.get(InstanceModel.INSTALL_STATE))
-            || instanceId != null && (Models.get(InstanceVariableModel.class).find()
-                    .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId)).first() != null
-                || !Models.get(InstanceFileModel.class).findByInstanceId(instanceId).isEmpty());
+        return instanceId != null && (Models.get(InstanceVariableModel.class).find()
+                .where(InstanceVariableModel.INSTANCE_ID.eq(instanceId)).first() != null
+            || !Models.get(InstanceFileModel.class).findByInstanceId(instanceId).isEmpty());
+    }
+
+    /**
+     * A linked server's workload opens it too, drawn from what this server keeps of that server: its template, its
+     * install state, its variables (a secret's value never travels) and its config files, none of them editable here.
+     */
+    @Override
+    public boolean servesHeld() {
+        return true;
+    }
+
+    /** @return the config files a linked server keeps of its workload */
+    private static @NonNull List<KeptRow> keptFiles(@NonNull KeptRow instance) {
+        return ClusterLists.grouped(Models.get(InstanceFileModel.class), InstanceFileModel.MODEL_ID,
+            InstanceFileModel.INSTANCE_ID.getName()).getOrDefault(ClusterLists.sibling(instance, instance.key()),
+            List.of());
     }
 
     /**
@@ -79,21 +105,26 @@ public final class InstanceProvisioningPage implements RecordTab.Rendered<Row> {
         Conduit conduit = request.conduit();
         Integer instanceId = instance.get(InstanceModel.ID);
         String panel = request.panelSlug();
+        KeptRow held = instance instanceof KeptRow kept ? kept : null;
 
+        // A linked server's workload names its template by that server's key: the template kept of that server.
         Object templateId = instance.get(InstanceModel.TEMPLATE_ID);
-        Row template = templateId instanceof Integer id
-            ? Models.get(InstanceTemplateModel.class).findById(id) : null;
+        Row template = templateId == null ? null : held != null
+            ? ClusterLists.byKey(Models.get(InstanceTemplateModel.class), InstanceTemplateModel.MODEL_ID)
+                .get(ClusterLists.sibling(held, templateId))
+            : templateId instanceof Integer id ? Models.get(InstanceTemplateModel.class).findById(id) : null;
 
         // AIDEV-NOTE: the config-file editor is an ADMIN peer, and this page renders under
         // /manage too. Emitting its URLs unconditionally handed every tenant 404 links on
         // their own Provisioning tab. The links are now derived from what the HOSTING PANEL
         // actually offers -- ask the panel, never assume a slug exists -- so /manage renders
         // the same rows read-only and a later decision to delegate the editor lights them up
-        // with no change here.
-        boolean editable = request.panel().entryBySlug(FILE_RESOURCE_SLUG) != null;
+        // with no change here. A linked server's files are that server's to edit.
+        boolean editable = held == null && request.panel().entryBySlug(FILE_RESOURCE_SLUG) != null;
 
         List<Map<String, Object>> files = new ArrayList<>();
-        for (Row file : Models.get(InstanceFileModel.class).findByInstanceId(instanceId)) {
+        for (Row file : held != null ? List.<Row>copyOf(keptFiles(held))
+                : Models.get(InstanceFileModel.class).findByInstanceId(instanceId)) {
             Map<String, Object> entry = new HashMap<>();
             entry.put("path", file.get(InstanceFileModel.CONTAINER_PATH));
             entry.put("mode", file.get(InstanceFileModel.MODE));

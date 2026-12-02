@@ -16,14 +16,18 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
+import be.elevenways.hohenheim.instance.InstanceBackupOperations;
+import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.hohenheim.site.SiteTls;
@@ -213,7 +217,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             String held = page.locator("body").textContent();
             assertThat(held).as("step 6: Kuifje's workload by its told facts").contains("kuifje-api")
                 .contains("Kuifje").contains("kuifje").contains("Restart")
-                .contains("Logs, console, files, backups and history wait");
+                .contains("Console, logs, files, deploys and history wait");
             //    Who reaches it, as board FO119 draws it: the path its site protects by the list Kuifje keeps (its one
             //    network rule, as Kuifje keeps it), and everything else open to anyone; no door to this server's pages.
             String main = page.locator("main").innerText();
@@ -224,15 +228,17 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             //    database by the name Kuifje shows and its last backup, as Kuifje keeps them.
             assertThat(main).as("step 6: the kept disk, volume, database and backup").contains("Volume uploads")
                 .contains("kuifje-api-db (").contains("Last one");
-            //    Its tabs: the overview, the live Stats Kuifje streams, and the Volumes and Databases Kuifje keeps of
-            //    it; no tab that shows what only runs on Kuifje (deploys, console, files, history).
+            //    Its tabs: the overview, the live Stats Kuifje streams, and the Volumes, Databases, Backups and
+            //    Provisioning Kuifje keeps of it; no tab that shows what only runs on Kuifje (deploys, console, files,
+            //    history).
             Object linked = page.locator("a[href*='" + heldWorkloadPage + "/page/']").evaluateAll(
                 "links => [...new Set(links.map(link => link.getAttribute('href').split('/page/')[1]"
                     + ".split(/[?#]/)[0]))]");
             assertThat(linked).as("step 6: the page's tab links read").isInstanceOf(List.class);
             assertThat(((List<?>) linked).stream().map(String::valueOf).toList())
                 .as("step 6: the served tabs and no other").containsExactlyInAnyOrder(RecordOverview.SLUG,
-                    HohenheimSlugs.Tab.STATS, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES);
+                    HohenheimSlugs.Tab.STATS, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES,
+                    HohenheimSlugs.Tab.BACKUPS, HohenheimSlugs.Tab.PROVISIONING);
             shots("held-app-page");
             assertThat(page.navigate(baseUrl() + heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.CONSOLE).status())
                 .as("step 6: a tab of what runs on Kuifje is not served").isEqualTo(404);
@@ -257,6 +263,34 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                     .isZero();
                 shots(tab[2]);
             }
+            //    Backups lists the backup Kuifje keeps of the app, under no Server column, and only that section: its
+            //    snapshots and schedules are no kinds this server keeps. Its row offers Restore in place, which runs on
+            //    Kuifje as Kuifje tells it offers it.
+            navigateToApp(heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.BACKUPS);
+            waitForHydration();
+            BoundedAssertions.assertThat(page.locator("pl-table-body pl-table-row").first()).isVisible();
+            assertThat(page.locator("pl-table-body pl-table-row").count()).as("step 6: Kuifje's one backup")
+                .isEqualTo(1);
+            assertThat(page.locator("pl-table-cell[data-column='server']").count())
+                .as("step 6: backups under no Server column").isZero();
+            String backupsPage = page.content();
+            assertThat(backupsPage).as("step 6: restore in place, carried to Kuifje")
+                .contains(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE.id().getPath())
+                .doesNotContain("data-action-id=\"" + InstanceBackupOperations.RESTORE_BACKUP.id() + "\"")
+                .doesNotContain("/" + HohenheimSlugs.INSTANCE_SNAPSHOTS);
+            shots("held-app-backups");
+            //    Provisioning shows the template, variables and config file Kuifje keeps of the app: a plain value as
+            //    kept, a secret one's never (it never left Kuifje), the file's path; nothing to add or edit here.
+            navigateToApp(heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.PROVISIONING);
+            waitForHydration();
+            String provisioning = page.locator("main").innerText();
+            assertThat(provisioning).as("step 6: Kuifje's kept provisioning").contains("kuifje-template")
+                .contains("APP_MODE").contains("production").contains("API_TOKEN").contains("/srv/app.conf");
+            assertThat(page.locator("main a[href*='/create']").count()).as("step 6: no add on Kuifje's app")
+                .isZero();
+            assertThat(page.locator("main a[href*='/" + HohenheimSlugs.INSTANCE_FILES + "/']").count())
+                .as("step 6: Kuifje's file opens no editor here").isZero();
+            shots("held-app-provisioning");
             page.setViewportSize(1440, 900);
             //    This server's own workload opens the same page, for the board's comparison of the two.
             navigateToApp("/admin/" + HohenheimSlugs.INSTANCES + "/" + ownApp.get(InstanceModel.ID) + "/page/"
@@ -297,6 +331,24 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                 .as("step 6: no add on Kuifje's site").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("held-website-addresses.png"))
                 .setFullPage(true));
+            //    Its Redirects tab lists the redirect Kuifje keeps of it, under no Server column, offering no add; the
+            //    band names only the site's tabs that still wait.
+            navigateToApp("/admin/" + HohenheimSlugs.SITES + "/" + peerOf(kuifje) + "-101/page/"
+                + HohenheimSlugs.REDIRECTS);
+            waitForHydration();
+            BoundedAssertions.assertThat(page.locator("pl-table-body pl-table-row")
+                .filter(new Locator.FilterOptions().setHasText("/old-shop"))).isVisible();
+            assertThat(page.locator("pl-table-cell[data-column='server']").count()).as("step 6: no Server column")
+                .isZero();
+            assertThat(page.locator("a[href*='/" + HohenheimSlugs.REDIRECTS + "/create']").count())
+                .as("step 6: no add on Kuifje's site").isZero();
+            shots("held-website-redirects");
+            navigateToApp("/admin/" + HohenheimSlugs.SITES + "/" + peerOf(kuifje) + "-101/page/"
+                + RecordOverview.SLUG);
+            waitForHydration();
+            assertThat(page.locator("main").innerText()).as("step 6: the site's waiting tabs, by name")
+                .contains("Files, protection, traffic, access log and history wait")
+                .doesNotContain("Console");
             //    A linked server's stack opens the page this server's stacks open, on its Overview: what Kuifje told,
             //    and the Deploy Kuifje tells it offers.
             navigateToApp("/admin/" + HohenheimSlugs.STACKS + "/" + peerOf(kuifje) + "-104/page/"
@@ -643,6 +695,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         instance.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
         instance.set(InstanceModel.HOST_ID, 510);
         instance.set(InstanceModel.BACKUP_TARGET_ID, 511);
+        instance.set(InstanceModel.TEMPLATE_ID, 521);
         instance.set(InstanceModel.DISK_USED_BYTES, 3L << 30);
         instance.set(InstanceModel.DISK_LIMIT_BYTES, 10L << 30);
         instance.set(InstanceModel.DISK_OBSERVED_AT, Now.instant());
@@ -692,6 +745,33 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         backup.set(InstanceBackupModel.SIZE_BYTES, 212L << 20);
         backup.set(InstanceBackupModel.CREATED_AT, Now.instant().minus(Duration.ofHours(6)));
         keep(server, InstanceBackupModel.MODEL_ID, "515", "backup", portable(backups, backup));
+        keep(server, CarriedOperations.OFFERS, CarriedOperations.offerKey(InstanceBackupModel.MODEL_ID, "515"),
+            "515", Zenit.DRY.toJson(Map.of(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE.id().toString(),
+                Map.of())));
+        InstanceTemplateModel templates = Models.get(InstanceTemplateModel.class);
+        Row template = templates.createEmptyRow();
+        template.set(InstanceTemplateModel.ID, 521);
+        template.set(InstanceTemplateModel.NAME, "kuifje-template");
+        keep(server, InstanceTemplateModel.MODEL_ID, "521", "kuifje-template", portable(templates, template));
+        InstanceVariableModel variables = Models.get(InstanceVariableModel.class);
+        for (Object[] variable : new Object[][] {{522, "APP_MODE", InstanceVariableModel.KIND_PLAIN, "production"},
+                {523, "API_TOKEN", InstanceVariableModel.KIND_SECRET, null}}) {
+            Row row = variables.createEmptyRow();
+            row.set(InstanceVariableModel.ID, (Integer) variable[0]);
+            row.set(InstanceVariableModel.INSTANCE_ID, id);
+            row.set(InstanceVariableModel.KEY, (String) variable[1]);
+            row.set(InstanceVariableModel.KIND, (String) variable[2]);
+            row.set(InstanceVariableModel.PLAIN_VALUE, (String) variable[3]);
+            keep(server, InstanceVariableModel.MODEL_ID, String.valueOf(variable[0]), (String) variable[1],
+                portable(variables, row));
+        }
+        InstanceFileModel files = Models.get(InstanceFileModel.class);
+        Row file = files.createEmptyRow();
+        file.set(InstanceFileModel.ID, 524);
+        file.set(InstanceFileModel.INSTANCE_ID, id);
+        file.set(InstanceFileModel.CONTAINER_PATH, "/srv/app.conf");
+        file.set(InstanceFileModel.MODE, "0644");
+        keep(server, InstanceFileModel.MODEL_ID, "524", "/srv/app.conf", portable(files, file));
         SiteModel sites = Models.get(SiteModel.class);
         Row site = sites.createEmptyRow();
         site.set(SiteModel.ID, 516);
@@ -767,6 +847,13 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
         domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
         domain.set(SiteDomainModel.FORCE_SSL, true);
         keep(server, SiteDomainModel.MODEL_ID, String.valueOf(id + 400), hostname, portable(domains, domain));
+        SiteRedirectModel redirects = Models.get(SiteRedirectModel.class);
+        Row redirect = redirects.createEmptyRow();
+        redirect.set(SiteRedirectModel.ID, id + 700);
+        redirect.set(SiteRedirectModel.SITE_ID, id);
+        redirect.set(SiteRedirectModel.FROM_PATH, "/old-" + name.replaceAll("^[a-z]+-", ""));
+        redirect.set(SiteRedirectModel.TARGET, "/");
+        keep(server, SiteRedirectModel.MODEL_ID, String.valueOf(id + 700), "/old", portable(redirects, redirect));
         for (int at = 0; at < earlier.length; at++) {
             Row other = domains.createEmptyRow();
             other.set(SiteDomainModel.ID, id + 300 + at);

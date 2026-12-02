@@ -160,9 +160,10 @@ public final class InstanceParts {
     /**
      * The workloads of the servers this one manages, as it keeps them, opened on this page for an administrator.
      *
-     * AIDEV-NOTE: a held workload's page shows only the overview (InstanceOverview.tab's held surface) and the
-     * operations that run where their subject lives (InstanceOperations); no other tab, form or verb reads this
-     * process under its id, which names another server's instance (zenit-cms RecordTab.servesHeld, fail closed).
+     * AIDEV-NOTE: a held workload's page shows only the tabs drawn from what its server told and this server keeps
+     * (overview, stats, volumes, databases, backups, provisioning) and the operations that run where their subject
+     * lives (InstanceOperations); no other tab, form or verb reads this process under its id, which names another
+     * server's instance (zenit-cms RecordTab.servesHeld, fail closed).
      */
     private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("instance"),
             access -> List.copyOf(ClusterLists.rows(Models.get(InstanceModel.class), InstanceModel.MODEL_ID)),
