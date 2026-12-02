@@ -1,10 +1,12 @@
 {#- Network tab on an app (InstanceNetworkPage): the span choices, what the app received and sent over the span and
     what its sites answered visitors, received and sent per step, where the app sends data, then the app's sites with
-    the requests each brought. Every figure is a read of the counted totals, so the page is the same at every load. -#}
+    the requests each brought. Every figure is a read of the counted totals, so the page is the same at every load.
+    The app's links to other apps are one read-only line (AppLinks.networkLine), drawn only when it has any. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: AppNetworkView %}
 {% declare destinations: AppDestinationsView %}
+{% declare links: String = null %}
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
@@ -17,6 +19,7 @@
         {% /each %}
     </pl-nav>
     <p class="text-muted" data-hh-app-network-range>{{ view.range }}</p>
+    {% if links != null %}<p class="text-muted" data-hh-app-network-links>{{ links }}</p>{% /if %}
 
     <pl-grid size="sm" balanced>
         <pl-stat-card variant="figure" label={% t("app_network_received", scope: "app_network") %} value={% view.received %}

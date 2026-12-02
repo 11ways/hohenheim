@@ -125,7 +125,7 @@ public final class InstanceOperationHandlers {
     /** The note a scheduled snapshot carries when its step stores none. */
     static final String SCHEDULED_NOTE = "scheduled";
 
-    private static final RecordSource<InstanceModel> SUBJECTS = RecordSource.of(InstanceModel.REF)
+    static final RecordSource<InstanceModel> SUBJECTS = RecordSource.of(InstanceModel.REF)
         .id(HohenheimIds.id("instance_operation_subjects")).project(InstanceModel.ID).openToAllLoggedIn()
         .systemAccess(identity -> RecordSchedules.isScheduleWork(identity)
             ? InstanceModel.GENERATED_BY.isNull() : null).build();

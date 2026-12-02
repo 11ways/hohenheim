@@ -214,7 +214,7 @@ class SharedKindsDriftTest {
             "hohenheim:database_engine.root_password", "hohenheim:database.db_password",
             "hohenheim:instance_variable.secret_value", "hohenheim:git_provider.access_token");
         assertThat(problems).as("the split of shared and not shared kinds").isEmpty();
-        assertThat(shared).as("the shared kinds").hasSize(41);
+        assertThat(shared).as("the shared kinds").hasSize(42);
     }
 
     @Test

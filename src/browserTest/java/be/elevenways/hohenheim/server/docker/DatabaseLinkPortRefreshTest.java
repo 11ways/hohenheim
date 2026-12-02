@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.ports.PortLedger;
+import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
@@ -19,9 +20,9 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The published-port correction after a link-network change compares the WHOLE recorded set
- * with the WHOLE published set: a moved second port of a multi-publication workload is
- * corrected, no other claim of the owner is lost, and an unchanged set rewrites nothing.
+ * The published-port correction after a link-network change (WorkloadLinks, every link kind's) compares the WHOLE
+ * recorded set with the WHOLE published set: a moved second port of a multi-publication workload is corrected, no
+ * other claim of the owner is lost, and an unchanged set rewrites nothing.
  *
  * Hermetic: the ledger in a fresh SQLite, the daemon answer a fixed status.
  *
@@ -48,20 +49,20 @@ class DatabaseLinkPortRefreshTest {
 
         // 2. A network change moved ONLY the second port. The first pair still matches, which
         //    is exactly what the first-row comparison used to stop at.
-        DatabaseLinkNetworks.refreshInstancePort(handle -> running(41001, 41003), serverId,
+        WorkloadLinks.refreshPublishedPorts(handle -> running(41001, 41003), serverId,
             OWNER, "handle");
         assertThat(ports()).as("step 2: the moved port is corrected and the unmoved one kept")
             .containsExactlyInAnyOrder(41001, 41003);
 
         // 3. The same published set again rewrites nothing: the claim rows are the very same.
         List<Object> before = claimIds();
-        DatabaseLinkNetworks.refreshInstancePort(handle -> running(41003, 41001), serverId,
+        WorkloadLinks.refreshPublishedPorts(handle -> running(41003, 41001), serverId,
             OWNER, "handle");
         assertThat(claimIds()).as("step 3: an unchanged set leaves every claim row alone")
             .isEqualTo(before);
 
         // 4. A container that is not running corrects nothing.
-        DatabaseLinkNetworks.refreshInstancePort(handle -> new InstanceStatus(ContainerState.STOPPED,
+        WorkloadLinks.refreshPublishedPorts(handle -> new InstanceStatus(ContainerState.STOPPED,
             List.of(), WorkloadLiveness.UNKNOWN), serverId, OWNER, "handle");
         assertThat(ports()).as("step 4: a stopped workload keeps its claims")
             .containsExactlyInAnyOrder(41001, 41003);

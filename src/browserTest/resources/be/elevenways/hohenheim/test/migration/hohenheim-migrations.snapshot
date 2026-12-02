@@ -338,3 +338,11 @@ table migration:be.elevenways.hohenheim@2026_12_02_000002
   op drop_column:spamservice_installations:max_heap_mb
   op drop_column:spamservice_installations:port
   op drop_column:spamservice_installations:system_user_id
+table migration:be.elevenways.hohenheim@2026_12_02_000003
+  checksum bc0e82eebaf50e0170ef6e2f7bb2ae38ef68cfe6cb72860fd6133939f9bb097a
+  class be.elevenways.hohenheim.migration.M017_AppLinks
+  name app_links
+  op add_index:instance_links:instance_links_pair(instance_id,target_instance_id):unique
+  op add_index:instance_links:instance_links_target(target_instance_id)
+  op create_table:instance_links[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,target_instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,ports|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+  op data:birth hohenheim:instance_link generation@1

@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.instance.AppLinkOperations;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.cms.AppNetworkReads;
 import be.elevenways.hohenheim.server.traffic.AppDestinations;
@@ -19,15 +21,19 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Hohenheim's hand-declared tool over an app's network use; {@link HohenheimTools} offers it beside its own.
+ * Hohenheim's hand-declared tools over an app's network: its network use, and its links to other apps of its server.
+ * {@link HohenheimTools} offers them beside its own.
  *
- * AIDEV-NOTE: a declaration only, as in HohenheimTools: who may read and what is read are the operation's
- * (AppNetworkReads), the Network tab reading through the same read.
+ * AIDEV-NOTE: declarations only, as in HohenheimTools: who may read, link and what is read are the operations'
+ * (AppNetworkReads, AppLinks), the Network tab reading through the same read.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
  */
 final class HohenheimAppNetworkTools {
+
+    /** The link tool's flag: true removes the link instead of making or changing it. */
+    private static final String REMOVE = "remove";
 
     private HohenheimAppNetworkTools() {
     }
@@ -39,7 +45,39 @@ final class HohenheimAppNetworkTools {
             .code(HohenheimTools.words("mcp_code_app_network_read"))
             .route(AppNetworkReads.READ, HohenheimAppNetworkTools::network)
             .build();
-        return List.of(network);
+        // One app may reach another of its server by a name that survives every deploy; the same call again changes
+        // its ports, remove takes it away.
+        McpHostTool link = McpCodeTool.builder("app_link", HohenheimTools.words("mcp_tool_app_link"),
+                HohenheimTools.destroys())
+            .code(HohenheimTools.words("mcp_code_app_link"))
+            .flag(REMOVE, HohenheimTools.words("mcp_app_link_remove"))
+            .route(AppLinkOperations.LINK, HohenheimAppNetworkTools::linked, REMOVE, "false")
+            .route(AppLinkOperations.UNLINK, HohenheimAppNetworkTools::unlinked, REMOVE, "true")
+            .build();
+        return List.of(network, link);
+    }
+
+    /**
+     * What a link says: the app reached by its name and ports, what the link opens, and whether it is in effect or
+     * waits for a deploy of a side not running yet.
+     */
+    static @NonNull McpResponse linked(@NonNull McpToolContext context, AppLinkOperations.@Nullable Linked linked) {
+        if (linked == null) {
+            return McpResponse.create().line("app link: nothing made");
+        }
+        McpResponse response = McpResponse.create()
+            .line("linked: reached as " + linked.name() + " on " + linked.ports() + "; the name stays the same over"
+                + " every deploy of either app, so a setting may keep it")
+            .line(context.access().text(HohenheimMicrocopy.INSTANCE.of("app_link_open_said")));
+        return linked.inEffect()
+            ? response.line("in effect now: both apps joined the link, no deploy needed")
+            : response.line("takes effect when " + linked.waitsFor() + " is deployed; nothing else to redeploy");
+    }
+
+    /** What a removal says: the reach is closed. */
+    static @NonNull McpResponse unlinked(@NonNull McpToolContext context, @Nullable Integer removed) {
+        return McpResponse.create().line(removed != null && removed > 0
+            ? "link removed: the two apps no longer reach each other, closed at once" : "no link removed");
     }
 
     /**

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server;
 
+import be.elevenways.hohenheim.server.instance.AppLinkOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceAttachmentOperationHandlers;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimPaths;
@@ -93,6 +94,7 @@ public final class HohenheimHandlers {
         InstanceBackupOperationHandlers.init();
         InstanceChildDeletes.init();
         InstanceAttachmentOperationHandlers.init();
+        AppLinkOperationHandlers.init();
         EnvironmentParts.init();
         InstanceScheduleOperationHandlers.init();
         StackOperations.init();

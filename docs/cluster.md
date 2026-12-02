@@ -142,9 +142,9 @@ supervisors, backups and tasks never act on another server's things.
 What is shared is declared per kind (`SharedWithPeersBehaviour` on the model): a kind a person or an assistant
 declares, which says what should exist. Shared: access lists and their rules, backup targets, build hooks, database
 engines, databases, DynDNS credentials, DNS peers, records, zones and zone secondaries, environments, game domains,
-proxy backends, Git connections, apps (instances) with their attached databases, devices, files, quotas, variables
-and volumes, app templates with their databases, files, variables and volumes, notification channels, projects,
-protected paths,
+proxy backends, Git connections, apps (instances) with their attached databases, links to other apps, devices, files,
+quotas, variables and volumes, app templates with their databases, files, variables and volumes, notification
+channels, projects, protected paths,
 runtime images, hosts, site sign-in providers, sites with their addresses and redirects, stacks with their files and
 services, and the backups and database dumps (which say what exists off the server). Not shared: what the system
 produces (artifact and build operations, artifact sources, blocked addresses, certificates, install media fetches,

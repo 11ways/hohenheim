@@ -887,6 +887,8 @@ public final class InstanceService {
                 throw Violations.ofForm(followed);
             }
             ApplicationReleases.destroyFor(instanceId, policy);
+            // App links die with either of their apps, their networks with them (soft delete fires no hook).
+            AppLinks.deleteForInstance(instanceId);
             GitCheckout.discard(InstanceModel.MODEL_ID, instanceId);
             InstanceExposure.disableForDestroyedInstance(instanceId);
             Row application = liveRow(instanceId);
@@ -939,6 +941,8 @@ public final class InstanceService {
         // surviving row would keep a dead workload named in the database's in-use refusal
         // and keep its link network at the daemon forever.
         InstanceDatabaseLinks.deleteForInstance(instanceId);
+        // App links die with either of their apps for the same reason, their link networks with them.
+        AppLinks.deleteForInstance(instanceId);
         // A site that exposed this workload has no backend any more, and nothing else
         // consults sites.instance_id on a teardown -- so it would keep its hostnames,
         // its DNS records and its certificate while answering 503 forever. It is

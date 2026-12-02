@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
@@ -177,10 +178,9 @@ public final class InstanceDatabaseNetworks {
             }
             String databaseHandle = DatabaseInstances.handleOf(databaseId);
             String handle = linkHandle(ownerId, databaseId);
-            support.ensureLinkNetwork(handle,
+            WorkloadLinks.join(support, handle,
                 OwnerLabels.of(InstanceDatabaseModel.MODEL_ID, link.get(InstanceDatabaseModel.ID)),
-                Egress.NONE);
-            support.connectToLinkNetwork(handle, containerHandle, List.of());
+                Egress.NONE, containerHandle, List.of());
             if (databaseHandle == null) {
                 // No engine instance yet: the network is ensured and the instance side
                 // joined, and reattachForDatabase joins the engine when it is provisioned.

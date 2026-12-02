@@ -142,6 +142,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** link network -> the container handles joined to it; a recreate leaves every one of them. */
     private final Map<String, Set<String>> linkMembers = new LinkedHashMap<>();
 
+    /** link network -> container handle -> the names it answers to there, as its connect declared them. */
+    private final Map<String, Map<String, List<String>>> linkAliases = new LinkedHashMap<>();
+
     /** Every daemon-facing act in order; the assertable half of "what actually happened". */
     private final List<String> calls = Collections.synchronizedList(new ArrayList<>());
 
@@ -572,6 +575,13 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return Set.copyOf(this.linkMembers.getOrDefault(linkHandle, Set.of()));
     }
 
+    /** The names a member answers to on one link network, as its connect declared them; none for a non-member. */
+    public @NonNull List<String> aliasesOf(@NonNull String linkHandle, @NonNull String containerHandle) {
+        return this.linkMembersOf(linkHandle).contains(containerHandle)
+            ? List.copyOf(this.linkAliases.getOrDefault(linkHandle, Map.of()).getOrDefault(containerHandle, List.of()))
+            : List.of();
+    }
+
     /** A container disconnected from a link network outside Hohenheim (an operator's docker command, a daemon). */
     public void disconnectOutside(@NonNull String linkHandle, @NonNull String containerHandle) {
         this.linkMembers.getOrDefault(linkHandle, new LinkedHashSet<>()).remove(containerHandle);
@@ -746,6 +756,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             require(containerHandle);
             boolean joined = FakeDockerDaemon.this.linkMembers
                 .computeIfAbsent(linkHandle, key -> new LinkedHashSet<>()).add(containerHandle);
+            if (joined) {
+                // A real daemon sets endpoint aliases at connect time only: a member keeps the ones it joined with.
+                FakeDockerDaemon.this.linkAliases.computeIfAbsent(linkHandle, key -> new LinkedHashMap<>())
+                    .put(containerHandle, List.copyOf(aliases));
+            }
             FakeDockerDaemon.this.calls.add("link-connect:" + linkHandle + ":" + containerHandle);
             return joined;
         }
@@ -754,6 +769,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         public void removeLinkNetwork(@NonNull String linkHandle) {
             FakeDockerDaemon.this.linkNetworks.remove(linkHandle);
             FakeDockerDaemon.this.linkMembers.remove(linkHandle);
+            FakeDockerDaemon.this.linkAliases.remove(linkHandle);
             FakeDockerDaemon.this.calls.add("link-remove:" + linkHandle);
         }
 

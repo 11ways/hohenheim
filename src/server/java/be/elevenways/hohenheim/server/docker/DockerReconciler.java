@@ -364,25 +364,21 @@ public final class DockerReconciler {
                     .where(InstanceModel.ID.eq(key))
                     .first() != null;
             }
-            // Site-database link networks are owned by their ATTACHMENT row: the row's
-            // deletion is what orphans the network, so a stale join a sweep missed is
-            // surfaced instead of sitting OWNED forever.
+            // AIDEV-NOTE: a database link network is owned by its attachment row and an app link network by its link
+            // row, and the answer is deliberate: liveness is the row's existence, NOT "the row exists and both
+            // endpoints are live". The endpoints have their own branches and answer for their own resources; folding
+            // them in here would bucket a live link network as an orphan the moment its instance was soft-deleted --
+            // and the
+            // operator action over that bucket REMOVES the network, which is the severing this branch exists to
+            // prevent. Missing the database branch (until 2026-08-09) fell through to the `return false` below and did
+            // precisely that to every healthy idblink network; the row's deletion is what orphans the network, so a
+            // stale join a sweep missed is surfaced instead of sitting OWNED forever.
             if (InstanceDatabaseModel.MODEL_ID.equals(model)) {
                 return Models.get(InstanceDatabaseModel.class).find()
                     .where(InstanceDatabaseModel.ID.eq(key)).first() != null;
             }
-            // AIDEV-NOTE: the INSTANCE-database link answers exactly as the site link
-            // above does, and the answer is deliberate: liveness is the ATTACHMENT ROW's
-            // existence, NOT "the row exists and both endpoints are live". The endpoints
-            // have their own branches and answer for their own resources; folding them in
-            // here would bucket a live link network as an orphan the moment its instance
-            // was soft-deleted -- and the operator action over that bucket REMOVES the
-            // network, which is the severing this branch exists to prevent. Missing this
-            // branch entirely (until 2026-08-09) fell through to the `return false` below
-            // and did precisely that to every healthy idblink network.
-            if (InstanceDatabaseModel.MODEL_ID.equals(model)) {
-                return Models.get(InstanceDatabaseModel.class).find()
-                    .where(InstanceDatabaseModel.ID.eq(key)).first() != null;
+            if (InstanceLinkModel.MODEL_ID.equals(model)) {
+                return Models.get(InstanceLinkModel.class).find().where(InstanceLinkModel.ID.eq(key)).first() != null;
             }
             return false;   // a model we cannot resolve is an alarm, not an assumption
         }

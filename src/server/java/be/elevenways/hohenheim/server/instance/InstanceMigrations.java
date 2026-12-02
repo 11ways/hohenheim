@@ -212,6 +212,9 @@ public final class InstanceMigrations {
         if (GameDomains.isPaired(resolved.row().get(InstanceModel.ID))) {
             return HohenheimViolations.instanceRefusalText("migrate_game_paired", resolved.row(), null);
         }
+        if (AppLinks.isLinked(resolved.row().get(InstanceModel.ID))) {
+            return HohenheimViolations.instanceRefusalText("migrate_app_linked", resolved.row(), null);
+        }
         if (resolved.spec().publication() != null) {
             return HohenheimViolations.instanceRefusalText("migrate_publication_present", resolved.row(), null);
         }
@@ -345,6 +348,10 @@ public final class InstanceMigrations {
         // lane's silent side effect.
         if (GameDomains.isPaired(instanceId)) {
             throw HohenheimViolations.instanceRefusal("migrate_game_paired", resolved.row(), null);
+        }
+        // An app link rides a host-local link network too: refused by name until both apps can move together.
+        if (AppLinks.isLinked(instanceId)) {
+            throw HohenheimViolations.instanceRefusal("migrate_app_linked", resolved.row(), null);
         }
         // A port publication is a host-scoped reservation (DNS may point at it); moving
         // one silently would strand the claim -- refused by name until a consumer needs it.

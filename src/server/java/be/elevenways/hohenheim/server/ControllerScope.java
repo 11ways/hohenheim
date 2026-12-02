@@ -54,6 +54,8 @@ public final class ControllerScope {
      */
     public static final String KIND_INSTANCE_DBLINK = "idblink";
     public static final String KIND_GAMELINK = "gamelink";
+    /** An app-to-app link network ({@code applink-<app>-<app reached>}), owned by its link row (AppLinks). */
+    public static final String KIND_APPLINK = "applink";
 
     /** A parsed managed name. */
     public record Scoped(@NonNull String token, @NonNull String kind,

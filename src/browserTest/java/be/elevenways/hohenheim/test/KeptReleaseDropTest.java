@@ -103,7 +103,7 @@ class KeptReleaseDropTest extends HohenheimHttpTestBase {
     }
 
     /** Deploys the app by its tool and follows the run to a good end, then lets its drain settle. */
-    private static void deployed(McpHttpSession admin, String appCode, String step) {
+    static void deployed(McpHttpSession admin, String appCode, String step) {
         McpHttpSession.Answer started = admin.call("deploy", Map.of("code", appCode));
         assertThat(started.error()).as(step + ": " + started.text()).isFalse();
         String run = HohenheimAppPartToolsTest.codeIn(started.text(), "RUN");

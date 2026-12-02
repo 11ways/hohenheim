@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.instance.AppNetworkView;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.AppLinks;
 import be.elevenways.plumage.chart.ChartPoint;
 import be.elevenways.plumage.chart.ChartSeries;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -79,6 +80,7 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
         vars.put("head", recordHead(conduit));
         vars.put("view", view(conduit, read, window));
         vars.put("destinations", AppDestinationsCard.view(read.destinations()));
+        vars.put("links", AppLinks.networkLine(app, access));
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_NETWORK, vars);
     }
 

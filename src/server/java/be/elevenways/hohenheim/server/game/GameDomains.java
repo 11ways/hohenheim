@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -637,9 +638,8 @@ public final class GameDomains {
             int proxyId = backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID);
             int backendId = backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID);
             String handle = linkHandle(proxyId, backendId);
-            links.ensureLinkNetwork(handle, OwnerLabels.of(InstanceModel.MODEL_ID, backendId),
-                Egress.OPEN);
-            links.connectToLinkNetwork(handle, resolved.spec().handle(), List.of());
+            WorkloadLinks.join(links, handle, OwnerLabels.of(InstanceModel.MODEL_ID, backendId), Egress.OPEN,
+                resolved.spec().handle(), List.of());
         }
     }
 
@@ -1654,20 +1654,13 @@ public final class GameDomains {
         refreshProxyPort(proxy, proxyId);
     }
 
-    /** Re-observe the proxy's published port after a link change and refresh the ledger. */
+    /**
+     * Re-observe the proxy's published ports after a link change and refresh the ledger (WorkloadLinks); its public
+     * pre-allocated port is the operator's reservation and stays.
+     */
     private static void refreshProxyPort(InstanceService.Resolved proxy, int proxyId) {
-        var status = proxy.liveStatus();
-        Integer fresh = status.publishedPort();
-        if (!status.running() || fresh == null) {
-            return;
-        }
-        Integer recorded = publishedProxyPort(proxyId);
-        if (Objects.equals(recorded, fresh)) {
-            return;
-        }
-        PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, proxyId);
-        PortLedger.recordObserved(proxy.serverId(), "127.0.0.1", fresh, "tcp",
-            InstanceModel.MODEL_ID, proxyId, null);
+        WorkloadLinks.refreshPublishedPorts(proxy.runtime()::status, proxy.serverId(), proxyId,
+            proxy.spec().handle());
     }
 
     /** Remove the pair's link network when the proxy no longer has the app as a backend. */
@@ -1781,11 +1774,6 @@ public final class GameDomains {
     private static boolean isEnabledPrimary(@NonNull Row zone) {
         return Boolean.TRUE.equals(zone.get(DnsZoneModel.ENABLED))
             && DnsZoneModel.ROLE_PRIMARY.equals(DnsZoneModel.roleOf(zone));
-    }
-
-    /** The proxy's observed published host port, or null when it is not deployed. */
-    static @Nullable Integer publishedProxyPort(int proxyId) {
-        return heldProxyPort(proxyId, claim -> true);
     }
 
     /**

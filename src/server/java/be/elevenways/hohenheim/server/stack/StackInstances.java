@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
+import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -338,9 +339,8 @@ public final class StackInstances {
             throw new IOException("Instance " + instanceId + " is a stack service but runs"
                 + " on a driver without link networks");
         }
-        support.ensureLinkNetwork(handle,
-            OwnerLabels.of(StackModel.MODEL_ID, number.intValue()), StackServiceKind.EGRESS);
-        support.connectToLinkNetwork(handle, resolved.spec().handle(), List.of(alias));
+        WorkloadLinks.join(support, handle, OwnerLabels.of(StackModel.MODEL_ID, number.intValue()),
+            StackServiceKind.EGRESS, resolved.spec().handle(), List.of(alias));
     }
 
     /**

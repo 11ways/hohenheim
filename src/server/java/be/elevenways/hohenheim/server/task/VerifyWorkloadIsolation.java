@@ -10,11 +10,10 @@ import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
-import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
-import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.NetworkPosture;
@@ -22,8 +21,6 @@ import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.security.WorkloadNetwork;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
-import be.elevenways.hohenheim.server.stack.StackInstances;
-import be.elevenways.hohenheim.server.stack.StackServiceKind;
 import be.elevenways.hohenheim.server.traffic.AppDestinations;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -407,40 +404,13 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
     }
 
     /**
-     * Link networks of every owner: site-to-database and instance-to-database pairs
-     * (egress NONE, the database's declaration must not widen through a second interface)
-     * and game-domain proxy-to-backend pairs (egress OPEN, the proxy lane's declaration).
+     * Link networks of every kind (WorkloadLinks): app-to-database pairs, game proxy pairs, stacks and app links, each
+     * with the egress its kind declares, enumerated here or the sweep would read every one of them as an unexpected
+     * network and sever running workloads from each other.
      */
     private static void collectLinks(@NonNull Map<Integer, List<Expected>> inventory) {
-        if (HohenheimRoles.enabled(HohenheimRoles.Role.PROXY)) {
-        }
-        if (HohenheimRoles.enabled(HohenheimRoles.Role.INSTANCES)) {
-            addLinks(inventory, GameDomains.liveLinkHandles(), Egress.OPEN);
-            // Instance-to-database pairs: egress NONE for the same reason the site lane
-            // is, and enumerated here or the sweep would read every one of them as an
-            // unexpected network and sever a running workload from its database. The
-            // app's connections to its database over it are counted, as internal.
-            InstanceDatabaseNetworks.liveLinks().forEach((serverId, links) -> {
-                for (InstanceDatabaseNetworks.Link link : links) {
-                    addLink(inventory, serverId, link.handle(), Egress.NONE, link.ownerId(), link.databaseId());
-                }
-            });
-        }
-        // A lowered stack's shared network IS a link network, so it needs no lane of its
-        // own: the per-service workload networks ride collectInstances, and severing this
-        // one leaves every service running on its own (verified) network.
-        if (HohenheimRoles.enabled(HohenheimRoles.Role.STACKS)) {
-            addLinks(inventory, StackInstances.liveLinkHandles(), StackServiceKind.EGRESS);
-        }
-    }
-
-    private static void addLinks(@NonNull Map<Integer, List<Expected>> inventory,
-                                 @NonNull Map<Integer, List<String>> handlesByServer,
-                                 @NonNull Egress egress) {
-        for (Map.Entry<Integer, List<String>> entry : handlesByServer.entrySet()) {
-            for (String handle : entry.getValue()) {
-                addLink(inventory, entry.getKey(), handle, egress, null, null);
-            }
+        for (WorkloadLinks.Live link : WorkloadLinks.live()) {
+            addLink(inventory, link.serverId(), link.handle(), link.egress(), link.countedFor(), link.database());
         }
     }
 

@@ -1,11 +1,9 @@
 package be.elevenways.hohenheim.server.docker;
 
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.model.PortAllocationModel;
-import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
-import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.common.Blast;
@@ -15,33 +13,19 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.IntPredicate;
 
 /**
- * What the two database link-network lanes share: {@link SiteDatabaseNetworks} joins a
- * site's release container to its databases, {@link InstanceDatabaseNetworks} joins an
- * instance's own container to its databases, and the DAEMON-side mechanics are identical
- * either way -- naming, the stale-network sweep, and the published-port correction a
- * membership change forces.
- *
- * AIDEV-NOTE: this exists because the instance lane arrived second. Copying
- * the port correction would have been the worse bug: it is subtle (connecting a RUNNING
- * container re-allocates its ephemeral published host port, observed live) and it must
- * rewrite the SAME ledger row the deploy wrote, so two copies drifting apart would leave
- * one engine holding two claims on one port under two owners.
+ * What the database link-network lanes share: {@link InstanceDatabaseNetworks} joins an instance's own container (an
+ * application's serving release) to its databases, and the DAEMON-side mechanics -- naming and the stale-network
+ * sweep -- live here; the published-port correction a membership change forces is every link kind's
+ * (WorkloadLinks.refreshPublishedPorts).
  */
 final class DatabaseLinkNetworks {
 
     private DatabaseLinkNetworks() {
-    }
-
-    /** Reads live container status for one handle; both lanes have their own source. */
-    interface StatusOf {
-        @NonNull InstanceStatus status(@NonNull String handle);
     }
 
     /**
@@ -90,7 +74,7 @@ final class DatabaseLinkNetworks {
             }
         }
         if (removedAny && consumer != null) {
-            refreshInstancePort(runtime::status, serverId, consumer.instanceId(),
+            WorkloadLinks.refreshPublishedPorts(runtime::status, serverId, consumer.instanceId(),
                 consumer.handle());
         }
     }
@@ -124,8 +108,7 @@ final class DatabaseLinkNetworks {
 
     /**
      * Re-observe a database engine's published loopback port after its network membership
-     * changed and refresh the ledger claim when it moved (the GameDomains
-     * refreshProxyPort shape). Host processes resolve the port live at spawn, so only
+     * changed and refresh the ledger claim when it moved. Host processes resolve the port live at spawn, so only
      * the ledger's bookkeeping needs the correction.
      *
      * AIDEV-NOTE: the claim owner is the INSTANCE, not the database record, since the
@@ -133,55 +116,12 @@ final class DatabaseLinkNetworks {
      * the record-after claim and this correction must rewrite the SAME row, or the
      * engine would end up holding two claims on one port under two different owners.
      */
-    static void refreshDatabasePort(@NonNull StatusOf statuses, int serverId, int databaseId,
+    static void refreshDatabasePort(WorkloadLinks.@NonNull StatusOf statuses, int serverId, int databaseId,
                                     @NonNull String databaseHandle) {
         Row instance = DatabaseInstances.owned(databaseId);
         if (instance == null) {
             return;
         }
-        refreshInstancePort(statuses, serverId, instance.get(InstanceModel.ID), databaseHandle);
-    }
-
-    /**
-     * {@link #refreshDatabasePort} for any workload: re-observe the published loopback
-     * port of one instance's container and refresh its ledger claim when it moved. A
-     * container that is not running, or publishes nothing, has nothing to correct.
-     */
-    static void refreshInstancePort(@NonNull StatusOf statuses, int serverId,
-                                    @Nullable Integer instanceId, @NonNull String handle) {
-        InstanceStatus status = statuses.status(handle);
-        if (!status.running() || status.publishedPorts().isEmpty() || instanceId == null) {
-            return;
-        }
-        // AIDEV-NOTE: the WHOLE sets are compared, never the first claim row against the
-        // first published port. A multi-publication workload used to compare one arbitrary
-        // pair, so a moved second port was never corrected, and the correction wrote ONE
-        // port through recordObserved, whose supersession then deleted every other observed
-        // claim of the owner. Pre-allocated claims are the operator's stable reservations and
-        // stay out of both sides, exactly as the deploy's record-after lane leaves them.
-        Set<Integer> preallocated = new LinkedHashSet<>();
-        Set<Integer> recorded = new LinkedHashSet<>();
-        for (Row claim : PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId)) {
-            Integer port = claim.get(PortAllocationModel.PORT);
-            if (port == null) {
-                continue;
-            }
-            if (PortLedger.isPreallocated(claim)) {
-                preallocated.add(port);
-            } else if (!PortLedger.isReleasing(claim)) {
-                recorded.add(port);
-            }
-        }
-        Set<Integer> published = new LinkedHashSet<>();
-        for (InstanceStatus.PublishedPort port : status.publishedPorts()) {
-            if (!preallocated.contains(port.hostPort())) {
-                published.add(port.hostPort());
-            }
-        }
-        if (published.isEmpty() || published.equals(recorded)) {
-            return;
-        }
-        PortLedger.recordObservedAll(serverId, "127.0.0.1", new ArrayList<>(published), "tcp",
-            InstanceModel.MODEL_ID, instanceId, null);
+        WorkloadLinks.refreshPublishedPorts(statuses, serverId, instance.get(InstanceModel.ID), databaseHandle);
     }
 }
