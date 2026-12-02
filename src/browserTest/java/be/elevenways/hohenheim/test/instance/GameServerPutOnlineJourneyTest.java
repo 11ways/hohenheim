@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
@@ -28,6 +29,7 @@ import be.elevenways.hohenheim.server.instance.GameReads;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
+import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -51,6 +53,7 @@ import be.elevenways.hohenheim.server.game.GameFactTypes;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.game.GameTemplateSeeder;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.DnsFixtures;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -91,6 +94,7 @@ import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.http.ReturnTarget;
 import be.elevenways.zenit.server.orm.seed.Seeds;
 import com.microsoft.playwright.Page;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -488,6 +492,11 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .contains(PREFIX + "kept-world").contains("volume_move");
             });
             assertThat(daemon.hasVolume(named)).as("step 2: its named volume stays").isTrue();
+            String appCode = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(appId));
+            assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator())
+                    .get(InstanceOperationHandlers.MUST_MOVE))
+                .as("step 2: THE ASSERTION (P1), its read says it moves first, its volume and by which call")
+                .contains("data").contains("volume_move code=" + appCode);
 
             // 3. The move, as its row action and volume_move run it: its one volume carried, every entry checked,
             //    though its world is larger than the archive size setting allows a backup's archive.
@@ -531,6 +540,9 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .as("step 4: its folder is on its host").isTrue();
             assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(appId)))
                 .as("step 4: its settings keep no named volume").doesNotContainKey(NamedVolumeSettings.KEY);
+            assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator()))
+                .as("step 4: moved, its read no longer says it moves")
+                .doesNotContainKey(InstanceOperationHandlers.MUST_MOVE);
 
             // 5. Moved once: a second move is refused in words, and its deploy is no longer refused for its volumes,
             //    its folder kept as the move left it.
@@ -557,6 +569,40 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             new InstanceService().deploy(appId);
             assertThat(daemon.callCount("first-use:/config:" + handle)).as("step 5b: no second fill").isEqualTo(1);
             assertThat(files.exists("/config/paper.yml")).as("step 5b: emptied on purpose, it stays empty").isFalse();
+            // (P4) Its read lists each folder by its code: where it is mounted and that it has no size limit; the
+            //      folder's own read says whose it is, and the same.
+            Map<String, String> appRead = HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId,
+                TenantConduits.operator());
+            Row configRow = volumeNamed(appId, "config");
+            String configCode = RecordCodes.codeUnjudged(InstanceVolumeModel.MODEL_ID,
+                String.valueOf((Object) configRow.get(InstanceVolumeModel.ID)));
+            assertThat(List.of(String.valueOf(appRead.get("volume data")),
+                    String.valueOf(appRead.get("volume config"))))
+                .as("step 5b: THE ASSERTION (P4), each folder in its app's read")
+                .allSatisfy(line -> assertThat(line).startsWith("VO").contains("no limit"))
+                .anySatisfy(line -> assertThat(line).startsWith(configCode + ",").contains("/config"));
+            Map<String, String> folderRead = HohenheimMcpTest.readLines(InstanceVolumeModel.MODEL_ID,
+                configRow.get(InstanceVolumeModel.ID), TenantConduits.operator());
+            assertThat(String.valueOf(folderRead.get("app")))
+                .as("step 5b: THE ASSERTION (P4), the folder's read: its app")
+                .contains(appCode).contains(PREFIX + "kept-world");
+            assertThat(String.valueOf(folderRead.get("folder"))).as("step 5b: its mount and that it has no size limit")
+                .contains("/config").contains("no limit");
+
+            // 5b2. A first fill that fails halfway and cannot empty its folder again: the folder is never counted as
+            //      filled, at that deploy or the next.
+            daemon.ships(MINECRAFT_IMAGE, "/cache/a.txt", "a\n", "1000:1000", 0640);
+            daemon.ships(MINECRAFT_IMAGE, "/cache/b.txt", "b\n", "1000:1000", 0640);
+            InstanceVolumes.declareOnHost(appId, "cache", "/cache", null, false, null);
+            daemon.failNextFillHalfway();
+            assertThat(catchThrowable(() -> new InstanceService().deploy(appId)))
+                .as("step 5b2: the deploy whose fill failed fails").isNotNull();
+            assertThat(files.exists("/cache/a.txt")).as("step 5b2: its folder half filled").isTrue();
+            new InstanceService().deploy(appId);
+            assertThat((Object) volumeNamed(appId, "cache").get(InstanceVolumeModel.FILLED_AT))
+                .as("step 5b2: THE ASSERTION, the half-filled folder is never counted as filled").isNull();
+            assertThat(daemon.isRunning(handle)).as("step 5b2: running again").isTrue();
+            InstanceVolumes.destroyOne(appId, "cache", PREFIX + "host");
 
             // 5c. (P7) A snapshot of its folders is the volume storage's own snapshot of each, no copy of their files.
             String dataPath = InstanceVolumes.hostPathFor(appId, "data");
@@ -602,6 +648,35 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     holdsPort(appId, gamePort)))
                 .as("step 5f: THE ASSERTION (N1), restored from its backup, running on its claimed port")
                 .containsExactly("kept", true, InstanceModel.STATUS_RUNNING, true);
+
+            // 5f2. On a server whose volume storage is ZFS, the snapshot and the backup put back in place are refused
+            //      in words before anything changes (no fresh backup taken), its data, its kept snapshot and its run as
+            //      they were: ZFS's rollback would take its later snapshots and the way back with it.
+            Files.writeString(marker, "on zfs");
+            var backupsBefore = Models.get(InstanceBackupModel.class).find()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(appId)).count();
+            VolumeBackends.store(Models.get(HostModel.class).findById(hostId),
+                new VolumeBackends.Detection(VolumeBackend.ZFS, "/fixture/volumes", "fixture: zfs"));
+            try {
+                List<String> zfsRefusals = new ArrayList<>();
+                for (ThrowingCallable restore : List.<ThrowingCallable>of(
+                        () -> new InstanceSnapshots().restore(snapshotId),
+                        () -> new InstanceBackups().restoreInPlace(backupId, () -> { }))) {
+                    Throwable refusedOnZfs = catchThrowable(restore);
+                    zfsRefusals.add(refusedOnZfs instanceof Violations words
+                        ? words.all().getFirst().message().key() : String.valueOf(refusedOnZfs));
+                }
+                assertThat(zfsRefusals).as("step 5f2: THE ASSERTION, both refused in words on ZFS")
+                    .containsExactly("volume_restore_in_place_unsound", "volume_restore_in_place_unsound");
+            } finally {
+                HostFixtures.giveVolumeQuota(hostId);
+            }
+            assertThat(List.of(Files.readString(marker), daemon.isRunning(handle),
+                    Files.exists(storage.directoryOf(PREFIX + "host", keptSnapshot)),
+                    Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(appId))
+                        .count()))
+                .as("step 5f2: nothing changed: its data, its run, its kept snapshot, no fresh backup")
+                .containsExactly("on zfs", true, true, backupsBefore);
 
             // 5g. (P7) Deleting the snapshot removes its folder's snapshot and leaves no empty folder behind.
             Path payload = Path.of(String.valueOf((Object) snapshotRow.get(InstanceSnapshotModel.DIRECTORY)));
@@ -675,6 +750,10 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             daemon.filesOf(FakeDockerDaemon.handleOf(serverEngine)).directory("/var", "0:0")
                 .directory("/var/lib", "0:0").directory("/var/lib/postgresql", "0:0").directory(POSTGRES_DATA, "70:70")
                 .file(POSTGRES_DATA + "/PG_VERSION", "17\n").owned(POSTGRES_DATA + "/PG_VERSION", "70:70", 0600);
+            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+                    .get(InstanceOperationHandlers.MUST_MOVE))
+                .as("step 9: THE ASSERTION (P1), its read says it moves first, by its own code")
+                .contains("volume_move code=" + serverCode).doesNotContainPattern("AP\\d");
             Throwable resized = catchThrowable(() -> PanelResourceCalls.patch("admin",
                 HohenheimSlugs.DATABASE_ENGINES, serverId, Map.of(DatabaseEngineModel.MEMORY_LIMIT_MB.getName(), 600),
                 TestAccessContexts.allAllowed()));
@@ -697,6 +776,21 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     String.valueOf(daemon.filesOf(FakeDockerDaemon.handleOf(serverEngine))
                         .text(POSTGRES_DATA + "/PG_VERSION"))))
                 .as("step 9: its named volume gone, its files on its folder").containsExactly(false, "17\n");
+            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+                    .get("volume " + DatabaseContainerKind.DATA_FOLDER))
+                .as("step 9: THE ASSERTION (P4), moved, its read shows its folder and that it is overwritten in place")
+                .contains(POSTGRES_DATA).contains("in place").doesNotContainPattern("VO\\d");
+
+            // 10. (P8) The app deleted with its data: the delete's own answer says its backups stay, by their codes.
+            String backupCode = RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf(backupId));
+            var deleted = OperationPipeline.invoke(OperationRequest.of(InstanceOperations.DESTROY_WITH_DATA,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjects(List.of(Models.get(InstanceModel.class).findById(appId))));
+            assertThat(deleted.told().stream().map(MicrocopyText::say).toList())
+                .as("step 10: THE ASSERTION (P8), its backups are said kept, by their codes")
+                .anySatisfy(line -> assertThat(line).contains(backupCode).contains("kept"));
+            assertThat(Models.get(InstanceBackupModel.class).findById(backupId)).as("step 10: and they are")
+                .isNotNull();
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.MAX_ARCHIVE_MB, archiveMb);
             Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(targetId)).delete();
@@ -813,6 +907,12 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
     /** @return the app's stored status word */
     private static String statusOf(int appId) {
         return String.valueOf((Object) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.STATUS));
+    }
+
+    /** @return the app's volume row of that name */
+    private static Row volumeNamed(int appId, String name) {
+        return Objects.requireNonNull(Models.get(InstanceVolumeModel.class).find()
+            .where(InstanceVolumeModel.INSTANCE_ID.eq(appId)).where(InstanceVolumeModel.NAME.eq(name)).first(), name);
     }
 
     /** @return whether the app holds a claim on the host port */

@@ -430,6 +430,8 @@ public final class InstanceSnapshots {
             return;
         }
         VolumeSnapshotSupport support = requireSupport(resolved);
+        // Refused before anything changes where its folders' storage cannot put one back keeping its other snapshots.
+        InstanceVolumes.requireRestorableInPlace(resolved.row(), HostModel.nameOf(resolved.serverId()));
         // The volume lane recreates the workload from its spec.
         resolved.requireImage();
         Map<String, String> volumes = logicalVolumes(resolved);

@@ -268,13 +268,8 @@ public final class VolumeParts {
 
     /** @return "3 GB of 10 GB", "3 GB, no limit", or that it was never measured */
     static @NonNull Microcopy usageText(@NonNull Row volume) {
-        Long used = volume.get(InstanceVolumeModel.USED_BYTES);
-        Long quota = volume.get(InstanceVolumeModel.QUOTA_BYTES);
-        if (used == null) {
-            return HohenheimMicrocopy.INSTANCE_VOLUME.of("never_measured");
-        }
-        return quota == null ? HohenheimMicrocopy.INSTANCE_VOLUME.of("usage_unlimited").withArg("used", used)
-            : HohenheimMicrocopy.INSTANCE_VOLUME.of("usage_of").withArg("used", used).withArg("quota", quota);
+        return volume.get(InstanceVolumeModel.USED_BYTES) == null
+            ? HohenheimMicrocopy.INSTANCE_VOLUME.of("never_measured") : InstanceVolumes.useWords(volume);
     }
 
     /** A volume's front door: its declaration, then its use and, where it was derived, its directory on the host. */

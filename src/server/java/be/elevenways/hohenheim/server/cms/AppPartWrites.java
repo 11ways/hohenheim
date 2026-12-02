@@ -34,16 +34,17 @@ public final class AppPartWrites {
     public static final String OWNER = "owner";
 
     /**
-     * An app's volume: made under its app, whether its files are overwritten in place said then and fixed, its mount,
-     * size limit and exclusivity changing after.
+     * An app's volume: made under its app, whether its files are overwritten in place said then and fixed (a change
+     * asking another mark is refused in the volume's own words: make a new volume and copy), its mount, size limit and
+     * exclusivity changing after.
      */
     public static final PanelRecordWrites VOLUMES = PanelRecordWrites.of("volume", InstanceVolumeModel.MODEL_ID,
             SubjectType.record(InstanceVolumeModel.REF), InstanceVolumeModel.ID, HohenheimSlugs.INSTANCE_VOLUMES)
         .parent(OWNER, HohenheimMicrocopy.HELP.of("volume_owner"), InstanceVolumeModel.INSTANCE_ID,
             InstanceModel.MODEL_ID)
-        .createOnly(List.of(InstanceVolumeModel.NAME, InstanceVolumeModel.IN_PLACE))
+        .createOnly(List.of(InstanceVolumeModel.NAME))
         .settings(List.of(InstanceVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
-            InstanceVolumeModel.EXCLUSIVE))
+            InstanceVolumeModel.EXCLUSIVE, InstanceVolumeModel.IN_PLACE))
         .build();
 
     /** An app's config file, by its path: a content given is written into its volume even when it is the stored one. */

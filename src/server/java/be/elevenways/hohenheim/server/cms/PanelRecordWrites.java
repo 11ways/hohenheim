@@ -492,13 +492,33 @@ public final class PanelRecordWrites {
         return this.set;
     }
 
-    /** @return the form of the keyed set: every entry, and the removal where the record can be removed */
+    /**
+     * @return the form of the keyed set: every entry, and the removal where the record can be removed; an entry no
+     *     key is optional, since a set changing the record its keys name sends only what changes, and a create is
+     *     judged by the record's own form, which asks what it needs by name
+     */
     private @NonNull FormSpec keyedForm() {
         FormSpec.Builder form = FormSpec.builder();
-        for (Part part : this.parts) form.add(part.entry());
+        for (Part part : this.parts) form.add(this.keys.contains(part.field()) ? part.entry() : optional(part.entry()));
         if (this.remove != null) form.add(Plain.of(this.remove));
         for (BooleanField option : this.removeOptions) form.add(Plain.of(option));
         return form.build();
+    }
+
+    /**
+     * @return the entry without its field's requirement: a required text setting as a text entry of its words alone;
+     *     any other entry as it is, so a required one of another type stays required (fail closed)
+     */
+    private static @NonNull FormEntry optional(@NonNull FormEntry entry) {
+        if (!(entry instanceof Plain plain) || !(plain.field() instanceof StringField text) || !text.isRequired()) {
+            return entry;
+        }
+        StringField.Builder said = StringField.builder(plain.name());
+        Microcopy label = text.getAttribute(FieldAttributes.LABEL_MICROCOPY);
+        if (label != null) said.label(label);
+        Microcopy help = text.getAttribute(FieldAttributes.HELP);
+        if (help != null) said.help(help);
+        return Plain.of(said.build());
     }
 
     /**

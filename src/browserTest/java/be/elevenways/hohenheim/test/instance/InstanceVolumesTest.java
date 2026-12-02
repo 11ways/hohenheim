@@ -256,6 +256,9 @@ class InstanceVolumesTest {
             assertThat(changed.get(InstanceVolumeModel.CONTAINER_PATH)).as("step 3: the mount path is kept")
                 .isEqualTo("/journey");
             assertThat(changed.get(InstanceVolumeModel.USED_BYTES)).as("step 3: the usage is kept").isEqualTo(17L);
+            String journeyPath = InstanceVolumes.hostPathFor(ownerId, "journey");
+            assertThat(FakeHostVolumes.SEEN).as("step 3: its folder took the new limit at once")
+                .contains("quota " + journeyPath + " " + 128L * 1024L * 1024L);
 
             // 4. The earlier review is stale now, and its refusal keeps the newer quota.
             assertThatThrownBy(() -> OperationPipeline.invoke(OperationRequest.of(VolumeOperations.UPDATE,
@@ -265,6 +268,8 @@ class InstanceVolumesTest {
                 .satisfies(error -> assertThat(((DomainRefusal) error).reason()).isEqualTo(ZenitRefusalReason.STALE));
             assertThat(volumes.findById(created.value()).get(InstanceVolumeModel.QUOTA_BYTES))
                 .as("step 4: the winning edit stays").isEqualTo(128L * 1024L * 1024L);
+            assertThat(FakeHostVolumes.SEEN).as("step 4: THE ASSERTION, the stale limit never reached its folder")
+                .doesNotContain("quota " + journeyPath + " " + 256L * 1024L * 1024L);
 
             // 5. A fresh review still cannot rename the volume: the name is its directory.
             assertThatThrownBy(() -> OperationPipeline.invoke(OperationRequest.of(VolumeOperations.UPDATE,

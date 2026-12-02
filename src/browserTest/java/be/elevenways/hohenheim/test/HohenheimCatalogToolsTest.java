@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
+import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
@@ -275,6 +276,23 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(String.valueOf(held.get("memory_limit_mb"))).as("step 6b: its memory").isEqualTo("2048");
             assertThat(InstanceTemplates.declaredPaths(gameId)).as("step 6b: its volume, a row of its own")
                 .containsExactly(Map.entry("data", "/home/container"));
+            // (R9 P5) The mark alone on a volume the template has: set and taken off without the mount said again;
+            //  a new volume without its mount is refused naming it.
+            for (boolean mark : List.of(true, false)) {
+                McpHttpSession.Answer marked = admin.call("template_volume_set", Map.of("template", game,
+                    "name", "data", "in_place", mark));
+                assertThat(marked.error()).as("step 6b: THE ASSERTION (R9 P5), in_place alone: " + marked.text())
+                    .isFalse();
+                assertThat((Boolean) Models.get(InstanceTemplateVolumeModel.class).find()
+                    .where(InstanceTemplateVolumeModel.TEMPLATE_ID.eq(gameId)).first()
+                    .get(InstanceTemplateVolumeModel.IN_PLACE)).as("step 6b: its mark").isEqualTo(mark);
+            }
+            assertThat(InstanceTemplates.declaredPaths(gameId)).as("step 6b: its mount kept")
+                .containsExactly(Map.entry("data", "/home/container"));
+            McpHttpSession.Answer mountless = admin.call("template_volume_set", Map.of("template", game,
+                "name", "cache"));
+            assertThat(mountless.error()).as("step 6b: " + mountless.text()).isTrue();
+            assertThat(mountless.text()).as("step 6b: a new one names its mount").contains("container_path");
             assertThat(RawValues.map(held.get("published_ports"))).as("step 6b: its game port")
                 .containsEntry("game", "25565/tcp");
             assertThat(admin.call("app_vm_set", Map.of("template", game, "image", "images:debian/12")).text())
@@ -417,6 +435,13 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("read", Map.of("codes", List.of(madeCode))).text())
                 .as("step 6c: a read says what stops it and that it is its template's")
                 .contains("stop on its console (its template's, " + game + ")");
+            // 6d. (R9 P9) from_app naming an app of a kind no template is captured from: the app is found and refused
+            //     in words naming it, never as a record that does not exist.
+            String sizedCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, sizedId, operator);
+            McpHttpSession.Answer captured = admin.call("template_set", Map.of("from_app", sizedCode));
+            assertThat(captured.error()).as("step 6d: " + captured.text()).isTrue();
+            assertThat(captured.text()).as("step 6d: THE ASSERTION (R9 P9), the app named and why")
+                .contains(sizedCode).contains("system container").doesNotContain("Nothing here is named");
             McpHttpSession.Answer gone = admin.call("delete", Map.of("code", HohenheimMcpTest.code(
                 InstanceModel.MODEL_ID, sizedId, operator), "with_data", true));
             assertThat(gone.error()).as("step 6c: the sized app is deleted, its port never judged: " + gone.text())

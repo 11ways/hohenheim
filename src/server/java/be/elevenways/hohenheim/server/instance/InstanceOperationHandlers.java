@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
@@ -52,6 +53,7 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.validation.Violation;
@@ -72,6 +74,7 @@ import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.server.operation.InputScope;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 
@@ -79,7 +82,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -105,6 +107,9 @@ public final class InstanceOperationHandlers {
 
     /** The read line saying how files get into an app. */
     static final String FILES_LINE = "files";
+
+    /** The read line saying an app, a database server or a database moves its named volumes first, and how. */
+    public static final String MUST_MOVE = "must move";
 
     /**
      * The deploy trigger per surface: the trigger decides {@link DeployStartPolicy}, so a surface missing here fails
@@ -250,6 +255,9 @@ public final class InstanceOperationHandlers {
             .applies(instance -> authored(instance)
                 && InstanceModel.STATUS_STOPPED.equals(instance.get(InstanceModel.STATUS))
                 && capturable(instance))
+            // An app it does not apply to is named and refused in words, never "nothing here is named" (R9): which
+            // kinds become a template this way, or that it stops first.
+            .notApplicable(InstanceOperationHandlers::captureRefusal)
             .handle(call -> new InstanceTemplateCapture().capture(instanceId(call)));
         // Dead, with the reason on screen, for an app containers take their image from (new 2026-11-23: this
         // operation had no availability before); the service refuses a direct invoke in the same words.
@@ -257,7 +265,9 @@ public final class InstanceOperationHandlers {
             .applies(InstanceOperationHandlers::authored)
             .availability(Availability.batch((instances, access) -> DeleteImpact.applicationsFollowed(instances)))
             .handle(call -> {
+                List<String> backups = backupKeys(instanceId(call));
                 new InstanceService().destroyWithData(instanceId(call));
+                tellBackupsKept(backups, call.access());
                 return null;
             });
         // The teardown funnel owns the accountability (the release engine, preview expiry and database teardown
@@ -268,7 +278,9 @@ public final class InstanceOperationHandlers {
             .applies(InstanceOperationHandlers::authored)
             .availability(Availability.<Row>batch(InstanceOperationHandlers::deleteRefusals))
             .handle(call -> {
+                List<String> backups = backupKeys(instanceId(call));
                 new InstanceService().destroy(instanceId(call), UnfinishedDestroys.Policy.REQUESTED);
+                tellBackupsKept(backups, call.access());
                 return 1;
             });
         OperationHandlers.attach(InstanceOperations.MIGRATE).source(SUBJECTS)
@@ -323,6 +335,16 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             volumeLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // An app still on named volumes says it moves first, and how, to whoever may move it.
+            if (InstanceOperations.MOVE_VOLUMES.gate().admits(access)) {
+                for (Row app : apps) {
+                    Microcopy move = ContainerVolumeMoves.toMove(InstanceModel.MODEL_ID, app.get(InstanceModel.ID));
+                    if (move != null) {
+                        lines.computeIfAbsent(String.valueOf((Object) app.get(InstanceModel.ID)),
+                            nothing -> new ArrayList<>()).add(new RecordReadLines.Line(MUST_MOVE, access.text(move)));
+                    }
+                }
+            }
             return lines;
         });
         OperationHandlers.attach(InstanceVariableOperations.SET_VARIABLE).source(SUBJECTS)
@@ -403,8 +425,9 @@ public final class InstanceOperationHandlers {
 
     /**
      * What each app that keeps Hohenheim folders says of them: how its backups and snapshots hold it still for the
-     * snapshot's instant (its kind's say, its game package's in it), which of its folders are overwritten in place,
-     * and which its kind would have so but its host's storage copies on every write.
+     * snapshot's instant (its kind's say, its game package's in it), then each folder by its name and code: where it is
+     * mounted, its use against its size limit or that it has none, and how its files are written where that is said
+     * (overwritten in place, or that its host's storage copies on every write where its kind would have it otherwise).
      *
      * @return per key of such an app, its lines in the reader's words; three reads whatever the number of apps
      */
@@ -432,20 +455,11 @@ public final class InstanceOperationHandlers {
                 .how(declared == null ? null : declared.snapshot()))));
             Row host = hosts.get((Integer) app.get(InstanceModel.HOST_ID));
             VolumeBackend backend = host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host);
-            Map<String, List<String>> byWords = new LinkedHashMap<>();
-            Map<String, Microcopy> wordsOf = new HashMap<>();
             for (Row volume : volumes.get(id)) {
-                Microcopy words = InstanceVolumes.inPlaceWords(Boolean.TRUE.equals(volume.get(
-                    InstanceVolumeModel.IN_PLACE)), handler.volumesOverwrittenInPlace(), backend);
-                if (words != null) {
-                    wordsOf.putIfAbsent(words.key(), words);
-                    byWords.computeIfAbsent(words.key(), nothing -> new ArrayList<>())
-                        .add(volume.get(InstanceVolumeModel.NAME));
-                }
+                said.add(InstanceVolumes.readLine(volume, RecordCodes.codeUnjudged(InstanceVolumeModel.MODEL_ID,
+                    String.valueOf((Object) volume.get(InstanceVolumeModel.ID))), handler.volumesOverwrittenInPlace(),
+                    backend, access));
             }
-            byWords.forEach((key, names) -> said.add(new RecordReadLines.Line("overwritten in place",
-                access.text(HohenheimMicrocopy.INSTANCE_VOLUME.of("written_volumes")
-                    .withArg("how", wordsOf.get(key)).withArg("volumes", String.join(", ", names))))));
             lines.put(String.valueOf(id), said);
         }
         return lines;
@@ -547,6 +561,40 @@ public final class InstanceOperationHandlers {
     private static boolean capturable(@NonNull Row instance) {
         InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
         return handler != null && handler.supportsTemplateCapture();
+    }
+
+    /** @return why a capture does not apply to the app, in words naming it by its code and name */
+    private static @NonNull DomainRefusal captureRefusal(@NonNull Row instance) {
+        Integer id = instance.get(InstanceModel.ID);
+        if (!authored(instance)) {
+            return new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "instance " + id + " is generated");
+        }
+        String app = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+            + instance.get(InstanceModel.NAME);
+        boolean kind = capturable(instance);
+        return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "instance " + id
+            + (kind ? " is not stopped" : " is of a kind no template is captured from"),
+            HohenheimMicrocopy.INSTANCE.of(kind ? "capture_stop_first" : "capture_kind_unsupported")
+                .withArg("app", app));
+    }
+
+    /** @return the keys of the app's backups, every one its delete keeps */
+    private static @NonNull List<String> backupKeys(int instanceId) {
+        return Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
+            .all().stream().map(backup -> String.valueOf((Object) backup.get(InstanceBackupModel.ID))).toList();
+    }
+
+    /**
+     * Tells a delete's caller that the app's backups stay, by their codes: a delete removes none of them, and each
+     * goes only by its own delete (R9: "delete with_data" left them unsaid).
+     */
+    private static void tellBackupsKept(@NonNull List<String> backups, @Nullable AccessContext access) {
+        if (backups.isEmpty()) return;
+        Map<String, String> codes = access == null ? RecordCodes.codesUnjudged(InstanceBackupModel.MODEL_ID, backups)
+            : RecordCodes.codes(InstanceBackupModel.MODEL_ID, backups, access);
+        List<String> said = backups.stream().map(key -> codes.getOrDefault(key, key)).toList();
+        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("backups_kept").withArg("count", said.size())
+            .withArg("backups", String.join(", ", said)));
     }
 
     /**

@@ -414,7 +414,9 @@ public final class InstanceService {
      * app got neither the image's files nor its user's ownership). A folder emptied on purpose after its fill stays
      * empty; a move or a restore ({@code firstUse} false) lays nothing under the files it carries and records the fill.
      * A first use that fails records nothing, so the next deploy gives it again; the driver empties a folder it began
-     * writing into (FolderFirstUseSupport), and never touches one that held anything.
+     * writing into (FolderFirstUseSupport), and never touches one that held anything. Only a folder the driver found
+     * empty and filled whole is recorded: one it found holding anything (a fill that failed and could not be emptied)
+     * is never counted as filled.
      *
      * @throws IOException when the driver could not lay the image's files in
      */
@@ -430,7 +432,13 @@ public final class InstanceService {
                 throw new IOException("The runtime of '" + resolved.spec().handle()
                     + "' cannot give a new folder the files its image ships");
             }
-            support.fillFirstUse(resolved.spec(), unfilled.values());
+            Set<String> filled = support.fillFirstUse(resolved.spec(), unfilled.values());
+            List<String> names = new ArrayList<>();
+            unfilled.forEach((name, path) -> {
+                if (filled.contains(path)) names.add(name);
+            });
+            InstanceVolumes.markFilled(instanceId, names);
+            return;
         }
         InstanceVolumes.markFilled(instanceId, unfilled.keySet());
     }

@@ -17,7 +17,9 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -254,9 +256,10 @@ public final class InstanceVolumes {
      * overwritten-in-place mark (its own, or its kind's preference where the host can) and its kind's volume owner, so
      * files can be put into it before the owner's first deploy.
      *
-     * AIDEV-NOTE: the directory comes BEFORE the row, so a host that cannot deliver a volume refuses the declaration
-     * by name instead of leaving one no deploy can mount; a declaration refused after it (a stale review) leaves an
-     * empty directory that the next deploy creates anyway.
+     * AIDEV-NOTE: a NEW volume's directory comes BEFORE its row, so a host that cannot deliver a volume refuses the
+     * declaration by name instead of leaving one no deploy can mount. A declared volume's row comes first: a stale
+     * review is refused before its folder takes a changed size limit, and a host that then refuses the folder throws
+     * inside the declaration's command, which takes the row back.
      *
      * @param inPlace whether its files are overwritten in place; null keeps the stored mark (a new volume: none)
      * @throws Violations naming the backend when the owner's host cannot deliver a volume, or one overwritten in place;
@@ -270,7 +273,7 @@ public final class InstanceVolumes {
 
     /**
      * {@link #declareOnHost(int, String, String, Long, boolean, Boolean)} of a reviewed declaration: its folder takes a
-     * changed size limit at once, a limit taken away included.
+     * changed size limit at once, a limit taken away included, once the row took it.
      *
      * @param reviewedVersion the version the change was reviewed at, null for a new volume
      */
@@ -294,13 +297,18 @@ public final class InstanceVolumes {
         }
         boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
         VolumeOperations operations = operationsFor(server);
-        materialize(operations, hostPath, quotaBytes, ownerUid,
-            overwrittenInPlace(marked, prefers, HostModel.volumeBackendOf(server)), name, server);
+        boolean written = overwrittenInPlace(marked, prefers, HostModel.volumeBackendOf(server));
+        if (stored == null && reviewedVersion == null) {
+            materialize(operations, hostPath, quotaBytes, ownerUid, written, name, server);
+            return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null);
+        }
         Long held = stored == null ? null : stored.get(InstanceVolumeModel.QUOTA_BYTES);
+        Row saved = declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion);
+        materialize(operations, hostPath, quotaBytes, ownerUid, written, name, server);
         if ((quotaBytes == null || quotaBytes <= 0) && held != null && held > 0) {
             operations.setQuota(hostPath, null);
         }
-        return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion);
+        return saved;
     }
 
     /** @return the owner's declaration of that name, null for none */
@@ -354,6 +362,68 @@ public final class InstanceVolumes {
         }
         return prefers ? HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_always_copies").withArg("backend",
             backend.label()) : null;
+    }
+
+    /**
+     * What a read says of one declared volume: where it is mounted, its use against its size limit or that it has
+     * none, and how its files are written where that is said ({@link #inPlaceWords}); an app's read leads with its
+     * code, which its reader acts on.
+     *
+     * @param code    the volume's code, null where the reader is told of its folder alone (a database server's read)
+     * @param prefers whether the owner's kind prefers its folders overwritten in place
+     * @return the line, named by the volume's name
+     */
+    public static RecordReadLines.@NonNull Line readLine(@NonNull Row volume, @Nullable String code, boolean prefers,
+                                                         @NonNull VolumeBackend backend,
+                                                         @NonNull AccessContext access) {
+        Microcopy how = inPlaceWords(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), prefers, backend);
+        Microcopy said = (how == null ? HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read")
+            : HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_written").withArg("how", how))
+            .withArg("path", String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)))
+            .withArg("use", useWords(volume));
+        return new RecordReadLines.Line("volume " + volume.get(InstanceVolumeModel.NAME),
+            (code == null ? "" : code + ", ") + access.text(said));
+    }
+
+    /** @return the volume's use against its size limit, or that it has none, measured or not yet */
+    public static @NonNull Microcopy useWords(@NonNull Row volume) {
+        Long used = volume.get(InstanceVolumeModel.USED_BYTES);
+        Long quota = volume.get(InstanceVolumeModel.QUOTA_BYTES);
+        boolean limited = quota != null && quota > 0;
+        if (used == null) {
+            return limited ? HohenheimMicrocopy.INSTANCE_VOLUME.of("unmeasured_limited").withArg("quota", quota)
+                : HohenheimMicrocopy.INSTANCE_VOLUME.of("unmeasured_unlimited");
+        }
+        return limited ? HohenheimMicrocopy.INSTANCE_VOLUME.of("usage_of").withArg("used", used).withArg("quota", quota)
+            : HohenheimMicrocopy.INSTANCE_VOLUME.of("usage_unlimited").withArg("used", used);
+    }
+
+    /**
+     * Refuses, before anything of the owner changes, a restore in place or a snapshot put back over its folders on
+     * volume storage that snapshots but cannot put a folder back while its other snapshots stay
+     * ({@link VolumeBackend#putsBackKeepingSnapshots}): ZFS's rollback and destroy would take the owner's later kept
+     * snapshots and the restore's own way back with them, unsaid.
+     *
+     * AIDEV-NOTE: refused, not made sound with ZFS's own instruments: a clone promoted in the folder's place keeps
+     * the later snapshots, but under the old dataset's new name, so every kept snapshot path (an app snapshot's, a
+     * backup's hold) would move; that is a design of its own, not a repair (BUILD F36c).
+     *
+     * @throws Violations {@code volume_restore_in_place_unsound} naming the owner, its server and its storage
+     */
+    public static void requireRestorableInPlace(@NonNull Row owner, @NonNull String serverName) {
+        Integer id = owner.get(InstanceModel.ID);
+        if (id == null || declaredFor(id).isEmpty()) {
+            return;
+        }
+        Row server = requireHost(serverName);
+        VolumeBackend backend = HostModel.volumeBackendOf(server);
+        if (!backend.supportsSnapshot() || backend.putsBackKeepingSnapshots()) {
+            return;
+        }
+        throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_restore_in_place_unsound")
+            .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
+            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
+            .withArg("backend", backend.label()));
     }
 
     /**

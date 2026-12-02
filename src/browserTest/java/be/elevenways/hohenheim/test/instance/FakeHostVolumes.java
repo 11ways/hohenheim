@@ -52,7 +52,10 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
      */
     static final Map<String, Integer> IN_PLACE = new ConcurrentHashMap<>();
 
-    /** What the hosts did to volumes, in order: {@code snapshot <path>} and {@code archive <snapshot path>}. */
+    /**
+     * What the hosts did to volumes, in order: {@code snapshot <path>}, {@code archive <snapshot path>},
+     * {@code revert <path>} and {@code quota <path> <bytes or none>}.
+     */
     public static final List<String> SEEN = new CopyOnWriteArrayList<>();
 
     /** Consumed by the next snapshot, run before it is taken: a test noting what holds then, or failing it. */
@@ -129,6 +132,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public void setQuota(@NonNull String hostPath, @Nullable Long bytes) {
+            SEEN.add("quota " + hostPath + " " + (bytes == null ? "none" : bytes));
         }
 
         /** As btrfs's verb: a marked folder is left, an empty one marked, one holding files without it refused. */

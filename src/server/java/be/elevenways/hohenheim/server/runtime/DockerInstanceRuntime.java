@@ -35,6 +35,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1416,21 +1417,21 @@ public final class DockerInstanceRuntime
     }
 
     /**
-     * The first use of folders made just now: each gets what the workload's image ships at its path, the directory's
-     * own owner and mode included, as Docker fills a new named volume; one the image ships nothing at goes to the user
-     * the workload runs as.
+     * The first use of folders never filled: each one that is empty gets what the workload's image ships at its path,
+     * the directory's own owner and mode included, as Docker fills a new named volume; one the image ships nothing at
+     * goes to the user the workload runs as.
      *
-     * AIDEV-NOTE: run once per folder, when the deploy funnel's materialise step made it (coordinator's rulings of
-     * 2026-12-01): a folder its owner emptied later stays empty, and a moved or restored folder never gets the image's
-     * files under its carried ones. The image's files are read from a never-started container of the image
-     * ({@link OneShot#SEED}), whose path no folder hides, and written by the daemon through a files sibling started
-     * for it, which binds the new folders (one started before they existed would not), then goes.
+     * AIDEV-NOTE: run once per folder, until a deploy filled it whole (its fill is recorded by the caller): a folder
+     * its owner emptied later stays empty, and a moved or restored folder never gets the image's files under its
+     * carried ones. The image's files are read from a never-started container of the image ({@link OneShot#SEED}),
+     * made only when a folder is empty, whose path no folder hides, and written by the daemon through a files sibling
+     * started for it, which binds the new folders (one started before they existed would not), then goes.
      */
     @Override
-    public void fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths)
+    public @NonNull Set<String> fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths)
             throws IOException {
         if (containerPaths.isEmpty()) {
-            return;
+            return Set.of();
         }
         OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
         if (owner == null) {
@@ -1445,15 +1446,20 @@ public final class DockerInstanceRuntime
             try {
                 OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
                 started = this.filesSibling(spec, owner, sibling);
-                this.createSeed(spec, owner, seed);
+                boolean seeded = false;
                 for (String root : containerPaths) {
-                    // A folder that holds anything already is never written over.
+                    // A folder that holds anything already is never written over, nor answered as filled.
                     if (this.isEmptyIn(started, root)) {
+                        if (!seeded) {
+                            this.createSeed(spec, owner, seed);
+                            seeded = true;
+                        }
                         begun.add(root);
                         this.copyImageFiles(seed, started, root);
                     }
                 }
                 this.giveEmptyRoots(started, spec, containerPaths);
+                return new LinkedHashSet<>(begun);
             } catch (IOException | RuntimeException failed) {
                 // A folder half filled would read as filled by its files: it is emptied, so the next deploy fills it.
                 for (String root : begun) {

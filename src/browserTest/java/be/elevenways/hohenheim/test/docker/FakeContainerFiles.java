@@ -173,6 +173,13 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
         return this.nodes.containsKey(path);
     }
 
+    /** @return whether anything is below the folder at the path */
+    public synchronized boolean holdsAnythingUnder(@NonNull String path) {
+        String below = path + "/";
+        String next = this.nodes.ceilingKey(below);
+        return next != null && next.startsWith(below);
+    }
+
     public synchronized @Nullable String ownerOf(@NonNull String path) {
         Node node = this.nodes.get(path);
         return node == null ? null : node.owner;

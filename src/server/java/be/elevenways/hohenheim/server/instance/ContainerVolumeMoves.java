@@ -145,6 +145,30 @@ public final class ContainerVolumeMoves {
     }
 
     /**
+     * What a read and a page say of an app, or of the database server or database whose engine it is, while its named
+     * volumes are not moved: that it moves first, and by which action and call, before its deploy, backup or snapshot
+     * is taken again (R9: only the refusals said it).
+     *
+     * @param ownerModel the record the reader knows: {@code InstanceModel}, {@code DatabaseEngineModel} or
+     *                   {@code DatabaseModel}
+     * @return the words, null when it has nothing to move
+     */
+    public static @Nullable Microcopy toMove(@NonNull Identifier ownerModel, int ownerId) {
+        Row engine = InstanceModel.MODEL_ID.equals(ownerModel) ? Models.get(InstanceModel.class).findById(ownerId)
+            : OwnedInstances.soleOwnedBy(ownerModel, ownerId);
+        Map<String, InstanceKindHandler.NamedVolume> named = engine == null ? Map.of() : namedOf(engine);
+        if (named.isEmpty()) {
+            return null;
+        }
+        String code = String.valueOf(RecordCodes.codeUnjudged(ownerModel, String.valueOf(ownerId)));
+        return (InstanceModel.MODEL_ID.equals(ownerModel)
+                ? HohenheimMicrocopy.INSTANCE.of("volumes_to_move").withArg("volumes", String.join(", ",
+                    named.keySet()))
+                : HohenheimMicrocopy.INSTANCE.of("data_to_move"))
+            .withArg("operation", InstanceOperations.MOVE_VOLUMES.label()).withArg("code", code);
+    }
+
+    /**
      * Moves the named volumes of the engine a database server or a dedicated database owns: the volume move of its
      * engine, which its reader knows by the record's code.
      *

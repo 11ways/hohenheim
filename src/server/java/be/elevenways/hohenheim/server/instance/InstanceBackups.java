@@ -1230,6 +1230,8 @@ public final class InstanceBackups {
         if (InstanceKinds.isReleaseManaged(kind) || resolved.runtime() instanceof NativeSnapshotSupport) {
             throw unsupportedInPlace(backupId, "its instance is a " + kind);
         }
+        // Refused before the fresh backup where its folders' storage cannot put one back keeping its other snapshots.
+        InstanceVolumes.requireRestorableInPlace(resolved.row(), HostModel.nameOf(resolved.serverId()));
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
         try {
             VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);

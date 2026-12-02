@@ -110,6 +110,14 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 .as("step 1: the new limit").isEqualTo(128L * 1024 * 1024);
             assertThat((String) row(InstanceVolumeModel.MODEL_ID, volumeId).get(InstanceVolumeModel.CONTAINER_PATH))
                 .as("step 1: what was not sent stays").isEqualTo("/data");
+            // (R9 P5) The in-place mark asked of the volume it is: refused with the volume's own advice (make a new
+            // volume and copy), never a schema refusal saying it applies only to a create.
+            McpHttpSession.Answer marked = admin.call("volume_set", Map.of("code", volumeCode, "in_place", true));
+            assertThat(marked.error()).as("step 1: " + marked.text()).isTrue();
+            assertThat(marked.text()).as("step 1: THE ASSERTION (R9 P5), the advice")
+                .contains("Make a new volume").doesNotContain("applies only");
+            assertThat((Boolean) row(InstanceVolumeModel.MODEL_ID, volumeId).get(InstanceVolumeModel.IN_PLACE))
+                .as("step 1: its mark kept").isFalse();
             McpHttpSession.Answer renamed = admin.call("volume_set", Map.of("code", volumeCode, "name", "other"));
             assertThat(renamed.error()).as("step 1: a name is fixed: " + renamed.text()).isTrue();
             assertThat(renamed.text()).as("step 1: the refusal names it").contains("name");
@@ -119,7 +127,8 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("describe", Map.of("code", volumeCode)).text())
                 .as("step 1: describe names the change").contains("volume_set code=" + volumeCode);
             assertThat(admin.call("list", Map.of("kind", "volume", "search", "data")).text())
-                .as("step 1: listed").contains(volumeCode);
+                .as("step 1: THE ASSERTION (R9 P4), listed with its app and where it is mounted").contains(volumeCode)
+                .contains("app: " + gitCode).contains("mounted at /data");
             McpHttpSession.Answer destroyed = admin.call("delete", Map.of("code", volumeCode));
             assertThat(destroyed.error()).as("step 1: " + destroyed.text()).isFalse();
             assertThat(Models.get(InstanceVolumeModel.class).findById(volumeId)).as("step 1: gone").isNull();

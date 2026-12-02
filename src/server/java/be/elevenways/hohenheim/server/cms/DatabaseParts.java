@@ -30,6 +30,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
@@ -39,6 +40,11 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -534,6 +540,9 @@ public final class DatabaseParts {
                 database.get(DatabaseModel.ID)))
             .handle(call -> new ContainerVolumeMoves().moveOwned(DatabaseModel.MODEL_ID,
                 call.subject().get(DatabaseModel.ID)));
+        // A database server's read says it moves first, and how, while its engine keeps a named volume (to whoever may
+        // move it), and its folder: where it is mounted, its use and how its files are written (R9).
+        RecordReadLines.register(DatabaseEngineModel.MODEL_ID, DatabaseParts.class, DatabaseParts::serverReadLines);
         OperationHandlers.attach(CHANGE_PASSWORD)
             .availability(Availability.batch((databases, access) -> passwordUnavailable(databases)))
             .handle(call -> {
@@ -541,6 +550,38 @@ public final class DatabaseParts {
                     Objects.requireNonNull(call.input(), "the password change has its input").password());
                 return null;
             });
+    }
+
+    /**
+     * What a read of database servers says of each one's own data: that it moves first while its engine keeps a named
+     * volume, then its engine's folders, each said as an app's read says it without the folder's code, which names a
+     * record of the engine its reader does not read.
+     *
+     * @return per server key it says something of, its lines
+     */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> serverReadLines(@NonNull Collection<String> keys,
+                                                                                   @NonNull AccessContext access) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        boolean movable = MOVE_ENGINE_VOLUMES.gate().admits(access);
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            Row engine = id == null ? null : OwnedInstances.soleOwnedBy(DatabaseEngineModel.MODEL_ID, id);
+            if (engine == null) continue;
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            Microcopy move = movable ? ContainerVolumeMoves.toMove(DatabaseEngineModel.MODEL_ID, id) : null;
+            if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
+                access.text(move)));
+            InstanceKindHandler handler = InstanceKinds.handlerOf(engine);
+            Row host = Models.get(HostModel.class).findById(HostModel.canonicalHostId(engine.get(
+                InstanceModel.HOST_ID)));
+            VolumeBackend backend = host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host);
+            for (Row volume : InstanceVolumes.declaredFor(engine.get(InstanceModel.ID))) {
+                said.add(InstanceVolumes.readLine(volume, null, handler != null && handler.volumesOverwrittenInPlace(),
+                    backend, access));
+            }
+            if (!said.isEmpty()) lines.put(key, said);
+        }
+        return lines;
     }
 
     private DatabaseParts() {
@@ -1489,9 +1530,10 @@ public final class DatabaseParts {
                 .bindings(engineBindings())
                 .createDefaults((access, panel) -> DatabaseParts.engineDefaults(access))
                 // A new ceiling recreates the engine container, and every database on it loses its connections until
-                // it is back.
+                // it is back; while its engine keeps a named volume, its page says first that it moves, and how.
                 .notice((engine, access) -> engine.get(DatabaseEngineModel.ID) == null ? null
-                    : HohenheimMicrocopy.DATABASE_ENGINE.of("resize_notice"))
+                    : Objects.requireNonNullElse(ContainerVolumeMoves.toMove(DatabaseEngineModel.MODEL_ID,
+                        engine.get(DatabaseEngineModel.ID)), HohenheimMicrocopy.DATABASE_ENGINE.of("resize_notice")))
                 .build())
             .writes(ResourceMutations.rows()
                 .create(call -> {

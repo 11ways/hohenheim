@@ -162,6 +162,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /** Consumed by the next create of the runtime face: thrown before anything is made, unchecked or as IO. */
     private volatile @Nullable Exception failNextCreate;
+    /** Whether the next first use fails halfway through, its folder left holding what it laid in. */
+    private volatile boolean failNextFill;
 
     /** image reference -> the words the daemon's pull of it is refused with (404); see {@link #refusePull}. */
     private final Map<String, String> refusedPulls = new ConcurrentHashMap<>();
@@ -280,6 +282,14 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             throw new IllegalArgumentException("a create fails unchecked or with an IOException, not " + death);
         }
         this.failNextCreate = death;
+    }
+
+    /**
+     * The NEXT first use of a folder fails after its first file, and its folder cannot be emptied again: the
+     * half-filled folder a real host is left with when the copy and the emptying both fail.
+     */
+    public void failNextFillHalfway() {
+        this.failNextFill = true;
     }
 
     /** The daemon refuses every pull of {@code reference} ({@code repo:tag}) with a 404 in these words. */
@@ -1007,19 +1017,37 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             }
         }
 
-        /** Lays what the image ships at each path into the container's files, owners and modes kept. */
+        /**
+         * Lays what the image ships at each path into the container's files, owners and modes kept; a folder that
+         * holds anything is passed over and not answered, as the real driver does. A fill told to fail halfway
+         * ({@link #failNextFillHalfway}) lays the first file of the first empty folder, then fails, its emptying
+         * failing too: the half-filled folder a real host can be left with.
+         */
         @Override
-        public void fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths) {
+        public @NonNull Set<String> fillFirstUse(@NonNull InstanceSpec spec,
+                                                 @NonNull Collection<String> containerPaths) throws IOException {
             FakeContainerFiles held = FakeDockerDaemon.this.filesOf(spec.handle());
+            Set<String> filled = new LinkedHashSet<>();
             for (String root : containerPaths) {
+                if (held.holdsAnythingUnder(root)) {
+                    continue;
+                }
                 FakeDockerDaemon.this.calls.add("first-use:" + root + ":" + spec.handle());
+                boolean halfway = FakeDockerDaemon.this.failNextFill;
                 for (Shipped shipped : FakeDockerDaemon.this.shipped.getOrDefault(spec.image(), List.of())) {
                     if (shipped.path().startsWith(root + "/")) {
                         held.file(shipped.path(), shipped.text()).owned(shipped.path(), shipped.owner(),
                             shipped.mode());
+                        if (halfway) {
+                            FakeDockerDaemon.this.failNextFill = false;
+                            throw new IOException("the daemon lost the copy into " + root
+                                + ", and could not empty it again");
+                        }
                     }
                 }
+                filled.add(root);
             }
+            return filled;
         }
     }
 

@@ -37,28 +37,35 @@ import java.util.List;
  */
 public enum VolumeBackend {
 
-    /** Subvolume per volume, qgroup quota, read-only snapshots; a folder may be overwritten in place (nodatacow). */
-    BTRFS("btrfs", "Btrfs", true, true, true, true, "layer-group", BadgeVariant.SUCCESS),
+    /**
+     * Subvolume per volume, qgroup quota, read-only snapshots; a folder may be overwritten in place (nodatacow). A
+     * folder put back from a snapshot is a new subvolume beside the others: every other snapshot stays.
+     */
+    BTRFS("btrfs", "Btrfs", true, true, true, true, true, "layer-group", BadgeVariant.SUCCESS),
 
     /**
      * Dataset per volume, {@code refquota}, native read-only snapshots. ZFS copies every write: no dataset property
      * turns that off ({@code recordsize}, {@code logbias}, {@code primarycache} tune it), so a folder overwritten in
-     * place is refused here, never silently written copy-on-write.
+     * place is refused here, never silently written copy-on-write. A dataset goes back only by {@code zfs rollback -r},
+     * which destroys every later snapshot of it, and is replaced only by {@code zfs destroy -r}, which destroys all of
+     * them: no folder of it is put back or replaced in place ({@link #putsBackKeepingSnapshots}).
      */
-    ZFS("zfs", "ZFS", true, true, true, false, "database", BadgeVariant.SUCCESS),
+    ZFS("zfs", "ZFS", true, true, true, false, false, "database", BadgeVariant.SUCCESS),
 
     /** XFS with project quota ENABLED on the mount: quota yes, snapshot no -- NOT implemented. */
-    XFS_PRJQUOTA("xfs_prjquota", "XFS project quota", false, true, false, false, "hard-drive", BadgeVariant.WARNING),
+    XFS_PRJQUOTA("xfs_prjquota", "XFS project quota", false, true, false, false, false, "hard-drive",
+        BadgeVariant.WARNING),
 
     /** A plain filesystem: no quota, no snapshot, and therefore no workspace or application. */
-    NONE("none", "None", false, false, false, false, "circle-xmark", BadgeVariant.DESTRUCTIVE),
+    NONE("none", "None", false, false, false, false, false, "circle-xmark", BadgeVariant.DESTRUCTIVE),
 
     /**
      * The probe could not read the volume root (the host refused or could not be reached): nothing is known, so it
      * refuses placement like {@link #NONE}, and the host page says it could not check and why instead of advising a
      * filesystem the host may well have.
      */
-    UNCHECKED("unchecked", "Not checked", false, false, false, false, "circle-exclamation", BadgeVariant.WARNING);
+    UNCHECKED("unchecked", "Not checked", false, false, false, false, false, "circle-exclamation",
+        BadgeVariant.WARNING);
 
     private final String token;
     private final String displayName;
@@ -66,17 +73,19 @@ public enum VolumeBackend {
     private final boolean quota;
     private final boolean snapshot;
     private final boolean inPlace;
+    private final boolean putsBack;
     private final String icon;
     private final BadgeColor color;
 
     VolumeBackend(String token, String displayName, boolean implemented, boolean quota,
-                  boolean snapshot, boolean inPlace, String icon, BadgeColor color) {
+                  boolean snapshot, boolean inPlace, boolean putsBack, String icon, BadgeColor color) {
         this.token = token;
         this.displayName = displayName;
         this.implemented = implemented;
         this.quota = quota;
         this.snapshot = snapshot;
         this.inPlace = inPlace;
+        this.putsBack = putsBack;
         this.icon = icon;
         this.color = color;
     }
@@ -120,6 +129,14 @@ public enum VolumeBackend {
      */
     public boolean supportsOverwriteInPlace() {
         return this.implemented && this.inPlace;
+    }
+
+    /**
+     * @return whether this build can put a folder back from one of its snapshots, or replace its files, in place while
+     *         every other snapshot of it stays (an app's kept snapshots, a restore's own way back)
+     */
+    public boolean putsBackKeepingSnapshots() {
+        return this.implemented && this.putsBack;
     }
 
     /**

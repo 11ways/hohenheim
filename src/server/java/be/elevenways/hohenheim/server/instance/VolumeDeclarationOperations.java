@@ -9,22 +9,35 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordCodeOperations;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Volume operations reach the canonical declaration and host destruction services.
@@ -83,6 +96,10 @@ public final class VolumeDeclarationOperations {
                 destroy(call.subject());
                 return null;
             });
+        // A volume's list row and read say whose it is and where it is mounted, its use against its size limit or
+        // that it has none, and how its files are written where that is said (R9: a list said only "VO105 data").
+        RecordReadLines.registerListed(InstanceVolumeModel.MODEL_ID, VolumeDeclarationOperations.class,
+            VolumeDeclarationOperations::readLines);
     }
 
     private VolumeDeclarationOperations() {}
@@ -128,6 +145,64 @@ public final class VolumeDeclarationOperations {
             row.get(InstanceVolumeModel.CONTAINER_PATH),
             VolumeOperations.quotaMegabytes(row.get(InstanceVolumeModel.QUOTA_BYTES)),
             row.get(InstanceVolumeModel.EXCLUSIVE), row.get(InstanceVolumeModel.IN_PLACE));
+    }
+
+    /**
+     * What a list or read of volumes says beside each one's name: its owner by code and name (the database server or
+     * database a generated engine's volume is kept for, never that engine's own app code), where it is mounted, its use
+     * and how its files are written.
+     *
+     * @return per volume key it says something of, its lines; one read per kind of owner, whatever the keys
+     */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                             @NonNull AccessContext access) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) ids.add(id);
+        }
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        if (ids.isEmpty()) return lines;
+        List<Row> volumes = Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.ID.in(ids)).all();
+        Map<Integer, Row> owners = new HashMap<>();
+        for (Row owner : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(volumes.stream()
+                .map(volume -> (Integer) volume.get(InstanceVolumeModel.INSTANCE_ID)).toList())).all()) {
+            owners.put(owner.get(InstanceModel.ID), owner);
+        }
+        // Each owner as its reader knows it: the record a generated engine is kept for, else the app itself.
+        Map<Integer, Map.Entry<Identifier, String>> named = new HashMap<>();
+        Map<Identifier, Set<String>> byModel = new LinkedHashMap<>();
+        owners.forEach((id, owner) -> {
+            String model = owner.get(InstanceModel.GENERATED_FOR_MODEL);
+            Identifier generatedFor = model == null ? null : Identifier.tryParse(model);
+            Integer forId = owner.get(InstanceModel.GENERATED_FOR_ID);
+            Map.Entry<Identifier, String> as = generatedFor != null && forId != null
+                ? Map.entry(generatedFor, String.valueOf(forId))
+                : Map.entry(InstanceModel.MODEL_ID, String.valueOf(id));
+            named.put(id, as);
+            byModel.computeIfAbsent(as.getKey(), nothing -> new LinkedHashSet<>()).add(as.getValue());
+        });
+        Map<Identifier, Map<String, String>> names = new HashMap<>();
+        byModel.forEach((model, keysOf) -> names.put(model, RecordCodeOperations.referencedNames(model, keysOf,
+            access)));
+        Map<Integer, Row> hosts = HostModel.hostsByStoredId(owners.values().stream()
+            .map(owner -> (Integer) owner.get(InstanceModel.HOST_ID)).toList());
+        for (Row volume : volumes) {
+            Row owner = owners.get((Integer) volume.get(InstanceVolumeModel.INSTANCE_ID));
+            if (owner == null) continue;
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            Map.Entry<Identifier, String> as = named.get((Integer) owner.get(InstanceModel.ID));
+            String ownerName = names.getOrDefault(as.getKey(), Map.of()).get(as.getValue());
+            if (ownerName != null) said.add(new RecordReadLines.Line(AssistantNoun.of(as.getKey()), ownerName));
+            Row host = hosts.get((Integer) owner.get(InstanceModel.HOST_ID));
+            InstanceKindHandler handler = InstanceKinds.handlerOf(owner);
+            RecordReadLines.Line line = InstanceVolumes.readLine(volume, null,
+                handler != null && handler.volumesOverwrittenInPlace(),
+                host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host), access);
+            said.add(new RecordReadLines.Line("folder", line.value()));
+            lines.put(String.valueOf((Object) volume.get(InstanceVolumeModel.ID)), said);
+        }
+        return lines;
     }
 
     public static void destroy(@NonNull Row volume) {
