@@ -2,7 +2,8 @@
 #
 # ok/no count a labelled verdict, expect asserts that a captured output contains (or, with
 # "no" as its fourth argument, does not contain) a fixed string, and report prints the
-# totals and exits non-zero when anything failed.
+# totals and exits non-zero when anything failed. A failing expect keeps the output it judged
+# in a file outside the test's own work folder and names it, so a rare red leaves its evidence.
 
 PASSED=0
 FAILED=0
@@ -16,10 +17,18 @@ no() { FAILED=$((FAILED + 1)); printf 'FAIL %s\n' "$1"; }
 expect() {
     local label="$1" haystack="$2" needle="$3" mode="${4:-yes}"
     if [[ "$haystack" == *"$needle"* ]]; then
-        [ "$mode" = "yes" ] && ok "$label" || no "$label (unexpected: $needle)"
+        [ "$mode" = "yes" ] && ok "$label" || { no "$label (unexpected: $needle)"; keep_haystack "$haystack"; }
     else
-        [ "$mode" = "yes" ] && no "$label (missing: $needle)" || ok "$label"
+        [ "$mode" = "yes" ] && { no "$label (missing: $needle)"; keep_haystack "$haystack"; } || ok "$label"
     fi
+}
+
+# Saves the output a failing expect judged and prints where; a test's EXIT trap removes its work folder, never this.
+keep_haystack() {
+    local kept
+    kept="$(mktemp "${TMPDIR:-/tmp}/$(basename "$0" .sh)-failed-XXXXXX.txt")" || return 0
+    printf '%s\n' "$1" > "$kept"
+    printf '     the output it judged is kept in %s\n' "$kept"
 }
 
 report() {
