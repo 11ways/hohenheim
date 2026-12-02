@@ -22670,7 +22670,11 @@
   "spam_service_test": {"text": "{$actor} testte de spamdienst", "scope": "hohenheim", "target": "happened"},
   "spam_service_address": {"text": "Adres", "scope": "hohenheim_field"},
   "spam_service_use": {"text": "Spamdienst", "scope": "hohenheim_field"},
-  "coming_back": {"text": "Komt terug", "scope": "app_health"},
+  "coming_back": [
+    {"text": "Komt terug", "scope": "app_health"},
+    {"text": "Komt terug", "scope": "database_status"},
+    {"text": "komt terug", "scope": "database_status", "case": "sentence"}
+  ],
   "coming_back_detail": {"text": "Hohenheim is opnieuw gestart en heeft nog niet gecontroleerd of het nog draait; die controle, die apps terugbrengt, doet het als eerste.", "scope": "app_health"},
   "read_coming_back": {"text": "komt terug: Hohenheim is opnieuw gestart en heeft het nog niet gecontroleerd", "scope": "app_health"},
   "finding_helper_update_available": {"text": "Zijn bevoorrechte helper is versie {$installed}, die alles doet wat deze Hohenheim ervan vraagt. Versie {$newest} bestaat; die laat alleen weg wat deze Hohenheim niet meer aanroept. Werk hem bij wanneer het past met: {$command}", "scope": "host_check"},

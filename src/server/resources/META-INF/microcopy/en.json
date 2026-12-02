@@ -22670,7 +22670,11 @@
   "spam_service_test": {"text": "{$actor} tested the spam service", "scope": "hohenheim", "target": "happened"},
   "spam_service_address": {"text": "Address", "scope": "hohenheim_field"},
   "spam_service_use": {"text": "Spam service", "scope": "hohenheim_field"},
-  "coming_back": {"text": "Coming back", "scope": "app_health"},
+  "coming_back": [
+    {"text": "Coming back", "scope": "app_health"},
+    {"text": "Coming back", "scope": "database_status"},
+    {"text": "coming back", "scope": "database_status", "case": "sentence"}
+  ],
   "coming_back_detail": {"text": "Hohenheim started again and has not checked yet whether it still runs; that check, which brings apps back, is the first thing it does.", "scope": "app_health"},
   "read_coming_back": {"text": "coming back: Hohenheim started again and has not checked it yet", "scope": "app_health"},
   "finding_helper_update_available": {"text": "Its privileged helper is version {$installed}, which does all this Hohenheim asks of it. Version {$newest} exists; it only drops what this Hohenheim no longer calls. Update it when convenient with: {$command}", "scope": "host_check"},

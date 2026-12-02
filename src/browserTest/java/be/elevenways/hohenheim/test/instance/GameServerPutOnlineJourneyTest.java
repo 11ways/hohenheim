@@ -120,6 +120,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.regex.Matcher;
@@ -927,6 +928,17 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .get(DatabaseParts.STATUS_LINE))
                 .as("step 9a: its read says it runs")
                 .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("running")));
+            // (R12/R13 P11 with R14 U2) After a controller start its engine's running is an earlier process's word: its
+            // read says it is coming back until the sweep checked it, never running.
+            Instant before = Instant.parse("2020-01-01T00:00:00Z");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(serverEngine))
+                .assign(InstanceModel.STATUS_OBSERVED_AT, before).assign(InstanceModel.UPDATED_AT, before)
+                .assign(InstanceModel.STARTED_AT, before).updateAll();
+            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+                    .get(DatabaseParts.STATUS_LINE))
+                .as("step 9a: THE ASSERTION, unchecked since this controller started, its read says it is coming back")
+                .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("coming_back")))
+                .doesNotStartWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("running")));
             daemon.removeOutside(engineHandle);
             new InstanceStatusReconciler().reconcile(serverEngine);
             Poll.until("the refused restart of the gone engine is recorded", Duration.ofSeconds(15),

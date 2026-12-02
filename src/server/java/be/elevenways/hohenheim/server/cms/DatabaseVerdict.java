@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.EngineHost;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.render.table.EnumBadgeState;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
@@ -61,6 +62,9 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
 
         /** Still being set up. */
         PROVISIONING(DatabaseModel.STATUS_PROVISIONING, BadgeVariant.WARNING, "rotate", false),
+
+        /** Its engine claims to run, but this controller started since and has not checked it yet. */
+        COMING_BACK("coming_back", BadgeVariant.WARNING, "rotate", false),
 
         /** Setting it up failed. */
         SETUP_FAILED(DatabaseModel.STATUS_FAILED, BadgeVariant.DESTRUCTIVE, "circle-xmark", false,
@@ -148,7 +152,7 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
             return switch (this) {
                 case RUNNING -> HealthTone.OK;
                 // Pending (being set up) or untold (the host did not answer): nothing to act on yet.
-                case PROVISIONING, UNREACHABLE -> HealthTone.UNKNOWN;
+                case PROVISIONING, COMING_BACK, UNREACHABLE -> HealthTone.UNKNOWN;
                 case NOT_RUNNING -> HealthTone.ATTENTION;
                 case SETUP_FAILED, REMOVE_FAILED, STOPPED_AFTER_ERROR, OUT_OF_MEMORY -> HealthTone.BROKEN;
             };
@@ -299,9 +303,12 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
         }
         return switch (stored) {
             // The container runs, but the sweep saw the kernel kill the engine inside it: "runs" is exactly what the
-            // status alone would wrongly vouch for.
+            // status alone would wrongly vouch for. A claim no check of this controller made yet is an earlier
+            // process's word (InstanceStatusReconciler.comingBack): its engine is coming back, never running.
             case STARTING, RUNNING, CAPTURING, RESTORING, MIGRATING ->
-                instance.get(InstanceModel.WORKLOAD_KILLED_AT) != null
+                InstanceStatusReconciler.comingBack(instance)
+                    ? new DatabaseVerdict(State.COMING_BACK, HohenheimMicrocopy.APP_HEALTH.of("coming_back_detail"))
+                : instance.get(InstanceModel.WORKLOAD_KILLED_AT) != null
                     ? new DatabaseVerdict(State.OUT_OF_MEMORY,
                         HohenheimMicrocopy.ATTENTION_DETAIL.of("database_engine_killed"))
                     : new DatabaseVerdict(State.RUNNING, null);
