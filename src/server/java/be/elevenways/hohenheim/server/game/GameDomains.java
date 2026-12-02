@@ -1440,10 +1440,7 @@ public final class GameDomains {
     /** @return the text of the file at the path of the app's volume, null when none is there or it cannot be read now */
     private static @Nullable String volumeText(int appId, @NonNull String path) {
         try {
-            InstanceFiles volume = new InstanceFiles();
-            FileRoot root = FileRoot.app(appId);
-            InstanceFiles.Entry found = volume.stat(root, path);
-            return found == null || !"FILE".equals(found.kind()) ? null : volume.readText(root, path);
+            return new InstanceFiles().fileText(FileRoot.app(appId), path, InstanceFiles.maxFileBytes());
         } catch (RuntimeException unreachable) {
             Blast.log("GAME: the file", path, "of app", appId, "could not be read:", unreachable.getMessage());
             return null;

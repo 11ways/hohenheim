@@ -1126,6 +1126,18 @@ public final class InstanceFiles {
         return new String(this.read(root, path), StandardCharsets.UTF_8);
     }
 
+    /**
+     * The UTF-8 text of the regular file at a path, for a reader that takes nothing else.
+     *
+     * @return the text, null when nothing, no regular file (a link, a folder) or one past {@code maxBytes} is there
+     * @throws Violations as {@link #stat} and {@link #read} refuse
+     */
+    public @Nullable String fileText(@NonNull FileRoot root, @NonNull String path, long maxBytes) {
+        Entry found = this.stat(root, path);
+        return found == null || !"FILE".equals(found.kind()) || found.size() > maxBytes ? null
+            : this.readText(root, path);
+    }
+
     private static int maxEntries() {
         return HohenheimSettings.positiveOrDefault(HohenheimSettings.Files.MAX_ENTRIES);
     }

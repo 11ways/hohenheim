@@ -415,13 +415,7 @@ public final class GameAsks {
         /** @return the file's text, null when no regular file within the bound is there or it cannot be read now */
         private static @Nullable String textOf(int instanceId, @NonNull String path) {
             try {
-                InstanceFiles files = new InstanceFiles();
-                FileRoot root = FileRoot.app(instanceId);
-                InstanceFiles.Entry found = files.stat(root, path);
-                if (found == null || !"FILE".equals(found.kind()) || found.size() > MAX_FILE) {
-                    return null;
-                }
-                return files.readText(root, path);
+                return new InstanceFiles().fileText(FileRoot.app(instanceId), path, MAX_FILE);
             } catch (RuntimeException unreadable) {
                 // Stopped, no files on its runtime, or the path refused: no answer.
                 return null;
