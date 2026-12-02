@@ -621,26 +621,18 @@ public final class GameDomains {
     }
 
     /**
-     * Attach the instance's link networks between container CREATE and START: deploy
-     * recreates the container, which drops every non-primary network attachment.
-     *
-     * @throws IOException when a link network or attachment cannot be enforced
-     * @throws Violations when backends exist but the driver cannot do link networks
+     * The proxy link networks a container of the instance joins before it starts (GameLinkKind): one per proxy
+     * backend it is the proxy or the backend of.
      */
-    public static void attachLinksBeforeStart(InstanceService.Resolved resolved,
-                                              int instanceId) throws IOException {
-        List<Row> backends = Models.get(GameProxyBackendModel.class).findByInstanceId(instanceId);
-        if (backends.isEmpty()) {
-            return;
-        }
-        LinkNetworkSupport links = requireLinkSupport(resolved, instanceId);
-        for (Row backend : backends) {
+    public static @NonNull List<WorkloadLinks.Membership> memberships(int instanceId) {
+        List<WorkloadLinks.Membership> memberships = new ArrayList<>();
+        for (Row backend : Models.get(GameProxyBackendModel.class).findByInstanceId(instanceId)) {
             int proxyId = backend.get(GameProxyBackendModel.PROXY_INSTANCE_ID);
             int backendId = backend.get(GameProxyBackendModel.BACKEND_INSTANCE_ID);
-            String handle = linkHandle(proxyId, backendId);
-            WorkloadLinks.join(links, handle, OwnerLabels.of(InstanceModel.MODEL_ID, backendId), Egress.OPEN,
-                resolved.spec().handle(), List.of());
+            memberships.add(new WorkloadLinks.Membership(linkHandle(proxyId, backendId),
+                OwnerLabels.of(InstanceModel.MODEL_ID, backendId), Egress.OPEN, List.of(), null));
         }
+        return memberships;
     }
 
     /**
@@ -1635,13 +1627,12 @@ public final class GameDomains {
         LinkNetworkSupport links = requireLinkSupport(proxy, proxyId);
         String handle = linkHandle(proxyId, backendId);
         try {
-            links.ensureLinkNetwork(handle, OwnerLabels.of(InstanceModel.MODEL_ID, backendId),
-                Egress.OPEN);
+            WorkloadLinks.ensure(links, handle, OwnerLabels.of(InstanceModel.MODEL_ID, backendId), Egress.OPEN);
             if (proxyState != ContainerState.ABSENT) {
-                links.connectToLinkNetwork(handle, proxy.spec().handle(), List.of());
+                WorkloadLinks.connect(links, handle, proxy.spec().handle(), List.of());
             }
             if (backendState != ContainerState.ABSENT) {
-                links.connectToLinkNetwork(handle, backend.spec().handle(), List.of());
+                WorkloadLinks.connect(links, handle, backend.spec().handle(), List.of());
             }
         } catch (IOException e) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("game_link_failed")

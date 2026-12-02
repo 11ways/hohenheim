@@ -4,7 +4,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.protoblast.common.registry.Identifier;
 import org.checkerframework.checker.nullness.qual.NonNull;
-
+import java.io.IOException;
 import java.util.List;
 
 /**
@@ -29,5 +29,11 @@ public class AppLinkKind implements WorkloadLinkKind {
     @Override
     public @NonNull List<WorkloadLinks.Live> live() {
         return AppLinks.live();
+    }
+
+    @Override
+    public @NonNull List<WorkloadLinks.Membership> membershipsOf(InstanceService.@NonNull Resolved resolved,
+                                                                 int instanceId) throws IOException {
+        return AppLinks.memberships(resolved);
     }
 }

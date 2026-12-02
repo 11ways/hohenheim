@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Hohenheim's hand-declared tools over an app's network: its network use, and its links to other apps of its server.
+ * Hohenheim's hand-declared tool over an app's network use, and what the link tool (HohenheimRecordActionTools) says;
  * {@link HohenheimTools} offers them beside its own.
  *
  * AIDEV-NOTE: declarations only, as in HohenheimTools: who may read, link and what is read are the operations'
@@ -31,9 +31,6 @@ import java.util.Map;
  * @since  0.1.0
  */
 final class HohenheimAppNetworkTools {
-
-    /** The link tool's flag: true removes the link instead of making or changing it. */
-    private static final String REMOVE = "remove";
 
     private HohenheimAppNetworkTools() {
     }
@@ -45,16 +42,7 @@ final class HohenheimAppNetworkTools {
             .code(HohenheimTools.words("mcp_code_app_network_read"))
             .route(AppNetworkReads.READ, HohenheimAppNetworkTools::network)
             .build();
-        // One app may reach another of its server by a name that survives every deploy; the same call again changes
-        // its ports, remove takes it away.
-        McpHostTool link = McpCodeTool.builder("app_link", HohenheimTools.words("mcp_tool_app_link"),
-                HohenheimTools.destroys())
-            .code(HohenheimTools.words("mcp_code_app_link"))
-            .flag(REMOVE, HohenheimTools.words("mcp_app_link_remove"))
-            .route(AppLinkOperations.LINK, HohenheimAppNetworkTools::linked, REMOVE, "false")
-            .route(AppLinkOperations.UNLINK, HohenheimAppNetworkTools::unlinked, REMOVE, "true")
-            .build();
-        return List.of(network, link);
+        return List.of(network);
     }
 
     /**

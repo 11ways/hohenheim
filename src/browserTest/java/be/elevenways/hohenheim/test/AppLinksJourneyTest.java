@@ -27,6 +27,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -43,9 +44,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * App links through the real MCP endpoint over the fake Docker daemon: an app reaching another app of its server on
  * named ports of it, by a stable name, its refusals before anything changes, the link joined at once and again at every
- * deploy of either side, read both ways in a read, a list and the Network tab, the isolation sweep's inventory holding
- * it, a removal closing it at once, a project's person linking two apps of his project but no app of another, and a
- * removed app taking its links along.
+ * deploy of either side (a one-shot before a deploy joining it too, under no name), read both ways in a read, a list
+ * and the Network tab, a list reading the links once per page, the isolation sweep's inventory holding it, a removal
+ * closing it at once, a project's person linking two apps of his project but no app of another, and a removed app
+ * taking its links along.
  *
  * AIDEV-NOTE: the fake daemon holds membership and names, never packets: that A resolves and reaches B's port while a
  * third app does not is AppLinkLiveTest's proof on a real daemon.
@@ -138,10 +140,39 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
             assertThat(tab.body()).as("step 3: the Network tab's line").contains("data-hh-app-network-links")
                 .contains(resolverCode);
 
+            // 3b. A list reads the links once per page, however many apps it lists and however many links they have.
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(InstanceLinkModel.class)
+                .getResolvedDatasource());
+            probe.reset();
+            admin.call("list", Map.of("kind", "app", "search", "resolver-" + tag));
+            int oneAppOneLink = probe.queriesAgainst(InstanceLinkModel.MODEL_ID);
+            McpHttpSession.Answer second = admin.call("app_link", Map.of("code", thirdCode, "reaches", resolverCode,
+                "ports", "8080"));
+            assertThat(second.error()).as("step 3b: " + second.text()).isFalse();
+            probe.reset();
+            String listed = admin.call("list", Map.of("kind", "app", "search", tag)).text();
+            assertThat(listed).as("step 3b: more apps, the resolver reached by two").contains(mailCode)
+                .contains(thirdCode).contains("reached by: " + mailCode + " on 8080/tcp; " + thirdCode);
+            assertThat(probe.queriesAgainst(InstanceLinkModel.MODEL_ID))
+                .as("step 3b: one read of the links for one app and one link as for more of both")
+                .isEqualTo(oneAppOneLink).isEqualTo(1);
+            assertThat(admin.call("app_link", Map.of("code", thirdCode, "reaches", resolverCode, "remove", true))
+                .error()).as("step 3b: the second link removed").isFalse();
+
             // 4. A redeploy of either app keeps the reach: each new container joins before it starts, the resolver's
-            //    under the same name; the isolation sweep expects the network.
-            FakeApps.setSettings(resolver, "v2");
+            //    under the same name; the resolver's command before its deploy runs in a one-shot that joins the link
+            //    as its release does, under no name; the isolation sweep expects the network.
+            Map<String, Object> migrating = FakeApps.settingsFor("v2");
+            migrating.put("pre_deploy_command", "migrate --up");
+            Row resolverRow = Models.get(InstanceModel.class).findById(resolver);
+            resolverRow.set(InstanceModel.SETTINGS, migrating);
+            Models.get(InstanceModel.class).save(resolverRow);
             KeptReleaseDropTest.deployed(admin, resolverCode, "step 4");
+            String oneShot = container(resolver) + "-predeploy";
+            assertThat(daemon.callsFor(oneShot)).as("step 4: the resolver's one-shot joined the link before it ran")
+                .contains("link-connect:" + network + ":" + oneShot);
+            assertThat(daemon.aliasesJoinedWith(network, oneShot)).as("step 4: under no name: its release answers to it")
+                .isEmpty();
             FakeApps.setSettings(mail, "v2");
             KeptReleaseDropTest.deployed(admin, mailCode, "step 4");
             assertThat(daemon.linkMembersOf(network)).as("step 4: the new containers of both")

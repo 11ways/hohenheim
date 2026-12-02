@@ -25,7 +25,7 @@ public interface PreDeploySupport {
     record Outcome(boolean timedOut, int exitCode, @NonNull String outputTail) {
     }
 
-    /** Joins the one-shot to whatever its release joins before start (database link networks); may refuse. */
+    /** Joins the one-shot to every link network its release joins before start (WorkloadLinks); may refuse. */
     @FunctionalInterface
     interface BeforeStart {
 

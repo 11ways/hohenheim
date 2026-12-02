@@ -101,7 +101,7 @@ public final class InstanceDatabaseNetworks {
     }
 
     /**
-     * The hosts of the databases attached to the app, read once for the rule {@link #attachLinks} enforces at deploy:
+     * The hosts of the databases attached to the app, read once for the rule {@link #memberships} enforces at deploy:
      * a link network exists on one daemon alone, so the app runs only on a host every one of them runs on.
      *
      * @return each attached database's name and the canonical id of the host it runs on
@@ -122,42 +122,21 @@ public final class InstanceDatabaseNetworks {
     }
 
     /**
-     * Between container CREATE and START: ensure the link network of every attached
-     * database (a deploy recreates the container, which drops every non-primary
-     * attachment) and join both members.
+     * The link network of every database attached to the record's link owner, which a container of the record joins
+     * before it starts (InstanceDatabaseLinkKind): a deploy recreates the container, which drops every non-primary
+     * attachment, and a pre-deploy one-shot beside it joins the same networks. Once joined, the database's container
+     * joins too.
      *
-     * @throws IOException when a link cannot be enforced, when the driver cannot do link
-     *         networks at all, when the daemon cannot answer for a database container, or
-     *         -- BY NAME -- when an attached database lives on another server than the
-     *         instance: a cross-host link network is unsupported, and refusing beats
-     *         starting a workload whose injected address cannot resolve
+     * @throws IOException BY NAME when an attached database lives on another server than the instance: a cross-host
+     *     link network is unsupported, and refusing beats starting a workload whose injected address cannot resolve
      */
-    public static void attachLinksBeforeStart(InstanceService.@NonNull Resolved resolved,
-                                              int instanceId) throws IOException {
-        attachLinks(resolved, instanceId, resolved.spec().handle());
-    }
-
-    /**
-     * {@link #attachLinksBeforeStart} for any container of the record: its workload, or a one-shot beside it (a
-     * pre-deploy command), which joins the same link networks under its own name.
-     *
-     * @throws IOException as {@link #attachLinksBeforeStart} does
-     */
-    public static void attachLinks(InstanceService.@NonNull Resolved resolved, int instanceId,
-                                   @NonNull String containerHandle) throws IOException {
+    public static @NonNull List<WorkloadLinks.Membership> memberships(InstanceService.@NonNull Resolved resolved,
+                                                                      int instanceId) throws IOException {
         // A release's links live on its APPLICATION; every other instance owns its own.
         int ownerId = ApplicationReleases.linkOwnerOf(resolved.row());
-        List<Row> links = Models.get(InstanceDatabaseModel.class).findByInstanceId(ownerId);
-        if (links.isEmpty()) {
-            return;
-        }
-        if (!(resolved.runtime() instanceof LinkNetworkSupport support)) {
-            throw new IOException("Instance " + instanceId + " has attached databases but runs"
-                + " on a driver without link networks; detach them or move the workload to a"
-                + " Docker host.");
-        }
+        List<WorkloadLinks.Membership> memberships = new ArrayList<>();
         DatabaseModel databases = Models.get(DatabaseModel.class);
-        for (Row link : links) {
+        for (Row link : Models.get(InstanceDatabaseModel.class).findByInstanceId(ownerId)) {
             Integer databaseId = link.get(InstanceDatabaseModel.DATABASE_ID);
             Row database = databaseId != null
                 ? databases.find().where(DatabaseModel.ID.eq(databaseId)).first() : null;
@@ -165,41 +144,43 @@ public final class InstanceDatabaseNetworks {
                 skipped(instanceId, databaseId, "record_missing");
                 continue;
             }
-            String name = database.get(DatabaseModel.NAME);
-            int databaseServer = HostModel.canonicalHostId(
-                database.get(DatabaseModel.HOST_ID));
-            if (databaseServer != resolved.serverId()) {
-                throw new IOException("REFUSED to deploy instance " + instanceId
-                    + ": attached database '" + name + "' runs on server '"
-                    + HostModel.nameOf(databaseServer) + "' while the instance deploys on"
-                    + " server '" + HostModel.nameOf(resolved.serverId())
-                    + "'. Cross-host workload-to-database links are not supported; move the"
-                    + " instance or the database so both run on the same server.");
-            }
-            String databaseHandle = DatabaseInstances.handleOf(databaseId);
+            WorkloadLinks.requireOneServer(resolved, HostModel.canonicalHostId(database.get(DatabaseModel.HOST_ID)),
+                "attached database '" + database.get(DatabaseModel.NAME) + "'");
             String handle = linkHandle(ownerId, databaseId);
-            WorkloadLinks.join(support, handle,
-                OwnerLabels.of(InstanceDatabaseModel.MODEL_ID, link.get(InstanceDatabaseModel.ID)),
-                Egress.NONE, containerHandle, List.of());
-            if (databaseHandle == null) {
-                // No engine instance yet: the network is ensured and the instance side
-                // joined, and reattachForDatabase joins the engine when it is provisioned.
-                skipped(instanceId, databaseId, "no_engine_instance");
-                continue;
-            }
-            ContainerState state = resolved.runtime().status(databaseHandle).state();
-            if (state == ContainerState.UNREACHABLE) {
-                throw new IOException("Cannot verify database container '" + databaseHandle
-                    + "' while deploying instance " + instanceId + ": the daemon is unreachable");
-            }
-            if (state == ContainerState.ABSENT) {
-                skipped(instanceId, databaseId, "database_container_absent");
-                continue;
-            }
-            support.connectToLinkNetwork(handle, databaseHandle, List.of());
-            DatabaseLinkNetworks.refreshDatabasePort(resolved.runtime()::status,
-                resolved.serverId(), databaseId, databaseHandle);
+            memberships.add(new WorkloadLinks.Membership(handle,
+                OwnerLabels.of(InstanceDatabaseModel.MODEL_ID, link.get(InstanceDatabaseModel.ID)), Egress.NONE,
+                List.of(), support -> joinDatabase(support, resolved, instanceId, databaseId, handle)));
         }
+        return memberships;
+    }
+
+    /**
+     * The database side of a membership: its container joins the network the instance's just joined, and its
+     * published port is re-observed.
+     *
+     * @throws IOException when the daemon cannot answer for the database container
+     */
+    private static void joinDatabase(@NonNull LinkNetworkSupport support, InstanceService.@NonNull Resolved resolved,
+                                     int instanceId, int databaseId, @NonNull String handle) throws IOException {
+        String databaseHandle = DatabaseInstances.handleOf(databaseId);
+        if (databaseHandle == null) {
+            // No engine instance yet: the network is ensured and the instance side
+            // joined, and reattachForDatabase joins the engine when it is provisioned.
+            skipped(instanceId, databaseId, "no_engine_instance");
+            return;
+        }
+        ContainerState state = resolved.runtime().status(databaseHandle).state();
+        if (state == ContainerState.UNREACHABLE) {
+            throw new IOException("Cannot verify database container '" + databaseHandle
+                + "' while deploying instance " + instanceId + ": the daemon is unreachable");
+        }
+        if (state == ContainerState.ABSENT) {
+            skipped(instanceId, databaseId, "database_container_absent");
+            return;
+        }
+        WorkloadLinks.connect(support, handle, databaseHandle, List.of());
+        DatabaseLinkNetworks.refreshDatabasePort(resolved.runtime()::status,
+            resolved.serverId(), databaseId, databaseHandle);
     }
 
     /**
@@ -312,7 +293,7 @@ public final class InstanceDatabaseNetworks {
                     continue;
                 }
                 String handle = linkHandle(ownerId, databaseId);
-                support.ensureLinkNetwork(handle,
+                WorkloadLinks.ensure(support, handle,
                     OwnerLabels.of(InstanceDatabaseModel.MODEL_ID,
                         link.get(InstanceDatabaseModel.ID)), Egress.NONE);
                 String databaseHandle = DatabaseInstances.handleOf(databaseId);
@@ -324,10 +305,10 @@ public final class InstanceDatabaseNetworks {
                 if (runningOnly && !resolved.runtime().status(databaseHandle).running()) {
                     continue;
                 }
-                if (support.connectToLinkNetwork(handle, databaseHandle, List.of())) {
+                if (WorkloadLinks.connect(support, handle, databaseHandle, List.of())) {
                     joined++;
                 }
-                if (support.connectToLinkNetwork(handle, resolved.spec().handle(), List.of())) {
+                if (WorkloadLinks.connect(support, handle, resolved.spec().handle(), List.of())) {
                     joined++;
                 }
                 DatabaseLinkNetworks.refreshDatabasePort(resolved.runtime()::status,

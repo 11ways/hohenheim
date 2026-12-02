@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.game;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.WorkloadLinkKind;
 import be.elevenways.hohenheim.server.instance.WorkloadLinks;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -39,5 +40,11 @@ public class GameLinkKind implements WorkloadLinkKind {
             }
         });
         return live;
+    }
+
+    @Override
+    public @NonNull List<WorkloadLinks.Membership> membershipsOf(InstanceService.@NonNull Resolved resolved,
+                                                                 int instanceId) {
+        return GameDomains.memberships(instanceId);
     }
 }

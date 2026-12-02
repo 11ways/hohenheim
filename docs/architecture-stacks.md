@@ -41,7 +41,7 @@ at-rest encryption does NOT cover" sub-bullet are the binding statement.
   own private per-workload network (the instance tier's default posture), and is
   ADDITIONALLY joined to the stack's shared LINK network under its service name
   between container create and start (`StackInstances.java:54-58`, `:290-310`,
-  `StackServiceLinkHook.java:14-30`). The link network is owned by the STACK
+  `StackLinkKind`, joined by the one `WorkloadLinkHook`). The link network is owned by the STACK
   record and carries the same verified kernel policy the game-domain and
   site-database lanes use, so the lowering ends up with MORE isolation than the
   pre-lowering single shared bridge, not less. Egress is DECLARED `Egress.OPEN`
@@ -142,7 +142,7 @@ at-rest encryption does NOT cover" sub-bullet are the binding statement.
 | `StackSpec` | immutable resolved deploy description; topological service order; map round-trip for snapshots |
 | `StackServiceKind` | the instance kind one service lowers onto: image/command/env/mounts/ports/health settings, `SERVICE` hardening baseline plus per-service declared capabilities, `Egress.OPEN`, `generatedOnly()` so a standalone create of the kind is a named refusal |
 | `StackInstances` | the wiring between the stack records and the instance contract: converge + deploy one service, stop, verified destroy, config-file sync, the shared link network, volume sweep, and the one-shot retirement of pre-lowering containers/networks |
-| `StackServiceLinkHook` | `InstancePreStartHook` (weight 300) that joins the workload to the stack's link network under its compose alias |
+| `StackLinkKind` | the stack's `WorkloadLinkKind`: the shared link network a service joins before it starts (the one `WorkloadLinkHook` of `WorkloadLinks`), under its compose alias |
 | `StackRuntime` | per-stack worker queue, dependency ordering and condition gating, deployment records, status aggregation + `stack_health` alerts, rollback, volume purge, image reclaim wiring |
 | `StackDeploymentRecords` | deploy history writes (keeps the newest 50 per stack; a failed write degrades to a log line rather than taking the deploy down) |
 | `MonitorStacks` | scheduled status refresh (fallback `*/5 * * * *`, `STACKS` role) |

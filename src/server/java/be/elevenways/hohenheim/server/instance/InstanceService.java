@@ -28,7 +28,6 @@ import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
-import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostLeases;
@@ -412,8 +411,8 @@ public final class InstanceService {
 
     /**
      * Run a command once in a one-shot container of a release that is created but not deployed, under the release's
-     * operation lock: its own spec with the command replaced, its variables in the environment, its database links
-     * joined before start ({@link PreDeploySupport}).
+     * operation lock: its own spec with the command replaced, its variables in the environment, every link network
+     * the release joins joined before start under no alias of the release ({@link WorkloadLinks#joinBeforeStart}).
      *
      * @param argv      the command split on whitespace, never substituted
      * @param timeoutMs the time limit; the one-shot is force-removed when it passes
@@ -437,7 +436,7 @@ public final class InstanceService {
                 // The volume directories the one-shot binds must exist before its create, as for the workload's own.
                 prepareHost(resolved, instanceId, true);
                 return support.runPreDeploy(resolved.spec(), argv, env, timeoutMs, tailLines,
-                    oneShot -> InstanceDatabaseNetworks.attachLinks(resolved, instanceId, oneShot));
+                    oneShot -> WorkloadLinks.joinBeforeStart(resolved, instanceId, oneShot, false));
             } catch (IOException failed) {
                 throw DeployFailure.refusal(resolved.row(), failed);
             }

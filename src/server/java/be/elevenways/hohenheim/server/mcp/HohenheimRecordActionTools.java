@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.instance.AppLinkOperations;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.site.SiteOperations;
@@ -14,8 +15,8 @@ import java.util.List;
 
 /**
  * Hohenheim's tools over the acts of one app or site that no create-or-change tool takes: a site's addresses taken out
- * of the route table and back, a machine's install ISO put in and taken out, an app's push webhook registered, and an
- * app's deploys and builds listed.
+ * of the route table and back, a machine's install ISO put in and taken out, an app's push webhook registered, an
+ * app's link to another app made and removed, and an app's deploys and builds listed.
  *
  * AIDEV-NOTE: each was a tool per panel button (site_pause, site_resume, app_attach_media, app_detach_media,
  * app_connect_webhook, app_list_deploys); the variants of one act are now one tool's argument. They stay tools of
@@ -60,7 +61,16 @@ final class HohenheimRecordActionTools {
             .code(HohenheimTools.words("mcp_code_app_deploy_list"))
             .route(InstanceLogOperations.LIST_DEPLOYS, HohenheimMcpAnswers::deploys)
             .build();
-        return List.of(pause, media, webhook, deploys);
+        // One app may reach another of its server by a name that survives every deploy; the same call again changes
+        // its ports, remove takes it away.
+        McpHostTool link = McpCodeTool.builder("app_link", HohenheimTools.words("mcp_tool_app_link"),
+                HohenheimTools.destroys())
+            .code(HohenheimTools.words("mcp_code_app_link"))
+            .flag(REMOVE, HohenheimTools.words("mcp_app_link_remove"))
+            .route(AppLinkOperations.LINK, HohenheimAppNetworkTools::linked, REMOVE, "false")
+            .route(AppLinkOperations.UNLINK, HohenheimAppNetworkTools::unlinked, REMOVE, "true")
+            .build();
+        return List.of(pause, media, webhook, link, deploys);
     }
 
     /** @return whether the webhook was made at the provider or brought up to date there */

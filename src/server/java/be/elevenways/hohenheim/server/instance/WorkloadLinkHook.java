@@ -7,27 +7,26 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.io.IOException;
 
 /**
- * Joins an app to the link network of every app link it is a side of before it starts, so the name it reaches the
- * other app by, or is reached by, answers from its first moment.
+ * Joins a recreated workload to every link network its record's rows name (WorkloadLinks), before it starts.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-public class AppLinkHook implements InstancePreStartHook {
+public class WorkloadLinkHook implements InstancePreStartHook {
 
     @Override
     public @NonNull Identifier id() {
-        return HohenheimIds.id("app_links");
+        return HohenheimIds.id("workload_links");
     }
 
-    /** After the database links' 210 and 220; no order between them matters. */
+    /** After the Spamservice files' 200, before a served database's rejoin at 220: no order between them matters. */
     @Override
     public int weight() {
-        return 230;
+        return 210;
     }
 
     @Override
     public void beforeStart(InstanceService.@NonNull Resolved resolved, int instanceId) throws IOException {
-        AppLinks.joinBeforeStart(resolved);
+        WorkloadLinks.joinBeforeStart(resolved, instanceId, resolved.spec().handle(), true);
     }
 }

@@ -23,15 +23,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class InstancePreStartHooksTest {
 
-    private static final Identifier GAME = Identifier.of("hohenheim", "game_domain_links");
     /**
-     * AIDEV-NOTE: was {@code site_database_links}. The re-key deleted the site-keyed
-     * database lane, so the instance one is the only database hook there is -- and it now
-     * covers an application's releases too, resolving the link OWNER off the deploying row.
+     * AIDEV-NOTE: was three hooks, one per link-network tier (game domains, instance databases, stacks), and a fourth
+     * for app links. Every tier is now a WorkloadLinkKind joined by the ONE workload-links hook, so a tier never ships
+     * a hook of its own; the serving side of a database link stays the database tier's own hook (WorkloadLinks).
      */
-    private static final Identifier INSTANCE_DB =
-        Identifier.of("hohenheim", "instance_database_links");
-    private static final Identifier STACK = Identifier.of("hohenheim", "stack_service_links");
+    private static final Identifier LINKS = Identifier.of("hohenheim", "workload_links");
+    private static final Identifier SERVING = Identifier.of("hohenheim", "database_serving_links");
 
     /** A probe that records that it ran; the resolved argument is deliberately ignored. */
     private record Probe(Identifier id, int weight, List<Identifier> log,
@@ -60,21 +58,23 @@ class InstancePreStartHooksTest {
 
     @Test
     void registryIsCompleteOrderedAndFullyDispatched() throws Exception {
-        // 1. Positive anchor: the three link-network owners are actually registered,
-        //    and are dispatched in their DECLARED weight order -- not discovery order.
+        // 1. Positive anchor: the one link-network hook and the database tier's serving rejoin are registered, and
+        //    are dispatched in their DECLARED weight order -- not discovery order; every link-network tier is a kind
+        //    of the one hook, never a hook of its own.
         List<Identifier> ids = new ArrayList<>();
         for (InstancePreStartHook hook : InstancePreStartHooks.all()) {
             ids.add(hook.id());
         }
         assertThat(ids)
-            .as("step 1: every link-network owner registers itself")
-            .contains(GAME, INSTANCE_DB, STACK);
-        assertThat(ids.indexOf(GAME))
-            .as("step 1: the game-domain hook is dispatched before the database hook")
-            .isLessThan(ids.indexOf(INSTANCE_DB));
-        assertThat(ids.indexOf(INSTANCE_DB))
-            .as("step 1: the database hook is dispatched before the stack hook")
-            .isLessThan(ids.indexOf(STACK));
+            .as("step 1: the link-network hook and the serving rejoin register themselves")
+            .contains(LINKS, SERVING);
+        assertThat(ids.indexOf(LINKS))
+            .as("step 1: a workload joins its own links before a served database's rejoin")
+            .isLessThan(ids.indexOf(SERVING));
+        assertThat(WorkloadLinks.kinds()).extracting(WorkloadLinkKind::id)
+            .as("step 1: the four link-network tiers are kinds of the one hook")
+            .containsExactly(Identifier.of("hohenheim", "app_link"), Identifier.of("hohenheim", "game_proxy_link"),
+                Identifier.of("hohenheim", "instance_database_link"), Identifier.of("hohenheim", "stack_link"));
         assertThat(ids).as("step 1: no hook id is registered twice").doesNotHaveDuplicates();
 
         // 2. The order is total and declared: weights are non-decreasing along the
@@ -135,10 +135,10 @@ class InstancePreStartHooksTest {
         // 6. Two hooks answering to one id would leave one of them silently undispatched,
         //    so registration refuses it by name.
         assertThatThrownBy(() -> InstancePreStartHooks.register(
-                new Probe(GAME, 1, new ArrayList<>(), false)))
+                new Probe(LINKS, 1, new ArrayList<>(), false)))
             .as("step 6: a duplicate id is refused, naming both classes")
             .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("game_domain_links");
+            .hasMessageContaining("workload_links");
     }
 
     /**

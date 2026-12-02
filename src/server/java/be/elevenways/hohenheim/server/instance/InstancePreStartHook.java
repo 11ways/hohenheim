@@ -18,7 +18,8 @@ import java.io.IOException;
  * {@code attachLinksBeforeStart} methods by name, and three separate changes had each
  * added exactly one line to it -- the same anti-pattern {@code generatedOnly()} removed
  * from the instance write hook, where {@code release} was hard-coded. A new
- * owning tier now ships one class and is dispatched from the moment it registers.
+ * owning tier now ships one class and is dispatched from the moment it registers. Since then the link-network tiers
+ * went one step further: each is a WorkloadLinkKind, joined by the one WorkloadLinkHook.
  *
  * @author Jelle De Loecker
  */

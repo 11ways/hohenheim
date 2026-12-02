@@ -5,6 +5,7 @@ import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
 import be.elevenways.protoblast.common.registry.Identifier;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.io.IOException;
 import java.util.List;
 
 /**
@@ -26,4 +27,14 @@ public interface WorkloadLinkKind {
 
     /** @return every link network this kind's rows say should exist, each with its server */
     @NonNull List<WorkloadLinks.Live> live();
+
+    /**
+     * The link networks of this kind a container of the record joins before it starts; empty when the record is
+     * none of this kind's business.
+     *
+     * @throws IOException a refusal by name when the rows cannot be honoured, such as a linked record on another
+     *     server; the container must not start
+     */
+    @NonNull List<WorkloadLinks.Membership> membershipsOf(InstanceService.@NonNull Resolved resolved, int instanceId)
+        throws IOException;
 }

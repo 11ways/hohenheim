@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceLinkModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
@@ -824,6 +825,16 @@ final class ForkedHohenheim implements AutoCloseable {
                     variable.set(InstanceVariableModel.SECRET_VALUE, words[1]);
                     Models.get(InstanceVariableModel.class).save(variable);
                     yield "variable " + variable.get(InstanceVariableModel.ID);
+                }
+                // "app-link FROM TO PORTS" stores that app FROM may reach app TO on PORTS, as app_link declares it:
+                // "link <id>".
+                case "app-link" -> {
+                    Row link = Models.get(InstanceLinkModel.class).createEmptyRow();
+                    link.set(InstanceLinkModel.INSTANCE_ID, Integer.parseInt(words[1]));
+                    link.set(InstanceLinkModel.TARGET_INSTANCE_ID, Integer.parseInt(words[2]));
+                    link.set(InstanceLinkModel.PORTS, words[3]);
+                    Models.get(InstanceLinkModel.class).save(link);
+                    yield "link " + link.get(InstanceLinkModel.ID);
                 }
                 // Every shared kind this server holds rows of, as "model=count" sorted, joined by semicolons: the rows
                 // it serves, so an address of a trashed site is none.

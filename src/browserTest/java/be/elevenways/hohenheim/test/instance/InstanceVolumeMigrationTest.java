@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.model.InstanceLinkModel;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -212,10 +213,26 @@ class InstanceVolumeMigrationTest {
                 .containsEntry("marker", "precious");
 
             // 4. Severing the mapping is the operator's explicit unlock: the same
-            //    move now succeeds -- the refusal was about the PAIR, not the kind.
+            //    move now succeeds -- the refusal was about the PAIR, not the kind. An app link of the two rides a
+            //    link network of one server just the same, so it locks both sides by its own name, on the survey and
+            //    at submit, until it is removed too.
             Models.get(GameDomainModel.class).find()
                 .where(GameDomainModel.ID.eq(mapping.get(GameDomainModel.ID)))
                 .delete();
+            Row link = Models.get(InstanceLinkModel.class).createEmptyRow();
+            link.set(InstanceLinkModel.INSTANCE_ID, proxy);
+            link.set(InstanceLinkModel.TARGET_INSTANCE_ID, backend);
+            link.set(InstanceLinkModel.PORTS, "25565/tcp");
+            Models.get(InstanceLinkModel.class).save(link);
+            assertThat(destinationFor(backend, dst).refusal().key())
+                .as("step 4: the survey names the app link beside the destination").isEqualTo("migrate_app_linked");
+            assertThat(destinationFor(proxy, dst).refusal().key())
+                .as("step 4: the reaching side is locked by the same name").isEqualTo("migrate_app_linked");
+            assertRefusal(() -> migrations().migrateTo(backend, dst), "migrate_app_linked",
+                "step 4: moving a linked app alone is refused by name");
+            assertThat((Object) Models.get(InstanceModel.class).findById(backend).get(InstanceModel.HOST_ID))
+                .as("step 4: the refused app stays where it was").isEqualTo(src);
+            Models.get(InstanceLinkModel.class).delete(link);
             migrations().migrateTo(backend, dst);
             assertThat((Object) Models.get(InstanceModel.class).findById(backend)
                     .get(InstanceModel.HOST_ID))

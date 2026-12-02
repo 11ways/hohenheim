@@ -582,6 +582,15 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             : List.of();
     }
 
+    /**
+     * The names a container answered to on one link network when it joined, whether or not it is still a member: a
+     * one-shot's, after it was removed.
+     */
+    public @NonNull List<String> aliasesJoinedWith(@NonNull String linkHandle, @NonNull String containerHandle) {
+        return List.copyOf(this.linkAliases.getOrDefault(linkHandle, Map.of()).getOrDefault(containerHandle,
+            List.of()));
+    }
+
     /** A container disconnected from a link network outside Hohenheim (an operator's docker command, a daemon). */
     public void disconnectOutside(@NonNull String linkHandle, @NonNull String containerHandle) {
         this.linkMembers.getOrDefault(linkHandle, new LinkedHashSet<>()).remove(containerHandle);

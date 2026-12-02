@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -69,6 +70,10 @@ public class InstanceLinkModel extends Model {
     public static final BelongsTo<InstanceModel> TARGET = SCHEMA.addRelation(
         BelongsTo.to(InstanceModel.class).name("target").localKey(TARGET_INSTANCE_ID).remoteKey(InstanceModel.ID)
             .build());
+
+    /** A link's change is filed on the app that reaches. */
+    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
+        .filedOn(InstanceModel.class, row -> row.get(INSTANCE_ID)));
 
     /** @return every link either app of the given ones is a side of, oldest first */
     public @NonNull List<Row> findTouching(@NonNull Collection<Integer> instanceIds) {

@@ -338,41 +338,33 @@ public final class AppLinks {
             throw new IOException("app " + InstanceModel.nameOf(resolved.row()) + " runs on a driver without link"
                 + " networks");
         }
-        if (join(support, link, ownerId, resolved.spec().handle())) {
+        if (WorkloadLinks.join(support, membership(link, ownerId), resolved.spec().handle(), true)) {
             WorkloadLinks.refreshPublishedPorts(resolved.runtime()::status, resolved.serverId(), consumerId,
                 resolved.spec().handle());
         }
         return true;
     }
 
-    /** Ensure the link's network and join a container of one of its sides; the reached side answers to its name. */
-    private static boolean join(@NonNull LinkNetworkSupport support, @NonNull Row link, int ownerId,
-                                @NonNull String containerHandle) throws IOException {
+    /** The membership of one side of a link: the network of the pair, the reached side under its name. */
+    private static WorkloadLinks.@NonNull Membership membership(@NonNull Row link, int ownerId) {
         int appId = link.get(InstanceLinkModel.INSTANCE_ID);
         int targetId = link.get(InstanceLinkModel.TARGET_INSTANCE_ID);
-        return WorkloadLinks.join(support, linkHandle(appId, targetId),
-            OwnerLabels.of(InstanceLinkModel.MODEL_ID, link.get(InstanceLinkModel.ID)), Egress.NONE, containerHandle,
-            ownerId == targetId ? List.of(nameOf(targetId)) : List.of());
+        return new WorkloadLinks.Membership(linkHandle(appId, targetId),
+            OwnerLabels.of(InstanceLinkModel.MODEL_ID, link.get(InstanceLinkModel.ID)), Egress.NONE,
+            ownerId == targetId ? List.of(nameOf(targetId)) : List.of(), null);
     }
 
     /**
-     * Between container CREATE and START: join the fresh container to every link network of its owner, a deploy having
-     * dropped every non-primary attachment.
+     * The link networks a container of an app joins before it starts (AppLinkKind): one per link it is a side of,
+     * named after its owner, so a release and a one-shot beside it join what the app does.
      *
-     * @throws IOException when a link cannot be enforced, when the driver has no link networks, or -- by name -- when
-     *     the other app now runs on another server
+     * @throws IOException by name when the other app now runs on another server
      */
-    static void joinBeforeStart(InstanceService.@NonNull Resolved resolved) throws IOException {
+    static @NonNull List<WorkloadLinks.Membership> memberships(InstanceService.@NonNull Resolved resolved)
+            throws IOException {
         int ownerId = ApplicationReleases.linkOwnerOf(resolved.row());
-        List<Row> links = Models.get(InstanceLinkModel.class).findTouching(List.of(ownerId));
-        if (links.isEmpty()) {
-            return;
-        }
-        if (!(resolved.runtime() instanceof LinkNetworkSupport support)) {
-            throw new IOException("App " + InstanceModel.nameOf(resolved.row()) + " has app links but runs on a"
-                + " driver without link networks; remove them or move the app to a Docker server.");
-        }
-        for (Row link : links) {
+        List<WorkloadLinks.Membership> memberships = new ArrayList<>();
+        for (Row link : Models.get(InstanceLinkModel.class).findTouching(List.of(ownerId))) {
             int appId = link.get(InstanceLinkModel.INSTANCE_ID);
             int targetId = link.get(InstanceLinkModel.TARGET_INSTANCE_ID);
             Row other = Models.get(InstanceModel.class).find()
@@ -380,13 +372,11 @@ public final class AppLinks {
             if (other == null) {
                 continue;
             }
-            if (HostModel.canonicalHostId(other.get(InstanceModel.HOST_ID)) != resolved.serverId()) {
-                throw new IOException("REFUSED to deploy app " + InstanceModel.nameOf(resolved.row()) + ": its linked"
-                    + " app '" + InstanceModel.nameOf(other) + "' runs on another server; an app link joins two apps of"
-                    + " one server. Remove the link or move both apps together.");
-            }
-            join(support, link, ownerId, resolved.spec().handle());
+            WorkloadLinks.requireOneServer(resolved, HostModel.canonicalHostId(other.get(InstanceModel.HOST_ID)),
+                "linked app '" + InstanceModel.nameOf(other) + "'");
+            memberships.add(membership(link, ownerId));
         }
+        return memberships;
     }
 
     /** @return whether any link names this app, which a migration of it alone would break */

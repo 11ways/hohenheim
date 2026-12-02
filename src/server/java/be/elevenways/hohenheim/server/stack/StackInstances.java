@@ -20,7 +20,6 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
-import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -312,20 +311,19 @@ public final class StackInstances {
     // -- the shared stack network ---------------------------------------------
 
     /**
-     * Between container CREATE and START of a stack service: ensure the stack's shared
-     * link network and join this workload to it under its SERVICE NAME, which is the DNS
-     * alias a sibling dials. A deploy recreates the container and drops every non-primary
-     * attachment, so this runs on every deploy.
+     * The shared link network a stack service joins before it starts (StackLinkKind), under its SERVICE NAME, which
+     * is the DNS alias a sibling dials. A deploy recreates the container and drops every non-primary attachment, so
+     * this is asked on every deploy.
      *
-     * @throws IOException when the link network cannot be enforced -- a service that
-     *         cannot reach its siblings must not start pretending it can
+     * @throws IOException when the service's settings name no stack network, alias or stack -- a service that cannot
+     *         reach its siblings must not start pretending it can
      */
-    public static void attachLinksBeforeStart(InstanceService.@NonNull Resolved resolved,
-                                              int instanceId) throws IOException {
+    public static @NonNull List<WorkloadLinks.Membership> memberships(InstanceService.@NonNull Resolved resolved,
+                                                                      int instanceId) throws IOException {
         Row row = resolved.row();
         if (!StackServiceModel.MODEL_ID.toString().equals(
                 row.get(InstanceModel.GENERATED_FOR_MODEL))) {
-            return;
+            return List.of();
         }
         Map<String, Object> settings = settingsOf(row);
         String handle = trimmed(settings.get(StackServiceKind.STACK_NETWORK.getName()));
@@ -335,12 +333,8 @@ public final class StackInstances {
             throw new IOException("Instance " + instanceId + " is a stack service but its"
                 + " settings name no stack network, service alias or stack id");
         }
-        if (!(resolved.runtime() instanceof LinkNetworkSupport support)) {
-            throw new IOException("Instance " + instanceId + " is a stack service but runs"
-                + " on a driver without link networks");
-        }
-        WorkloadLinks.join(support, handle, OwnerLabels.of(StackModel.MODEL_ID, number.intValue()),
-            StackServiceKind.EGRESS, resolved.spec().handle(), List.of(alias));
+        return List.of(new WorkloadLinks.Membership(handle, OwnerLabels.of(StackModel.MODEL_ID, number.intValue()),
+            StackServiceKind.EGRESS, List.of(alias), null));
     }
 
     /**

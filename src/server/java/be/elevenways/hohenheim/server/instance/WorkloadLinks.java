@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.ports.PortLedger;
@@ -23,12 +24,19 @@ import java.util.Set;
 
 /**
  * THE home of link networks between workloads: which workloads share one and why (every {@link WorkloadLinkKind}),
- * and the one way a member joins one and has its published ports re-observed after.
+ * the one way a container joins the link networks its record's rows name before it starts, and the one way a member
+ * joins one and has its published ports re-observed after.
  *
  * AIDEV-NOTE: the database attachments, the game proxy pairs, the stacks and the app links are four users of this
- * path. Each keeps its own rows and refusals; the network half (ensure the policied network, connect a member, correct
- * the ledger a membership change moved) and the isolation sweep's inventory are here once, so a fifth user is one
- * kind class and never a copy of the mechanics or an edit of the sweep.
+ * path. Each keeps its own rows and refusals and says which networks a starting container joins
+ * ({@link WorkloadLinkKind#membershipsOf}); the network half (ensure the policied network, connect a member, refuse a
+ * driver without link networks, correct the ledger a membership change moved), the one pre-start hook
+ * ({@link WorkloadLinkHook}), a release's pre-deploy one-shot and the isolation sweep's inventory are here once, so a
+ * fifth user is one kind class and never a copy of the mechanics, a hook of its own or an edit of the sweep.
+ *
+ * AIDEV-NOTE: the SERVING side of a database link (a database container that was replaced rejoining the networks of
+ * every app attached to it, DatabaseServingLinkHook) stays the database tier's: it repairs other records' links and
+ * must never fail its own start, where a membership here refuses the start it cannot honour.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -87,6 +95,91 @@ public final class WorkloadLinks {
     }
 
     /**
+     * One link network a starting container joins, as a kind's rows say.
+     *
+     * @param aliases the names the workload answers to on it; a one-shot beside the workload answers to none
+     * @param joined  the kind's own work once the container is a member (the network's other side joined, a published
+     *                port re-observed), null when it has none
+     */
+    public record Membership(@NonNull String handle, @NonNull Map<String, String> ownerLabels, @NonNull Egress egress,
+                             @NonNull List<String> aliases, @Nullable Joined joined) {
+    }
+
+    /** A kind's own work once a container joined one of its link networks. */
+    @FunctionalInterface
+    public interface Joined {
+
+        /** @throws IOException when the work cannot be enforced; the start is refused */
+        void run(@NonNull LinkNetworkSupport support) throws IOException;
+    }
+
+    /**
+     * Between container CREATE and START (a deploy drops every non-primary network): join a container of the record to
+     * every link network every kind's rows name for it, the workload under its aliases, a one-shot beside it (a
+     * pre-deploy command) under none.
+     *
+     * @param workload whether the container is the record's workload, which alone answers to the aliases
+     * @throws IOException a kind's refusal by name (a linked record on another server), a record with links on a
+     *     driver without link networks, or a link that cannot be enforced; the container must not start
+     */
+    public static void joinBeforeStart(InstanceService.@NonNull Resolved resolved, int instanceId,
+                                       @NonNull String containerHandle, boolean workload) throws IOException {
+        List<Membership> memberships = new ArrayList<>();
+        List<String> named = new ArrayList<>();
+        for (WorkloadLinkKind kind : kinds()) {
+            List<Membership> own = kind.membershipsOf(resolved, instanceId);
+            if (!own.isEmpty()) {
+                memberships.addAll(own);
+                named.add(kind.id().toString());
+            }
+        }
+        if (memberships.isEmpty()) {
+            return;
+        }
+        if (!(resolved.runtime() instanceof LinkNetworkSupport support)) {
+            throw new IOException(InstanceModel.nameOf(resolved.row()) + " has " + memberships.size() + " link"
+                + " network(s) to join (its database attachments, game proxy pairs, stack or app links) but runs on a"
+                + " driver without link networks; remove those links or move it to a Docker server.");
+        }
+        for (Membership membership : memberships) {
+            join(support, membership, containerHandle, workload);
+            if (membership.joined() != null) {
+                membership.joined().run(support);
+            }
+        }
+    }
+
+    /**
+     * Refuse a start whose linked record runs on another server: a link network exists on one daemon alone, and
+     * refusing beats starting a workload whose linked name cannot resolve.
+     *
+     * @param linked how the refusal names the linked record, as "attached database 'shop'"
+     * @throws IOException by name when the two servers differ
+     */
+    public static void requireOneServer(InstanceService.@NonNull Resolved resolved, int linkedServerId,
+                                        @NonNull String linked) throws IOException {
+        if (linkedServerId != resolved.serverId()) {
+            throw new IOException("REFUSED to deploy " + InstanceModel.nameOf(resolved.row()) + ": its " + linked
+                + " runs on server '" + HostModel.nameOf(linkedServerId) + "' while it deploys on server '"
+                + HostModel.nameOf(resolved.serverId()) + "'. A link network joins workloads of one server: move both"
+                + " together, or remove the link.");
+        }
+    }
+
+    /**
+     * Ensure a membership's link network with its kernel policy and join one container to it.
+     *
+     * @param named whether the container answers to the membership's aliases
+     * @return true when the container was connected now, false when it already was a member
+     * @throws IOException when the network or its policy cannot be enforced, or the container does not exist
+     */
+    public static boolean join(@NonNull LinkNetworkSupport support, @NonNull Membership membership,
+                               @NonNull String containerHandle, boolean named) throws IOException {
+        return join(support, membership.handle(), membership.ownerLabels(), membership.egress(), containerHandle,
+            named ? membership.aliases() : List.of());
+    }
+
+    /**
      * Ensure a link network with its kernel policy and join one container to it.
      *
      * @param aliases the names the member answers to on this network only
@@ -96,7 +189,28 @@ public final class WorkloadLinks {
     public static boolean join(@NonNull LinkNetworkSupport support, @NonNull String handle,
                                @NonNull Map<String, String> ownerLabels, @NonNull Egress egress,
                                @NonNull String containerHandle, @NonNull List<String> aliases) throws IOException {
+        ensure(support, handle, ownerLabels, egress);
+        return connect(support, handle, containerHandle, aliases);
+    }
+
+    /**
+     * Create (or verify) a link network with its kernel policy, joining no one: a side not running yet joins later.
+     *
+     * @throws IOException when the network or its policy cannot be enforced
+     */
+    public static void ensure(@NonNull LinkNetworkSupport support, @NonNull String handle,
+                              @NonNull Map<String, String> ownerLabels, @NonNull Egress egress) throws IOException {
         support.ensureLinkNetwork(handle, ownerLabels, egress);
+    }
+
+    /**
+     * Join one more container to a link network {@link #ensure} or {@link #join} made: the other side of a pair.
+     *
+     * @return true when the container was connected now, false when it already was a member
+     * @throws IOException when the container does not exist or the daemon refuses
+     */
+    public static boolean connect(@NonNull LinkNetworkSupport support, @NonNull String handle,
+                                  @NonNull String containerHandle, @NonNull List<String> aliases) throws IOException {
         return support.connectToLinkNetwork(handle, containerHandle, aliases);
     }
 

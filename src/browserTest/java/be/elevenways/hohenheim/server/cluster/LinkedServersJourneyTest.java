@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceLinkModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
@@ -573,6 +574,16 @@ class LinkedServersJourneyTest {
             assertThat(keptVariable.contains(secret)).as("step 4: its value is not").isFalse();
             assertThat(storedDocument(peer, InstanceVariableModel.MODEL_ID, variable).contains(secret))
                 .as("step 4: nor in the master's table").isFalse();
+
+            // 4a. An app link made on Kuifje is kept with what a person declared: the two apps and the ports.
+            String reaching = after("app ", kuifje.ask("app link-reaching")).split(" ")[0];
+            String reached = after("app ", kuifje.ask("app link-reached")).split(" ")[0];
+            String link = after("link ", kuifje.ask("app-link " + reaching + " " + reached + " 53/udp"));
+            settle(kuifje);
+            assertThat(PeerRecords.read(peer, InstanceLinkModel.MODEL_ID, link).document().replace("\\/", "/"))
+                .as("step 4a: the link is kept with its apps and ports").contains("\"instance_id\":" + reaching)
+                .contains("\"target_instance_id\":" + reached).contains("\"ports\":\"53/udp\"");
+            assertThat(kept(peer)).as("step 4a: in step").isEqualTo(kuifje.ask("counts"));
 
             // 4b. The master stops answering Kuifje: an app made there still gets a code, from a block the master
             //     granted it at the join; the master names Kuifje as where that code lives.
