@@ -590,13 +590,16 @@ public final class InstanceService {
             // quota and ownership, the runtime image built if the host does not have it.
             // Before create, because a bind whose source does not exist is silently
             // created root-owned by the daemon. A restore's folders take its files only.
-            // An unmoved app's own container is started as it is: nothing is prepared or made anew for it.
+            // An unmoved app's own container is started as it is: nothing is prepared or made anew for it, unless its
+            // configuration publishes elsewhere than its claims (an older build's "HostPort":"", R16 B1).
             String handle;
             if (existing == null) {
                 prepareHost(resolved, instanceId, restoreVolumes == null);
                 handle = createPrepared(resolved, instanceId, spec);
-            } else {
+            } else if (PortPublications.holdsClaims(resolved.runtime(), spec)) {
                 handle = resolved.spec().handle();
+            } else {
+                handle = remakeOnClaims(resolved, instanceId, spec);
             }
             if (restoreVolumes != null) {
                 restoreVolumes.restore(resolved);
@@ -727,6 +730,31 @@ public final class InstanceService {
         String handle = createPrepared(resolved, instanceId, spec);
         resolved.runtime().start(handle);
         PortPublications.verifyPublished(resolved, spec, resolved.runtime().status(handle));
+    }
+
+    /**
+     * Makes an unmoved app's own container again on the host ports it holds, as it ran: from the image that container
+     * runs (never built or pulled again), over its named volumes, through {@link #createPrepared}.
+     *
+     * AIDEV-NOTE: the one re-create an unmoved app gets outside its move (R16 B1): its container's configuration asks
+     * the daemon for a host port other than its claim, so started as it is it would serve where neither the proxy nor
+     * the firewall look. The move's own hand-back makes it over its named volumes the same way.
+     *
+     * @return the new container's handle
+     * @throws IOException when the daemon no longer has its image, or refused the create
+     */
+    private @NonNull String remakeOnClaims(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec claimed)
+            throws IOException {
+        InstanceSpec spec = ContainerVolumeMoves.namedVolumeSpec(resolved.row(), claimed);
+        if (resolved.runtime() instanceof ImageIdentitySupport support) {
+            String running = support.imageIdentity(spec).id();
+            if (running != null && !running.isBlank()) {
+                spec = spec.withImage(running);
+            }
+        }
+        Blast.log("INSTANCE: the container of instance", instanceId,
+            "publishes elsewhere than its claimed host ports; made again on them from the image it runs");
+        return createPrepared(resolved, instanceId, spec);
     }
 
     /**

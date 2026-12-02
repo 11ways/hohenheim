@@ -73,6 +73,10 @@ public enum DeployFailure {
     /** The container stopped as it started: its exit code and its last lines say why ({@link #reasonOf}). */
     EXITED("deploy_failed_exited", failure -> failure instanceof DockerClient.ContainerExitedException),
 
+    /** The daemon published the container elsewhere than the host port Hohenheim holds for it, so it was stopped. */
+    PUBLICATION_MISMATCH("deploy_failed_publication",
+        failure -> failure instanceof PortPublications.PublicationMismatch),
+
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);
 

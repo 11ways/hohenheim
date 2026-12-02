@@ -386,6 +386,15 @@ public record InstanceSpec(@NonNull String handle,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode);
     }
 
+    /** A copy made from this image instead: an image id the daemon holds, which a create never pulls. */
+    public @NonNull InstanceSpec withImage(@NonNull String image) {
+        return new InstanceSpec(this.handle, image, this.command, this.env, this.volumes,
+            this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
+            this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
+            this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode);
+    }
+
     /**
      * A copy mounting these named volumes instead of its own: the spec under which an app that kept its volumes as
      * named volumes before its kind mounted host folders reaches them, to move or remove them.

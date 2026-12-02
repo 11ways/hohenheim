@@ -2,18 +2,22 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
@@ -336,6 +340,114 @@ class PublicPortLiveTest {
                 quietRemoveVolume(docker, loserHandle);
             }
         });
+    }
+
+    /**
+     * (R16 B1) A container whose configuration leaves the host port to the daemon ({@code "HostPort":""}, as an older
+     * build created every record-after workload once) and whose named volumes are not moved: a reboot's reconcile, a
+     * crash's automatic restart and a power restart each make it again on the port it was recorded on, from the image
+     * it ran, and it answers there.
+     */
+    @Test
+    void aContainerMadeWithoutAHostPortComesBackOnItsRecordedPort() throws Exception {
+        DockerClient docker = requireDaemon("nginx:alpine");
+
+        Db.run(datasource, () -> {
+            HostFixtures.admitLocal();
+            InstanceService service = new InstanceService();
+            Map<String, Object> plain = new LinkedHashMap<>();
+            plain.put("image", "nginx");
+            plain.put("tag", "alpine");
+            plain.put("container_port", 80);
+            Map<String, Object> unmoved = new LinkedHashMap<>(plain);
+            unmoved.put(NamedVolumeSettings.KEY, Map.of("html", "/usr/share/nginx/html"));
+            int appId = instanceRecord("port-left-to-daemon", plain);
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, appId);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                .assign(InstanceModel.CRASH_POLICY, InstanceModel.CRASH_RESTART).updateAll();
+            // A stop outside Hohenheim is seen by whichever comes first: the console watch's crash restart or the
+            // reconcile's; both bring it up through the same start. The flap window is narrowed: these are no loop.
+            Map<String, IoStep> starts = new LinkedHashMap<>();
+            starts.put("reboot reconcile", () -> {
+                docker.stopContainer(handle, 10);
+                new InstanceStatusReconciler().reconcile(appId);
+            });
+            starts.put("crash restart", () -> {
+                docker.stopContainer(handle, 0);
+                new InstanceStatusReconciler().reconcile(appId);
+            });
+            starts.put("power restart", () -> service.restart(appId, DeployTrigger.MANUAL));
+            InstanceConsoles.overrideTimingsForTest(null, 1L);
+            try {
+                for (Map.Entry<String, IoStep> start : starts.entrySet()) {
+                    String step = "step " + start.getKey();
+                    // 1. Made as the older build made it: its first create asks for no host port, and the port the
+                    //    daemon picked is recorded as its claim. Then its named volume is what the record keeps.
+                    saveSettings(appId, plain);
+                    PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, appId);
+                    service.deploy(appId);
+                    assertThat(createdHostPort(docker, handle, "80/tcp"))
+                        .as(step + ": the container leaves its host port to the daemon").isEmpty();
+                    int recorded = onlyClaimOf(appId).get(PortAllocationModel.PORT);
+                    String image = String.valueOf(docker.inspectContainer(handle).get("Image"));
+                    saveSettings(appId, unmoved);
+
+                    // 2. Started again by each path, it is made again on its recorded port, from that image.
+                    start.getValue().run();
+                    BACK.run(() -> {
+                        if (!InstanceModel.STATUS_RUNNING.equals(Models.get(InstanceModel.class).findById(appId)
+                                .get(InstanceModel.STATUS))
+                                || !String.valueOf(recorded).equals(createdHostPort(docker, handle, "80/tcp"))) {
+                            throw new IOException("not made again on its port yet");
+                        }
+                        return hostBinding(docker, handle, "80/tcp");
+                    });
+                    assertThat(List.of(createdHostPort(docker, handle, "80/tcp"),
+                            hostBinding(docker, handle, "80/tcp"),
+                            String.valueOf(docker.inspectContainer(handle).get("Image"))))
+                        .as(step + ": THE ASSERTION, made again on its recorded port from the image it ran")
+                        .containsExactly(String.valueOf(recorded), "127.0.0.1:" + recorded, image);
+                    assertThat(httpGet(InetAddress.getLoopbackAddress(), recorded))
+                        .as(step + ": it answers on its recorded port").contains("nginx");
+                }
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            } finally {
+                InstanceConsoles.overrideTimingsForTest(null, null);
+                quietDestroy(service, appId);
+                try {
+                    docker.removeVolume(handle + "-vol-html", true);
+                } catch (IOException | RuntimeException ignored) {
+                    // already gone with the container
+                }
+            }
+        });
+    }
+
+    /** A step of a start path that talks to the daemon. */
+    @FunctionalInterface
+    private interface IoStep {
+        void run() throws Exception;
+    }
+
+    /** Waits for an automatic restart: every 500 ms, 40 at most. */
+    private static final Retry BACK = Retry.of(Backoff.fixed(Duration.ofMillis(500)), 40)
+        .judgedBy(failure -> failure instanceof IOException ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL);
+
+    private static void saveSettings(int instanceId, Map<String, Object> settings) {
+        Row row = Models.get(InstanceModel.class).findById(instanceId);
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
+        Models.get(InstanceModel.class).save(row);
+    }
+
+    /** The host port the container's own configuration asks for ({@code HostConfig.PortBindings}), as written. */
+    private static String createdHostPort(DockerClient docker, String handle, String portKey) throws IOException {
+        Object bindings = docker.inspectContainer(handle).get("HostConfig") instanceof Map<?, ?> hostConfig
+            && hostConfig.get("PortBindings") instanceof Map<?, ?> byPort ? byPort.get(portKey) : null;
+        if (bindings instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?> binding) {
+            return String.valueOf(binding.get("HostPort"));
+        }
+        throw new IOException("Container " + handle + " was created with no " + portKey + " binding");
     }
 
     // -- fixtures and probes ---------------------------------------------------

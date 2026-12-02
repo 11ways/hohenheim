@@ -6497,6 +6497,10 @@
     "text": "haar container stopte zodra hij startte, met afsluitcode {$exit}; zijn laatste regels: {$lines}",
     "scope": "violations"
   },
+  "deploy_failed_publication": {
+    "text": "haar container kwam op een andere hostpoort op dan de poort die Hohenheim ervoor vasthoudt, dus Hohenheim stopte hem weer. Een deploy maakt haar container opnieuw op die poort; een app die benoemde volumes houdt, verplaatst die eerst",
+    "scope": "violations"
+  },
   "instance_stop_failed": {
     "text": "Stoppen van {$name} is mislukt: {$reason}. De poortclaims blijven gereserveerd tot ze vrij zijn waargenomen.",
     "scope": "violations"

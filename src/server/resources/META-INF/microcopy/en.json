@@ -6497,6 +6497,10 @@
     "text": "its container stopped as it started, with exit code {$exit}; its last lines: {$lines}",
     "scope": "violations"
   },
+  "deploy_failed_publication": {
+    "text": "its container came up on another host port than the one Hohenheim holds for it, so Hohenheim stopped it again. A deploy makes its container anew on that port; one that keeps named volumes moves them first",
+    "scope": "violations"
+  },
   "instance_stop_failed": {
     "text": "Stop of {$name} failed: {$reason}. Its port claims stay reserved until observed free.",
     "scope": "violations"

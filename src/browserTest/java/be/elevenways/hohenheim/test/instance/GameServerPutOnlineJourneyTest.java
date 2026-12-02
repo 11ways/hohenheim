@@ -33,6 +33,7 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
+import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.MicrocopyText;
@@ -52,6 +53,7 @@ import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.game.GameActions;
 import be.elevenways.hohenheim.server.game.GameAsks;
 import be.elevenways.hohenheim.server.game.GameAddresses;
@@ -569,12 +571,81 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .as("step 2b: started again on it, its game port, its files and its named volume as they were")
                 .containsExactly(true, InstanceModel.STATUS_RUNNING, creates, true, "seed=42", true);
 
+            // 2d. (R16 B1) Its container made by an older build that left the host port to the daemon ("HostPort":""):
+            //     a restart, a crash's automatic restart and a stop then a start each make it again on the port it
+            //     holds, from the image it runs and over its named volume, never built or pulled, and it runs there
+            //     with its files. Red on 28ff0b66: each start bound another port, was stopped and left in error.
+            String ranImage = FakeDockerDaemon.digestOf(String.valueOf(daemon.imageOf(handle)));
+            Map<String, ThrowingCallable> starts = new LinkedHashMap<>();
+            starts.put("restart", () -> new InstanceService().restart(appId, DeployTrigger.MANUAL));
+            starts.put("crash restart", () -> {
+                daemon.killWorkload(handle);
+                new InstanceStatusReconciler().reconcile(appId);
+                Poll.until("the crashed app is made again on its port", Duration.ofSeconds(15),
+                    () -> daemon.isRunning(handle) && InstanceModel.STATUS_RUNNING.equals(statusOf(appId)));
+            });
+            starts.put("stop then start", () -> {
+                new InstanceService().stop(appId);
+                new InstanceService().start(appId, DeployTrigger.MANUAL);
+            });
+            for (Map.Entry<String, ThrowingCallable> start : starts.entrySet()) {
+                daemon.leaveHostPortToDaemon(handle);
+                int made = daemon.callCount("create:" + handle);
+                assertThat(catchThrowable(start.getValue())).as("step 2d: its %s", start.getKey()).isNull();
+                assertThat(List.of(daemon.isRunning(handle), statusOf(appId), daemon.hostPortOf(handle),
+                        holdsPort(appId, gamePort), daemon.callCount("create:" + handle) - made,
+                        String.valueOf(daemon.imageOf(handle)),
+                        String.valueOf(daemon.filesOf(handle).text("/data/world/level.dat")), daemon.hasVolume(named)))
+                    .as("step 2d: THE ASSERTION, its %s runs it on its claimed port, made once from the image it ran",
+                        start.getKey())
+                    .containsExactly(true, InstanceModel.STATUS_RUNNING, gamePort, true, 1, ranImage, "seed=42", true);
+            }
+            // 2e. (R16 B1) Its image gone, its crash's automatic restart cannot make it again: it is left in error, its
+            //     record and the inbox saying why in words, never "does not recognise the reason". Started once the
+            //     image can be had again (the daemon refused it once), it runs on its port again. An administrator is
+            //     who the inbox reaches.
+            UUID admin = ApiSupport.user(PREFIX + "admin-" + UUID.randomUUID() + "@hohenheim.local", "Upgrade Admin");
+            GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(), true);
+            Throwable imageGone = catchThrowable(() -> new DockerClient(daemon).ensureImage(ranImage, null));
+            assertThat(imageGone).as("step 2e: the real client's refusal of an image id the daemon lacks")
+                .isInstanceOf(DockerClient.ImageUnavailableException.class);
+            daemon.leaveHostPortToDaemon(handle);
+            daemon.failNextCreate((Exception) imageGone);
+            // Its third crash inside a minute here, which is no crash loop: the flap window is narrowed for it.
+            InstanceConsoles.overrideTimingsForTest(null, 1L);
+            try {
+                daemon.killWorkload(handle);
+                new InstanceStatusReconciler().reconcile(appId);
+            } finally {
+                InstanceConsoles.overrideTimingsForTest(null, null);
+            }
+            Row inboxGone = Poll.value("the inbox item of the app that could not be made again", Duration.ofSeconds(15),
+                () -> Models.get(NotificationInboxModel.class).find().noCache()
+                    .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.DEPLOY_FAILED.token() + ":"
+                        + Alerts.about(InstanceModel.MODEL_ID, appId))).first());
+            Row inError = Models.get(InstanceModel.class).findById(appId);
+            assertThat(List.of(statusOf(appId), daemon.isRunning(handle), daemon.hasVolume(named),
+                    String.valueOf((Object) inError.get(InstanceModel.STOPPAGE_DETAIL)),
+                    inboxGone.get(NotificationInboxModel.TITLE) + " " + inboxGone.get(NotificationInboxModel.BODY)))
+                .as("step 2e: THE ASSERTION, down in error with its named volume, record and inbox saying why")
+                .satisfiesExactly(
+                    status -> assertThat(status).isEqualTo(InstanceModel.STATUS_ERROR),
+                    running -> assertThat(running).isEqualTo(false),
+                    volume -> assertThat(volume).isEqualTo(true),
+                    detail -> assertThat(String.valueOf(detail)).contains("could not be found or pulled")
+                        .doesNotContain("does not recognise"),
+                    inbox -> assertThat(String.valueOf(inbox)).contains(PREFIX + "kept-world")
+                        .containsAnyOf("deploy_failed_image", "could not be found or pulled")
+                        .doesNotContain("deploy_failed_unknown").doesNotContain("does not recognise"));
+            new InstanceService().start(appId, DeployTrigger.MANUAL);
+            assertThat(List.of(daemon.isRunning(handle), statusOf(appId), daemon.hostPortOf(handle)))
+                .as("step 2e: started with its image back, on its port again")
+                .containsExactly(true, InstanceModel.STATUS_RUNNING, gamePort);
+
             // 2c. (R14 U2, U1) An unmoved app whose container is gone could only start made anew: a start is refused
             //     in words naming the move before anything is touched, its automatic restart the same, which its
             //     record then says as the cause it is down and the inbox carries. Moved in that error, it keeps the
             //     error and its cause, never left capturing. Red on fee07841a: a move of an app in error failed.
-            UUID admin = ApiSupport.user(PREFIX + "admin-" + UUID.randomUUID() + "@hohenheim.local", "Upgrade Admin");
-            GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(), true);
             int gone = namedVolumeApp(PREFIX + "kept-gone");
             String goneHandle = daemon.seedRunning(gone);
             running(gone, InstanceModel.STATUS_RUNNING);
@@ -928,6 +999,23 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .get(DatabaseParts.STATUS_LINE))
                 .as("step 9a: its read says it runs")
                 .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("running")));
+            // 9b. (R16 B1) Its engine's container left the host port to the daemon ("HostPort":""): a crash's automatic
+            //     restart makes it again on the port it was recorded on, once, and it runs there.
+            int enginePort = daemon.hostPortOf(engineHandle);
+            daemon.leaveHostPortToDaemon(engineHandle);
+            // Its crashes here are no crash loop: the flap window is narrowed for this one.
+            InstanceConsoles.overrideTimingsForTest(null, 1L);
+            try {
+                daemon.killWorkload(engineHandle);
+                new InstanceStatusReconciler().reconcile(serverEngine);
+            } finally {
+                InstanceConsoles.overrideTimingsForTest(null, null);
+            }
+            Poll.until("the crashed engine is made again on its port", Duration.ofSeconds(15),
+                () -> daemon.isRunning(engineHandle) && InstanceModel.STATUS_RUNNING.equals(statusOf(serverEngine)));
+            assertThat(List.of(daemon.hostPortOf(engineHandle), daemon.callCount("create:" + engineHandle)))
+                .as("step 9b: THE ASSERTION, back on its recorded port, its container made again once")
+                .containsExactly(enginePort, engineCreates + 1);
             // (R12/R13 P11 with R14 U2) After a controller start its engine's running is an earlier process's word: its
             // read says it is coming back until the sweep checked it, never running.
             Instant before = Instant.parse("2020-01-01T00:00:00Z");

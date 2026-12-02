@@ -231,12 +231,14 @@ final class InstanceOperationGuard {
      * item saying it, instead of a log line nobody reads: the workload stays down, and its app read "Not running" (or
      * still "Running") with no reason.
      * Only while the record still holds a status the restart was attempted from; a start that got further stamped its
-     * own outcome. The observed port claims go as on every crash settle: the daemon said the workload is gone.
+     * own outcome, and when that outcome is {@code error} (its start failed) the inbox item is written all the same.
+     * The observed port claims go as on every crash settle: the daemon said the workload is gone.
      *
      * AIDEV-NOTE: called under the record's claim (the console watch's exit policy, the reconciler's queued restart).
+     * Found in R16 (B1): a restart whose start failed stamped its own error first, so no inbox item was ever written.
      *
      * @param from the statuses the restart was attempted from
-     * @return whether the refusal was recorded
+     * @return whether the refusal was recorded as the record's cause
      */
     static boolean stampRestartRefused(@NonNull HostLeases leases, int instanceId, int serverId,
                                        @NonNull Object instanceName, @NonNull Set<String> from,
@@ -245,13 +247,19 @@ final class InstanceOperationGuard {
         // outcome keeps it.
         InstanceOperationLock.of(leases).settle(instanceId);
         Row row = Models.get(InstanceModel.class).findById(instanceId);
-        if (row == null || !from.contains(row.get(InstanceModel.STATUS))) {
+        if (row == null) {
             return false;
         }
-        leases.requireFence(serverId);
-        stampError(leases, instanceId, serverId, instanceName, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
-            refused.getMessage());
-        PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
+        boolean recorded = from.contains(row.get(InstanceModel.STATUS));
+        if (!recorded && !InstanceModel.STATUS_ERROR.equals(row.get(InstanceModel.STATUS))) {
+            return false;
+        }
+        if (recorded) {
+            leases.requireFence(serverId);
+            stampError(leases, instanceId, serverId, instanceName, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
+                refused.getMessage());
+            PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
+        }
         // Nobody watched this restart: what keeps the workload down must find an operator (R14 U2: it reached none).
         String said = OwnedInstances.knownAs(row).said();
         Alerts.trySend(NotificationEvents.DEPLOY_FAILED, Alerts.about(InstanceModel.MODEL_ID, instanceId),
@@ -259,7 +267,7 @@ final class InstanceOperationGuard {
             HohenheimMicrocopy.ALERT.of("restart_refused_body").withArg("name", said)
                 .withArg("reason", refused instanceof Violations words && !words.all().isEmpty()
                     ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused))));
-        return true;
+        return recorded;
     }
 
     /**

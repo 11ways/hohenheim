@@ -11,6 +11,8 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.ports.PortHolders;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.CreatedBindingSupport;
+import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.util.PortProbe;
@@ -290,12 +292,47 @@ public final class PortPublications {
     }
 
     /**
+     * Whether the container a start would run again publishes every claimed publication of {@code spec} on its claimed
+     * host port and declared bind, by its own configuration: a start binds that configuration, never a claim made since.
+     *
+     * AIDEV-NOTE: an older build created a container with {@code "HostPort":""} and recorded the port the daemon then
+     * picked as its claim (R16 B1). Started again it binds whatever is free, and the verification after start stopped
+     * it at every reboot, crash and restart. Asked before the start, so such a container is made again on its claim
+     * instead. A driver that cannot read the configuration is answered true: the verification after start judges it.
+     *
+     * @throws IOException when the daemon cannot read the container
+     */
+    static boolean holdsClaims(@NonNull InstanceRuntime runtime, @NonNull InstanceSpec spec) throws IOException {
+        if (!(runtime instanceof CreatedBindingSupport support)) {
+            return true;
+        }
+        List<InstanceStatus.PublishedPort> created = support.createdBindings(spec.handle());
+        for (PortPublication publication : spec.publications()) {
+            if (publication.preallocatedPort() == null) {
+                continue;
+            }
+            InstanceStatus.PublishedPort binding = null;
+            for (InstanceStatus.PublishedPort candidate : created) {
+                if (candidate.containerPort() == publication.containerPort()
+                        && candidate.protocol().equals(publication.protocol())) {
+                    binding = candidate;
+                }
+            }
+            if (binding == null || binding.hostPort() != publication.preallocatedPort()
+                    || !bindMatches(publication, binding.bind())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Assert the DAEMON's binding matches the declaration, off its own inspect report:
      * the declared exposure's bind address, and (pre-allocated) the claimed number. A
      * mismatch STOPS the workload -- a loopback-declared workload publicly bound must
      * not keep serving -- and throws.
      *
-     * @throws IOException naming exactly what the daemon bound versus what was declared
+     * @throws PublicationMismatch naming exactly what the daemon bound versus what was declared
      */
     static void verifyPublished(InstanceService.@NonNull Resolved resolved,
                                 @NonNull InstanceSpec spec, @NonNull InstanceStatus status)
@@ -339,9 +376,17 @@ public final class PortPublications {
             // the refusal below is the outcome; a still-running mis-bound container is
             // exactly what the thrown message tells the operator to go look at
         }
-        throw new IOException("Publication of '" + spec.handle() + "' ("
+        throw new PublicationMismatch("Publication of '" + spec.handle() + "' ("
             + publication.containerPort() + "/" + publication.protocol() + ") failed"
             + " verification: " + failure + ". The workload was stopped.");
+    }
+
+    /** The daemon bound a workload other than its declaration said, and the workload was stopped for it. */
+    public static final class PublicationMismatch extends IOException {
+
+        PublicationMismatch(@NonNull String message) {
+            super(message);
+        }
     }
 
     private static boolean bindMatches(@NonNull PortPublication publication,

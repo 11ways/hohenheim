@@ -31,6 +31,7 @@ import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
+import be.elevenways.hohenheim.server.runtime.CreatedBindingSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
@@ -695,6 +696,30 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return handle;
     }
 
+    /**
+     * The container under this handle asks the daemon for no host port, as an older Hohenheim created it
+     * ({@code "HostPort":""}): started again, it binds whatever port is free (R16 B1).
+     */
+    public void leaveHostPortToDaemon(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        if (workload == null) {
+            throw new IllegalStateException("no workload " + handle);
+        }
+        workload.requestedPort = 0;
+    }
+
+    /** @return the host port the container under this handle is bound on now, 0 when it binds none */
+    public int hostPortOf(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        return workload == null || !workload.running ? 0 : workload.hostPort;
+    }
+
+    /** @return the image the container under this handle was created from, null when there is none */
+    public @Nullable String imageOf(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        return workload == null ? null : workload.image;
+    }
+
     /** The container under this handle stops, as its operator's {@code docker stop} leaves it: still there. */
     public void stopOutside(@NonNull String handle) {
         Workload workload = this.workloads.get(handle);
@@ -756,7 +781,15 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     private class FakeReleaseRuntime implements InstanceRuntime, LinkNetworkSupport, PreDeploySupport,
             ImageIdentitySupport, FileStagingSupport, InstanceFileSupport, VolumeSnapshotSupport,
-            FolderFirstUseSupport, WorkloadAttribution {
+            FolderFirstUseSupport, WorkloadAttribution, CreatedBindingSupport {
+
+        /** The one binding the container was created with: its container port on the host port it asked for. */
+        @Override
+        public @NonNull List<InstanceStatus.PublishedPort> createdBindings(@NonNull String handle) throws IOException {
+            Workload workload = require(handle);
+            return workload.containerPort <= 0 ? List.of() : List.of(new InstanceStatus.PublishedPort(
+                workload.containerPort, PortPublication.TCP, workload.requestedPort, "127.0.0.1"));
+        }
 
         /** Who the daemon says holds the spec's handle: nobody, the spec's owner, or another record. */
         @Override

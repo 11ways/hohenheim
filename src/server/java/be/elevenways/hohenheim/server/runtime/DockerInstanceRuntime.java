@@ -77,7 +77,7 @@ public final class DockerInstanceRuntime
         implements InstanceRuntime, VolumeSnapshotSupport, WorkloadAttribution,
                    FileStagingSupport, InstallSupport, PreDeploySupport,
                    ConsoleStreamSupport, LinkNetworkSupport, InstanceFileSupport,
-                   StatsStreamSupport, ExecSupport, PtySupport, FolderFirstUseSupport {
+                   StatsStreamSupport, ExecSupport, PtySupport, FolderFirstUseSupport, CreatedBindingSupport {
 
     private final @NonNull DockerClient docker;
     private final @NonNull WorkloadNetworkPolicy policy;
@@ -552,6 +552,36 @@ public final class DockerInstanceRuntime
             ? ref : spec.image();
         String id = inspect.get("Image") instanceof String imageId ? imageId : null;
         return new ImageIdentity(reference, id);
+    }
+
+    /** The container's {@code HostConfig.PortBindings}, a blank host port read as 0 (the daemon's pick). */
+    @Override
+    public @NonNull List<InstanceStatus.PublishedPort> createdBindings(@NonNull String handle) throws IOException {
+        Map<String, Object> inspect = this.docker.inspectContainer(handle);
+        Object bindings = inspect.get("HostConfig") instanceof Map<?, ?> hostConfig
+            ? hostConfig.get("PortBindings") : null;
+        if (!(bindings instanceof Map<?, ?> byPort)) {
+            return List.of();
+        }
+        List<InstanceStatus.PublishedPort> created = new ArrayList<>();
+        for (Map.Entry<?, ?> entry : byPort.entrySet()) {
+            String[] key = String.valueOf(entry.getKey()).split("/", 2);
+            if (!(entry.getValue() instanceof List<?> list) || list.isEmpty()
+                    || !(list.get(0) instanceof Map<?, ?> binding)) {
+                continue;
+            }
+            String hostPort = binding.get("HostPort") == null ? "" : binding.get("HostPort").toString();
+            try {
+                created.add(new InstanceStatus.PublishedPort(Integer.parseInt(key[0]),
+                    key.length > 1 ? key[1] : PortPublication.TCP,
+                    hostPort.isBlank() ? 0 : Integer.parseInt(hostPort),
+                    binding.get("HostIp") != null ? binding.get("HostIp").toString() : null));
+            } catch (NumberFormatException notANumber) {
+                // Left out: a claimed publication with no binding read holds no claim, and its container is made anew.
+                continue;
+            }
+        }
+        return List.copyOf(created);
     }
 
     // -- FileStagingSupport ---------------------------------------------------
