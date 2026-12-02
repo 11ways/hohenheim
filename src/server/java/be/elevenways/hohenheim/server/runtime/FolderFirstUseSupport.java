@@ -16,18 +16,33 @@ import java.util.Set;
 public interface FolderFirstUseSupport {
 
     /**
-     * Fills folders the spec binds that were never filled; a folder that holds anything is never written into, and
-     * every other folder is never looked at.
+     * Gives folders the spec binds that were never filled their first use; every other folder is never looked at.
      *
-     * AIDEV-NOTE: only a folder this call found empty and filled whole is answered: one that held anything (files put
-     * in before its first deploy, or a fill that failed and could not be emptied) is no first use, so it is never
-     * recorded as filled, and is looked at again on the next deploy.
+     * AIDEV-NOTE: the first use is decided on recorded facts first: a folder's look decides only for one with no fill
+     * begun. A folder found holding anything with no fill begun holds its owner's files (put in before its first
+     * deploy): it is answered as filled and nothing is ever laid in, so emptied later on purpose it stays empty. A
+     * fill is told to {@code record} before its first byte, so a fill cut off anywhere is known as unfinished: the
+     * next first use empties that folder and fills it again.
      *
      * @param containerPaths the container paths of the folders never filled
-     * @return the container paths among them this call gave their first use, whole
+     * @param unfinished     the paths among them whose fill began and never completed
+     * @param record         told of each fill before its first byte, and of a begun folder emptied after it failed
+     * @return the container paths among them now filled: each one filled whole, and each one found holding its
+     *         owner's files
      * @throws IOException when the image's files could not be laid in; a folder this call began writing into is
-     *                     emptied again first, so the next first use finds it empty
+     *                     emptied again where the daemon still can
      */
-    @NonNull Set<String> fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths)
+    @NonNull Set<String> fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths,
+                                      @NonNull Collection<String> unfinished, @NonNull FillRecord record)
         throws IOException;
+
+    /** The durable record of a folder's fill in progress, kept by the caller. */
+    interface FillRecord {
+
+        /** Records that the fill of the folder at the container path begins; called before its first byte. */
+        void began(@NonNull String containerPath);
+
+        /** Records that the folder at the container path, whose fill failed, was emptied again. */
+        void emptied(@NonNull String containerPath);
+    }
 }

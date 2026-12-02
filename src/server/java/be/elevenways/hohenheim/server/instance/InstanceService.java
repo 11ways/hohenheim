@@ -411,12 +411,11 @@ public final class InstanceService {
      *
      * AIDEV-NOTE: the first use is a RECORDED fact (InstanceVolumeModel.FILLED_AT), never read off a folder that is
      * empty or was "made just now" (R9: a folder volume_set made before the deploy was never filled, so a plain image
-     * app got neither the image's files nor its user's ownership). A folder emptied on purpose after its fill stays
-     * empty; a move or a restore ({@code firstUse} false) lays nothing under the files it carries and records the fill.
-     * A first use that fails records nothing, so the next deploy gives it again; the driver empties a folder it began
-     * writing into (FolderFirstUseSupport), and never touches one that held anything. Only a folder the driver found
-     * empty and filled whole is recorded: one it found holding anything (a fill that failed and could not be emptied)
-     * is never counted as filled.
+     * app got neither the image's files nor its user's ownership). A folder emptied on purpose after its first use
+     * stays empty; a move or a restore ({@code firstUse} false) lays nothing under the files it carries and records the
+     * fill. A fill is recorded as begun (InstanceVolumeModel.FILL_BEGAN_AT) before its first byte: a folder found
+     * holding files with no fill begun is its owner's and is recorded as filled with nothing laid in, while one whose
+     * fill began and never completed is emptied and filled again. A first use that fails records no fill.
      *
      * @throws IOException when the driver could not lay the image's files in
      */
@@ -427,20 +426,36 @@ public final class InstanceService {
         if (unfilled.isEmpty()) {
             return;
         }
-        if (firstUse) {
-            if (!(resolved.runtime() instanceof FolderFirstUseSupport support)) {
-                throw new IOException("The runtime of '" + resolved.spec().handle()
-                    + "' cannot give a new folder the files its image ships");
-            }
-            Set<String> filled = support.fillFirstUse(resolved.spec(), unfilled.values());
-            List<String> names = new ArrayList<>();
-            unfilled.forEach((name, path) -> {
-                if (filled.contains(path)) names.add(name);
-            });
-            InstanceVolumes.markFilled(instanceId, names);
+        if (!firstUse) {
+            InstanceVolumes.markFilled(instanceId, unfilled.keySet());
             return;
         }
-        InstanceVolumes.markFilled(instanceId, unfilled.keySet());
+        if (!(resolved.runtime() instanceof FolderFirstUseSupport support)) {
+            throw new IOException("The runtime of '" + resolved.spec().handle()
+                + "' cannot give a new folder the files its image ships");
+        }
+        Map<String, String> nameAt = new LinkedHashMap<>();
+        unfilled.forEach((name, path) -> nameAt.put(path, name));
+        Set<String> begun = InstanceVolumes.fillsBegun(instanceId);
+        List<String> unfinished = new ArrayList<>();
+        unfilled.forEach((name, path) -> {
+            if (begun.contains(name)) unfinished.add(path);
+        });
+        Set<String> filled = support.fillFirstUse(resolved.spec(), unfilled.values(), unfinished,
+            new FolderFirstUseSupport.FillRecord() {
+                @Override
+                public void began(@NonNull String containerPath) {
+                    InstanceVolumes.markFillBegun(instanceId, nameAt.get(containerPath), true);
+                }
+
+                @Override
+                public void emptied(@NonNull String containerPath) {
+                    InstanceVolumes.markFillBegun(instanceId, nameAt.get(containerPath), false);
+                }
+            });
+        List<String> names = new ArrayList<>();
+        filled.forEach(path -> names.add(nameAt.get(path)));
+        InstanceVolumes.markFilled(instanceId, names);
     }
 
     /**

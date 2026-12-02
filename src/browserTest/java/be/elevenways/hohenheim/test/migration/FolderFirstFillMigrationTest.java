@@ -13,9 +13,9 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The upgrade from the published M014 gives every volume its filled-once fact: a folder of an app that ever ran counts
+ * The upgrade from the published M014 gives every volume its filled-once facts: a folder of an app that ever ran counts
  * as filled (its data, or a folder emptied on purpose, is never poured into), one of an app never deployed waits for
- * its first deploy; the rollback drops the column.
+ * its first deploy, and no fill is under way anywhere; the rollback drops both columns.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -50,16 +50,18 @@ class FolderFirstFillMigrationTest {
             assertThat(upgrade.applied()).as("step 2: the upgrade applies M015 and its successors")
                 .isEqualTo(1 + upgrade.later());
 
-            // 3. The folders of the two apps that ran are filled; the never deployed app's waits for its first deploy.
-            assertThat(filled(datasource)).as("step 3: filled once, per volume")
-                .containsExactly("1=true", "2=true", "3=false");
+            // 3. The folders of the two apps that ran are filled; the never deployed app's waits for its first deploy;
+            //    no fill has begun.
+            assertThat(filled(datasource)).as("step 3: filled once, per volume, and no fill begun")
+                .containsExactly("1=true begun=false", "2=true begun=false", "3=false begun=false");
 
-            // 4. The rollback drops the column, and only it.
+            // 4. The rollback drops both columns, and only them.
             new MigrationRunner(datasource).rollback(List.of(MigrationKey.of(new M015_FolderFirstFill())))
                 .requireSuccess();
             assertThat(datasource.rawQuery("SELECT name FROM pragma_table_info('instance_volumes')").stream()
                     .map(row -> String.valueOf(row.get("name"))).toList())
-                .as("step 4: the column is gone, the volumes stay").doesNotContain("filled_at").contains("in_place");
+                .as("step 4: the columns are gone, the volumes stay").doesNotContain("filled_at", "fill_began_at")
+                .contains("in_place");
             assertThat(datasource.rawQuery("SELECT COUNT(*) AS c FROM instance_volumes").get(0).get("c"))
                 .as("step 4: every volume row survives").hasToString("3");
         } finally {
@@ -67,10 +69,11 @@ class FolderFirstFillMigrationTest {
         }
     }
 
-    /** @return "volume id=whether it is filled", in id order */
+    /** @return "volume id=whether it is filled begun=whether a fill began", in id order */
     private static List<String> filled(SqliteDatasource datasource) {
-        return datasource.rawQuery("SELECT id, filled_at FROM instance_volumes ORDER BY id").stream()
-            .map(row -> row.get("id") + "=" + (row.get("filled_at") != null))
+        return datasource.rawQuery("SELECT id, filled_at, fill_began_at FROM instance_volumes ORDER BY id").stream()
+            .map(row -> row.get("id") + "=" + (row.get("filled_at") != null)
+                + " begun=" + (row.get("fill_began_at") != null))
             .toList();
     }
 }

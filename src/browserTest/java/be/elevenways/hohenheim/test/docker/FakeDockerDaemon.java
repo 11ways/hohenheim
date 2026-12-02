@@ -1018,19 +1018,27 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         }
 
         /**
-         * Lays what the image ships at each path into the container's files, owners and modes kept; a folder that
-         * holds anything is passed over and not answered, as the real driver does. A fill told to fail halfway
-         * ({@link #failNextFillHalfway}) lays the first file of the first empty folder, then fails, its emptying
-         * failing too: the half-filled folder a real host can be left with.
+         * Lays what the image ships at each path into the container's files, owners and modes kept, as the real
+         * driver does: a folder whose fill began is emptied first, and one holding anything with no fill begun is its
+         * owner's, answered as filled and never written into. A fill told to fail halfway ({@link
+         * #failNextFillHalfway}) lays the first file of the first folder it fills, then fails, its emptying failing
+         * too: the half-filled folder a real host can be left with.
          */
         @Override
         public @NonNull Set<String> fillFirstUse(@NonNull InstanceSpec spec,
-                                                 @NonNull Collection<String> containerPaths) throws IOException {
+                                                 @NonNull Collection<String> containerPaths,
+                                                 @NonNull Collection<String> unfinished,
+                                                 @NonNull FillRecord record) throws IOException {
             FakeContainerFiles held = FakeDockerDaemon.this.filesOf(spec.handle());
             Set<String> filled = new LinkedHashSet<>();
             for (String root : containerPaths) {
-                if (held.holdsAnythingUnder(root)) {
+                if (unfinished.contains(root)) {
+                    held.emptied(root);
+                } else if (held.holdsAnythingUnder(root)) {
+                    filled.add(root);
                     continue;
+                } else {
+                    record.began(root);
                 }
                 FakeDockerDaemon.this.calls.add("first-use:" + root + ":" + spec.handle());
                 boolean halfway = FakeDockerDaemon.this.failNextFill;

@@ -13160,7 +13160,11 @@
     "scope": "instance_volume"
   },
   "filled_at": {
-    "text": "Filled from its image",
+    "text": "Filled",
+    "scope": "hohenheim_field"
+  },
+  "fill_began_at": {
+    "text": "Fill from its image began",
     "scope": "hohenheim_field"
   },
   "no_quota": {

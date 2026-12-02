@@ -1370,6 +1370,20 @@ public final class DockerInstanceRuntime
             null, FILE_SCRIPT_TIMEOUT_MS).exitCode() == 0;
     }
 
+    /**
+     * Empties the folder at {@code root}, asked as the container's root.
+     *
+     * @throws IOException when the daemon could not empty it
+     */
+    private void emptyIn(@NonNull String sibling, @NonNull String root) throws IOException {
+        DockerClient.ExecResult emptied = this.docker.exec(sibling, List.of("/bin/sh", "-c",
+            "find \"$HH_FM_PATH\" -mindepth 1 -delete"), List.of("HH_FM_PATH=" + root), "0", null,
+            FILE_SCRIPT_TIMEOUT_MS);
+        if (emptied.exitCode() != 0) {
+            throw new IOException("Could not empty the folder at '" + root + "': " + emptied.stderr().trim());
+        }
+    }
+
     /** The most an image may ship at one volume path to be copied into a folder on its first use. */
     static final long SEED_MAX_BYTES = 4L * 1024 * 1024 * 1024;
 
@@ -1417,18 +1431,20 @@ public final class DockerInstanceRuntime
     }
 
     /**
-     * The first use of folders never filled: each one that is empty gets what the workload's image ships at its path,
-     * the directory's own owner and mode included, as Docker fills a new named volume; one the image ships nothing at
-     * goes to the user the workload runs as.
+     * The first use of folders never filled: each one that is empty, or whose fill began and never completed (emptied
+     * first), gets what the workload's image ships at its path, the directory's own owner and mode included, as
+     * Docker fills a new named volume; one the image ships nothing at goes to the user the workload runs as. One
+     * found holding files with no fill begun is its owner's, answered as filled, and never written into.
      *
      * AIDEV-NOTE: run once per folder, until a deploy filled it whole (its fill is recorded by the caller): a folder
      * its owner emptied later stays empty, and a moved or restored folder never gets the image's files under its
      * carried ones. The image's files are read from a never-started container of the image ({@link OneShot#SEED}),
-     * made only when a folder is empty, whose path no folder hides, and written by the daemon through a files sibling
+     * made only when a folder is filled, whose path no folder hides, and written by the daemon through a files sibling
      * started for it, which binds the new folders (one started before they existed would not), then goes.
      */
     @Override
-    public @NonNull Set<String> fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths)
+    public @NonNull Set<String> fillFirstUse(@NonNull InstanceSpec spec, @NonNull Collection<String> containerPaths,
+                                             @NonNull Collection<String> unfinished, @NonNull FillRecord record)
             throws IOException {
         if (containerPaths.isEmpty()) {
             return Set.of();
@@ -1442,31 +1458,40 @@ public final class DockerInstanceRuntime
         String seed = OneShot.SEED.beside(spec.handle());
         synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(sibling, name -> new Object())) {
             List<String> begun = new ArrayList<>();
+            Set<String> filled = new LinkedHashSet<>();
             String started = null;
             try {
                 OwnerLabels.removeIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
                 started = this.filesSibling(spec, owner, sibling);
                 boolean seeded = false;
                 for (String root : containerPaths) {
-                    // A folder that holds anything already is never written over, nor answered as filled.
-                    if (this.isEmptyIn(started, root)) {
-                        if (!seeded) {
-                            this.createSeed(spec, owner, seed);
-                            seeded = true;
-                        }
+                    if (unfinished.contains(root)) {
+                        // A fill that began and never completed: its leftovers go, and it is filled again.
                         begun.add(root);
-                        this.copyImageFiles(seed, started, root);
+                        this.emptyIn(started, root);
+                    } else if (this.isEmptyIn(started, root)) {
+                        record.began(root);
+                        begun.add(root);
+                    } else {
+                        // Its owner's files, put in before its first deploy: never written over.
+                        filled.add(root);
+                        continue;
                     }
+                    if (!seeded) {
+                        this.createSeed(spec, owner, seed);
+                        seeded = true;
+                    }
+                    this.copyImageFiles(seed, started, root);
+                    filled.add(root);
                 }
                 this.giveEmptyRoots(started, spec, containerPaths);
-                return new LinkedHashSet<>(begun);
+                return filled;
             } catch (IOException | RuntimeException failed) {
-                // A folder half filled would read as filled by its files: it is emptied, so the next deploy fills it.
+                // A folder half filled is emptied where the daemon still can; one that is not stays recorded as begun.
                 for (String root : begun) {
                     try {
-                        this.docker.exec(Objects.requireNonNull(started), List.of("/bin/sh", "-c",
-                            "find \"$HH_FM_PATH\" -mindepth 1 -delete"), List.of("HH_FM_PATH=" + root), "0", null,
-                            FILE_SCRIPT_TIMEOUT_MS);
+                        this.emptyIn(Objects.requireNonNull(started), root);
+                        record.emptied(root);
                     } catch (IOException | RuntimeException kept) {
                         failed.addSuppressed(kept);
                     }

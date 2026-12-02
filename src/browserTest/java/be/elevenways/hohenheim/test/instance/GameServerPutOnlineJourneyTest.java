@@ -589,20 +589,48 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThat(String.valueOf(folderRead.get("folder"))).as("step 5b: its mount and that it has no size limit")
                 .contains("/config").contains("no limit");
 
-            // 5b2. A first fill that fails halfway and cannot empty its folder again: the folder is never counted as
-            //      filled, at that deploy or the next.
+            // 5b2. A first fill that fails halfway and cannot empty its folder again: the fill is recorded as begun
+            //      before its first byte, so the folder is never counted as filled; the next deploy empties it and
+            //      fills it again, whole.
             daemon.ships(MINECRAFT_IMAGE, "/cache/a.txt", "a\n", "1000:1000", 0640);
             daemon.ships(MINECRAFT_IMAGE, "/cache/b.txt", "b\n", "1000:1000", 0640);
             InstanceVolumes.declareOnHost(appId, "cache", "/cache", null, false, null);
             daemon.failNextFillHalfway();
             assertThat(catchThrowable(() -> new InstanceService().deploy(appId)))
                 .as("step 5b2: the deploy whose fill failed fails").isNotNull();
-            assertThat(files.exists("/cache/a.txt")).as("step 5b2: its folder half filled").isTrue();
+            assertThat(List.of(files.exists("/cache/a.txt"), files.exists("/cache/b.txt")))
+                .as("step 5b2: its folder half filled").containsExactly(true, false);
+            Row halfFilled = volumeNamed(appId, "cache");
+            assertThat(List.of(halfFilled.get(InstanceVolumeModel.FILL_BEGAN_AT) != null,
+                    halfFilled.get(InstanceVolumeModel.FILLED_AT) != null))
+                .as("step 5b2: THE ASSERTION, its fill recorded as begun, never as filled").containsExactly(true, false);
             new InstanceService().deploy(appId);
-            assertThat((Object) volumeNamed(appId, "cache").get(InstanceVolumeModel.FILLED_AT))
-                .as("step 5b2: THE ASSERTION, the half-filled folder is never counted as filled").isNull();
+            assertThat(daemon.callCount("first-use:/cache:" + handle))
+                .as("step 5b2: the next deploy fills it again").isEqualTo(2);
+            assertThat(List.of(String.valueOf(files.text("/cache/a.txt")), String.valueOf(files.text("/cache/b.txt"))))
+                .as("step 5b2: THE ASSERTION, whole").containsExactly("a\n", "b\n");
+            Row refilled = volumeNamed(appId, "cache");
+            assertThat(List.of(refilled.get(InstanceVolumeModel.FILL_BEGAN_AT) != null,
+                    refilled.get(InstanceVolumeModel.FILLED_AT) != null))
+                .as("step 5b2: filled, its fill no longer under way").containsExactly(false, true);
             assertThat(daemon.isRunning(handle)).as("step 5b2: running again").isTrue();
             InstanceVolumes.destroyOne(appId, "cache", PREFIX + "host");
+
+            // 5b3. Files its owner put in a folder before its first deploy are its own: that deploy lays nothing of
+            //      the image in and counts the folder as filled, so emptied on purpose later, it stays empty.
+            daemon.ships(MINECRAFT_IMAGE, "/mods/image.jar", "image\n", "1000:1000", 0640);
+            InstanceVolumes.declareOnHost(appId, "mods", "/mods", null, false, null);
+            files.file("/mods/own.jar", "mine\n");
+            new InstanceService().deploy(appId);
+            assertThat(List.of(String.valueOf(files.text("/mods/own.jar")), files.exists("/mods/image.jar")))
+                .as("step 5b3: its owner's file kept, nothing of the image laid in").containsExactly("mine\n", false);
+            assertThat((Object) volumeNamed(appId, "mods").get(InstanceVolumeModel.FILLED_AT))
+                .as("step 5b3: THE ASSERTION, counted as filled").isNotNull();
+            files.emptied("/mods");
+            new InstanceService().deploy(appId);
+            assertThat(List.of(daemon.callCount("first-use:/mods:" + handle), files.exists("/mods/image.jar") ? 1 : 0))
+                .as("step 5b3: THE ASSERTION, emptied on purpose, it stays empty").containsExactly(0, 0);
+            InstanceVolumes.destroyOne(appId, "mods", PREFIX + "host");
 
             // 5c. (P7) A snapshot of its folders is the volume storage's own snapshot of each, no copy of their files.
             String dataPath = InstanceVolumes.hostPathFor(appId, "data");

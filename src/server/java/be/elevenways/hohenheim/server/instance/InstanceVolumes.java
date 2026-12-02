@@ -27,9 +27,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * THE volume mechanism of the instance tier: Hohenheim-owned host directories under
@@ -994,9 +996,22 @@ public final class InstanceVolumes {
         return unfilled;
     }
 
+    /** @return the names among an owner's volumes never filled whose fill from the image began and never completed */
+    public static @NonNull Set<String> fillsBegun(int ownerInstanceId) {
+        Set<String> begun = new LinkedHashSet<>();
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            if (volume.get(InstanceVolumeModel.FILLED_AT) == null
+                    && volume.get(InstanceVolumeModel.FILL_BEGAN_AT) != null) {
+                begun.add(volume.get(InstanceVolumeModel.NAME));
+            }
+        }
+        return begun;
+    }
+
     /**
-     * Records that the named folders of an owner were filled once: by its image's files, or by the files a move or a
-     * restore carried in. A folder stamped before keeps its first stamp.
+     * Records that the named folders of an owner were filled once: by its image's files, by its owner's files found
+     * there at its first use, or by the files a move or a restore carried in. A folder stamped before keeps its first
+     * stamp; a fill begun is settled.
      */
     public static void markFilled(int ownerInstanceId, @NonNull Collection<String> names) {
         if (names.isEmpty()) {
@@ -1006,7 +1021,20 @@ public final class InstanceVolumes {
             .where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId))
             .where(InstanceVolumeModel.NAME.in(List.copyOf(names)))
             .where(InstanceVolumeModel.FILLED_AT.isNull())
-            .assign(InstanceVolumeModel.FILLED_AT, Now.instant()).updateAll();
+            .assign(InstanceVolumeModel.FILLED_AT, Now.instant())
+            .assign(InstanceVolumeModel.FILL_BEGAN_AT, null).updateAll();
+    }
+
+    /**
+     * Records whether a fill from the image of the named folder of an owner is under way: begun before its first
+     * byte, or settled again once its leftovers were emptied.
+     */
+    public static void markFillBegun(int ownerInstanceId, @NonNull String name, boolean begun) {
+        Models.get(InstanceVolumeModel.class).find()
+            .where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId))
+            .where(InstanceVolumeModel.NAME.eq(name))
+            .where(InstanceVolumeModel.FILLED_AT.isNull())
+            .assign(InstanceVolumeModel.FILL_BEGAN_AT, begun ? Now.instant() : null).updateAll();
     }
 
     /** @return bytes free on the volume storage of {@code serverName} */

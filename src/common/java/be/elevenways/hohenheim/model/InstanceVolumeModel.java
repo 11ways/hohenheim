@@ -132,25 +132,36 @@ public class InstanceVolumeModel extends Model {
             .absent(HohenheimMicrocopy.INSTANCE_VOLUME.of("never_measured")).build());
 
     /**
-     * When the folder was given what the app's image ships at its path, once; null until the first deploy that mounts
-     * it, whoever made the row.
+     * When the folder's first use was settled, once: given what the app's image ships at its path, found holding its
+     * owner's files at its first mounting deploy, or given the files a move or a restore carried; null until then,
+     * whoever made the row.
      *
      * AIDEV-NOTE: a recorded fact, never inferred from "the folder was made just now": a folder made by volume_set
-     * before any deploy is filled by that deploy, and one emptied on purpose after its fill stays empty. A move or a
-     * restore lays the carried files in and stamps it, so nothing of the image lands under them.
+     * before any deploy is filled by that deploy, and one emptied on purpose after its first use stays empty, whether
+     * the image or its owner gave it its files. A move or a restore lays the carried files in and stamps it, so nothing
+     * of the image lands under them.
      */
     public static final DateTimeField FILLED_AT = SCHEMA.addField(
         DateTimeField.builder().name("filled_at").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("filled_at"))
             .absent(HohenheimMicrocopy.INSTANCE_VOLUME.of("never_filled")).build());
+
+    /**
+     * When a fill from the image began writing into the folder, recorded before its first byte; null again once that
+     * fill completed ({@link #FILLED_AT}) or its leftovers were emptied. Set with {@link #FILLED_AT} null, the folder
+     * holds a fill that was cut off: the next deploy empties it and fills it again.
+     */
+    public static final DateTimeField FILL_BEGAN_AT = SCHEMA.addField(
+        DateTimeField.builder().name("fill_began_at").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("fill_began_at"))
+            .build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("updated_at").build());
 
-    /** Usage observations and the fill stamp are bookkeeping; only declaration edits move the reviewed version. */
+    /** Usage observations and the fill facts are bookkeeping; only declaration edits move the reviewed version. */
     public static final OptimisticLockingBehaviour LOCKING = SCHEMA.addBehaviour(
-        OptimisticLockingBehaviour.create().outsideVersion(USED_BYTES, OBSERVED_AT, FILLED_AT));
+        OptimisticLockingBehaviour.create().outsideVersion(USED_BYTES, OBSERVED_AT, FILLED_AT, FILL_BEGAN_AT));
     public static final IntegerField VERSION = LOCKING.versionField();
 
     /** @return this instance's volumes, name-ordered */
