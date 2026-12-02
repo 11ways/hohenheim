@@ -126,7 +126,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
     /** The Hohenheim operations and sources kept from assistants, sorted; a later landing removes lines, never adds. */
     private static final String[] KEPT = {
         "hohenheim:access_rule_add", "hohenheim:access_rule_add_inside", "hohenheim:access_rule_toggle",
-        "hohenheim:acknowledge_posture", "hohenheim:arrange_cards_instance",
+        "hohenheim:acknowledge_posture", "hohenheim:arrange_cards_instance", "hohenheim:backup_instance",
         "hohenheim:build_hook_create", "hohenheim:build_hook_regenerate", "hohenheim:change_database_password",
         "hohenheim:confirm_host_key", "hohenheim:confirm_incus_cert", "hohenheim:create_game_domain",
         "hohenheim:create_site", "hohenheim:declare_volume", "hohenheim:delete_dns_record",

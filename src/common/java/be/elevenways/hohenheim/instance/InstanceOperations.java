@@ -152,6 +152,8 @@ public final class InstanceOperations {
         .result(Integer.class)
         .command(COMMAND_FACET)
         .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .notForAssistants("back_up runs its background twin back_up_instance_now, which answers its run at once;"
+            + " this one stays the schedule step, whose outcome is its handler's answer")
         .register();
 
     /**
