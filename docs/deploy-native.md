@@ -32,8 +32,24 @@ log names each one it ignored); it only adds what the jar does not carry.
         --roles proxy,dns,firewall \
         --main-url https://panel.example.com \
         --admin-email hostmaster@example.com \
-        [--with-docker] [--volume-root-size 8] [--volume-root <dir>] [--swap 2G] \
-        [--panel-port 3000] [--panel-bind 127.0.0.1] [--prefix /opt/hohenheim]
+        [--with-docker] [--volume-root <dir> | --volume-root-size 8 [--volume-root <dir>]] \
+        [--sftp] [--swap 2G] [--panel-port 3000] [--panel-bind 127.0.0.1] [--prefix /opt/hohenheim]
+
+On a machine without a source checkout the installer comes out of the jar. A fresh Debian has no Java yet (the
+installer itself installs it), so read it out of the jar as the zip it is rather than with
+`java -jar <jar> --host-installer`:
+
+    apt-get install -y unzip
+    unzip -p hohenheim-server.jar hohenheim-host/install-host.sh > install-host.sh
+    bash install-host.sh --jar hohenheim-server.jar --roles ... --volume-root /srv/hohenheim-volumes
+
+The volume root, where every app folder lives, is for production a btrfs (or ZFS) filesystem on its own partition or
+disk, made and mounted there BEFORE the installer runs (`mkfs.btrfs /dev/<partition>`, an fstab line,
+`mount <dir>`), then passed as `--volume-root <dir>`; a `--volume-root` with no btrfs or ZFS mounted there is refused
+before anything changes. `--volume-root-size <GB>` makes a btrfs loop FILE of that size on the host's own disk instead,
+and says so: for trying Hohenheim out. On btrfs the installer switches the root's size accounting on (`btrfs quota
+enable`), without which a size limit cannot be judged against what a folder holds; the server's page says when it is
+off. `--sftp` switches SFTP for app files on in a freshly seeded `local.dry`; it is host-only power and off otherwise.
 
 Debian 12/13 first (Debian 13 trixie is what it is proven on); it runs as root,
 takes no input (`DEBIAN_FRONTEND=noninteractive` throughout) and is

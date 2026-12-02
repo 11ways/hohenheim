@@ -16316,6 +16316,7 @@
     "scope": "server_overview"
   },
   "fix_privileged_helper": {"text": "Run the command its finding names on the machine Hohenheim runs on; it installs or updates only the helper and its sudoers grant, from the jar Hohenheim runs.", "scope": "server_overview"},
+  "fix_volume_accounting": {"text": "Run the command its finding names on that server, once; a size limit is then judged against what each folder holds. Hohenheim's first size limit on a folder there also switches it on.", "scope": "server_overview"},
   "fix_lsm": {
     "text": "Enable AppArmor or SELinux on the host so containers run confined.",
     "scope": "server_overview"
@@ -18076,6 +18077,7 @@
     "scope": "host_check"
   },
   "check_privileged_helper": {"text": "Privileged helper", "scope": "host_check"},
+  "check_volume_accounting": {"text": "Volume size accounting", "scope": "host_check"},
   "check_lsm": {
     "text": "Containers confined (AppArmor or SELinux)",
     "scope": "host_check"
@@ -18443,6 +18445,8 @@
   },
   "finding_helper_level": {"text": "Its privileged helper is version {$installed}, what this Hohenheim asks of it.", "scope": "host_check"},
   "finding_helper_missing": {"text": "It has no privileged helper, so its folders, snapshots and firewall work run only through broad sudo grants or not at all. Install it with: {$command}", "scope": "host_check"},
+  "finding_volume_accounting_on": {"text": "Its btrfs volume root {$root} counts what each folder holds, so a size limit is judged against it.", "scope": "host_check"},
+  "finding_volume_accounting_off": {"text": "Its btrfs volume root {$root} counts nothing yet, so how much a folder holds is not known and a size limit below it would be refused until it is. Switch it on with: {$command}", "scope": "host_check"},
   "finding_helper_older": {"text": "Its privileged helper is version {$installed}, older than the version {$needed} this Hohenheim asks of it: what only the newer one can do is refused until it is level. Bring it level with: {$command}", "scope": "host_check"},
   "finding_nft_refused": {
     "text": "nftables refused a firewall change: {$error}",
@@ -19409,6 +19413,7 @@
     "scope": "app_health"
   },
   "helper_behind": {"text": "The privileged helper on {$host} is missing or older than this Hohenheim", "scope": "attention_title"},
+  "volume_accounting_off": {"text": "The volume root on {$host} does not count what its folders hold", "scope": "attention_title"},
   "isolation_unenforced": [
     {
       "text": "Per-app firewall rules are switched off on {$host}",
@@ -22520,6 +22525,9 @@
   "files_failed_volume_full": {"text": "The app's volume has no room left: the disk it lives on is full. Delete files the app no longer needs, or move it to a host with more room.", "scope": "violations"},
   "files_failed_controller_full": {"text": "Hohenheim's temporary folder ({$folder}) has no room left for this operation. A tar or .tar.gz unpacks without passing through it; repack a large .zip as .tar.gz, or free room there.", "scope": "violations"},
   "files_failed_stalled": {"text": "The file operation stopped: the app's host stopped answering. Try it again; if it stalls again, the host needs a look.", "scope": "violations"},
+  "files_failed_limit_reached": {"text": "The app's volume reached its size limit, so the write stopped there. Give the volume a higher limit (volume_set size_limit_mb), or delete files it no longer needs.", "scope": "violations"},
+  "files_failed_not_permitted": {"text": "The app's user may not write there (permission denied). Write into a folder of its own, or deploy the app once so its folders are its user's.", "scope": "violations"},
+  "files_failed_out_of_memory": {"text": "The file operation stopped: the container Hohenheim ran it in was killed for lack of memory. Try it again; if it stops again, the host needs more free memory.", "scope": "violations"},
   "files_spool_no_room": {"text": "This archive is refused, nothing of it written: a .zip is spooled to Hohenheim's temporary folder ({$folder}) first, which has {$free :bytes} free while this one needs {$needed :bytes}. Repack it as .tar.gz, which unpacks from where it lies, or free room there.", "scope": "violations"},
   "instance_backup_no_room": {"text": "{$name} is not backed up and keeps running: its staging folder {$folder} has {$free :bytes} free, and a backup keeps {$needed :bytes} free there before it captures anything. Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it). {$kept}", "scope": "violations"},
   "instance_backup_past_room": {"text": "{$name}'s data is larger than its staging folder {$folder} can hold while a backup is built (twice the data: what is captured, and its encrypted archive beside it; {$free :bytes} free there now). Free room there, or ask the host's operator to point staging_path at a larger disk (only they can change it).", "scope": "violations"},
@@ -22629,6 +22637,7 @@
   "snapshot_resume_failed": {"text": "The saving of {$name} could not be resumed after its snapshot ({$reason}): send {$lines} to its console now, or its changes are not saved.", "scope": "violations"},
   "volume_in_place_fixed": {"text": "Volume {$name} already says whether its files are overwritten in place, and its folder may hold files the change would not reach. Make a new volume with the mark you want and copy the files into it.", "scope": "violations"},
   "volume_limit_below_used": {"text": "Volume {$name} holds {$used :bytes} now, more than a size limit of {$limit :bytes}: it could no longer write at once. Nothing was changed. Give it a limit of at least {$used :bytes}, or remove files from it first.", "scope": "violations"},
+  "volume_limit_use_unknown": {"text": "How much volume {$name} holds is not known yet: its volume storage could not count it (a btrfs volume root that only began counting now, or a host that did not answer). Nothing was changed. Ask again in a minute; a size limit of {$limit :bytes} is then judged against what it holds.", "scope": "violations"},
   "volume_in_place_unsupported": {"text": "Volume {$name} cannot be overwritten in place on host '{$host}': its volume storage is {$backend}, which copies every write. Leave it off there, or use a host whose volume root is btrfs.", "scope": "violations"},
   "volume_in_place_failed": {"text": "The volume directory '{$path}' could not be made overwritten in place on the {$backend} backend: {$reason}", "scope": "violations"},
   "volume_in_place": [{"text": "Overwritten in place (no copy-on-write)", "scope": "hohenheim_field"}, {"text": "Its files are overwritten in place instead of copied on every write, as a database's files want. Said when the volume is made and fixed after: its folder is made so before its first file. Snapshots still work: each block is copied once, the first time it changes after one. Not on a host whose volume root is ZFS, which copies every write.", "scope": "help"}],

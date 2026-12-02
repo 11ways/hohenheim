@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -99,13 +100,44 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
     }
 
     /**
+     * Measures the folder, its filesystem's accounting switched on first where it is off: the helper's quota verb
+     * switches it on and gives the folder the limit it holds already, so nothing of its limit changes.
+     *
+     * AIDEV-NOTE: btrfs counts a filesystem's existing files by a rescan the kernel starts when accounting is switched
+     * on; until it ends, qgroup show says its numbers may be wrong, which {@link #referencedBytes} reads as unknown, so
+     * a folder measured during it is never judged on a partial count (R12 B2).
+     */
+    @Override
+    public long measure(@NonNull String hostPath, @Nullable Long heldLimit) {
+        long used = usage(hostPath);
+        if (used >= 0) {
+            return used;
+        }
+        try {
+            setQuota(hostPath, heldLimit);
+        } catch (Violations unswitched) {
+            // A host that refused to switch accounting on leaves the use unknown, said in words by the caller.
+            Blast.log("VOLUMES: btrfs accounting could not be switched on for", hostPath, "-",
+                unswitched.getMessage());
+            return -1;
+        }
+        return usage(hostPath);
+    }
+
+    /**
      * Parse the referenced-bytes column out of {@code btrfs qgroup show --raw -f}.
      *
      * AIDEV-NOTE: package-visible so the unit test reads the SAME parser the host lane
      * does. The header lines vary between btrfs-progs releases, so the parser keys on the
-     * first line whose first field looks like a qgroup id, never on a line number.
+     * first line whose first field looks like a qgroup id, never on a line number. A rescan still running, or
+     * accounting the filesystem itself calls inconsistent, makes the count unknown: btrfs prints its numbers
+     * anyway, short of what the folder holds.
      */
     static long referencedBytes(@NonNull String output) {
+        String lower = output.toLowerCase(Locale.ROOT);
+        if (lower.contains("rescan is running") || lower.contains("qgroup data inconsistent")) {
+            return -1;
+        }
         for (String line : output.split("\n")) {
             String[] fields = line.trim().split("\\s+");
             if (fields.length >= 2 && fields[0].matches("\\d+/\\d+")) {

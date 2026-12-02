@@ -132,22 +132,31 @@ public final class HostAttention {
     }
 
     /**
-     * Every server whose privileged helper is missing or older than this controller ({@link PrivilegedHelperCheck}):
-     * its finding names the command that brings it level. A root controller's server stores no such check.
+     * The host checks that raise a warning item of their own, each with its attention title: a privileged helper
+     * missing or older than this controller ({@link PrivilegedHelperCheck}), and a btrfs volume root that counts
+     * nothing ({@link VolumeBackends#ACCOUNTING_CHECK}). Each finding names the command that clears it; a server that
+     * stores no such check (a root controller, another filesystem) raises nothing.
      */
+    private static final Map<String, String> WARNING_CHECKS = Map.of(
+        PrivilegedHelperCheck.NAME, "helper_behind",
+        VolumeBackends.ACCOUNTING_CHECK, "volume_accounting_off");
+
+    /** Every server whose {@link #WARNING_CHECKS} check stored a warning, with that check's finding. */
     static void helpersBehind(@NonNull List<AttentionItem> items) {
         for (Row server : Models.get(HostModel.class).find().all()) {
-            String status = HostPreflight.storedCheckStatus(server, PrivilegedHelperCheck.NAME);
-            if (!HostPreflight.STATUS_WARN.equals(status)) {
-                continue;
-            }
             int id = server.get(HostModel.ID);
-            items.add(item(AttentionSeverity.WARNING, "server",
-                HohenheimMicrocopy.ATTENTION_TITLE.of("helper_behind")
-                    .withArg("host", String.valueOf((Object) server.get(HostModel.NAME))),
-                HostPreflight.storedFinding(server, PrivilegedHelperCheck.NAME),
-                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host"))
-                .about(AttentionSubject.host(id), null));
+            WARNING_CHECKS.forEach((check, title) -> {
+                if (!HostPreflight.STATUS_WARN.equals(HostPreflight.storedCheckStatus(server, check))) {
+                    return;
+                }
+                items.add(item(AttentionSeverity.WARNING, "server",
+                    HohenheimMicrocopy.ATTENTION_TITLE.of(title)
+                        .withArg("host", String.valueOf((Object) server.get(HostModel.NAME))),
+                    HostPreflight.storedFinding(server, check),
+                    CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, id),
+                    HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_host"))
+                    .about(AttentionSubject.host(id), null));
+            });
         }
     }
 

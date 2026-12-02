@@ -321,17 +321,25 @@ public final class InstanceVolumes {
      * backend would take it and stop every write at once (R10 N2).
      *
      * AIDEV-NOTE: a raised limit, or one taken away, is never refused, also on a folder already over its limit: that is
-     * the way out. A folder its backend cannot measure (no quota accounting on it yet) is not refused either, because a
-     * limit set too low can always be raised again ({@link VolumeOperations#setQuota}).
+     * the way out. A folder its backend has not counted (accounting off on a fresh volume root) is measured first, its
+     * accounting switched on through the backend ({@link VolumeOperations#measure}); while the backend still cannot
+     * count it, the limit is refused in words, never taken: R12 B2 proved a limit taken on "not measured" locks a
+     * running world.
      *
-     * @throws Violations {@code volume_limit_below_used} naming the used size and the limit, before anything changed
+     * @throws Violations {@code volume_limit_below_used} naming the used size and the limit, or
+     *                    {@code volume_limit_use_unknown} while the folder's use is not known yet, before anything of
+     *                    the limit changed
      */
     private static void requireLimitAboveUsed(@NonNull VolumeOperations operations, @NonNull String hostPath,
                                               @NonNull String name, @Nullable Long limit, @Nullable Long held) {
         if (limit == null || limit <= 0 || (held != null && held > 0 && limit >= held)) {
             return;
         }
-        long used = operations.usage(hostPath);
+        long used = operations.measure(hostPath, held);
+        if (used < 0) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_limit_use_unknown")
+                .withArg("name", name).withArg("limit", limit));
+        }
         if (used > limit) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_limit_below_used")
                 .withArg("name", name).withArg("used", used).withArg("limit", limit));

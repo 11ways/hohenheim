@@ -314,6 +314,20 @@ class VolumeOperationsTest {
             .as("step 2: an unreadable usage is -1 -- reporting 0 would read as an empty"
                 + " volume, which is the number an operator acts on")
             .isEqualTo(-1L);
+
+        // 3. (R12 B2) A count btrfs itself doubts is no count: during the rescan switching accounting on starts, it
+        //    prints numbers short of what the folder holds. Measuring a folder that has no count switches accounting
+        //    on through the limit verb, keeping the folder's limit, and counts again.
+        FakeShell rescanning = new FakeShell(script -> new HostShell.Result(0,
+            "WARNING: rescan is running, qgroup data may be incorrect\nqgroupid rfer excl\n0/258 16384 16384"));
+        assertThat(VolumeOperations.forBackend(VolumeBackend.BTRFS, rescanning).usage("/srv/data/volumes/42/home"))
+            .as("step 3: a count during a rescan is unknown").isEqualTo(-1L);
+        assertThat(VolumeOperations.forBackend(VolumeBackend.BTRFS, rescanning)
+                .measure("/srv/data/volumes/42/home", 1024L))
+            .as("step 3: and stays unknown when switching it on did not end the rescan").isEqualTo(-1L);
+        assertThat(rescanning.last()).as("step 3: the last thing asked is the count again").contains("qgroup show");
+        assertThat(rescanning.all()).as("step 3: switched on keeping its limit")
+            .contains("quota enable").contains("qgroup limit 1024");
     }
 
     /**

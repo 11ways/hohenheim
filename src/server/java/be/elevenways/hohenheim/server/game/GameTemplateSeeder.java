@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.ports.PortPurpose;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.variable.BooleanVariableType;
@@ -359,6 +360,7 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.own-rcon-port", GameTemplateSeeder::declareOwnRconPort);
         ctx.once("hohenheim.game-templates.apps-follow-own-ports", GameTemplateSeeder::appsFollowOwnPorts);
         ctx.once("hohenheim.game-templates.snapshot-pause", GameTemplateSeeder::declareSnapshotPauses);
+        ctx.once("hohenheim.game-templates.current-velocity", GameTemplateSeeder::declareCurrentVelocity);
     }
 
     /** The server type the Minecraft starters offered before they could run what is already in the files: frozen. */
@@ -1007,6 +1009,60 @@ public final class GameTemplateSeeder implements Seeder {
             SecretVariableType.ID, false, null, Map.of("generate", true, "generate_bytes", 32));
         file(templateId, "/data/forwarding.secret",
             "{{" + KEY_FORWARDING_SECRET + "}}", "0644");
+    }
+
+    /** The image the Velocity starter was seeded with before it ran a maintained one: frozen. */
+    private static final Map<String, Object> VELOCITY_IMAGE_FIRST = Map.of(
+        InstanceKindFields.IMAGE, "dockcenter/velocity", "tag", "latest",
+        InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("JAVA_MEMORY", "512M"));
+
+    /** Where the first Velocity image kept its files, and where itzg/mc-proxy keeps them. */
+    private static final String VELOCITY_HOME_FIRST = DATA_PATH;
+    private static final String VELOCITY_HOME = "/server";
+
+    /**
+     * The Velocity starter runs a maintained Velocity: itzg/mc-proxy, the proxy image of the same maintainer as the
+     * Minecraft starters' itzg/minecraft-server, which downloads the newest Velocity at its start (TYPE=VELOCITY,
+     * VELOCITY_VERSION's default "latest") instead of the 3.2.0 of 2023 dockcenter/velocity ships, which no 1.21 client
+     * can join (R12 B4). That image keeps its files in /server (its working directory, where velocity.toml and the
+     * forwarding secret file are read) and, like itzg's server image, starts as root, gives /server to its own user and
+     * drops to it; it prints Velocity's own "Done (" line. Each part only where the starter still holds what was
+     * seeded: its image and environment, its volume's path, its files' paths; an operator's edit sticks.
+     *
+     * AIDEV-NOTE: no version is named anywhere: the image's tag stays "latest", as the Minecraft starters' does.
+     */
+    public static void declareCurrentVelocity() {
+        var templates = Models.get(InstanceTemplateModel.class);
+        for (Row row : starters(VELOCITY_PROXY)) {
+            Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(row.get(InstanceTemplateModel.SETTINGS)));
+            boolean seeded = VELOCITY_IMAGE_FIRST.entrySet().stream()
+                .allMatch(entry -> sameValue(settings.get(entry.getKey()), entry.getValue()));
+            if (!seeded) {
+                continue;
+            }
+            settings.put(InstanceKindFields.IMAGE, "itzg/mc-proxy");
+            settings.put(InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("TYPE", "VELOCITY", "MEMORY", "512m"));
+            row.set(InstanceTemplateModel.SETTINGS, settings);
+            templates.save(row);
+            int templateId = row.get(InstanceTemplateModel.ID);
+            var volumes = Models.get(InstanceTemplateVolumeModel.class);
+            for (Row volume : volumes.find().where(InstanceTemplateVolumeModel.TEMPLATE_ID.eq(templateId)).all()) {
+                if (DATA_VOLUME.equals(volume.get(InstanceTemplateVolumeModel.NAME))
+                        && VELOCITY_HOME_FIRST.equals(volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH))) {
+                    volume.set(InstanceTemplateVolumeModel.CONTAINER_PATH, VELOCITY_HOME);
+                    volumes.save(volume);
+                }
+            }
+            var files = Models.get(InstanceTemplateFileModel.class);
+            for (Row file : files.findByTemplateId(templateId)) {
+                String path = file.get(InstanceTemplateFileModel.CONTAINER_PATH);
+                if (path != null && path.startsWith(VELOCITY_HOME_FIRST + "/")) {
+                    file.set(InstanceTemplateFileModel.CONTAINER_PATH,
+                        VELOCITY_HOME + path.substring(VELOCITY_HOME_FIRST.length()));
+                    files.save(file);
+                }
+            }
+        }
     }
 
     private static void seedMinecraft() {

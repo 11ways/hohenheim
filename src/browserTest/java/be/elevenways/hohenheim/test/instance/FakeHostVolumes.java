@@ -61,6 +61,19 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** Consumed by the next snapshot, run before it is taken: a test noting what holds then, or failing it. */
     public static final AtomicReference<Runnable> DURING_SNAPSHOT = new AtomicReference<>();
 
+    /** What a fake host's volume storage counts, as btrfs's quota accounting does or does not. */
+    public enum Accounting {
+        /** It counts every folder. */
+        ON,
+        /** It counts nothing until a size limit's verb switches it on (a fresh volume root). */
+        OFF,
+        /** Switched on, it never finishes counting what the folders held already (a rescan that does not end). */
+        OFF_NEVER_COUNTS
+    }
+
+    /** The accounting of every fake host's volume storage; {@link #install} puts it {@link Accounting#ON}. */
+    public static volatile Accounting accounting = Accounting.ON;
+
     private static final AtomicInteger SNAPSHOTS = new AtomicInteger();
 
     private final Path root;
@@ -77,6 +90,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         RESTORED_OWNERS.clear();
         IN_PLACE.clear();
         SEEN.clear();
+        accounting = Accounting.ON;
         DURING_SNAPSHOT.set(null);
         return fake;
     }
@@ -132,6 +146,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public void setQuota(@NonNull String hostPath, @Nullable Long bytes) {
+            if (accounting == Accounting.OFF) {
+                accounting = Accounting.ON;
+            }
             SEEN.add("quota " + hostPath + " " + (bytes == null ? "none" : bytes));
         }
 
@@ -155,11 +172,14 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             }
         }
 
-        /** As the backend's own accounting: the bytes its files hold, -1 for a folder that is not there. */
+        /**
+         * As the backend's own accounting: the bytes its files hold, -1 for a folder that is not there or storage that
+         * does not count ({@link #accounting}).
+         */
         @Override
         public long usage(@NonNull String hostPath) {
             Path directory = dir(hostPath);
-            if (!Files.isDirectory(directory)) {
+            if (!Files.isDirectory(directory) || accounting != Accounting.ON) {
                 return -1;
             }
             try (Stream<Path> walk = Files.walk(directory)) {
@@ -171,6 +191,17 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
+        }
+
+        /** As btrfs's: an uncounted folder's storage switched on through its size limit's verb, then counted. */
+        @Override
+        public long measure(@NonNull String hostPath, @Nullable Long heldLimit) {
+            long used = usage(hostPath);
+            if (used >= 0) {
+                return used;
+            }
+            setQuota(hostPath, heldLimit);
+            return usage(hostPath);
         }
 
         @Override

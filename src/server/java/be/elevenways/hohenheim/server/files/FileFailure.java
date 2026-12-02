@@ -32,6 +32,15 @@ public enum FileFailure {
     /** The daemon stopped answering for longer than a transfer may stall. */
     STALLED("files_failed_stalled"),
 
+    /** The folder reached its size limit: the write was answered with EDQUOT. */
+    LIMIT_REACHED("files_failed_limit_reached"),
+
+    /** The app's user may not write there: the write was answered with EACCES or EPERM. */
+    NOT_PERMITTED("files_failed_not_permitted"),
+
+    /** The container the operation ran in was killed for lack of memory. */
+    OUT_OF_MEMORY("files_failed_out_of_memory"),
+
     /** Nothing this vocabulary names. */
     UNNAMED("files_failed");
 
@@ -49,14 +58,21 @@ public enum FileFailure {
 
     /**
      * @return the cause of {@code failure}, read along its causes; a full disk is the volume's when the daemon's own
-     *         answer said it anywhere in the chain (a wrapper repeats its words), else the controller's
+     *         answer said it anywhere in the chain (a wrapper repeats its words), else the controller's; a kill for
+     *         memory, a size limit reached and a refused permission are told by the kernel's words for them
      */
     public static @NonNull FileFailure of(@Nullable Throwable failure) {
         FileFailure found = UNNAMED;
         int depth = 0;
         for (Throwable at = failure; at != null && depth++ < CAUSE_DEPTH; at = at.getCause()) {
             String message = at.getMessage() == null ? "" : at.getMessage().toLowerCase(Locale.ROOT);
-            if (message.contains(NO_SPACE)) {
+            if (message.contains("out of memory")) {
+                return OUT_OF_MEMORY;
+            } else if (message.contains("disk quota exceeded")) {
+                return LIMIT_REACHED;
+            } else if (message.contains("permission denied") || message.contains("operation not permitted")) {
+                found = found == UNNAMED || found == STALLED ? NOT_PERMITTED : found;
+            } else if (message.contains(NO_SPACE)) {
                 if (at instanceof DockerClient.ApiException) {
                     return VOLUME_FULL;
                 }

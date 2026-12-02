@@ -444,7 +444,15 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             .as("step 12: THE ASSERTION, its folder exists before anything of it ran").isTrue();
         String imported = FakeDockerDaemon.handleOf(importedId);
         daemon.filesOf(imported).file("/data/world/level.dat", "his world\n").file("/data/eula.txt", "eula=true\n");
-        catchThrowable(() -> new InstanceService().deploy(importedId));
+        // 12b. (R12 B3) An image that runs as its own user (the Velocity proxy's: uid 100) writes the folder the host
+        //      made as root: its first deploy gives the folder ROOT to that user, whatever it holds, never what is
+        //      in it. Red on eb5e8894: a folder holding files kept root's, and the proxy could not write its logs.
+        daemon.runsAs(MINECRAFT_IMAGE, "100:101");
+        try {
+            catchThrowable(() -> new InstanceService().deploy(importedId));
+        } finally {
+            daemon.runsAs(MINECRAFT_IMAGE, null);
+        }
         assertThat(List.of(String.valueOf(daemon.filesOf(imported).text("/data/world/level.dat")),
                 String.valueOf(daemon.filesOf(imported).text("/data/eula.txt"))))
             .as("step 12: his files whole, his own EULA kept").containsExactly("his world\n", "eula=true\n");
@@ -452,6 +460,10 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             .isZero();
         assertThat(InstanceVolumes.unfilled(importedId)).as("step 12: the folder is recorded as filled, by him")
             .isEmpty();
+        assertThat(List.of(String.valueOf(daemon.filesOf(imported).ownerOf("/data")),
+                String.valueOf(daemon.filesOf(imported).ownerOf("/data/world/level.dat"))))
+            .as("step 12b: THE ASSERTION, the folder is the image user's, his file keeps its owner")
+            .containsExactly("100:101", "0:0");
     }
 
     /**
@@ -2085,6 +2097,37 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .doesNotContainKeys("container_port", "port_exposure");
             assertThat(settingsOf(edited)).as("step 3: an operator's edit sticks")
                 .containsEntry("container_port", 25599).doesNotContainKey(PublishedPort.FIELD);
+
+            // 3b. (R12 B4) A proxy starter still on the image it was seeded with (dockcenter/velocity, Velocity
+            //     3.2.0 of 2023, which no 1.21 client joins) runs the maintained itzg/mc-proxy as TYPE=VELOCITY, its
+            //     folder and files moved to that image's /server; no version is named. An operator's image sticks.
+            //     Red on eb5e8894: the starter kept the 2023 image.
+            Row stale = starter(made, GameTemplateSeeder.VELOCITY_PROXY, Map.of("image", "dockcenter/velocity",
+                "tag", "latest", InstanceKindFields.ENVIRONMENT_VARIABLES, Map.of("JAVA_MEMORY", "512M")));
+            int staleId = stale.get(InstanceTemplateModel.ID);
+            InstanceTemplates.declareVolume(staleId, "data", "/data", null, false);
+            Row secret = Models.get(InstanceTemplateFileModel.class).createEmptyRow();
+            secret.set(InstanceTemplateFileModel.TEMPLATE_ID, staleId);
+            secret.set(InstanceTemplateFileModel.CONTAINER_PATH, "/data/forwarding.secret");
+            secret.set(InstanceTemplateFileModel.CONTENT, "{{FORWARDING_SECRET}}");
+            secret.set(InstanceTemplateFileModel.MODE, "0644");
+            Models.get(InstanceTemplateFileModel.class).save(secret);
+            GameTemplateSeeder.declareCurrentVelocity();
+            Map<String, Object> current = settingsOf(stale);
+            assertThat(List.of(String.valueOf(current.get("image")), String.valueOf(current.get("tag"))))
+                .as("step 3b: THE ASSERTION, the maintained proxy image, its newest Velocity")
+                .containsExactly("itzg/mc-proxy", "latest");
+            assertThat(RawValues.map(current.get(InstanceKindFields.ENVIRONMENT_VARIABLES)))
+                .as("step 3b: run as Velocity").isEqualTo(Map.of("TYPE", "VELOCITY", "MEMORY", "512m"));
+            assertThat(List.of(String.valueOf((Object) Models.get(InstanceTemplateVolumeModel.class).find()
+                        .where(InstanceTemplateVolumeModel.TEMPLATE_ID.eq(staleId)).first()
+                        .get(InstanceTemplateVolumeModel.CONTAINER_PATH)),
+                    String.valueOf((Object) Models.get(InstanceTemplateFileModel.class).findById(
+                        secret.get(InstanceTemplateFileModel.ID)).get(InstanceTemplateFileModel.CONTAINER_PATH))))
+                .as("step 3b: its folder and its secret file where that image reads them")
+                .containsExactly("/server", "/server/forwarding.secret");
+            assertThat(settingsOf(edited)).as("step 3b: an operator's proxy keeps its image")
+                .containsEntry("image", "dockcenter/velocity");
 
             // 4. Its wizard is the Ports flow: its game port and a game address, no address of the proxy, no HTTPS.
             String wizard = adminGet("/admin/" + HohenheimSlugs.PUT_ONLINE + "?template="

@@ -70,6 +70,16 @@ public interface VolumeOperations {
     long usage(@NonNull String hostPath);
 
     /**
+     * The volume's use, its backend's accounting switched on first where it is off.
+     *
+     * @param heldLimit the size limit the volume holds now, null for none: switching accounting on keeps it
+     * @return bytes referenced by the volume, or -1 while the backend cannot count it yet
+     */
+    default long measure(@NonNull String hostPath, @Nullable Long heldLimit) {
+        return usage(hostPath);
+    }
+
+    /**
      * Take a point-in-time read-only copy beside the volume.
      *
      * @return the snapshot's host path

@@ -818,12 +818,24 @@ public final class DockerInstanceRuntime
      * as a {@code GET /archive} streams, so an unpack writing into the same container (its execs, its archive PUTs)
      * waited on its own read until the request timed out (seen in SftpJourneyTest on the test daemon, 2026-11-29).
      *
+     * AIDEV-NOTE: a file on one of the container's mounts (an app's folder or volume, where an upload lands) is read
+     * by the daemon's archive API off a never-started reader container beside it, which mounts the same folders read
+     * only ({@link #readThroughReader}): the read then runs in the daemon, outside every container's memory limit,
+     * and holds no lock the writes wait on. An exec's {@code cat} runs inside the container's memory limit, which
+     * counts the page cache of what it reads; a 2.4 GB world read through the 256 MB files sibling on a loop-file
+     * volume root got the sibling killed for memory part way (R12 B1). Only a file in the container's own root
+     * filesystem, which no other container sees, is still read by {@code cat}.
+     *
      * AIDEV-NOTE: the exec writes into a pipe on a thread of its own and this thread reads it; what the reader leaves
      * of the file is drained so the exec ends, and a reader that fails closes the pipe, which ends the exec's write.
      */
     @Override
     public <T> T readFileWhileWriting(@NonNull String handle, @NonNull String path, long maxBytes,
                                       @NonNull StreamRead<T> reading) throws IOException {
+        Map<String, Object> inspect = this.docker.inspectContainer(handle);
+        if (!mountsOver(inspect, path).isEmpty()) {
+            return this.readThroughReader(handle, inspect, path, maxBytes, reading);
+        }
         PipedInputStream in = new PipedInputStream(READ_PIPE_BYTES);
         PipedOutputStream out = new PipedOutputStream(in);
         CompletableFuture<DockerClient.ExecStreamResult> cat = new CompletableFuture<>();
@@ -875,6 +887,74 @@ public final class DockerInstanceRuntime
                 writer.join(2_000);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** @return the container's bind and volume mounts as the daemon reports them, when one of them holds {@code path} */
+    private static @NonNull List<Map<String, Object>> mountsOver(@NonNull Map<String, Object> inspect,
+                                                                @NonNull String path) {
+        List<Map<String, Object>> mounts = new ArrayList<>();
+        boolean holds = false;
+        if (inspect.get("Mounts") instanceof List<?> listed) {
+            for (Object item : listed) {
+                Map<String, Object> mount = RawValues.map(item);
+                String type = String.valueOf(mount.get("Type"));
+                String target = String.valueOf(mount.get("Destination"));
+                if (!"bind".equals(type) && !"volume".equals(type)) {
+                    continue;
+                }
+                mounts.add(mount);
+                holds |= path.startsWith(target.endsWith("/") ? target : target + "/");
+            }
+        }
+        return holds ? mounts : List.of();
+    }
+
+    /**
+     * Reads {@code path} through the daemon's archive API off a never-started container of the same image, labels
+     * and mounts (read only), removed again after the read: its reads run in the daemon, never inside a container's
+     * memory limit, and hold no lock of the container the unpack writes into.
+     */
+    private <T> T readThroughReader(@NonNull String handle, @NonNull Map<String, Object> inspect,
+                                    @NonNull String path, long maxBytes, @NonNull StreamRead<T> reading)
+            throws IOException {
+        Map<String, Object> config = RawValues.map(inspect.get("Config"));
+        Map<String, String> labels = new LinkedHashMap<>();
+        RawValues.map(config.get("Labels")).forEach((key, value) -> labels.put(key, String.valueOf(value)));
+        OwnerLabels.Owner owner = OwnerLabels.parse(labels);
+        if (owner == null) {
+            throw new IOException("Container '" + handle + "' carries no valid owner labels; an unattributable"
+                + " reader container is forbidden by design");
+        }
+        String workload = handle.endsWith("-" + OneShot.FILES.suffix)
+            ? handle.substring(0, handle.length() - OneShot.FILES.suffix.length() - 1) : handle;
+        String reader = OneShot.READER.beside(workload);
+        List<Map<String, Object>> mounts = new ArrayList<>();
+        for (Map<String, Object> mount : mountsOver(inspect, path)) {
+            boolean volume = "volume".equals(mount.get("Type"));
+            mounts.add(Map.of("Type", volume ? "volume" : "bind",
+                "Source", String.valueOf(volume ? mount.get("Name") : mount.get("Source")),
+                "Target", String.valueOf(mount.get("Destination")), "ReadOnly", true));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("Image", config.get("Image"));
+        body.put("Labels", labels);
+        body.put("Entrypoint", List.of("sleep"));
+        body.put("Cmd", List.of("0"));
+        body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "none", "Mounts", mounts)));
+        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(reader, name -> new Object())) {
+            OwnerLabels.removeIfOwnedBy(this.docker, reader, owner.model(), owner.id());
+            try {
+                this.docker.createContainer(reader, body, ContainerHardening.STRICT);
+                return this.docker.readArchiveFile(reader, path, maxBytes, reading);
+            } finally {
+                try {
+                    OwnerLabels.removeIfOwnedBy(this.docker, reader, owner.model(), owner.id());
+                } catch (IOException | RuntimeException kept) {
+                    // The read's own outcome stands; the next read of this app removes the reader first.
+                    Blast.log("FILES: the reader container", reader, "stays until the next read -", kept.getMessage());
+                }
             }
         }
     }
@@ -1007,27 +1087,71 @@ public final class DockerInstanceRuntime
         }
         ArchiveTree.Entry[] next = {tree.next()};
         long[] written = {0};
-        while (next[0] != null) {
-            this.docker.putArchiveEntries(handle, directory, owner, writer -> {
-                long batch = 0;
-                int entries = 0;
-                while (next[0] != null && batch < UNPACK_BATCH_BYTES && entries < UNPACK_BATCH_ENTRIES) {
-                    ArchiveTree.Entry entry = next[0];
-                    switch (entry.kind()) {
-                        case DIRECTORY -> writer.addDirectory(entry.path(), entry.mode(), entry.modified());
-                        case SYMLINK -> writer.addSymlink(entry.path(), entry.linkTarget(), entry.modified());
-                        case FILE -> writer.addFile(entry.path(), entry.size(), entry.mode(), entry.modified(),
-                            tree.body());
-                        case HARDLINK, OTHER -> throw new IOException("Refusing archive entry '" + entry.path()
-                            + "': only files, folders and links are unpacked");
+        try {
+            while (next[0] != null) {
+                this.docker.putArchiveEntries(handle, directory, owner, writer -> {
+                    long batch = 0;
+                    int entries = 0;
+                    while (next[0] != null && batch < UNPACK_BATCH_BYTES && entries < UNPACK_BATCH_ENTRIES) {
+                        ArchiveTree.Entry entry = next[0];
+                        switch (entry.kind()) {
+                            case DIRECTORY -> writer.addDirectory(entry.path(), entry.mode(), entry.modified());
+                            case SYMLINK -> writer.addSymlink(entry.path(), entry.linkTarget(), entry.modified());
+                            case FILE -> writer.addFile(entry.path(), entry.size(), entry.mode(), entry.modified(),
+                                tree.body());
+                            case HARDLINK, OTHER -> throw new IOException("Refusing archive entry '" + entry.path()
+                                + "': only files, folders and links are unpacked");
+                        }
+                        batch += entry.size();
+                        entries++;
+                        written[0] += entry.size();
+                        progress.accept(written[0]);
+                        next[0] = tree.next();
                     }
-                    batch += entry.size();
-                    entries++;
-                    written[0] += entry.size();
-                    progress.accept(written[0]);
-                    next[0] = tree.next();
+                });
+            }
+        } catch (IOException failed) {
+            throw this.killedForMemory(handle, failed);
+        } finally {
+            this.endFilesSibling(handle);
+        }
+    }
+
+    /**
+     * @return {@code failed}, or when the daemon says the container it ran in was killed for lack of memory, an
+     *         IOException saying so in the kernel's words ("out of memory"), which the file failure words read
+     */
+    private @NonNull IOException killedForMemory(@NonNull String handle, @NonNull IOException failed) {
+        try {
+            Map<String, Object> state = RawValues.map(this.docker.inspectContainer(handle).get("State"));
+            if (Boolean.TRUE.equals(state.get("OOMKilled"))) {
+                return new IOException("The container '" + handle + "' was killed: out of memory", failed);
+            }
+        } catch (IOException | RuntimeException uninspected) {
+            failed.addSuppressed(uninspected);
+        }
+        return failed;
+    }
+
+    /**
+     * Ends the files sibling a long file operation ran in, so it does not sleep on beside a stopped app for up to
+     * {@link #FILES_SIBLING_SECONDS} after its work (R12 P6); the next file verb starts one again. A workload's own
+     * handle is left alone.
+     */
+    private void endFilesSibling(@NonNull String handle) {
+        if (!handle.endsWith("-" + OneShot.FILES.suffix)) {
+            return;
+        }
+        synchronized (FILES_SIBLING_LOCKS.computeIfAbsent(handle, name -> new Object())) {
+            try {
+                OwnerLabels.Owner owner = OwnerLabels.parse(RawValues.map(RawValues.map(
+                    this.docker.inspectContainer(handle).get("Config")).get("Labels")));
+                if (owner != null) {
+                    OwnerLabels.removeIfOwnedBy(this.docker, handle, owner.model(), owner.id());
                 }
-            });
+            } catch (IOException | RuntimeException kept) {
+                Blast.log("FILES: the files container", handle, "stays until it sleeps out -", kept.getMessage());
+            }
         }
     }
 
@@ -1262,7 +1386,9 @@ public final class DockerInstanceRuntime
         /** The sibling the file verbs reach a stopped or never-created workload's volumes through. */
         FILES("files"),
         /** The never-started container of the workload's image an empty folder's first files are read from. */
-        SEED("seed");
+        SEED("seed"),
+        /** The never-started container a file on the workload's mounts is read through while it is written. */
+        READER("reader");
 
         private final String suffix;
 
@@ -1355,6 +1481,7 @@ public final class DockerInstanceRuntime
         }
         this.docker.startContainer(sibling);
         this.adoptEmptyVolumeRoots(sibling, spec);
+        this.giveRoots(sibling, spec, spec.binds().values(), FOLDER_ROOT_SCRIPT);
         return sibling;
     }
 
@@ -1383,9 +1510,19 @@ public final class DockerInstanceRuntime
             throw new IOException("Could not empty the folder at '" + root + "': " + emptied.stderr().trim());
         }
     }
-
     /** The most an image may ship at one volume path to be copied into a folder on its first use. */
     static final long SEED_MAX_BYTES = 4L * 1024 * 1024 * 1024;
+
+    /** Gives the named volume at {@code $HH_FM_PATH} to {@code $HH_FM_OWNER} while it holds nothing. */
+    private static final String EMPTY_ROOT_SCRIPT =
+        "[ -n \"$(ls -A \"$HH_FM_PATH\")\" ] || chown \"$HH_FM_OWNER\" \"$HH_FM_PATH\"";
+
+    /**
+     * Gives the folder at {@code $HH_FM_PATH} itself (never what it holds) to {@code $HH_FM_OWNER} while it holds
+     * nothing or still belongs to root, as the host made it.
+     */
+    private static final String FOLDER_ROOT_SCRIPT = "if [ -z \"$(ls -A \"$HH_FM_PATH\")\" ]"
+        + " || [ \"$(stat -c %u \"$HH_FM_PATH\")\" = 0 ]; then chown \"$HH_FM_OWNER\" \"$HH_FM_PATH\"; fi";
 
     /**
      * Gives the root of every EMPTY named volume to the user the workload runs as, the only change this lane makes
@@ -1395,16 +1532,24 @@ public final class DockerInstanceRuntime
      * path (seen in SftpJourneyTest on the test daemon, 2026-11-28: a new volume over an EMPTY image directory owned
      * by uid 1001 came out root-owned), so a non-root game image could neither start on nor be filled
      * through a fresh volume. Only an empty root is given: a volume holding files keeps every owner it has, and
-     * this never runs on the host (the sibling's root is the container's, bounded by its hardening). A Hohenheim
-     * folder is never looked at here: its first use is {@link #fillFirstUse}'s, once.
+     * this never runs on the host (the sibling's root is the container's, bounded by its hardening).
      */
     private void adoptEmptyVolumeRoots(@NonNull String sibling, @NonNull InstanceSpec spec) throws IOException {
-        this.giveEmptyRoots(sibling, spec, spec.volumes().values());
+        this.giveRoots(sibling, spec, spec.volumes().values(), EMPTY_ROOT_SCRIPT);
     }
 
-    /** Gives each of {@code roots} that holds nothing to the user the sibling runs as, unless that is root. */
-    private void giveEmptyRoots(@NonNull String sibling, @NonNull InstanceSpec spec,
-                                @NonNull Collection<String> roots) throws IOException {
+    /**
+     * Gives each of {@code roots} to the user the sibling runs as, unless that is root, where {@code script} says.
+     *
+     * AIDEV-NOTE: a Hohenheim folder ({@link #FOLDER_ROOT_SCRIPT}) is made by the host as root, at its declaration,
+     * so an image that runs as its own user (the Velocity proxy, uid 100) could write neither it nor anything put in
+     * it before its first deploy (R12 B3: "Could not create directory /data/logs"). Its ROOT goes to that user
+     * whenever a container of the app's image mounts it while it still belongs to root, whatever it holds: never
+     * recursively, so files put in keep the owners they were written with (the folder's owner, which a write and an
+     * unpack land as). An image that runs as root, which chowns its data itself (itzg's), is left as it is.
+     */
+    private void giveRoots(@NonNull String sibling, @NonNull InstanceSpec spec, @NonNull Collection<String> roots,
+                           @NonNull String script) throws IOException {
         if (roots.isEmpty()) {
             return;
         }
@@ -1419,12 +1564,11 @@ public final class DockerInstanceRuntime
             if (root == null || root.isBlank()) {
                 continue;
             }
-            DockerClient.ExecResult given = this.docker.exec(sibling, List.of("/bin/sh", "-c",
-                    "[ -n \"$(ls -A \"$HH_FM_PATH\")\" ] || chown \"$HH_FM_OWNER\" \"$HH_FM_PATH\""),
+            DockerClient.ExecResult given = this.docker.exec(sibling, List.of("/bin/sh", "-c", script),
                 List.of("HH_FM_PATH=" + root, "HH_FM_OWNER=" + identity[0] + ":" + identity[1]), "0", null,
                 FILE_SCRIPT_TIMEOUT_MS);
             if (given.exitCode() != 0) {
-                throw new IOException("Could not give the empty volume at '" + root + "' of '" + spec.handle()
+                throw new IOException("Could not give the folder at '" + root + "' of '" + spec.handle()
                     + "' to its user: " + given.stderr().trim());
             }
         }
@@ -1484,7 +1628,7 @@ public final class DockerInstanceRuntime
                     this.copyImageFiles(seed, started, root);
                     filled.add(root);
                 }
-                this.giveEmptyRoots(started, spec, containerPaths);
+                this.giveRoots(started, spec, containerPaths, FOLDER_ROOT_SCRIPT);
                 return filled;
             } catch (IOException | RuntimeException failed) {
                 // A folder half filled is emptied where the daemon still can; one that is not stays recorded as begun.

@@ -45,7 +45,7 @@ expect "the unit boots from a class-data archive beside the jar" "$PLAN" "class-
 expect "runs migrations" "$PLAN" "--run-migrations"
 expect "prints the setup step" "$PLAN" "redirects to /setup"
 expect "no docker without a docker role" "$PLAN" "docker-ce" no
-expect "no volume root without the flag" "$PLAN" "--volume-root-size not given"
+expect "no volume root without the flag" "$PLAN" "neither --volume-root nor --volume-root-size given"
 expect "dns role handles port 53" "$PLAN" "Port 53"
 expect "no swap without the flag" "$PLAN" "--swap not given"
 expect "the panel listener is loopback by default" "$PLAN" "panel listener: 127.0.0.1:3000"
@@ -88,8 +88,24 @@ expect "adds the nofail fstab entry" "$PLAN" "loop,defaults,nofail"
 expect "no dns work without the dns role" "$PLAN" "dns role not requested"
 expect "an app role checks and admits the local host after migrating" "$PLAN" "--check-local-host"
 expect "the next steps answer the check's outcome" "$PLAN" "--check-local-host runs every check on the local host"
-PLAN="$(plan_of --roles instances --volume-root /srv/volumes)"
+expect "the loop file is said to be one, with the production way" "$PLAN" "btrfs LOOP FILE"
+expect "the volume root's size accounting is switched on" "$PLAN" "btrfs quota enable /opt/hohenheim/data/volumes"
+expect "the next steps name the loop file and the real disk" "$PLAN" "mount a btrfs partition or disk at"
+expect "the next steps use the server tools" "$PLAN" "host_set posture" no
+expect "no retired host tool names" "$PLAN" "host_admission_set" no
+expect "SFTP stays off without --sftp" "$PLAN" "SFTP for app files is off"
+PLAN="$(plan_of --roles instances --volume-root /srv/volumes --volume-root-size 4)"
 expect "--volume-root is baked into the helper plan" "$PLAN" "write /usr/local/libexec/hohenheim/hohenheim-helper"
+expect "a loop file goes at the given root" "$PLAN" "mount /srv/volumes"
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --volume-root "$WORK" 2>&1)"; then
+    no "a volume root with no btrfs or ZFS mounted there is refused"
+else
+    expect "a volume root with no btrfs or ZFS mounted there is refused in words" "$OUT" "is not a mounted btrfs or ZFS filesystem"
+    expect "before anything changed" "$OUT" "Nothing was changed"
+fi
+PLAN="$(plan_of --roles instances --volume-root-size 4 --sftp --prefix "$WORK/sftp")"
+expect "--sftp seeds SFTP on" "$PLAN" "SFTP for app files: on"
+expect "and the next steps name the login" "$PLAN" "signs in as <its e-mail>.<app code>"
 if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --volume-root "/srv/it's" 2>&1)"; then
     no "a volume root the helper cannot carry verbatim is refused"
 else

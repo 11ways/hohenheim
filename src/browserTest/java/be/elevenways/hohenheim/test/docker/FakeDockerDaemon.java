@@ -510,6 +510,18 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         this.shipped.computeIfAbsent(image, key -> new ArrayList<>()).add(new Shipped(path, text, owner, mode));
     }
 
+    /** image reference -> the user ("uid:gid") its image runs as, where that is not root; see {@link #runsAs}. */
+    private final Map<String, String> imageUsers = new ConcurrentHashMap<>();
+
+    /** The image runs as {@code user} ("uid:gid") instead of root, as the Velocity proxy's image does; null: root. */
+    public void runsAs(@NonNull String image, @Nullable String user) {
+        if (user == null) {
+            this.imageUsers.remove(image);
+        } else {
+            this.imageUsers.put(image, user);
+        }
+    }
+
     /**
      * The daemon's default address pools hand out {@code count} more networks: a create past that which names no
      * subnet is refused as Docker refuses it, with HTTP 400 "all predefined address pools have been fully subnetted".
@@ -1054,6 +1066,18 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                     }
                 }
                 filled.add(root);
+            }
+            // As the real driver: a folder the host made (root's, or empty) goes to the user an image that runs as
+            // its own user runs as, the folder itself only, whatever it holds.
+            String user = FakeDockerDaemon.this.imageUsers.get(spec.image());
+            for (String root : containerPaths) {
+                if (user != null && (!held.exists(root) || "0:0".equals(held.ownerOf(root))
+                        || !held.holdsAnythingUnder(root))) {
+                    if (!held.exists(root)) {
+                        held.directory(root);
+                    }
+                    held.owned(root, user, 0755);
+                }
             }
             return filled;
         }

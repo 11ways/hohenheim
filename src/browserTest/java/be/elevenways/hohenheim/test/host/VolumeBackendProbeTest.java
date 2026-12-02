@@ -5,6 +5,7 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -69,6 +70,26 @@ class VolumeBackendProbeTest {
         assertThat(classify("").backend())
             .as("step 4: empty probe output is not a filesystem")
             .isEqualTo(VolumeBackend.NONE);
+
+        // 5. (R12 B2) A btrfs root says whether it counts what its folders hold. Off, the check warns in words with
+        //    the command that switches it on; on, it passes; a root whose accounting was not read, or another
+        //    filesystem, says nothing. Red on eb5e8894: nothing read it, and a fresh root's first limit went unjudged.
+        VolumeBackends.Detection off = classify("/data\nbtrfs\nrw,relatime\naccounting=off");
+        assertThat(List.of(off.backend(), String.valueOf(off.accounting()), off.detail()))
+            .as("step 5: the accounting line is no mount option")
+            .containsExactly(VolumeBackend.BTRFS, "false", "path=/data fstype=btrfs options=rw,relatime");
+        HostPreflight.Check warned = VolumeBackends.accountingCheck(off);
+        assertThat(List.of(warned.name(), warned.status())).as("step 5: off warns")
+            .containsExactly(VolumeBackends.ACCOUNTING_CHECK, HostPreflight.STATUS_WARN);
+        assertThat(warned.detail()).as("step 5: THE ASSERTION, in words with the command that switches it on")
+            .contains("counts nothing yet").contains("sudo btrfs quota enable '/data'");
+        assertThat(VolumeBackends.accountingCheck(classify("/data\nbtrfs\nrw\naccounting=on")).status())
+            .as("step 5: on passes").isEqualTo(HostPreflight.STATUS_PASS);
+        assertThat(VolumeBackends.accountingCheck(classify("/data\nbtrfs\nrw"))).as("step 5: unread says nothing")
+            .isNull();
+        assertThat(VolumeBackends.accountingCheck(classify("/data\nzfs\nrw"))).as("step 5: nor does zfs").isNull();
+        assertThat(HostPreflight.declaredCheck(VolumeBackends.ACCOUNTING_CHECK))
+            .as("step 5: a check the batteries keep, worded and with its fix").isTrue();
     }
 
     @Test

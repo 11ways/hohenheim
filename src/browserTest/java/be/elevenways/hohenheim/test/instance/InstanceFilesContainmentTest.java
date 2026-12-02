@@ -224,6 +224,19 @@ class InstanceFilesContainmentTest {
                 .as("step 6c: the controller's own disk filled").isEqualTo("files_failed_controller_full");
             assertThat(FileFailure.of(new IOException("Docker archive download timed out after 600000ms")).words()
                 .key()).as("step 6c: the daemon stalled").isEqualTo("files_failed_stalled");
+            // 6d. (R12 B1/P9) A kill for memory of the container it ran in, a folder at its size limit and a write the
+            //     app's user may not make each say their cause, never "a cause Hohenheim does not recognise". Red on
+            //     eb5e8894: all three read files_failed.
+            assertThat(List.of(
+                    FileFailure.of(new IOException("The container 'x-files' was killed: out of memory",
+                        new IOException("Tar entry truncated with 327017 bytes missing"))).words().key(),
+                    FileFailure.of(new IOException("File operation failed inside 'x' (exit 1): write: Disk quota"
+                        + " exceeded")).words().key(),
+                    FileFailure.of(new IOException("File operation failed inside 'x' (exit 1): mkdir: can't create"
+                        + " directory '/data/plugins': Permission denied")).words().key()))
+                .as("step 6d: THE ASSERTION, each cause in its own words")
+                .containsExactly("files_failed_out_of_memory", "files_failed_limit_reached",
+                    "files_failed_not_permitted");
 
             // 7. A same-named FOREIGN container refuses EVERY mutating verb, rename and
             //    delete included (they used to carry no owner check at all).

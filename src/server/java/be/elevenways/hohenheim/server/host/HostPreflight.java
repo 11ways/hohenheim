@@ -78,7 +78,8 @@ public final class HostPreflight {
      */
     public static final Set<String> DOCKER_BATTERY = Set.of("daemon", "api_version",
         CONTAINER_KERNEL_CHECK, "cgroup_pids_controller", "pids_limit_enforced", "seccomp",
-        "no_new_privs", "userns_remap", "lsm", "network_headroom", "nftables", PrivilegedHelperCheck.NAME);
+        "no_new_privs", "userns_remap", "lsm", "network_headroom", "nftables", PrivilegedHelperCheck.NAME,
+        VolumeBackends.ACCOUNTING_CHECK);
 
     /**
      * One named probe. Only {@code required} checks decide the verdict.
@@ -147,7 +148,8 @@ public final class HostPreflight {
         // The volume backend is a property of the host's FILESYSTEM, not of its daemon, so
         // it is probed for both runtimes before the daemon battery branches. Its own
         // failures are stored as `unchecked` (VolumeBackends.probe), never thrown.
-        VolumeBackends.store(server, VolumeBackends.probe(server));
+        VolumeBackends.Detection volumes = VolumeBackends.probe(server);
+        VolumeBackends.store(server, volumes);
         Report report;
         // The runtime declaration is DATA on the record: an Incus host gets the Incus
         // battery through the same store funnel, never a Docker probe aimed at it.
@@ -169,6 +171,10 @@ public final class HostPreflight {
             store(serverName, report, DOCKER_BATTERY);
         }
         PrivilegedHelperCheck.askAndStore(server);
+        Row probed = Models.get(HostModel.class).findByName(serverName);
+        if (probed != null) {
+            storeCheck(probed, VolumeBackends.ACCOUNTING_CHECK, VolumeBackends.accountingCheck(volumes));
+        }
         if (report.daemonFailure() == null && report.check("daemon") != null) {
             DiskSpace disk = HostDisk.measure(serverName);
             if (disk != null) {

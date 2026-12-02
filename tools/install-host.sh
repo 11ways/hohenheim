@@ -29,6 +29,9 @@ MAIN_URL=""
 ADMIN_EMAIL=""
 VOLUME_ROOT_GB=""
 VOLUME_ROOT_DIR=""
+VOLUME_ROOT_GIVEN="no"
+SFTP_ON="no"
+SFTP_SEEDED="no"
 SWAP_SIZE=""
 WITH_DOCKER="no"
 DRY_RUN="no"
@@ -89,10 +92,18 @@ Options:
   --admin-email <address>   Let's Encrypt registration address
   --with-docker             install Docker CE from Docker's apt repo (implied by
                             the instances/databases/stacks roles)
-  --volume-root-size <GB>   create the btrfs loop-file volume root (at --volume-root)
-  --volume-root <dir>       the volume root the privileged helper confines volume work to
+  --volume-root <dir>       where app folders live: for production a btrfs (or ZFS)
+                            filesystem on its own partition or disk, MOUNTED there
+                            before this script runs (mkfs.btrfs /dev/<partition>, an
+                            fstab line, mount <dir>); refused when nothing of the kind is
+                            mounted there. The privileged helper confines volume work to it
                             (default <prefix>/data/volumes; must equal storage.volume_root
                             when that setting is set)
+  --volume-root-size <GB>   instead make the volume root a btrfs LOOP FILE of this size
+                            on this host's own disk (at --volume-root): for trying
+                            Hohenheim out, not for production
+  --sftp                    switch SFTP for app files on (hohenheim.sftp.enabled in a
+                            freshly seeded local.dry); otherwise it is off
   --swap <size>             create a swapfile of this size (e.g. 2G) with vm.swappiness=10
   --panel-port <port>       admin listener port (default 3000)
   --panel-bind <addr>       admin listener address (default 127.0.0.1; the panel
@@ -128,7 +139,8 @@ while [ $# -gt 0 ]; do
         --main-url) MAIN_URL="${2:-}"; shift 2 ;;
         --admin-email) ADMIN_EMAIL="${2:-}"; shift 2 ;;
         --volume-root-size) VOLUME_ROOT_GB="${2:-}"; shift 2 ;;
-        --volume-root) VOLUME_ROOT_DIR="${2:-}"; shift 2 ;;
+        --volume-root) VOLUME_ROOT_DIR="${2:-}"; VOLUME_ROOT_GIVEN="yes"; shift 2 ;;
+        --sftp) SFTP_ON="yes"; shift ;;
         --swap) SWAP_SIZE="${2:-}"; shift 2 ;;
         --panel-port) PANEL_PORT="${2:-}"; shift 2 ;;
         --panel-bind) PANEL_BIND="${2:-}"; shift 2 ;;
@@ -201,6 +213,15 @@ for root_dir in "$VOLUME_ROOT_DIR" "$SPAMSERVICE_ROOT"; do
         *[!A-Za-z0-9._/-]*|*//*|*/|*/./*|*/../*) fail "'$root_dir' must be a plain absolute path ([A-Za-z0-9._/-])" ;;
     esac
 done
+
+# A volume root given without a loop file to make there must be a real btrfs or ZFS filesystem mounted at it
+# BEFORE anything changes: a plain folder there gives every app folder no size limit and no snapshot.
+if [ "$HELPER_ONLY" = "no" ] && [ "$VOLUME_ROOT_GIVEN" = "yes" ] && [ -z "$VOLUME_ROOT_GB" ]; then
+    root_type="$(stat -f -c %T "$VOLUME_ROOT_DIR" 2>/dev/null || true)"
+    if ! mountpoint -q "$VOLUME_ROOT_DIR" 2>/dev/null || { [ "$root_type" != btrfs ] && [ "$root_type" != zfs ]; }; then
+        fail "--volume-root $VOLUME_ROOT_DIR is not a mounted btrfs or ZFS filesystem (found: ${root_type:-nothing there}). Nothing was changed. Make a btrfs filesystem on a spare partition or disk and mount it there first (mkfs.btrfs /dev/<partition>, an fstab line, mount $VOLUME_ROOT_DIR), then run this again; or add --volume-root-size <GB> to make a loop file there instead, for trying Hohenheim out."
+    fi
+fi
 JAR_TARGET="$PREFIX/hohenheim-server.jar"
 CDS_ARCHIVE="$PREFIX/hohenheim-server.jsa"
 UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
@@ -269,7 +290,8 @@ if [ "$WITH_DOCKER" = "yes" ] && ! command -v docker >/dev/null 2>&1; then
     DOCKER_MISSING="yes"
 fi
 BTRFS_MISSING="no"
-if [ -n "$VOLUME_ROOT_GB" ] && ! dpkg -s btrfs-progs >/dev/null 2>&1; then
+if { [ -n "$VOLUME_ROOT_GB" ] || [ "$(stat -f -c %T "$VOLUME_ROOT_DIR" 2>/dev/null || true)" = btrfs ]; } \
+        && ! dpkg -s btrfs-progs >/dev/null 2>&1; then
     BTRFS_MISSING="yes"
 fi
 TO_INSTALL="$BASE_MISSING"
@@ -1000,42 +1022,53 @@ else
     skip "no spamservice account needed for these roles"
 fi
 
-# --- 8. btrfs volume root ---------------------------------------------------
+# --- 8. volume root ---------------------------------------------------------
 
-step "Volume root (btrfs)"
+step "Volume root"
 VOLUME_IMAGE="$PREFIX/volumes.btrfs"
 VOLUME_MOUNT="$VOLUME_ROOT_DIR"
-if [ -z "$VOLUME_ROOT_GB" ]; then
-    skip "--volume-root-size not given"
+if [ -z "$VOLUME_ROOT_GB" ] && [ "$VOLUME_ROOT_GIVEN" = "no" ]; then
+    skip "neither --volume-root nor --volume-root-size given: apps get no folders until a btrfs or ZFS filesystem is mounted at $VOLUME_MOUNT"
 else
     if [ "$BTRFS_MISSING" = "no" ]; then
-        skip "btrfs-progs present"
+        skip "btrfs-progs present or not needed"
     else
         run apt-get install -y -qq btrfs-progs
     fi
-    if [ -f "$VOLUME_IMAGE" ]; then
-        skip "$VOLUME_IMAGE exists"
+    if [ -z "$VOLUME_ROOT_GB" ]; then
+        info "volume root: $VOLUME_MOUNT, a mounted $(stat -f -c %T "$VOLUME_MOUNT" 2>/dev/null || true) filesystem"
     else
-        run truncate -s "${VOLUME_ROOT_GB}G" "$VOLUME_IMAGE"
-        run mkfs.btrfs -q "$VOLUME_IMAGE"
+        info "the volume root is a ${VOLUME_ROOT_GB} GB btrfs LOOP FILE, $VOLUME_IMAGE, on this host's own disk: for trying Hohenheim out. For production, mount a btrfs partition or disk at $VOLUME_MOUNT and run this with --volume-root $VOLUME_MOUNT and no --volume-root-size."
+        if [ -f "$VOLUME_IMAGE" ]; then
+            skip "$VOLUME_IMAGE exists"
+        else
+            run truncate -s "${VOLUME_ROOT_GB}G" "$VOLUME_IMAGE"
+            run mkfs.btrfs -q "$VOLUME_IMAGE"
+        fi
+        # The image holds every tenant volume; a 0644 image lets any local user read all of
+        # them past the 0750 on the mounted subvolumes.
+        run chmod 0600 "$VOLUME_IMAGE"
+        if [ -d "$VOLUME_MOUNT" ]; then
+            skip "$VOLUME_MOUNT exists"
+        else
+            run install -d -o root -g root -m 0755 "$VOLUME_MOUNT"
+        fi
+        if grep -qF "$VOLUME_IMAGE $VOLUME_MOUNT" /etc/fstab 2>/dev/null; then
+            skip "fstab entry present"
+        else
+            run bash -c "printf '%s %s btrfs loop,defaults,nofail 0 0\n' '$VOLUME_IMAGE' '$VOLUME_MOUNT' >> /etc/fstab"
+        fi
+        if mountpoint -q "$VOLUME_MOUNT" 2>/dev/null; then
+            skip "$VOLUME_MOUNT already mounted"
+        else
+            run mount "$VOLUME_MOUNT"
+        fi
     fi
-    # The image holds every tenant volume; a 0644 image lets any local user read all of
-    # them past the 0750 on the mounted subvolumes.
-    run chmod 0600 "$VOLUME_IMAGE"
-    if [ -d "$VOLUME_MOUNT" ]; then
-        skip "$VOLUME_MOUNT exists"
-    else
-        run install -d -o root -g root -m 0755 "$VOLUME_MOUNT"
-    fi
-    if grep -qF "$VOLUME_IMAGE $VOLUME_MOUNT" /etc/fstab 2>/dev/null; then
-        skip "fstab entry present"
-    else
-        run bash -c "printf '%s %s btrfs loop,defaults,nofail 0 0\n' '$VOLUME_IMAGE' '$VOLUME_MOUNT' >> /etc/fstab"
-    fi
-    if mountpoint -q "$VOLUME_MOUNT" 2>/dev/null; then
-        skip "$VOLUME_MOUNT already mounted"
-    else
-        run mount "$VOLUME_MOUNT"
+    # A btrfs volume root counts what each folder holds only with its quota accounting on, and a fresh one has it
+    # off: a size limit could not be judged against a folder's use (R12 B2). This is the one place a volume root is
+    # prepared, so it is switched on here; enabling it again is a no-op. Hohenheim's host check says when it is off.
+    if [ -n "$VOLUME_ROOT_GB" ] || [ "$(stat -f -c %T "$VOLUME_MOUNT" 2>/dev/null || true)" = btrfs ]; then
+        run btrfs quota enable "$VOLUME_MOUNT"
     fi
     # ROOT-owned, 0755: every volume directory below it is created and handed out by the
     # privileged helper, and a root owned by the service user would let that user rename
@@ -1157,8 +1190,19 @@ else
             \"nftables_ssh_ports\": \"22\",
             \"ssh_watch_enabled\": $role_firewall,
             \"auto_ban_ttl_hours\": 24
+        },
+        \"sftp\": {
+            \"enabled\": $([ "$SFTP_ON" = yes ] && printf true || printf false)
         }
     }"
+fi
+# SFTP is host power (a port, and who reaches a host's files), so only this host's operator switches it: --sftp
+# here, or the local.dry line the next steps name. An existing local.dry is never rewritten.
+if [ "$SFTP_ON" = "yes" ] && [ -f "$SETTINGS_DIR/local.dry" ]; then
+    info "--sftp: local.dry exists and is never rewritten; switch SFTP on in it as the next steps say"
+elif [ "$SFTP_ON" = "yes" ] && [ -n "$LOCAL_HOHENHEIM_BLOCK" ]; then
+    info "SFTP for app files: on (hohenheim.sftp.enabled in local.dry)"
+    SFTP_SEEDED="yes"
 fi
 
 seed_settings "$SETTINGS_DIR/local.dry" 0600 "{
@@ -1399,16 +1443,16 @@ fi
 case "$LOCAL_HOST" in
     admitted) LOCAL_HOST_NEXT="   3. The local host passed its checks and is admitted (--check-local-host above). Its
       posture is \"Trusted only\": it takes your own apps and refuses other people's. To
-      host other accounts' or projects' apps too: host_set posture=shared_container, then
+      host other accounts' or projects' apps too: server_set posture=shared_container, then
       acknowledge that posture on the host page." ;;
     planned) LOCAL_HOST_NEXT="   3. --check-local-host runs every check on the local host after migrating and admits
       it when the required ones pass; \"Trusted only\" then takes your own apps and refuses
       other people's. A refusal names each check that failed." ;;
     refused) LOCAL_HOST_NEXT="   3. The local host is NOT admitted (why is named above). Fix it, then
-      Hosts > local > Check and admit (tool: host_admission_set state=admitted).
+      Hosts > local > Check and admit (tool: server_admission_set state=admitted).
       Once admitted, \"Trusted only\" takes your own apps and refuses other people's." ;;
     *) LOCAL_HOST_NEXT="   3. The local host was not checked by this run. Hosts > local shows whether it takes
-      apps; Check and admit there (tool: host_admission_set state=admitted) admits it." ;;
+      apps; Check and admit there (tool: server_admission_set state=admitted) admits it." ;;
 esac
 
 # --- 15. service ------------------------------------------------------------
@@ -1462,6 +1506,28 @@ fi
 # --- 16. what the operator still has to do ----------------------------------
 
 step "Next steps"
+if [ "$SFTP_SEEDED" = "yes" ] || /usr/bin/grep -A1 -F '"sftp": {' "$SETTINGS_DIR/local.dry" 2>/dev/null \
+        | /usr/bin/grep -qF '"enabled": true'; then
+    SFTP_NEXT="   4. SFTP for app files is on (port 2022 unless hohenheim.sftp.port says otherwise). An account
+      signs in as <its e-mail>.<app code> (owner@example.org.AP1) with an API key as its password, or
+      with its SSH key; an app's read names its own login and port."
+else
+    SFTP_NEXT="   4. SFTP for app files is off. Only this host's operator turns it on: run this script again
+      with --sftp on a fresh install, or set \"hohenheim\": { \"sftp\": { \"enabled\": true } } in
+      $PREFIX/settings/local.dry, then: systemctl restart $SERVICE_NAME
+      Accounts then sign in with an SFTP password (an API key) or their SSH key, with
+      the files.read / files.write rights they hold on an app."
+fi
+if [ -n "$VOLUME_ROOT_GB" ]; then
+    VOLUME_NEXT="   5. App folders live in $VOLUME_IMAGE, a ${VOLUME_ROOT_GB} GB loop FILE on this host's own disk.
+      For production, mount a btrfs partition or disk at $VOLUME_ROOT_DIR instead and run this
+      script with --volume-root $VOLUME_ROOT_DIR (no --volume-root-size)."
+elif [ "$VOLUME_ROOT_GIVEN" = "yes" ]; then
+    VOLUME_NEXT="   5. App folders live on the filesystem mounted at $VOLUME_ROOT_DIR, its size accounting on."
+else
+    VOLUME_NEXT="   5. No volume root was prepared: apps get no folders until a btrfs partition or disk is
+      mounted at $VOLUME_ROOT_DIR and this script runs again with --volume-root $VOLUME_ROOT_DIR."
+fi
 cat <<NEXT
    1. Create the first administrator through the panel's own setup page:
         http://127.0.0.1:$PANEL_PORT/    (redirects to /setup while no user exists)
@@ -1473,12 +1539,9 @@ cat <<NEXT
         cd $PREFIX && sudo -u $SERVICE_USER $JAVA_BIN -jar $JAR_TARGET --build-info
 $LOCAL_HOST_NEXT
       app_create_from_template's refusal names each host and why it takes no app.
-   4. SFTP for app files is off. Only this host's operator turns it on, here:
-        "hohenheim": { "sftp": { "enabled": true } } in $PREFIX/settings/local.dry,
-        then: systemctl restart $SERVICE_NAME
-      Accounts then sign in with an SFTP password (an API key) or their SSH key, with
-      the files.read / files.write rights they hold on an app.
-   5. Roles that need more than this script:
+$SFTP_NEXT
+$VOLUME_NEXT
+   6. Roles that need more than this script:
       - registrar glue / NS delegation for any zone this host serves
       - the provider firewall panel (open 53 udp+tcp, 80, 443; keep $PANEL_PORT closed)
       - adding this host as a DNS peer on the existing primary

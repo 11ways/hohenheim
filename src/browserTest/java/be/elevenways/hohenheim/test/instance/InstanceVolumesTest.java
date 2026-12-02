@@ -303,6 +303,38 @@ class InstanceVolumesTest {
             assertThat(FakeHostVolumes.SEEN).as("step 5b: and its folder never took the lower one")
                 .doesNotContain("quota " + journeyPath + " " + 1024L * 1024L);
 
+            // 5c. (R12 B2) On a fresh volume root its storage counts nothing yet: the lower limit switches the
+            //     folder's accounting on through the limit's own verb, keeping the limit it holds, and is judged on
+            //     the count. Red on eb5e8894: an uncounted folder took the limit, which locked a running world.
+            FakeHostVolumes.accounting = FakeHostVolumes.Accounting.OFF;
+            FakeHostVolumes.SEEN.clear();
+            Throwable uncounted = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                    VolumeOperations.UPDATE, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+                .subjectKeys(List.of(key)).expectedVersion(current.get(InstanceVolumeModel.VERSION))
+                .patch(Map.of("size_limit_mb", 1))));
+            assertThat(uncounted).as("step 5c: THE ASSERTION, refused once counted").isInstanceOf(Violations.class);
+            var counted = ((Violations) uncounted).all().getFirst().message();
+            assertThat(List.of(counted.key(), String.valueOf(counted.args().get("used"))))
+                .as("step 5c: naming the size it was counted at")
+                .containsExactly("volume_limit_below_used", String.valueOf(2L * 1024 * 1024));
+            assertThat(FakeHostVolumes.SEEN).as("step 5c: its accounting was switched on keeping the limit it holds")
+                .contains("quota " + journeyPath + " " + 128L * 1024L * 1024L)
+                .doesNotContain("quota " + journeyPath + " " + 1024L * 1024L);
+
+            // 5d. Storage that cannot count it yet refuses in words, never takes the limit.
+            FakeHostVolumes.accounting = FakeHostVolumes.Accounting.OFF_NEVER_COUNTS;
+            Throwable unknown = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                    VolumeOperations.UPDATE, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+                .subjectKeys(List.of(key)).expectedVersion(current.get(InstanceVolumeModel.VERSION))
+                .patch(Map.of("size_limit_mb", 1))));
+            FakeHostVolumes.accounting = FakeHostVolumes.Accounting.ON;
+            assertThat(unknown).as("step 5d: refused").isInstanceOf(Violations.class);
+            assertThat(MicrocopyText.say(((Violations) unknown).all().getFirst().message()))
+                .as("step 5d: THE ASSERTION, saying its use is not known yet and nothing changed")
+                .contains("journey").contains("not known yet").contains("Nothing was changed");
+            assertThat(volumes.findById(created.value()).get(InstanceVolumeModel.QUOTA_BYTES))
+                .as("step 5d: the stored limit stays").isEqualTo(128L * 1024L * 1024L);
+
             // 6. A volume declared overwritten in place (no copy-on-write) on a btrfs host: its folder is made so
             //    before its first file, and its read and row say it.
             setBackend(VolumeBackend.BTRFS);
