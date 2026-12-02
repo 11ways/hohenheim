@@ -20,19 +20,24 @@ import be.elevenways.hohenheim.server.cms.CertificateOperationHandlers;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.dns.InternalDnsTxtPublisher;
 import be.elevenways.hohenheim.server.game.GameDomains;
+import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.tls.CommandDnsTxtPublisher;
 import be.elevenways.hohenheim.server.upstream.kinds.DevNamespaceUpstreamKind;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.SlugText;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.cms.SubjectTag;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.zenit.common.orm.RecordRef;
+import be.elevenways.zenit.common.orm.behaviour.SoftDeleteBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
@@ -40,6 +45,7 @@ import be.elevenways.zenit.common.security.AccessChanged;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.http.HostPattern;
 import be.elevenways.zenit.server.security.AccessChanges;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -47,6 +53,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.LinkedHashSet;
@@ -64,11 +72,18 @@ import java.util.regex.Pattern;
  * AIDEV-NOTE: the namespace is an ordinary dev-namespace site whose MANAGE grant the person holds and whose one
  * domain row is {@code *.<handle>.<base>}, so the proxy routes it exactly as an unowned namespace (one label under the
  * wildcard) and an admin sees it in the sites list. Every refusal comes BEFORE the first write: the base must be set,
- * the handle free, and the base's zone either served here as primary (its wildcard address rows are written here,
+ * the handle free, the base's zone either served here as primary (its wildcard address rows are written here,
  * because once _acme-challenge.<handle>.<base> exists a parent wildcard no longer answers below <handle>) or published
- * by the operator's DNS hook. The writes run as the system (the person may not author sites or domains), with the
- * creation owner pinned to the person; the certificate is the existing DNS-01 order, placed after the commit in the
- * background, only while Let's Encrypt is on and no certificate covers the wildcard yet.
+ * by the operator's DNS hook, and a zone served here needs the server's declared public address (HostModel's
+ * public_ipv4/6, the one source every generated address row reads) unless a hand-written record already answers the
+ * wildcard, and no foreign record may stand at its name. The writes run as the system (the person may not author sites
+ * or domains), with the creation owner pinned to the person; the certificate is the existing DNS-01 order, placed
+ * after the commit in the background, only while Let's Encrypt is on and no certificate covers the wildcard yet. What
+ * the DNS ended as is told to the caller beside the result (OperationTold), never left silent.
+ *
+ * AIDEV-NOTE: a standing namespace's ensure publishes its address rows again (idempotent: nothing is written when they
+ * stand as they should), so a namespace made before it had them is repaired by the next ensure, which the tunnel runs
+ * on every registration of a personal key.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -77,6 +92,11 @@ public final class DevNamespaces {
 
     /** One DNS label: what a handle and a claimed name each are. */
     private static final Pattern LABEL = Pattern.compile("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$");
+
+    /** The address record type each declared public address of the server answers as. */
+    private static final Map<String, StringField> DECLARED_ADDRESSES = declaredAddresses();
+
+    private static volatile boolean installed;
 
     private DevNamespaces() {
     }
@@ -128,10 +148,12 @@ public final class DevNamespaces {
     }
 
     /**
-     * Makes the person's namespace when it is missing or no longer matches his handle and the base, and answers it.
+     * Makes the person's namespace when it is missing or no longer matches his handle and the base, and answers it; a
+     * standing one has its address rows published again.
      *
-     * @throws DomainRefusal when the base is unset, the handle is not free, or the base's zone is neither served here
-     *                       nor published by the DNS hook; nothing is written then
+     * @throws DomainRefusal when the base is unset, the handle is not free, the base's zone is neither served here nor
+     *                       published by the DNS hook, or its address rows cannot be published (planAddresses); nothing
+     *                       is written then
      */
     public static @NonNull Namespace ensure(@NonNull UUID accountId) {
         String base = requireBase();
@@ -140,6 +162,9 @@ public final class DevNamespaces {
             : defaultHandle(accountId);
         Namespace standing = standing(handleRow, base);
         if (standing != null) {
+            AddressPlan plan = planAddresses(standing.siteId(), handle, base);
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.DEV_NAMESPACE,
+                () -> publishAddresses(standing.siteId(), plan));
             return standing;
         }
         Row stored = handleRow == null ? null : siteOf(handleRow);
@@ -149,16 +174,19 @@ public final class DevNamespaces {
                 HohenheimMicrocopy.DEV_SESSIONS.of("dev_namespace_disabled"));
         }
         String publisher = requirePublishable(handle, base);
+        AddressPlan plan = planAddresses(stored == null ? null : stored.get(SiteModel.ID), handle, base);
         return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.DEV_NAMESPACE,
-            () -> write(accountId, handleRow, handle, base, publisher));
+            () -> write(accountId, handleRow, handle, base, publisher, plan));
     }
 
     /**
-     * Changes the person's handle, moving his namespace when one stands: its domain row, its DNS rows and its
-     * certificate follow, and the tunnels served under the old handle close (the domain write asks them again).
+     * Changes the person's handle, moving his namespace when one stands: its site's name, its domain row, its DNS rows
+     * and its certificate follow, the old wildcard's certificate is retired once nothing uses it, and the tunnels
+     * served under the old handle close (the domain write asks them again).
      *
      * @throws DomainRefusal when the handle is no DNS label or is another person's, or a standing namespace cannot be
-     *                       moved (no base, a zone neither served nor published); nothing is written then
+     *                       moved (no base, a zone neither served nor published, no address to publish, a foreign
+     *                       record at the new name); nothing is written then
      */
     public static @NonNull Microcopy changeHandle(@NonNull UUID accountId, @Nullable String requested) {
         String handle = requested == null ? "" : requested.trim().toLowerCase(Locale.ROOT);
@@ -169,12 +197,18 @@ public final class DevNamespaces {
         requireFree(handle, accountId);
         Row handleRow = handleRowOf(accountId);
         String base = baseDomain();
-        boolean moves = handleRow != null && siteOf(handleRow) != null;
-        if (moves) {
+        Row site = handleRow == null ? null : siteOf(handleRow);
+        if (site != null) {
             String required = requireBase();
             String publisher = requirePublishable(handle, required);
-            ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.DEV_NAMESPACE,
-                () -> write(accountId, handleRow, handle, required, publisher));
+            int siteId = Objects.requireNonNull(site.get(SiteModel.ID));
+            AddressPlan plan = planAddresses(siteId, handle, required);
+            String leaving = wildcardOf(siteId);
+            Namespace moved = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.DEV_NAMESPACE,
+                () -> write(accountId, handleRow, handle, required, publisher, plan));
+            if (leaving != null && !leaving.equals(moved.wildcard())) {
+                retireCertificatesAfterCommit(leaving);
+            }
         } else {
             ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.DEV_NAMESPACE, () -> {
                 Row row = handleRow != null ? handleRow : newHandleRow(accountId);
@@ -342,15 +376,17 @@ public final class DevNamespaces {
 
     /** The writes, as the system: the handle row, the site the person owns, its domain row, its DNS rows. */
     private static @NonNull Namespace write(@NonNull UUID accountId, @Nullable Row stored, @NonNull String handle,
-                                            @NonNull String base, @NonNull String publisher) {
+                                            @NonNull String base, @NonNull String publisher,
+                                            @NonNull AddressPlan plan) {
         Row handleRow = stored != null ? stored : newHandleRow(accountId);
+        String previous = stored == null ? null : stored.get(DevHandleModel.HANDLE);
         handleRow.set(DevHandleModel.HANDLE, handle);
         Row site = stored == null ? null : siteOf(stored);
         Set<String> owner = Set.of(new SubjectTag(GrantSubjectType.USER, accountId).token());
         if (site == null) {
             Row made = Models.get(SiteModel.class).createEmptyRow();
-            made.set(SiteModel.NAME, "Dev namespace " + handle);
-            made.set(SiteModel.SLUG, "dev-namespace-" + handle);
+            made.set(SiteModel.NAME, siteName(handle));
+            made.set(SiteModel.SLUG, siteSlug(handle));
             made.set(SiteModel.UPSTREAM_KIND, DevNamespaceUpstreamKind.ID.toString());
             made.set(SiteModel.SETTINGS, new LinkedHashMap<String, Object>());
             made.set(SiteModel.STATUS, SiteModel.STATUS_ACTIVE);
@@ -361,15 +397,42 @@ public final class DevNamespaces {
                     null);
             });
             site = made;
+        } else if (previous != null && !previous.equals(handle)) {
+            renameSite(site, previous, handle);
         }
         int siteId = Objects.requireNonNull(site.get(SiteModel.ID));
         Namespace namespace = new Namespace(siteId, handle, base);
         writeWildcardDomain(siteId, namespace.wildcard());
-        writeDnsRows(siteId, handle, base);
+        publishAddresses(siteId, plan);
         handleRow.set(DevHandleModel.SITE_ID, siteId);
         Models.get(DevHandleModel.class).save(handleRow);
         orderCertificateAfterCommit(namespace, publisher);
         return namespace;
+    }
+
+    /** @return the name a namespace's site and its certificate carry */
+    static @NonNull String siteName(@NonNull String handle) {
+        return "Dev namespace " + handle;
+    }
+
+    private static @NonNull String siteSlug(@NonNull String handle) {
+        return "dev-namespace-" + handle;
+    }
+
+    /** The site's name and slug follow the handle, each only while it is still the one the old handle gave it. */
+    private static void renameSite(@NonNull Row site, @NonNull String previous, @NonNull String handle) {
+        boolean renamed = false;
+        if (siteName(previous).equals(site.get(SiteModel.NAME))) {
+            site.set(SiteModel.NAME, siteName(handle));
+            renamed = true;
+        }
+        if (siteSlug(previous).equals(site.get(SiteModel.SLUG))) {
+            site.set(SiteModel.SLUG, siteSlug(handle));
+            renamed = true;
+        }
+        if (renamed) {
+            Models.get(SiteModel.class).save(site);
+        }
     }
 
     /** Keeps exactly one wildcard row on the site, {@code *.<handle>.<base>}; a moved one is rewritten. */
@@ -402,54 +465,244 @@ public final class DevNamespaces {
     }
 
     /**
-     * The wildcard's address rows in the base's zone when this server is its primary, attributed to the site, so a
-     * moved handle's old rows go; none when the zone is the operator's (his DNS answers the wildcard).
+     * The wildcard's address rows as they are to be, judged before any write: the server's declared public addresses
+     * in the base's zone when this server is its primary, an identical hand-written row adopted, and the words saying
+     * what the DNS ends as.
+     *
+     * @param siteId the namespace's site, null while it is still to be made
+     * @throws DomainRefusal when the zone is served here and the server declares no public address while no
+     *                       hand-written record answers the wildcard, or a record that is not the namespace's stands
+     *                       at its name
      */
-    private static void writeDnsRows(int siteId, @NonNull String handle, @NonNull String base) {
+    private static @NonNull AddressPlan planAddresses(@Nullable Integer siteId, @NonNull String handle,
+                                                      @NonNull String base) {
+        String wildcard = new Namespace(0, handle, base).wildcard();
+        Row zone = GameDomains.zoneFor(wildcard);
+        String name = zone == null ? null : DnsNames.relative(zone.get(DnsZoneModel.ORIGIN), wildcard);
+        if (zone == null || name == null) {
+            return new AddressPlan(null, wildcard, Map.of(), Map.of(),
+                List.of(HohenheimMicrocopy.DEV_SESSIONS.of("dev_dns_elsewhere").withArg("wildcard", wildcard)));
+        }
+        int zoneId = Objects.requireNonNull(zone.get(DnsZoneModel.ID));
+        String origin = Objects.requireNonNull(zone.get(DnsZoneModel.ORIGIN));
+        Row host = Models.get(HostModel.class).findById(HostModel.localHostId());
+        Map<String, String> wanted = new LinkedHashMap<>();
+        for (Map.Entry<String, StringField> declared : DECLARED_ADDRESSES.entrySet()) {
+            String address = host == null ? "" : RawValues.trimmed(host.get(declared.getValue()));
+            if (!address.isEmpty()) {
+                wanted.put(declared.getKey(), address);
+            }
+        }
+        String hostName = host == null ? "" : RawValues.trimmed(host.get(HostModel.NAME));
+        Map<String, Row> adopted = new LinkedHashMap<>();
+        boolean answeredByHand = false;
+        for (Row record : foreignRowsAt(zoneId, name, siteId)) {
+            String type = record.get(DnsRecordModel.TYPE);
+            boolean byHand = record.get(DnsRecordModel.GENERATED_BY) == null;
+            if (byHand && !adopted.containsKey(type)
+                    && sameAddress(wanted.get(type), record.get(DnsRecordModel.VALUE))) {
+                adopted.put(type, record);
+            } else if (byHand && wanted.isEmpty()) {
+                answeredByHand = true;
+            } else {
+                throw new DomainRefusal(ZenitRefusalReason.IN_USE,
+                    "a record that is not the namespace's holds its name",
+                    HohenheimMicrocopy.DEV_SESSIONS.of("dev_dns_conflict").withArg("zone", origin)
+                        .withArg("record", recordText(record)));
+            }
+        }
+        if (wanted.isEmpty()) {
+            if (!answeredByHand) {
+                throw new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE,
+                    "the server declares no public address to publish the wildcard with",
+                    HohenheimMicrocopy.DEV_SESSIONS.of("dev_dns_no_address").withArg("wildcard", wildcard)
+                        .withArg("zone", origin).withArg("host", hostName));
+            }
+            return new AddressPlan(zoneId, name, Map.of(), Map.of(),
+                List.of(HohenheimMicrocopy.DEV_SESSIONS.of("dev_dns_kept_by_hand").withArg("wildcard", wildcard)
+                    .withArg("zone", origin).withArg("host", hostName)));
+        }
+        List<Microcopy> told = new ArrayList<>();
+        for (Row record : adopted.values()) {
+            told.add(HohenheimMicrocopy.DEV_SESSIONS.of("dev_dns_adopted").withArg("record", recordText(record))
+                .withArg("zone", origin));
+        }
+        told.add(HohenheimMicrocopy.DEV_SESSIONS.of("dev_dns_published").withArg("wildcard", wildcard)
+            .withArg("addresses", String.join(", ", wanted.values())).withArg("zone", origin));
+        return new AddressPlan(zoneId, name, wanted, adopted, told);
+    }
+
+    /**
+     * Writes the plan's address rows, attributed to the site, so a moved handle's old rows move and a trashed
+     * namespace's go; rows already standing as planned are not written again, and the plan's words are told.
+     */
+    private static void publishAddresses(int siteId, @NonNull AddressPlan plan) {
         DnsRecordModel records = Models.get(DnsRecordModel.class);
-        List<Row> owned = records.find()
+        List<Row> leftover = new ArrayList<>(ownedAddressRows(siteId));
+        List<Row> writes = new ArrayList<>();
+        Set<Integer> touched = new LinkedHashSet<>();
+        for (Map.Entry<String, String> want : plan.wanted().entrySet()) {
+            Row row = plan.adopted().get(want.getKey());
+            boolean adopting = row != null;
+            if (row == null) {
+                row = leftover.stream().filter(owned -> want.getKey().equals(owned.get(DnsRecordModel.TYPE)))
+                    .findFirst().orElse(null);
+                leftover.remove(row);
+            }
+            if (row == null) {
+                row = records.createEmptyRow();
+            } else if (!adopting && Objects.equals(plan.zoneId(), row.get(DnsRecordModel.ZONE_ID))
+                    && plan.name().equals(row.get(DnsRecordModel.NAME))
+                    && want.getValue().equals(row.get(DnsRecordModel.VALUE))
+                    && Boolean.TRUE.equals(row.get(DnsRecordModel.ENABLED))) {
+                continue;
+            }
+            if (row.get(DnsRecordModel.ZONE_ID) != null) {
+                touched.add(row.get(DnsRecordModel.ZONE_ID));
+            }
+            if (adopting) {
+                row.set(DnsRecordModel.GENERATED_AT, Now.instant());
+            }
+            row.set(DnsRecordModel.ZONE_ID, plan.zoneId());
+            row.set(DnsRecordModel.NAME, plan.name());
+            row.set(DnsRecordModel.TYPE, want.getKey());
+            row.set(DnsRecordModel.VALUE, want.getValue());
+            row.set(DnsRecordModel.ENABLED, true);
+            writes.add(row);
+            touched.add(plan.zoneId());
+        }
+        for (Row gone : leftover) {
+            touched.add(gone.get(DnsRecordModel.ZONE_ID));
+        }
+        if (!writes.isEmpty() || !leftover.isEmpty()) {
+            try {
+                GeneratedDnsRecords.as(attributionOf(siteId), () -> {
+                    for (Row row : writes) {
+                        records.save(row);
+                    }
+                    for (Row gone : leftover) {
+                        records.delete(gone.get(DnsRecordModel.ID));
+                    }
+                });
+            } catch (RuntimeException failed) {
+                throw failed;
+            } catch (Exception failed) {
+                throw new IllegalStateException("the dev namespace's DNS rows could not be written", failed);
+            }
+            bump(touched);
+        }
+        for (Microcopy line : plan.told()) {
+            OperationTold.tell(line);
+        }
+    }
+
+    /**
+     * Takes a trashed namespace's address rows with it: their declaring site is gone, and a generated row is out of
+     * the hostname release's reach (DnsClaimReleases).
+     */
+    public static synchronized void install() {
+        if (installed) {
+            return;
+        }
+        installed = true;
+        SiteModel.SCHEMA.addBeforeWriteHook(context -> {
+            Row row = context.getRow();
+            Integer siteId = row == null || !row.has(SiteModel.ID.getName()) ? null : row.get(SiteModel.ID);
+            if (siteId == null || !SoftDeleteBehaviour.isTrashing(context)) {
+                return;
+            }
+            List<Row> owned = ownedAddressRows(siteId);
+            if (owned.isEmpty()) {
+                return;
+            }
+            DnsRecordModel records = Models.get(DnsRecordModel.class);
+            Set<Integer> touched = new LinkedHashSet<>();
+            GeneratedDnsRecords.sweeping(() -> {
+                for (Row gone : owned) {
+                    touched.add(gone.get(DnsRecordModel.ZONE_ID));
+                    records.delete(gone.get(DnsRecordModel.ID));
+                }
+            });
+            bump(touched);
+        });
+    }
+
+    /** The wildcard's address rows as planned: the zone and owner name they sit at, by type, and the words. */
+    private record AddressPlan(@Nullable Integer zoneId, @NonNull String name, @NonNull Map<String, String> wanted,
+                               @NonNull Map<String, Row> adopted, @NonNull List<Microcopy> told) {
+    }
+
+    private static GeneratedDnsRecords.@NonNull Attribution attributionOf(int siteId) {
+        return new GeneratedDnsRecords.Attribution(GeneratedDnsRecords.SOURCE_DEV_NAMESPACE,
+            SiteModel.MODEL_ID.toString(), siteId);
+    }
+
+    /** @return the address rows attributed to the namespace's site, in any zone */
+    private static @NonNull List<Row> ownedAddressRows(int siteId) {
+        return Models.get(DnsRecordModel.class).find()
             .where(DnsRecordModel.GENERATED_BY.eq(GeneratedDnsRecords.SOURCE_DEV_NAMESPACE))
             .where(DnsRecordModel.GENERATED_FOR_MODEL.eq(SiteModel.MODEL_ID.toString()))
             .where(DnsRecordModel.GENERATED_FOR_ID.eq(siteId))
             .all();
-        String wildcard = new Namespace(siteId, handle, base).wildcard();
-        Row zone = GameDomains.zoneFor(wildcard);
-        Row host = Models.get(HostModel.class).findById(HostModel.localHostId());
-        Map<String, String> wanted = new LinkedHashMap<>();
-        String relative = zone == null ? null : DnsNames.relative(zone.get(DnsZoneModel.ORIGIN), wildcard);
-        if (relative != null && host != null) {
-            String v4 = RawValues.trimmed(host.get(HostModel.PUBLIC_IPV4));
-            String v6 = RawValues.trimmed(host.get(HostModel.PUBLIC_IPV6));
-            if (!v4.isEmpty()) wanted.put(DnsRecordModel.TYPE_A, v4);
-            if (!v6.isEmpty()) wanted.put(DnsRecordModel.TYPE_AAAA, v6);
+    }
+
+    /** @return the enabled address or alias rows at the name that are not the site's own */
+    private static @NonNull List<Row> foreignRowsAt(int zoneId, @NonNull String name, @Nullable Integer siteId) {
+        List<Row> foreign = new ArrayList<>();
+        for (Row record : Models.get(DnsRecordModel.class).find().where(DnsRecordModel.ZONE_ID.eq(zoneId)).all()) {
+            String type = record.get(DnsRecordModel.TYPE);
+            boolean answers = DECLARED_ADDRESSES.containsKey(type) || DnsRecordModel.TYPE_CNAME.equals(type);
+            boolean owned = GeneratedDnsRecords.SOURCE_DEV_NAMESPACE.equals(record.get(DnsRecordModel.GENERATED_BY))
+                && SiteModel.MODEL_ID.toString().equals(record.get(DnsRecordModel.GENERATED_FOR_MODEL))
+                && Objects.equals(siteId, record.get(DnsRecordModel.GENERATED_FOR_ID));
+            if (answers && !owned && Boolean.TRUE.equals(record.get(DnsRecordModel.ENABLED))
+                    && name.equalsIgnoreCase(String.valueOf((Object) record.get(DnsRecordModel.NAME)))) {
+                foreign.add(record);
+            }
         }
-        Set<Integer> touched = new LinkedHashSet<>();
-        try {
-            GeneratedDnsRecords.as(new GeneratedDnsRecords.Attribution(GeneratedDnsRecords.SOURCE_DEV_NAMESPACE,
-                SiteModel.MODEL_ID.toString(), siteId), () -> {
-                    for (Row row : owned) {
-                        touched.add(row.get(DnsRecordModel.ZONE_ID));
-                        records.delete(row.get(DnsRecordModel.ID));
-                    }
-                    for (Map.Entry<String, String> record : wanted.entrySet()) {
-                        Row row = records.createEmptyRow();
-                        row.set(DnsRecordModel.ZONE_ID, zone.get(DnsZoneModel.ID));
-                        row.set(DnsRecordModel.NAME, relative);
-                        row.set(DnsRecordModel.TYPE, record.getKey());
-                        row.set(DnsRecordModel.VALUE, record.getValue());
-                        row.set(DnsRecordModel.ENABLED, true);
-                        records.save(row);
-                        touched.add(zone.get(DnsZoneModel.ID));
-                    }
-                });
-        } catch (RuntimeException failed) {
-            throw failed;
-        } catch (Exception failed) {
-            throw new IllegalStateException("the dev namespace's DNS rows could not be written", failed);
+        return foreign;
+    }
+
+    /** @return whether the stored value is the wanted address, compared as addresses, not spellings */
+    private static boolean sameAddress(@Nullable String wanted, @Nullable String stored) {
+        byte[] left = IpLiterals.parse(wanted);
+        byte[] right = IpLiterals.parse(stored == null ? null : stored.trim());
+        return left != null && Arrays.equals(left, right);
+    }
+
+    private static @NonNull String recordText(@NonNull Row record) {
+        return record.get(DnsRecordModel.NAME) + " " + record.get(DnsRecordModel.TYPE) + " "
+            + record.get(DnsRecordModel.VALUE);
+    }
+
+    private static @NonNull Map<String, StringField> declaredAddresses() {
+        Map<String, StringField> declared = new LinkedHashMap<>();
+        declared.put(DnsRecordModel.TYPE_A, HostModel.PUBLIC_IPV4);
+        declared.put(DnsRecordModel.TYPE_AAAA, HostModel.PUBLIC_IPV6);
+        return Collections.unmodifiableMap(declared);
+    }
+
+    private static void bump(@NonNull Set<Integer> zones) {
+        for (Integer zoneId : zones) {
+            if (zoneId != null) {
+                DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
+            }
         }
-        for (Integer zoneId : touched) {
-            if (zoneId != null) DnsZoneStore.INSTANCE.bumpSerialAndReload(zoneId);
-        }
+    }
+
+    /**
+     * Retires the left wildcard's certificates once the move commits, by the rule the daily orphan sweep applies
+     * (CleanOrphanCertificates): one no live site's domain names any more goes.
+     */
+    private static void retireCertificatesAfterCommit(@NonNull String wildcard) {
+        Models.get(SiteModel.class).getResolvedDatasource().afterCommit(() -> {
+            try {
+                ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.DEV_NAMESPACE,
+                    () -> CleanOrphanCertificates.retireUnusedNaming(wildcard));
+            } catch (RuntimeException unretired) {
+                Blast.log("Dev namespace: the certificate of", wildcard, "was not retired:", unretired.getMessage());
+            }
+        });
     }
 
     /**
@@ -467,7 +720,7 @@ public final class DevNamespaces {
                 ZenitPlacementSurface.HTTP_API)
             .asSystem(ExecutionIdentity.system(HohenheimSystemPurposes.DEV_NAMESPACE), null)
             .preset(new CertificateOperations.Order(List.of(namespace.wildcard()),
-                "Dev namespace " + namespace.handle(), null, CertificateModel.CHALLENGE_DNS, publisher))));
+                siteName(namespace.handle()), null, CertificateModel.CHALLENGE_DNS, publisher))));
         Models.get(SiteModel.class).getResolvedDatasource().afterCommit(() -> {
             try {
                 order.run();

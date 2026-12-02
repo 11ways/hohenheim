@@ -16,6 +16,7 @@ import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -65,23 +66,47 @@ public class CleanOrphanCertificates extends ScheduledTask {
 
     /** Delete letsencrypt certs whose every SAN hostname is absent from live sites' domains. */
     public static void clean() {
+        int deleted = retireUnused(Models.get(CertificateModel.class).find()
+            .where(CertificateModel.PROVIDER.eq(CertificateModel.PROVIDER_LETSENCRYPT))
+            .all());
+        if (deleted > 0) {
+            Blast.log("TASK: CleanOrphanCertificates removed", deleted, "orphaned certificates");
+        }
+    }
+
+    /**
+     * The same rule at once for the Let's Encrypt certificates naming one hostname, for a writer that just moved a
+     * site off it; an order still pending is left to the daily run, since its flight still writes its row.
+     *
+     * @return how many were deleted
+     */
+    public static int retireUnusedNaming(@NonNull String hostname) {
+        String named = hostname.trim().toLowerCase(Locale.ROOT);
+        List<Row> naming = new ArrayList<>();
+        for (Row cert : Models.get(CertificateModel.class).find()
+                .where(CertificateModel.PROVIDER.eq(CertificateModel.PROVIDER_LETSENCRYPT)).all()) {
+            if (!CertificateModel.STATUS_PENDING.equals(cert.get(CertificateModel.STATUS))
+                    && hostnamesOf(cert).contains(named)) {
+                naming.add(cert);
+            }
+        }
+        return naming.isEmpty() ? 0 : retireUnused(naming);
+    }
+
+    /** @return how many of the certificates were deleted because no live site's domain names any of their hostnames */
+    private static int retireUnused(@NonNull List<Row> certs) {
         var certModel = Models.get(CertificateModel.class);
         Set<String> linkedHostnames = liveSiteHostnames();
-
-        List<Row> certs = certModel.find()
-            .where(CertificateModel.PROVIDER.eq(CertificateModel.PROVIDER_LETSENCRYPT))
-            .all();
-
         int deleted = 0;
         for (Row cert : certs) {
-            String domainsText = cert.get(CertificateModel.DOMAIN_NAMES_TEXT);
-            if (domainsText == null || domainsText.isBlank()) {
+            Set<String> hostnames = hostnamesOf(cert);
+            if (hostnames.isEmpty()) {
                 continue;
             }
 
             boolean anyLinked = false;
-            for (String hostname : domainsText.split(",")) {
-                if (linkedHostnames.contains(hostname.trim().toLowerCase(Locale.ROOT))) {
+            for (String hostname : hostnames) {
+                if (linkedHostnames.contains(hostname)) {
                     anyLinked = true;
                     break;
                 }
@@ -91,13 +116,23 @@ public class CleanOrphanCertificates extends ScheduledTask {
                 certModel.find().where(CertificateModel.ID.eq(cert.get(CertificateModel.ID))).delete();
                 deleted++;
                 Blast.log("TASK: CleanOrphanCertificates removed",
-                    cert.get(CertificateModel.NICE_NAME), "(" + domainsText + ")");
+                    cert.get(CertificateModel.NICE_NAME), "(" + cert.get(CertificateModel.DOMAIN_NAMES_TEXT) + ")");
             }
         }
+        return deleted;
+    }
 
-        if (deleted > 0) {
-            Blast.log("TASK: CleanOrphanCertificates removed", deleted, "orphaned certificates");
+    /** @return the certificate's SAN hostnames, trimmed and lower case; empty when it names none */
+    private static @NonNull Set<String> hostnamesOf(@NonNull Row cert) {
+        String domainsText = cert.get(CertificateModel.DOMAIN_NAMES_TEXT);
+        Set<String> hostnames = new HashSet<>();
+        if (domainsText == null || domainsText.isBlank()) {
+            return hostnames;
         }
+        for (String hostname : domainsText.split(",")) {
+            hostnames.add(hostname.trim().toLowerCase(Locale.ROOT));
+        }
+        return hostnames;
     }
 
     /** All hostnames of domains that belong to a non-deleted site (disabled sites keep their certs). */

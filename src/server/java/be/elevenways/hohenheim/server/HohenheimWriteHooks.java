@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.StackFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.server.instance.TemplateDeclarationGuards;
 import be.elevenways.hohenheim.server.ports.SitePortClaims;
+import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
 import be.elevenways.hohenheim.server.devtunnel.SiteAccessChanges;
 import be.elevenways.hohenheim.server.cms.SiteDomainRouteInvariant;
 import be.elevenways.hohenheim.server.cms.SiteEnableInvariant;
@@ -93,6 +94,9 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // credential and record grants die with the claim (site soft delete, domain row
         // delete or rename) -- the DNS half of the release quarantine.
         DnsClaimReleases.install();
+        // A person's dev namespace takes its generated wildcard address rows with it when its site is trashed: the
+        // release above leaves generated rows to their declaring tier.
+        DevNamespaces.install();
         // The same derived-attribution discipline for instance config files a system
         // authored (the game-domains Velocity forced-hosts materialization).
         GeneratedInstanceFiles.install();

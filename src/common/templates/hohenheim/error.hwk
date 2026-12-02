@@ -3,7 +3,6 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ statusCode }} - {{ title }}</title>
     {# The proxy answers on a customer's domain before any Zenit request, where no stylesheet of
        ours is reachable, so this page is standalone. It follows the reader's colour scheme through
        the system colours, and every muted tier is a mix of that pair, never a chosen literal. #}
@@ -34,6 +33,8 @@
     {% declare title: Microcopy %}
     {% declare message: Microcopy = null %}
     {% declare hostname: String = "" %}
+    {#- A <title> holds plain text, never an element: the page's words go to the document title as data. -#}
+    {% setTitle(statusCode + " - " + title, absolute: true) %}
 
     <div class="error">
         <div class="error-code">{{ statusCode }}</div>

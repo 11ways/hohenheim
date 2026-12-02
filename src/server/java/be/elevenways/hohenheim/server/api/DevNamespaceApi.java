@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationResult;
 import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.result.ActionResult;
@@ -60,17 +61,22 @@ public final class DevNamespaceApi {
         if (ctx == null) {
             return null;
         }
-        R result;
+        OperationResult<R> outcome;
         try {
             OperationRequest<Void, I, R> request = OperationRequest.of(operation, ZenitPlacementSurface.HTTP_API)
                 .caller(ctx);
-            result = OperationPipeline.invoke(form.isEmpty() ? request : request.form(form)).value();
+            outcome = OperationPipeline.invoke(form.isEmpty() ? request : request.form(form));
         } catch (Violations refused) {
             return ApiConduits.refusal(conduit, refused);
         } catch (DomainRefusal refused) {
             return ApiConduits.refusal(conduit, refused);
         }
-        return ApiConduits.json(answer.of(ctx, result));
+        Map<String, Object> body = answer.of(ctx, outcome.value());
+        if (!outcome.told().isEmpty()) {
+            // What the call did beside its answer (the namespace's DNS), in the caller's words.
+            body.put("told", outcome.told().stream().map(ctx::text).toList());
+        }
+        return ApiConduits.json(body);
     }
 
     /** The namespace as it stands after the call: its handle, its wildcard, its base and its site, with the words. */

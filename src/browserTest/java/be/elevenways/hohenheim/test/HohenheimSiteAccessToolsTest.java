@@ -396,7 +396,8 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             assertThat(off.error()).as("step 1: refused").isTrue();
             assertThat(off.text()).as("step 1: naming the setting").contains("hohenheim.dev.base_domain");
 
-            // 2. With a base (its zone published by the DNS hook), the caller's namespace is made under his handle.
+            // 2. With a base (its zone published by the DNS hook), the caller's namespace is made under his handle, and
+            //    the answer tells that this server does not serve the base's zone, so his DNS must point the wildcard.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dev.BASE_DOMAIN, base);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.DNS_HOOK_COMMAND, "/bin/true");
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, false);
@@ -406,9 +407,11 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 .first().get(DevHandleModel.HANDLE);
             assertThat(handle).as("step 2: his handle, his name folded")
                 .isEqualTo(SlugText.slugify(UserModel.personName(TenantConduits.operatorUser())));
-            assertThat(made.text()).as("step 2: its wildcard and an example")
-                .isEqualTo("Your dev namespace is *." + handle + "." + base + ": a project registers as"
-                    + " https://myproject." + handle + "." + base);
+            String wildcard = "*." + handle + "." + base;
+            assertThat(made.text()).as("step 2: its wildcard, an example and where its DNS must answer")
+                .isEqualTo("Your dev namespace is " + wildcard + ": a project registers as"
+                    + " https://myproject." + handle + "." + base + "\nThis server does not serve the domain holding "
+                    + wildcard + ": point " + wildcard + " at this server in the DNS that serves it");
 
             // 3. A project registered with his personal key is read back: its name, origin, since and address.
             String key = ApiKeyService.create(adminId, "dev-" + tag, List.of(HohenheimAccess.DEV_TUNNEL.value()),
@@ -435,8 +438,10 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             // 5. A handle that is no DNS label is refused; a new one moves the namespace's wildcard with it.
             McpHttpSession.Answer wrong = admin.call("dev_handle_change", Map.of("handle", "Not A Label"));
             assertThat(wrong.error()).as("step 5: refused").isTrue();
+            String moved = "*.ops-" + tag + "." + base;
             assertThat(admin.call("dev_handle_change", Map.of("handle", "ops-" + tag)).text())
-                .as("step 5: changed").isEqualTo("Your dev handle is now ops-" + tag);
+                .as("step 5: changed").isEqualTo("Your dev handle is now ops-" + tag + "\nThis server does not serve"
+                    + " the domain holding " + moved + ": point " + moved + " at this server in the DNS that serves it");
             assertThat(admin.call("dev_names_read", Map.of()).text()).as("step 5: the namespace moved")
                 .isEqualTo("0 of 10 dev names live under *.ops-" + tag + "." + base);
         } finally {

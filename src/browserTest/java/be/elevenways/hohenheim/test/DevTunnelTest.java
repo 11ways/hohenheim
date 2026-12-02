@@ -81,6 +81,8 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -281,11 +283,18 @@ class DevTunnelTest {
         assertThat(second[1]).isEqualTo("served through the tunnel");
     }
 
+    /** An unclaimed name answers the localized offline page, whose document title is its plain words. */
     @Test
     void unclaimedNameRendersTheOfflinePage() throws Exception {
+        // 1. Nothing serves the name: 503, naming it.
         String[] response = proxyGet("nothing-here." + BASE, "/");
-        assertThat(response[0]).contains("503");
-        assertThat(response[1]).contains("nothing-here");
+        assertThat(response[0]).as("step 1: offline").contains("503");
+        assertThat(response[1]).as("step 1: naming it").contains("nothing-here");
+
+        // 2. The <title> holds text only: the status and the title's words, never the element they render as.
+        Matcher title = Pattern.compile("<title>(.*?)</title>", Pattern.DOTALL).matcher(response[1]);
+        assertThat(title.find()).as("step 2: a title (%s)", response[1]).isTrue();
+        assertThat(title.group(1)).as("step 2: its plain words").isEqualTo("503 - Dev site offline");
     }
 
     @Test
@@ -688,11 +697,12 @@ class DevTunnelTest {
     }
 
     /**
-     * A person's namespace over its REST API and its DNS: the ensure writes the wildcard's address row into the base's
-     * zone this server serves and places the wildcard's certificate order once, a key without the scope is refused on
-     * every route, a taken handle is refused by name, a handle change moves the row and the live name, a token never
-     * registers under a person's namespace, a release ends a name, a changed base closes the live tunnels at once, and
-     * no order is left running when the journey hands its database back.
+     * A person's namespace over its REST API and its DNS: the ensure writes (or adopts) the wildcard's address row in
+     * the base's zone this server serves, refuses in words while the server declares no address, repairs a missing
+     * row, and places the wildcard's certificate order once; a key without the scope is refused on every route, a
+     * taken handle is refused by name, a handle change moves the row, the site's name, the certificate and the live
+     * name and retires the old certificate, a token never registers under a person's namespace, a release ends a name,
+     * a changed base closes the live tunnels at once, a deleted namespace takes its row, and no order is left running.
      */
     @Test
     void aPersonsNamespaceIsPublishedOrderedAndManagedOverItsApi() throws Exception {
@@ -713,7 +723,7 @@ class DevTunnelTest {
         Row local = servers.findById(HostModel.localHostId());
         String declaredV4 = local.get(HostModel.PUBLIC_IPV4);
         String declaredV6 = local.get(HostModel.PUBLIC_IPV6);
-        local.set(HostModel.PUBLIC_IPV4, "203.0.113.20");
+        local.set(HostModel.PUBLIC_IPV4, null);
         local.set(HostModel.PUBLIC_IPV6, null);
         servers.save(local);
         String savedDirectory = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL);
@@ -743,29 +753,57 @@ class DevTunnelTest {
                     refused.body()).isEqualTo(403);
             }
             assertThat(handleRowOf(ines)).as("step 1: no handle was taken").isNull();
+            //    Nor is her own key while this server declares no public address and no record answers her wildcard:
+            //    the zone is served here, so the words name the zone and the host to declare the address on.
+            HttpResponse<String> unaddressed = api(inesKey, "/api/v1/dev/namespace", "");
+            assertThat(unaddressed.statusCode()).as("step 1: refused (%s)", unaddressed.body()).isEqualTo(422);
+            assertThat(unaddressed.body()).as("step 1: naming the zone and the host").contains("*.ines." + base
+                + " cannot be published in the domain " + base + ": this server declares no public address. Set the"
+                + " public IPv4 or IPv6 of the server " + local.get(HostModel.NAME) + " first");
+            assertThat(handleRowOf(ines)).as("step 1: still no handle taken").isNull();
+            local.set(HostModel.PUBLIC_IPV4, "203.0.113.20");
+            servers.save(local);
 
-            // 2. Her own key makes her namespace, *.ines.<base>: its address row is written into the base's zone this
-            //    server serves as primary, attributed to her namespace site, and her wildcard's certificate is ordered
-            //    once, by DNS-01 through the publisher that could publish (the hook: no DNS server runs here); asked
-            //    again, the standing one answers and orders no more. The order is awaited here, before step 4 moves
-            //    the handle: it is judged in the background after the ensure commits, and an order judged after the
-            //    move is rightly refused as a name this server no longer serves.
+            // 2. With the address declared, her own key makes her namespace, *.ines.<base>. The zone this server serves
+            //    already holds an identical hand-written *.ines A row: it is adopted (attributed to her namespace
+            //    site, so it moves and goes with it), not doubled, and the answer says so. Her wildcard's certificate
+            //    is ordered once, by DNS-01 through the publisher that could publish (the hook: no DNS server runs
+            //    here). Asked again after its row went missing (a namespace made before it had one), the standing
+            //    namespace writes the row again and orders no more. The order is awaited until it ends, before step 4
+            //    moves the handle: it is judged in the background after the ensure commits, an order judged after the
+            //    move is rightly refused as a name this server no longer serves, and a pending one is not retired.
+            int handWritten = DnsFixtures.record(zone, "*.ines", DnsRecordModel.TYPE_A, "203.0.113.20");
             HttpResponse<String> ensured = api(inesKey, "/api/v1/dev/namespace", "");
             assertThat(ensured.statusCode()).as("step 2: made (%s)", ensured.body()).isEqualTo(200);
             assertThat(ensured.body()).as("step 2: her handle").contains("\"handle\":\"ines\"");
+            assertThat(ensured.body()).as("step 2: the adoption told")
+                .contains("The hand-written record *.ines A 203.0.113.20 in the domain " + base
+                    + " is now your dev namespace");
+            assertThat(ensured.body()).as("step 2: what the wildcard answers, told")
+                .contains("\"*.ines." + base + " answers 203.0.113.20 from the domain " + base
+                    + ", which this server serves\"");
             int site = handleRowOf(ines).get(DevHandleModel.SITE_ID);
             assertThat(addressRows(zone)).as("step 2: one address row, attributed to her site")
                 .containsExactly("*.ines|A|203.0.113.20|" + SiteModel.MODEL_ID + "#" + site);
+            assertThat(rowsNamed(zone, "*.ines")).as("step 2: the hand-written row itself, adopted, not doubled")
+                .containsExactly(handWritten + "|A|203.0.113.20|" + GeneratedDnsRecords.SOURCE_DEV_NAMESPACE);
             Poll.until("step 2: the order was placed", Duration.ofSeconds(10), Duration.ofMillis(50),
                 () -> !certificates("*.ines." + base).isEmpty());
+            GeneratedDnsRecords.sweeping(() -> Models.get(DnsRecordModel.class).delete(handWritten));
+            assertThat(addressRows(zone)).as("step 2: her row is gone").isEmpty();
             assertThat(api(inesKey, "/api/v1/dev/namespace", "").statusCode()).as("step 2: ensured again")
                 .isEqualTo(200);
+            assertThat(addressRows(zone)).as("step 2: the standing namespace wrote its row again")
+                .containsExactly("*.ines|A|203.0.113.20|" + SiteModel.MODEL_ID + "#" + site);
             List<Row> orders = certificates("*.ines." + base);
             assertThat(orders).as("step 2: the one order").hasSize(1);
             assertThat((String) orders.getFirst().get(CertificateModel.CHALLENGE_TYPE)).as("step 2: DNS-01")
                 .isEqualTo(CertificateModel.CHALLENGE_DNS);
             assertThat((String) orders.getFirst().get(CertificateModel.DNS_PUBLISHER)).as("step 2: through the hook")
                 .isEqualTo(CertificateModel.DNS_PUBLISHER_COMMAND);
+            Poll.until("step 2: the order ended", Duration.ofSeconds(10), Duration.ofMillis(50),
+                () -> certificates("*.ines." + base).stream().noneMatch(order ->
+                    CertificateModel.STATUS_PENDING.equals(order.get(CertificateModel.STATUS))));
 
             // 3. Jonas asks for her handle: refused naming it, and nothing is taken for him.
             HttpResponse<String> taken = api(jonasKey, "/api/v1/dev/handle", ApiSupport.form("handle", "ines"));
@@ -774,7 +812,10 @@ class DevTunnelTest {
             assertThat(handleRowOf(jonas)).as("step 3: nothing taken for him").isNull();
 
             // 4. Her project goes live, then she changes her handle: the tunnel under the old handle closes and its
-            //    client, registering again, is the one live name under the new handle; the old address row goes.
+            //    client, registering again, is the one live name under the new handle; the address row moves to the
+            //    new name and none is left at the old, her site is named after the new handle, the new wildcard's
+            //    certificate carries that name, and the old wildcard's certificate, which nothing uses any more, is
+            //    retired by the orphan rule.
             DevTunnelClient app = registerWithKey("app", inesKey, target.getAddress().getPort());
             awaitRegistered(app);
             proxy.reload();
@@ -794,6 +835,19 @@ class DevTunnelTest {
                 .isNotEqualTo("ines' app");
             assertThat(addressRows(zone)).as("step 4: the address row moved with the handle")
                 .containsExactly("*.inez|A|203.0.113.20|" + SiteModel.MODEL_ID + "#" + site);
+            assertThat(rowsNamed(zone, "*.ines")).as("step 4: nothing answers the old name").isEmpty();
+            Row renamed = Models.get(SiteModel.class).find().noCache().where(SiteModel.ID.eq(site)).first();
+            assertThat((String) renamed.get(SiteModel.NAME)).as("step 4: the site's name follows")
+                .isEqualTo("Dev namespace inez");
+            assertThat((String) renamed.get(SiteModel.SLUG)).as("step 4: and its slug")
+                .isEqualTo("dev-namespace-inez");
+            Poll.until("step 4: the new wildcard's order was placed", Duration.ofSeconds(10), Duration.ofMillis(50),
+                () -> !certificates("*.inez." + base).isEmpty());
+            assertThat(certificates("*.inez." + base)).as("step 4: named after the new handle")
+                .extracting(order -> (String) order.get(CertificateModel.NICE_NAME))
+                .containsExactly("Dev namespace inez");
+            Poll.until("step 4: the old wildcard's certificate is retired", Duration.ofSeconds(10),
+                Duration.ofMillis(50), () -> certificates("*.ines." + base).isEmpty());
 
             // 5. A token stored on her namespace registers nothing under it: only her key does.
             Row namespace = Models.get(SiteModel.class).findById(site);
@@ -817,15 +871,28 @@ class DevTunnelTest {
             assertThat(proxyGet("shop.inez." + base, "/")[1]).as("step 7: served").isEqualTo("ines' app");
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dev.BASE_DOMAIN, "elsewhere.example.test");
             awaitOffline("step 7: a changed base closes the live tunnel at once", "shop.inez." + base);
+            shop.stop();
 
-            // 8. The second ensure of step 2 ordered no more: her first wildcard still has its one order.
-            assertThat(certificates("*.ines." + base)).as("step 8: still the one order").hasSize(1);
+            // 8. Back on the first base, her ensure publishes her namespace there again; an administrator then
+            //    deletes her namespace's site, and its address row goes with it.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dev.BASE_DOMAIN, base);
+            HttpResponse<String> back = api(inesKey, "/api/v1/dev/namespace", "");
+            assertThat(back.statusCode()).as("step 8: ensured (%s)", back.body()).isEqualTo(200);
+            int namespaceSite = handleRowOf(ines).get(DevHandleModel.SITE_ID);
+            assertThat(addressRows(zone)).as("step 8: published under the first base")
+                .containsExactly("*.inez|A|203.0.113.20|" + SiteModel.MODEL_ID + "#" + namespaceSite);
+            Models.get(SiteModel.class).delete(namespaceSite);
+            assertThat(addressRows(zone)).as("step 8: the deleted namespace's row went with it").isEmpty();
+            assertThat(rowsNamed(zone, "*.inez")).as("step 8: nothing answers its name").isEmpty();
 
-            // 9. Every order the journey placed (the first wildcard's, and the one the handle move of step 4 placed
-            //    for *.inez) has ended: the background pool they run on is idle, so none writes after the class's
-            //    database closes.
+            // 9. The second ensure of step 2 placed no late order for the first wildcard: none names it.
+            assertThat(certificates("*.ines." + base)).as("step 9: no order for the retired wildcard").isEmpty();
+
+            // 10. Every order the journey placed (the first wildcard's, and the one the handle move of step 4 placed
+            //     for *.inez) has ended: the background pool they run on is idle, so none writes after the class's
+            //     database closes.
             assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(10)))
-                .as("step 9: no certificate order is still running").isTrue();
+                .as("step 10: no certificate order is still running").isTrue();
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dev.BASE_DOMAIN, null);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, null);
@@ -866,6 +933,15 @@ class DevTunnelTest {
             .map(row -> row.get(DnsRecordModel.NAME) + "|" + row.get(DnsRecordModel.TYPE) + "|"
                 + row.get(DnsRecordModel.VALUE) + "|" + row.get(DnsRecordModel.GENERATED_FOR_MODEL) + "#"
                 + row.get(DnsRecordModel.GENERATED_FOR_ID))
+            .toList();
+    }
+
+    /** @return every row of the zone at the name, as id|type|value|generated_by */
+    private static List<String> rowsNamed(int zone, String name) {
+        return Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ZONE_ID.eq(zone))
+            .where(DnsRecordModel.NAME.eq(name)).all().stream()
+            .map(row -> row.get(DnsRecordModel.ID) + "|" + row.get(DnsRecordModel.TYPE) + "|"
+                + row.get(DnsRecordModel.VALUE) + "|" + row.get(DnsRecordModel.GENERATED_BY))
             .toList();
     }
 
