@@ -1392,7 +1392,8 @@ public final class InstanceService {
      * (a killed native-lane capture leaves the workload running, a killed cold-lane one
      * leaves it stopped). An interrupted RESTORE may have half-written the volume, so it
      * settles to {@code error} without asking the daemon -- the workload's presence says
-     * nothing about the payload's integrity, and an operator must decide.
+     * nothing about the payload's integrity, and an operator must decide; a folder's move between storage areas, which
+     * holds it restoring too, is undone by its journal instead (FolderAreaMoves.settleInterrupted).
      *
      * @return true when the record was settled, false when the daemon did not answer
      */
@@ -1415,6 +1416,11 @@ public final class InstanceService {
             settled = live.running()
                 ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
         } else {
+            // A folder's move between areas holds the record restoring too: its journal undoes it as it ran.
+            this.leases.requireFence(resolved.serverId());
+            if (FolderAreaMoves.settleInterrupted(this, resolved)) {
+                return true;
+            }
             settled = InstanceModel.STATUS_ERROR;
         }
         this.leases.requireFence(resolved.serverId());

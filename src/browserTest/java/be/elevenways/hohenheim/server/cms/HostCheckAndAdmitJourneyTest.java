@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
@@ -73,9 +75,8 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
 
         // 1b. Never checked, its volume storage reads as not checked yet: no "None" finding and no advice to mount a
         //     filesystem nobody has looked for.
-        assertThat((String) Models.get(HostModel.class).findById(host.get(HostModel.ID))
-                .get(HostModel.VOLUME_BACKEND))
-            .as("step 1b: a new host's volume storage is stored not checked").isEqualTo("unchecked");
+        assertThat(HostModel.volumeBackendOf(Models.get(HostModel.class).findById(host.get(HostModel.ID))))
+            .as("step 1b: a new host's volume storage reads not checked").isSameAs(VolumeBackend.UNCHECKED);
         String newHostPage = httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
             host.get(HostModel.ID), RecordOverview.SLUG).toUrl(), sessionToken).body();
         assertThat(newHostPage).as("step 1b: the host page says once that it was not checked yet, in its verdict")
@@ -126,9 +127,9 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
 
         // 3b. The volume probe could not read the host either: its finding says it could not check and why, never a
         //     "None" with advice to mount a filesystem the host may well have.
-        assertThat((String) stored.get(HostModel.VOLUME_BACKEND)).as("step 3b: the probe could not check")
-            .isEqualTo("unchecked");
-        assertThat((String) stored.get(HostModel.VOLUME_BACKEND_DETAIL)).as("step 3b: and keeps why")
+        assertThat(HostModel.volumeBackendOf(stored)).as("step 3b: the probe could not check")
+            .isSameAs(VolumeBackend.UNCHECKED);
+        assertThat(StorageAreas.first(stored).detail()).as("step 3b: and its first storage area keeps why")
             .isNotBlank();
         String hostPage = httpGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS,
             stored.get(HostModel.ID), RecordOverview.SLUG).toUrl(), sessionToken).body();
@@ -191,6 +192,27 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
                 command).found().words(), EN))
             .as("step 5a: one a verb needs more of is older than what that verb needs")
             .contains("older than the version " + PrivilegedHelper.needed());
+        assertThat(say(PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.needed()), command,
+                PrivilegedHelper.AREAS_SINCE).found().words(), EN))
+            .as("step 5a: a server keeping folders on further areas needs the areas' helper, and says so")
+            .contains("older than the version " + PrivilegedHelper.AREAS_SINCE);
+        //     A helper as new as that which was installed again without an area (an installer run by hand without its
+        //     --area) is no level helper: said in words with the roots it lost and the command naming them, and the
+        //     attention list says it too.
+        HostPreflight.Check withoutArea = PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(
+            PrivilegedHelper.VERSION), command, PrivilegedHelper.AREAS_SINCE, List.of("/mnt/fast"));
+        assertThat(List.of(withoutArea.status(), say(Objects.requireNonNull(withoutArea.found()).words(), EN)))
+            .as("step 5a: THE ASSERTION, a helper that lost an area warns, naming it and the command")
+            .satisfiesExactly(
+                status -> assertThat(status).isEqualTo(HostPreflight.STATUS_WARN),
+                words -> assertThat(String.valueOf(words)).contains("installed without the storage areas at /mnt/fast")
+                    .contains(command));
+        HostPreflight.storeCheck(Models.get(HostModel.class).findById(host.get(HostModel.ID)),
+            PrivilegedHelperCheck.NAME, withoutArea);
+        assertThat(AttentionCollector.hosts()).as("step 5a: and the attention list says it")
+            .anySatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
+        HostPreflight.storeCheck(Models.get(HostModel.class).findById(host.get(HostModel.ID)),
+            PrivilegedHelperCheck.NAME, sufficient);
 
         // 5b. (F37) A helper sudo refuses to run is said as its missing grant, with the command that grants it, never
         //     as "older". Red on eb5e8894: a helper sudo refused read as version 1.

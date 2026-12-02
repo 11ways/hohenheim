@@ -83,7 +83,7 @@ class ExclusiveVolumeReleaseDrainTest {
     @Test
     void anExclusiveVolumeSwapStopsThePriorReleaseFirstAndItsDrainStillFreesItsPorts() {
         Db.run(datasource, () -> {
-            setBackend(VolumeBackend.BTRFS);
+            setBackend(HostFixtures.btrfs());
             int applicationId = application("exclusive-drain", "v1");
             InstanceVolumes.declare(applicationId, "data", "/data", null, true);
             try {
@@ -108,7 +108,7 @@ class ExclusiveVolumeReleaseDrainTest {
                     .containsExactly(ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), true);
 
                 // 3. On a host that snapshots, v2 swaps in: v1 was stopped BEFORE the candidate started.
-                setBackend(VolumeBackend.BTRFS);
+                setBackend(HostFixtures.btrfs());
                 ApplicationReleases.converge(applicationId, Map.of());
                 int second = ApplicationReleases.ownedServing(applicationId).get(InstanceModel.ID);
                 assertThat(second).as("step 3: a new release serves").isNotEqualTo(first);
@@ -147,7 +147,7 @@ class ExclusiveVolumeReleaseDrainTest {
     @Test
     void aThrowAfterTheSwitchKeepsTheNewReleaseServing() {
         Db.run(datasource, () -> {
-            setBackend(VolumeBackend.BTRFS);
+            setBackend(HostFixtures.btrfs());
             int applicationId = application("exclusive-after-switch", "v1");
             InstanceVolumes.declare(applicationId, "data", "/data", null, true);
             try {
@@ -201,9 +201,7 @@ class ExclusiveVolumeReleaseDrainTest {
     }
 
     private static void setBackend(VolumeBackend backend) {
-        Row server = Models.get(HostModel.class).findById(HostModel.localHostId());
-        server.set(HostModel.VOLUME_BACKEND, backend.token());
-        Models.get(HostModel.class).save(server);
+        HostFixtures.setVolumeRootKind(HostModel.localHostId(), backend);
     }
 
     private static Row latestOp(int applicationId) {

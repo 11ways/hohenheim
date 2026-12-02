@@ -30,6 +30,7 @@ ADMIN_EMAIL=""
 VOLUME_ROOT_GB=""
 VOLUME_ROOT_DIR=""
 VOLUME_ROOT_GIVEN="no"
+AREA_DIRS=()
 SFTP_ON="no"
 SFTP_SEEDED="no"
 SWAP_SIZE=""
@@ -99,6 +100,11 @@ Options:
                             mounted there. The privileged helper confines volume work to it
                             (default <prefix>/data/volumes; must equal storage.volume_root
                             when that setting is set)
+  --area <dir>              a further storage area for app folders, repeatable: an XFS filesystem
+                            mounted with prjquota (fast synchronous writes, where database servers
+                            go), or a btrfs or ZFS one, MOUNTED there before this script runs. The
+                            helper confines volume work to the volume root and these; register
+                            each in Hohenheim afterwards (tool server_area_set)
   --volume-root-size <GB>   instead make the volume root a btrfs LOOP FILE of this size
                             on this host's own disk (at --volume-root): for trying
                             Hohenheim out, not for production
@@ -138,6 +144,7 @@ while [ $# -gt 0 ]; do
         --admin-email) ADMIN_EMAIL="${2:-}"; shift 2 ;;
         --volume-root-size) VOLUME_ROOT_GB="${2:-}"; shift 2 ;;
         --volume-root) VOLUME_ROOT_DIR="${2:-}"; VOLUME_ROOT_GIVEN="yes"; shift 2 ;;
+        --area) AREA_DIRS+=("${2:-}"); shift 2 ;;
         --sftp) SFTP_ON="yes"; shift ;;
         --swap) SWAP_SIZE="${2:-}"; shift 2 ;;
         --panel-port) PANEL_PORT="${2:-}"; shift 2 ;;
@@ -202,7 +209,7 @@ HELPER_PATH="$HELPER_DIR/hohenheim-helper"
 
 # The helper bakes these roots in between single quotes; anything but a plain absolute
 # path is refused rather than quoted, because the helper is root code.
-for root_dir in "$VOLUME_ROOT_DIR"; do
+for root_dir in "$VOLUME_ROOT_DIR" ${AREA_DIRS[@]+"${AREA_DIRS[@]}"}; do
     case "$root_dir" in
         /*) ;;
         *) fail "'$root_dir' is not an absolute path" ;;
@@ -226,6 +233,37 @@ if [ "$HELPER_ONLY" = "no" ] && [ "$VOLUME_ROOT_GIVEN" = "yes" ] && [ -z "$VOLUM
         fail "--volume-root $VOLUME_ROOT_DIR is not a mounted btrfs or ZFS filesystem (found: ${root_type:-nothing there}$(mountpoint -q "$VOLUME_ROOT_DIR" 2>/dev/null || [ -z "$root_type" ] || printf ', the filesystem of a folder that is no mount point')). Nothing was changed. Make a btrfs filesystem on a spare partition or disk and mount it there first (mkfs.btrfs /dev/<partition>, an fstab line, mount $VOLUME_ROOT_DIR), then run this again; or add --volume-root-size <GB> to make a loop file there instead, for trying Hohenheim out."
     fi
 fi
+# A further storage area must be a filesystem mounted at it whose kind Hohenheim drives, and lie neither in nor over
+# the volume root or another area: the helper decides a path's root by where it lies.
+for area_dir in ${AREA_DIRS[@]+"${AREA_DIRS[@]}"}; do
+    for other in "$VOLUME_ROOT_DIR" ${AREA_DIRS[@]+"${AREA_DIRS[@]}"}; do
+        [ "$other" != "$area_dir" ] || [ "$other" = "$VOLUME_ROOT_DIR" ] || continue
+        case "$area_dir/" in
+            "$other"/*) fail "--area $area_dir lies in or at $other; nothing was changed. Name the mount point of a filesystem of its own." ;;
+        esac
+        case "$other/" in
+            "$area_dir"/*) fail "--area $area_dir lies over $other; nothing was changed. Name the mount point of a filesystem of its own." ;;
+        esac
+    done
+    area_type="$(fs_type "$area_dir")"
+    area_options="$(findmnt -n -o OPTIONS --target "$area_dir" 2>/dev/null || true)"
+    if ! mountpoint -q "$area_dir" 2>/dev/null; then
+        fail "--area $area_dir is no mount point (found: ${area_type:-nothing there}); nothing was changed. Mount an XFS filesystem with prjquota there first (mkfs.xfs /dev/<partition>, an fstab line with prjquota, mount $area_dir), then run this again."
+    fi
+    case "$area_type" in
+        btrfs|zfs) ;;
+        xfs)
+            case ",$area_options," in
+                *,prjquota,*|*,pquota,*) ;;
+                *) fail "--area $area_dir is XFS mounted without prjquota (options: $area_options); nothing was changed. Add prjquota to its fstab line and mount it again, then run this again." ;;
+            esac
+            command -v xfs_quota >/dev/null 2>&1 || [ "$DRY_RUN" = yes ] \
+                || fail "--area $area_dir is XFS but xfs_quota is missing; nothing was changed. Install xfsprogs, then run this again."
+            ;;
+        *) fail "--area $area_dir is a $area_type filesystem, which keeps no folder with a size limit; nothing was changed. Mount XFS with prjquota, btrfs or ZFS there." ;;
+    esac
+done
+
 JAR_TARGET="$PREFIX/hohenheim-server.jar"
 CDS_ARCHIVE="$PREFIX/hohenheim-server.jsa"
 UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
@@ -544,11 +582,17 @@ export LC_ALL=C
 
 BELOW=""
 VOLUME_ROOT='@VOLUME_ROOT@'
+# The first storage area's root; VOLUME_ROOT is the root of the area a verb's path lies on (pick_root).
+VOLUME_ROOT_FIRST="$VOLUME_ROOT"
+# The further storage areas (install-host.sh --area), each a mount point of its own.
+AREA_ROOTS=(@AREA_ROOTS@)
+# Project ids this helper hands an XFS folder lie above this one, clear of /etc/projid's.
+FIRST_PROJECT_ID=99999
 MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=3
+HELPER_VERSION=4
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -567,6 +611,7 @@ usage() {
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
     printf '       hohenheim-helper nft-list table inet <table> | chain inet <table> <chain> | table bridge incus\n' >&2
     printf '       hohenheim-helper helper-version\n' >&2
+    printf '       hohenheim-helper helper-roots\n' >&2
     exit 64
 }
 
@@ -638,6 +683,42 @@ volume() {
     esac
 }
 
+# Sets VOLUME_ROOT to the root of the storage area PATH lies below: a further area's, else the first one's.
+pick_root() {
+    local candidate
+    VOLUME_ROOT="$VOLUME_ROOT_FIRST"
+    for candidate in ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
+        case "$1" in
+            "$candidate"/*) VOLUME_ROOT="$candidate"; return 0 ;;
+        esac
+    done
+}
+
+# Whether the area's root is XFS with project quota: its folders are then plain folders with a project id each.
+on_xfs() {
+    [ "$(stat -f -c %T "$VOLUME_ROOT" 2>/dev/null || true)" = xfs ]
+}
+
+# Sets PROJ to the XFS project id of DIR, empty when it has none.
+xfs_project_of() {
+    PROJ="$(xfs_io -c lsproj "$1" 2>/dev/null | sed -n 's/^projid = \([0-9]*\)$/\1/p')"
+}
+
+# Gives DIR (absolute, verified) the project id in PROJ, or the next free one above every id the root's quota report
+# or folders hold, under a lock on the root so two creates never share one (XfsVolumeOperations does the same).
+xfs_assign() {
+    local dir="$1" f
+    exec 9>"$VOLUME_ROOT/.hohenheim-projects.lock"
+    flock 9
+    if [ -z "$PROJ" ] || [ "$PROJ" = 0 ]; then
+        PROJ="$({ xfs_quota -x -c 'report -p -n -N' "$VOLUME_ROOT" 2>/dev/null | awk '{sub(/^#/, "", $1); print $1}'
+            for f in "$VOLUME_ROOT"/*/*; do
+                [ -d "$f" ] && xfs_io -c lsproj "$f" 2>/dev/null | sed -n 's/^projid = \([0-9]*\)$/\1/p'
+            done; } | awk -v m="$FIRST_PROJECT_ID" '$1 ~ /^[0-9]+$/ && $1 + 0 > m { m = $1 + 0 } END { print m + 1 }')"
+    fi
+    xfs_quota -x -c "project -s -p $dir $PROJ" "$VOLUME_ROOT" >/dev/null
+}
+
 # Whether the volume root is ZFS: its volumes are then datasets below the dataset mounted there.
 on_zfs() {
     [ "$(stat -f -c %T "$VOLUME_ROOT" 2>/dev/null || true)" = zfs ]
@@ -680,6 +761,9 @@ zfs_snapshot_path() {
 verb="${1:-}"
 [ -n "$verb" ] || usage
 shift
+case "$verb" in
+    volume-*) [ $# -eq 0 ] || pick_root "$1" ;;
+esac
 
 case "$verb" in
     volume-create)
@@ -696,6 +780,13 @@ case "$verb" in
         enter "$VOLUME_ROOT" "${rel%/*}"
         leaf="${rel##*/}"
         [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
+        if on_xfs; then
+            ensure_dir "$leaf"
+            enter "$VOLUME_ROOT" "$rel"
+            xfs_project_of .
+            xfs_assign "$(pwd -P)"
+            exit 0
+        fi
         btrfs subvolume show "./$leaf" >/dev/null 2>&1 || btrfs subvolume create "./$leaf"
         ;;
     volume-quota)
@@ -709,6 +800,15 @@ case "$verb" in
         if on_zfs; then
             zfs_dataset "$rel"
             zfs set refquota="$2" "$DS"
+            exit 0
+        fi
+        if on_xfs; then
+            enter "$VOLUME_ROOT" "$rel"
+            xfs_project_of .
+            { [ -n "$PROJ" ] && [ "$PROJ" != 0 ]; } || refuse "'$1' has no project id"
+            limit="$2"
+            [ "$limit" != none ] || limit=0
+            xfs_quota -x -c "limit -p bhard=$limit $PROJ" "$VOLUME_ROOT"
             exit 0
         fi
         btrfs quota enable "$VOLUME_ROOT" >/dev/null 2>&1 || true
@@ -736,6 +836,10 @@ case "$verb" in
         if on_zfs; then
             refuse "ZFS copies every write; '$1' cannot be overwritten in place"
         fi
+        if on_xfs; then
+            # XFS never copies on write: every folder is overwritten in place, with no mark to set.
+            exit 0
+        fi
         enter "$VOLUME_ROOT" "$rel"
         if lsattr -d . | cut -d' ' -f1 | grep -q C; then
             exit 0
@@ -750,6 +854,13 @@ case "$verb" in
         if on_zfs; then
             zfs_dataset "$rel"
             zfs get -Hp -o value referenced "$DS"
+            exit 0
+        fi
+        if on_xfs; then
+            enter "$VOLUME_ROOT" "$rel"
+            xfs_project_of .
+            printf 'projid=%s\n' "$PROJ"
+            xfs_quota -x -c 'report -p -b -N -n' "$VOLUME_ROOT"
             exit 0
         fi
         enter "$VOLUME_ROOT" "${rel%/*}"
@@ -780,6 +891,11 @@ case "$verb" in
         enter "$VOLUME_ROOT" "${rel%/*}"
         leaf="${rel##*/}"
         [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
+        if on_xfs; then
+            # A consistent copy: the controller asks it only while the folder's app stands stopped.
+            cp -a --reflink=auto "./$leaf" "$target_dir/${target##*/}"
+            exit 0
+        fi
         btrfs subvolume snapshot -r "./$leaf" "$target_dir/${target##*/}"
         ;;
     volume-revert)
@@ -801,14 +917,50 @@ case "$verb" in
         enter "$VOLUME_ROOT" "${from%/*}"
         from_dir="$(pwd -P)"
         [ ! -L "${from##*/}" ] || refuse "'$2' is a symlink"
-        btrfs subvolume show "./${from##*/}" >/dev/null 2>&1 || refuse "'$2' is gone"
+        if on_xfs; then
+            [ -d "./${from##*/}" ] || refuse "'$2' is gone"
+        else
+            btrfs subvolume show "./${from##*/}" >/dev/null 2>&1 || refuse "'$2' is gone"
+        fi
         enter "$VOLUME_ROOT" ""
         ensure_dir "${rel%/*}"
         enter "$VOLUME_ROOT" "${rel%/*}"
         leaf="${rel##*/}"
         if [ -L "$leaf" ]; then
             refuse "'$leaf' is a symlink"
-        elif btrfs subvolume show "./$leaf" >/dev/null 2>&1; then
+        fi
+        if on_xfs; then
+            # The folder keeps the project id it had, so its limit and its report stay its own. The copy is made
+            # beside it and swapped in by two renames: a failed copy leaves the folder as it was, never a partial one.
+            # An old folder an earlier put-back left beside a missing folder is put back first; one beside a folder is
+            # refused, never removed blindly.
+            work=".$leaf.revert"
+            old=".$leaf.old"
+            if [ -e "$old" ]; then
+                [ ! -e "$leaf" ] || refuse "'$1' has an earlier put-back's old folder beside it; nothing was changed"
+                mv -- "./$old" "./$leaf"
+            fi
+            PROJ=""
+            [ ! -e "$leaf" ] || xfs_project_of "./$leaf"
+            rm -rf -- "./$work"
+            if ! cp -a --reflink=auto "$from_dir/${from##*/}" "./$work"; then
+                rm -rf -- "./$work"
+                refuse "the copy of '$2' failed; '$1' is as it was"
+            fi
+            if [ -e "$leaf" ] && ! mv -- "./$leaf" "./$old"; then
+                rm -rf -- "./$work"
+                refuse "'$1' could not be set aside for the copy; it is as it was"
+            fi
+            if ! mv -- "./$work" "./$leaf"; then
+                [ ! -e "$old" ] || mv -- "./$old" "./$leaf"
+                rm -rf -- "./$work"
+                refuse "'$1' could not take the copy's place; it is as it was"
+            fi
+            xfs_assign "$(pwd -P)/$leaf"
+            rm -rf -- "./$old" || true
+            exit 0
+        fi
+        if btrfs subvolume show "./$leaf" >/dev/null 2>&1; then
             btrfs subvolume delete "./$leaf"
         elif [ -e "$leaf" ]; then
             rm -rf -- "./$leaf"
@@ -853,6 +1005,14 @@ case "$verb" in
         leaf="${rel##*/}"
         if [ -L "$leaf" ]; then
             rm -f -- "./$leaf"
+        elif on_xfs; then
+            # The folder's project keeps no limit once it is gone.
+            PROJ=""
+            [ ! -e "$leaf" ] || xfs_project_of "./$leaf"
+            rm -rf -- "./$leaf"
+            if [ -n "$PROJ" ] && [ "$PROJ" != 0 ]; then
+                xfs_quota -x -c "limit -p bhard=0 $PROJ" "$VOLUME_ROOT" >/dev/null
+            fi
         elif btrfs subvolume show "./$leaf" >/dev/null 2>&1; then
             btrfs subvolume delete "./$leaf"
         else
@@ -989,13 +1149,23 @@ case "$verb" in
         [ $# -eq 0 ] || usage
         printf '%s\n' "$HELPER_VERSION"
         ;;
+    helper-roots)
+        [ $# -eq 0 ] || usage
+        printf '%s\n' "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}
+        ;;
     *)
         usage
         ;;
 esac
 HELPER
 )"
-HELPER_BODY="${HELPER_BODY//@VOLUME_ROOT@/$VOLUME_ROOT_DIR}
+# Each area root a single-quoted word: plain absolute paths, checked above, so no quote can be in one.
+AREA_WORDS=""
+for area_dir in ${AREA_DIRS[@]+"${AREA_DIRS[@]}"}; do
+    AREA_WORDS="$AREA_WORDS '$area_dir'"
+done
+HELPER_BODY="${HELPER_BODY//@VOLUME_ROOT@/$VOLUME_ROOT_DIR}"
+HELPER_BODY="${HELPER_BODY//@AREA_ROOTS@/${AREA_WORDS# }}
 "
 
 if [ "$HELPER_ONLY" = "yes" ] || [ "$NEED_VOLUMES" = "yes" ] || [ "$NEED_NFT" = "yes" ]; then

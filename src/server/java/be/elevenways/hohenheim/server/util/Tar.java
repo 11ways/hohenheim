@@ -848,6 +848,23 @@ public final class Tar {
         }
     }
 
+    /** @return a tar's entries by their names, a directory's trailing slash dropped */
+    public static @NonNull Map<String, Entry> entriesOf(@NonNull Path tar) throws IOException {
+        try (InputStream in = Files.newInputStream(tar)) {
+            return entriesOf(in);
+        }
+    }
+
+    /** @return the entries of a tar as it streams, by their names, a directory's trailing slash dropped */
+    public static @NonNull Map<String, Entry> entriesOf(@NonNull InputStream archive) throws IOException {
+        Map<String, Entry> entries = new LinkedHashMap<>();
+        Reader reader = new Reader(archive);
+        for (Entry entry = reader.next(); entry != null; entry = reader.next()) {
+            entries.put(entry.name().replaceAll("/+$", ""), entry);
+        }
+        return entries;
+    }
+
     /**
      * Validated relative segments; "." segments dropped, anything escaping refused.
      *

@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.text.Elision;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
@@ -50,6 +51,7 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.migration.ColumnDefinition;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -1447,7 +1449,10 @@ public final class ReleaseEngine {
      */
     static void settle(@NonNull Row op, @NonNull String status, @Nullable String failureReason,
                        @NonNull String line, @NonNull Instant finished) {
-        String reason = ReleaseStepLog.redactedReason(op, failureReason);
+        // AIDEV-NOTE: the column is a plain string of the migration's default length; a refusal longer than that (a
+        // folder's storage area named in full) is kept to its start, never refused at the settle that must record it.
+        String reason = Elision.clipped(ReleaseStepLog.redactedReason(op, failureReason),
+            ColumnDefinition.DEFAULT_STRING_LENGTH);
         String inFlight = op.get(ReleaseOperationModel.STATUS);
         op.set(ReleaseOperationModel.STATUS, status);
         op.set(ReleaseOperationModel.FAILURE_REASON, reason);

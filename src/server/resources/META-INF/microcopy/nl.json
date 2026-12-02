@@ -1910,26 +1910,12 @@
     "scope": "instance_console"
   },
   "none": [
-    {
-      "text": "Geen installatiestap",
-      "scope": "install_state"
-    },
-    {
-      "text": "Geen",
-      "scope": "crash_policy"
-    },
-    {
-      "text": "Geen",
-      "scope": "volume_backend"
-    },
-    {
-      "text": "Geen certificaat",
-      "scope": "site_domains"
-    },
-    {
-      "text": "Geen adres",
-      "scope": "site_tls"
-    }
+    {"text": "Geen installatiestap", "scope": "install_state"},
+    {"text": "Geen", "scope": "crash_policy"},
+    {"text": "Geen", "scope": "volume_backend"},
+    {"text": "Geen certificaat", "scope": "site_domains"},
+    {"text": "Geen adres", "scope": "site_tls"},
+    {"text": "Een bestandssysteem dat geen map met een groottelimiet kan houden.", "scope": "volume_backend_description"}
   ],
   "password": [
     {
@@ -12465,22 +12451,22 @@
       "scope": "hohenheim_field"
     }
   ],
-  "btrfs": {
-    "text": "Btrfs",
-    "scope": "volume_backend"
-  },
-  "zfs": {
-    "text": "ZFS",
-    "scope": "volume_backend"
-  },
-  "unchecked": {
-    "text": "Niet gecontroleerd",
-    "scope": "volume_backend"
-  },
-  "xfs_prjquota": {
-    "text": "XFS-projectquota",
-    "scope": "volume_backend"
-  },
+  "btrfs": [
+    {"text": "Btrfs", "scope": "volume_backend"},
+    {"text": "Btrfs: een subvolume per map met een groottelimiet en directe snapshots; copy-on-write, dus de synchrone schrijfacties van een database zijn hier trager.", "scope": "volume_backend_description"}
+  ],
+  "zfs": [
+    {"text": "ZFS", "scope": "volume_backend"},
+    {"text": "ZFS: een dataset per map met een groottelimiet en directe snapshots; elke schrijfactie wordt gekopieerd.", "scope": "volume_backend_description"}
+  ],
+  "unchecked": [
+    {"text": "Niet gecontroleerd", "scope": "volume_backend"},
+    {"text": "Nog niet gecontroleerd, of de server antwoordde niet op de controle.", "scope": "volume_backend_description"}
+  ],
+  "xfs_prjquota": [
+    {"text": "XFS-projectquota", "scope": "volume_backend"},
+    {"text": "XFS met projectquota: een map per project met een groottelimiet en snelle synchrone schrijfacties; geen directe snapshot, dus een back-up stopt de app voor een kopie.", "scope": "volume_backend_description"}
+  ],
   "http": [
     {
       "text": "HTTP-pad",
@@ -12536,10 +12522,7 @@
   "container_volumes_move_room_folders": {"text": "Het verplaatsen van de volumes van {$name} vraagt {$needed :bytes} vrije ruimte op de volumeopslag van zijn host, en daar is {$available :bytes} vrij; er werd niets gestopt of gewijzigd.", "scope": "violations"},
   "database_server_volumes_not_moved": {"text": "Databaseserver {$name} ({$code}) bewaart zijn gegevens nog als benoemd Docker-volume, dat Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move met code {$code}). Er werd niets gewijzigd.", "scope": "violations"},
   "database_volumes_not_moved": {"text": "Database {$name} ({$code}) bewaart zijn gegevens nog als benoemd Docker-volume, dat Hohenheim niet meer deployt: voer er eerst \"{$operation}\" op uit (met een tool: volume_move met code {$code}). Er werd niets gewijzigd.", "scope": "violations"},
-  "volume_backend_unimplemented": {
-    "text": "Hohenheim kan geen volumes beheren op de {$backend}-backend; alleen btrfs en ZFS kunnen vandaag een volume aanmaken, begrenzen en snapshotten.",
-    "scope": "violations"
-  },
+  "volume_backend_unimplemented": {"text": "Hohenheim kan geen mappen houden op {$backend}-opslag: daar kan geen groottelimiet gezet worden. Koppel XFS met prjquota, btrfs of ZFS voor app-mappen.", "scope": "violations"},
   "volume_create_failed": {
     "text": "De volumemap '{$path}' kon niet aangemaakt worden op de {$backend}-backend: {$reason}",
     "scope": "violations"
@@ -12568,10 +12551,7 @@
     "text": "Volume '{$path}' kon niet verwijderd worden op de {$backend}-backend: {$reason}",
     "scope": "violations"
   },
-  "volume_no_snapshot_support": {
-    "text": "Host '{$name}' kan geen snapshot van een volume maken (backend: {$backend}), dus een deploy die naar gedeclareerde volumes zou schrijven wordt geweigerd. Koppel een btrfs-bestandssysteem of een ZFS-dataset aan de volumemap, of verwijder de volumes.",
-    "scope": "violations"
-  },
+  "volume_no_snapshot_support": {"text": "Map {$volume} op server '{$name}' staat op {$area}, {$backend}, dat geen directe snapshot van een draaiende map neemt, dus dit wordt geweigerd; een back-up kopieert de map terwijl de app gestopt staat. Verplaats de map naar een gebied met snapshots om er een snapshot van te nemen. Er is niets gewijzigd.", "scope": "violations"},
   "volume_host_unknown": {
     "text": "Er is geen host met de naam '{$name}' geinventariseerd, dus zijn volumes kunnen niet voorbereid worden",
     "scope": "violations"
@@ -12880,10 +12860,6 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Gedetecteerd op de volumemap van deze host: bepaalt of een quota afgedwongen en een momentopname gemaakt kan worden.",
-      "scope": "help"
-    },
-    {
       "text": "Volume-opslag",
       "scope": "server_overview"
     }
@@ -12898,10 +12874,6 @@
       "scope": "help"
     }
   ],
-  "volume_root": {
-    "text": "Volumemap",
-    "scope": "hohenheim_field"
-  },
   "workdir": {
     "text": "Werkmap",
     "scope": "hohenheim_field"
@@ -22576,7 +22548,7 @@
   "move_database_volumes": {"text": "{$actor} verplaatste de gegevens van database {$subject} naar zijn Hohenheim-map", "scope": "hohenheim", "target": "happened"},
   "move_database_engine_volumes_description": {"text": "Verplaatst de gegevens van de databaseserver van het benoemde Docker-volume naar zijn Hohenheim-map (quota, snapshots): de server stopt voor de kopie en start opnieuw als hij draaide, elk bestand houdt zijn eigenaar en modus, de map wordt vergeleken met het benoemde volume, dat daarna verdwijnt.", "scope": "hohenheim"},
   "move_database_volumes_description": {"text": "Verplaatst de gegevens van de database van het benoemde Docker-volume naar zijn Hohenheim-map (quota, snapshots): de database stopt voor de kopie en start opnieuw als hij draaide, elk bestand houdt zijn eigenaar en modus, de map wordt vergeleken met het benoemde volume, dat daarna verdwijnt.", "scope": "hohenheim"},
-  "mcp_tool_volume_move": {"text": "Verplaatst de benoemde Docker-volumes van een container-app (AP12), een databaseserver (DE3) of een database (DB4) eenmalig naar Hohenheim-mappen: hij stopt voor de kopie en start opnieuw als hij draaide, elk bestand houdt zijn eigenaar en modus, elke map wordt vergeleken met zijn benoemde volume, dat daarna verdwijnt. Tot dan worden zijn deploy, back-up, snapshot en wijzigingen die hem opnieuw aanmaken geweigerd met een verwijzing hiernaar. Geweigerd, voor er iets stopt, op een server zonder volumemap die quota kan afdwingen of zonder ruimte voor de kopie. Alleen voor beheerders. Antwoordt de verplaatste volumes en wat gecontroleerd werd.", "scope": "hohenheim"},
+  "mcp_tool_volume_move": {"text": "Verplaatst de benoemde Docker-volumes van een container-app (AP12), een databaseserver (DE3) of een database (DB4) eenmalig naar Hohenheim-mappen: stopt voor de kopie en start opnieuw als ze draaide, elk bestand behoudt eigenaar en modus, elke map wordt gecontroleerd tegen het benoemde volume, dat daarna verdwijnt. Tot dat gebeurd is worden deploy, back-up, snapshot en wijzigingen die het opnieuw maken geweigerd met verwijzing hiernaar. Geweigerd, voor er iets stopt, op een server zonder volumemap met quota of zonder ruimte voor de kopie. Met de code van een map (VO12) en area (de naam of het koppelpunt van een opslaggebied, zoals de server ze opsomt) verplaatst het die map naar dat gebied van haar server, op dezelfde manier: gestopt, gekopieerd, elk item gecontroleerd, omgezet, gestart; het antwoord telt de bewaarde snapshots die niet meer ter plaatse terug te zetten zijn, en een verplaatsing die er zou wissen (ze liggen in de map, zoals op ZFS) wordt geweigerd tenzij drop_snapshots dat verlies noemt. Alleen beheerders. Antwoordt wat verplaatst en gecontroleerd is.", "scope": "hohenheim"},
   "mcp_code_volume_move": {"text": "De code van de app, de databaseserver of de database.", "scope": "hohenheim"},
   "snapshot_how_live": {"text": "Back-ups en snapshots lezen zijn mappen terwijl hij draait: zijn spelpakket zegt dat hij geen pauze nodig heeft.", "scope": "instance_backup"},
   "snapshot_how_paused_saving": {"text": "Back-ups en snapshots pauzeren het opslaan voor het moment van de snapshot ({$before}; daarna: {$after}) en lezen de snapshot terwijl hij draait.", "scope": "instance_backup"},
@@ -22748,5 +22720,94 @@
   "app_link_missing": {"text": "Deze app heeft geen koppeling aan die app", "scope": "violations"},
   "migrate_app_linked": {"text": "App {$name} is gekoppeld aan een andere app over een koppelnetwerk van een server, dus haar alleen verhuizen zou de koppeling breken. Verwijder de koppeling eerst.", "scope": "violations"},
   "app_network_links": {"text": "Koppelingen aan andere apps: {$links}", "scope": "app_network"},
-  "app_link_remove_failed": {"text": "De koppeling kon niet verwijderd worden: {$reason}", "scope": "violations"}
+  "app_link_remove_failed": {"text": "De koppeling kon niet verwijderd worden: {$reason}", "scope": "violations"},
+  "need_snapshots": {"text": "directe snapshots", "scope": "storage_area"},
+  "need_fast_writes": {"text": "snelle synchrone schrijfacties", "scope": "storage_area"},
+  "area_named": {"text": "het opslaggebied {$name} ({$root})", "scope": "storage_area"},
+  "first_area_name": {"text": "Standaard", "scope": "storage_area"},
+  "on_area": {"text": "op {$area}, {$kind}", "scope": "storage_area"},
+  "lacks_need_elsewhere": {"text": "{$where}, dat de {$need} mist die zijn soort vraagt; een ander gebied van deze server biedt ze: verplaats de map daarheen met \"Naar een ander opslaggebied\" (via tool: volume_move)", "scope": "storage_area"},
+  "lacks_need_nowhere": {"text": "{$where}: geen opslaggebied van deze server biedt de {$need} die zijn soort vraagt, dus de map blijft waar ze is", "scope": "storage_area"},
+  "offers_size_limit": {"text": "groottelimieten", "scope": "storage_area"},
+  "offers_snapshots": {"text": "directe snapshots", "scope": "storage_area"},
+  "offers_fast_writes": {"text": "snelle synchrone schrijfacties", "scope": "storage_area"},
+  "offers_nothing": {"text": "geen mappen", "scope": "storage_area"},
+  "room": {"text": "{$free :bytes} vrij van {$size :bytes}", "scope": "storage_area"},
+  "room_unknown": {"text": "vrije ruimte niet gemeten", "scope": "storage_area"},
+  "read_first": {"text": "{$name}, het eerste gebied (de volumemap): {$kind}; biedt {$offers}; {$room}", "scope": "storage_area"},
+  "read_area": {"text": "{$name}: {$kind}; biedt {$offers}; {$room}", "scope": "storage_area"},
+  "volume_read_on": {"text": "{$read}; {$where}", "scope": "storage_area"},
+  "first_area_cell": {"text": "Eerste gebied", "scope": "storage_area"},
+  "area_cell": {"text": "{$name} ({$root})", "scope": "storage_area"},
+  "moved": {"text": "Map {$name} verplaatst van {$from} naar {$to}; {$entries} items en {$bytes :bytes} gecontroleerd.", "scope": "storage_area"},
+  "moved_leftover": {"text": "{$moved} De oude map {$path} kon niet verwijderd worden; de app gebruikt niets ervan en ze mag met de hand verwijderd worden.", "scope": "storage_area"},
+  "registered": {"text": "{$server} houdt nu mappen op {$area}: {$read}.", "scope": "storage_area"},
+  "renamed": {"text": "Dat opslaggebied van {$server} is nu {$area}.", "scope": "storage_area"},
+  "unregistered": {"text": "{$area} is geen opslaggebied van {$server} meer; het koppelpunt en de bestanden blijven zoals ze zijn.", "scope": "storage_area"},
+  "helper_missing": {"text": "er is daar geen bevoorrechte helper geinstalleerd", "scope": "storage_area"},
+  "helper_ungranted": {"text": "de bevoorrechte helper is geinstalleerd, maar sudo voert hem niet uit", "scope": "storage_area"},
+  "helper_older": {"text": "de bevoorrechte helper is ouder dan deze Hohenheim", "scope": "storage_area"},
+  "helper_without_area": {"text": "de bevoorrechte helper werd zonder dat gebied geinstalleerd", "scope": "storage_area"},
+  "helper_unanswered": {"text": "de server zei niet welke bevoorrechte helper hij heeft", "scope": "storage_area"},
+  "storage_area_unknown": {"text": "{$wanted} noemt geen opslaggebied van {$server}; de gebieden zijn {$areas}. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_name_missing": {"text": "Geef het opslaggebied een naam, zoals elk scherm het zal noemen; er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_name_too_long": {"text": "De naam van een opslaggebied is hoogstens {$max} tekens lang; er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_name_taken": {"text": "{$server} heeft {$area} al; geef dit gebied een andere naam. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_root_invalid": {"text": "{$root} is geen eenvoudig absoluut pad (letters, cijfers en . _ - @ + tussen schuine strepen); er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_overlaps": {"text": "{$root} ligt in of boven {$other} van {$server}; geef het koppelpunt van een eigen bestandssysteem. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_unusable": {"text": "{$root} op {$server} kan geen opslaggebied zijn: het is {$kind} ({$detail}). Koppel daar XFS met prjquota, btrfs of ZFS en registreer het opnieuw. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_first": {"text": "{$area} is het eerste opslaggebied van de server, de volumemap, die blijft. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_in_use": {"text": "{$area} houdt nog mappen van apps op deze server ({$count}); verplaats ze eerst naar een ander gebied. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_helper": {"text": "{$server} kan nog geen mappen houden op {$area}: {$why}. Voer op de machine van de controller uit: {$command}, en registreer het gebied daarna opnieuw. Er is niets gewijzigd.", "scope": "violations"},
+  "volume_area_same": {"text": "Map {$name} staat al op {$area}; er is niets gewijzigd.", "scope": "violations"},
+  "volume_area_unusable": {"text": "Map {$name} kan niet op {$area} staan: het is {$kind}, dat geen map met een groottelimiet houdt. Er is niets gestopt of gewijzigd.", "scope": "violations"},
+  "volume_area_use_unknown": {"text": "Wat map {$name} op {$area} bevat kan nog niet geteld worden, dus de ruimte die een verplaatsing nodig heeft is onbekend; probeer het zo opnieuw. Er is niets gestopt of gewijzigd.", "scope": "violations"},
+  "volume_area_room": {"text": "Map {$name} verplaatsen vraagt {$needed :bytes} vrij op {$area}, en daar is {$available :bytes} vrij; er is niets gestopt of gewijzigd.", "scope": "violations"},
+  "volume_area_room_unknown": {"text": "De vrije ruimte op {$area} kan nu niet gelezen worden, dus of map {$name} daar past is onbekend; probeer het zo opnieuw. Er is niets gestopt of gewijzigd.", "scope": "violations"},
+  "volume_area_room_staging": {"text": "Map {$name} verplaatsen vraagt {$needed :bytes} vrij in de werkmap van Hohenheim voor de twee kopieen, en daar is {$available :bytes} vrij; er is niets gestopt of gewijzigd.", "scope": "violations"},
+  "volume_area_move_failed": {"text": "Map {$name} is niet naar {$area} verplaatst: {$reason}. Ze blijft waar ze was, met elk bestand, en de app draait zoals voorheen.", "scope": "violations"},
+  "volume_area_moved_not_started": {"text": "Map {$name} is naar {$area} verplaatst, maar de app startte niet opnieuw: {$reason}. Start ze opnieuw; alle bestanden staan op het nieuwe gebied.", "scope": "violations"},
+  "storage_area": [
+    {"text": "Opslaggebied", "scope": "hohenheim_field"},
+    {"text": "Een opslaggebied van de server van de map, bij zijn naam of zijn koppelpunt, zoals de server ze opsomt.", "scope": "help"}
+  ],
+  "storage_area_root": [
+    {"text": "Koppelpunt", "scope": "hohenheim_field"},
+    {"text": "Een bestaand koppelpunt van de server, een eenvoudig absoluut pad, zoals /srv/fast.", "scope": "help"}
+  ],
+  "storage_area_name": [
+    {"text": "Naam", "scope": "hohenheim_field"},
+    {"text": "Hoe elk scherm dit gebied noemt, zoals Snel; uniek op zijn server.", "scope": "help"}
+  ],
+  "storage_area_size": {"text": "Grootte", "scope": "hohenheim_field"},
+  "storage_area_free": {"text": "Vrij", "scope": "hohenheim_field"},
+  "move_area": {"text": "Naar een ander opslaggebied", "scope": "instance_volume"},
+  "move_volume_area": {"text": "{$actor} verplaatste {$subject} naar een ander opslaggebied", "scope": "hohenheim", "target": "happened"},
+  "move_volume_area_description": {"text": "Stopt de app als ze draait, kopieert de map naar een ander opslaggebied van haar server, controleert elk item, zet de map daar en start de app opnieuw.", "scope": "hohenheim"},
+  "register_storage_area": [
+    {"text": "Opslaggebied toevoegen", "scope": "hohenheim"},
+    {"text": "{$actor} voegde een opslaggebied toe aan {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "register_storage_area_description": {"text": "Registreert een bestaand koppelpunt van de server als opslaggebied onder een naam; de soort wordt daar vastgesteld.", "scope": "hohenheim"},
+  "rename_storage_area": [
+    {"text": "Opslaggebied hernoemen", "scope": "hohenheim"},
+    {"text": "{$actor} hernoemde een opslaggebied van {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "rename_storage_area_description": {"text": "Geeft een opslaggebied van de server een andere naam, het eerste gebied inbegrepen.", "scope": "hohenheim"},
+  "unregister_storage_area": [
+    {"text": "Opslaggebied opgeven", "scope": "hohenheim"},
+    {"text": "{$actor} gaf een opslaggebied van {$subject} op", "scope": "hohenheim", "target": "happened"}
+  ],
+  "unregister_storage_area_description": {"text": "Geeft een opslaggebied op dat geen map houdt; het koppelpunt en de bestanden blijven.", "scope": "hohenheim"},
+  "mcp_tool_host_area_set": {"text": "Voegt een bestaand koppelpunt (root) van een server (SV2) toe als opslaggebied voor app-mappen onder een naam waarmee elk scherm het noemt, de soort daar vastgesteld (XFS met prjquota: snelle synchrone schrijfacties, waar databaseservers heen gaan; btrfs of ZFS: directe snapshots); met rename krijgt het gebied dat area noemt (naam of koppelpunt) de nieuwe naam; met remove geeft het een gebied op dat geen map houdt. Geweigerd in woorden voor een naam die een ander gebied al heeft, een pad dat geen koppelpunt is, een bestandssysteem zonder groottelimiet, of een bevoorrechte helper die er nog geen mappen kan houden (met de opdracht die hem bijwerkt). De server somt zijn gebieden op met naam, soort, wat elk biedt en vrije ruimte. Alleen beheerders.", "scope": "hohenheim"},
+  "mcp_remove_area": {"text": "Geef het opslaggebied op in plaats van het toe te voegen.", "scope": "hohenheim"},
+  "mcp_rename_area": {"text": "Hernoem het opslaggebied dat area noemt in plaats van er een toe te voegen.", "scope": "hohenheim"},
+  "finding_helper_without_areas": {"text": "Zijn bevoorrechte helper is versie {$installed}, maar hij werd geinstalleerd zonder de opslaggebieden op {$areas}, dus elke map daar wordt geweigerd tot hij ermee geinstalleerd is. Werk hem bij met: {$command}", "scope": "host_check"},
+  "moved_snapshots_stranded": {"text": "{$moved} {$count :integer} bewaarde snapshots ervan blijven op {$area} en kunnen niet meer ter plaatse teruggezet worden; ze verlopen zoals voorheen.", "scope": "storage_area"},
+  "moved_snapshots_deleted": {"text": "{$moved} {$count :integer} bewaarde snapshots ervan kunnen niet meer ter plaatse teruggezet worden; {$deleted :integer} ervan lagen in de oude map op {$area} en gingen mee weg, zoals gevraagd.", "scope": "storage_area"},
+  "volume_area_snapshots_deleted": {"text": "Map {$name} van {$area} verplaatsen zou {$count :integer} bewaarde snapshots ervan wissen, die daar in de map liggen. Er is niets gestopt of gewijzigd. Verplaats ze met drop_snapshots om dat verlies te aanvaarden.", "scope": "violations"},
+  "drop_snapshots": [{"text": "Snapshots ervan wissen", "scope": "hohenheim_field"}, {"text": "Aanvaard dat bewaarde snapshots die in de map liggen (zoals bij een ZFS-map) met de oude map gewist worden; zonder dit wordt zo een verplaatsing geweigerd.", "scope": "help"}],
+  "volume_move_undone": [{"text": "Mapverplaatsing ongedaan", "scope": "hohenheim", "target": "history_fact"}, {"text": "De verplaatsing van een map van {$subject} is niet gebeurd: Hohenheim herstartte halverwege, verwijderde wat het nieuwe gebied kreeg en gaf de app terug op haar oude map", "scope": "hohenheim", "target": "happened"}],
+  "storage_area_ambiguous": {"text": "{$wanted} noemt meer dan een opslaggebied: {$areas}. Noem het bedoelde bij zijn koppelpunt. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_moving": {"text": "Er wordt een map naar of van {$area} verplaatst, of een herstart moet zo een verplaatsing nog afronden; geef het op als die verplaatsing voorbij is. Er is niets gewijzigd.", "scope": "violations"}
 }

@@ -93,6 +93,6 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("3 e8655b6adc82b3bb06ad24f200eab6177366486257f9f0c3febe9ca1900dbc02");
+            .isEqualTo("4 fd6e3e2bbdaa3471ad741f6c69280176c9be178c757f98ea50fd279fb2106484");
     }
 }

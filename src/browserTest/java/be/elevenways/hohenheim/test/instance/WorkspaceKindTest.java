@@ -289,7 +289,7 @@ class WorkspaceKindTest {
 
             // 2. FALSIFIED: the same call passes the moment the host CAN enforce one, so
             //    the refusal is the backend's doing and not a blanket "no workspaces".
-            setBackend(VolumeBackend.BTRFS);
+            setBackend(HostFixtures.btrfs());
             InstanceKinds.getHandler(KIND).requirePlaceableOn(local, Map.of(), false);
             setBackend(VolumeBackend.NONE);
         });
@@ -917,14 +917,12 @@ class WorkspaceKindTest {
         row.set(HostModel.INCUS_URL, "https://192.0.2.41:8443");
         row.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
         row.set(HostModel.POSTURE, HostModel.POSTURE_SHARED_CONTAINER);
-        row.set(HostModel.VOLUME_BACKEND, VolumeBackend.BTRFS.token());
         model.save(row);
+        HostFixtures.setVolumeRootKind(row.get(HostModel.ID), HostFixtures.btrfs());
         return row.get(HostModel.ID);
     }
 
     private static void setBackend(VolumeBackend backend) {
-        Row server = Models.get(HostModel.class).findById(HostModel.localHostId());
-        server.set(HostModel.VOLUME_BACKEND, backend.token());
-        Models.get(HostModel.class).save(server);
+        HostFixtures.setVolumeRootKind(HostModel.localHostId(), backend);
     }
 }

@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongSupplier;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
@@ -54,19 +55,34 @@ public final class RestoreCapacity {
     }
 
     /**
-     * The host-volume half: restored host-directory volumes land on the host's VOLUME storage, which is not the
-     * daemon's data root, so they are judged against what that filesystem has free, with the same headroom.
+     * The host-volume half for an existing record: its restored folders land on the storage area they live on (which
+     * is not the daemon's data root), so they are judged against what that area has free, with the same headroom.
      *
      * @throws Violations {@code restore_capacity} or {@code restore_capacity_unknown}
      */
-    public static void requireVolumeStorage(int serverId, long requiredBytes) {
+    public static void requireVolumeStorage(int serverId, int ownerInstanceId, long requiredBytes) {
+        requireVolumeStorage(serverId, requiredBytes,
+            () -> InstanceVolumes.availableBytesFor(ownerInstanceId, HostModel.nameOf(serverId)));
+    }
+
+    /**
+     * {@link #requireVolumeStorage(int, int, long)} for a record not made yet: judged on the area its kind's first
+     * folder would be placed on, which need not be the server's first area.
+     */
+    public static void requireVolumeStorageForNew(int serverId, @NonNull InstanceKindHandler kind,
+                                                  long requiredBytes) {
+        requireVolumeStorage(serverId, requiredBytes,
+            () -> InstanceVolumes.availableBytesForNew(kind, HostModel.nameOf(serverId)));
+    }
+
+    private static void requireVolumeStorage(int serverId, long requiredBytes, @NonNull LongSupplier free) {
         if (requiredBytes <= 0) {
             return;
         }
         String reason = "the volume storage did not report its free space";
         long available;
         try {
-            available = InstanceVolumes.availableBytesOn(HostModel.nameOf(serverId));
+            available = free.getAsLong();
         } catch (RuntimeException unanswerable) {
             available = -1;
             reason = HohenheimViolations.reasonOf(unanswerable);

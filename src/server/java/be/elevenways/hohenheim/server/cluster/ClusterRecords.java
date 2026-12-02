@@ -101,20 +101,26 @@ public final class ClusterRecords {
     }
 
     /**
-     * Brings the record of a server this server manages in step now, on the calling thread, outside any transaction:
-     * after a change this server asked of it and before it answers. A sync another process or a nudge holds is waited
-     * for (the server's lease), so the record holds at least what that server had once this returns.
+     * Brings the record of a server this server manages in step on the calling thread, after a change this server
+     * asked of it and before it answers: at once outside a transaction, else as soon as the caller's transaction
+     * committed. A sync another process or a nudge holds is waited for (the server's lease), so the record holds at
+     * least what that server had once it ran.
      *
-     * AIDEV-NOTE: a sync that fails is logged by its class alone and asked again in the background; the change it
-     * follows was made, so the caller's answer stands.
+     * AIDEV-NOTE: a sync opens its own transactions and is refused inside one (PeerRecords.sync), so a change carried
+     * from inside one (a page's press runs in its operation's transaction) failed its sync every time and was only
+     * caught up by a background one, which a later read then raced; it is deferred to the commit instead. A sync that
+     * fails is logged by its class alone and asked again in the background; the change it follows was made, so the
+     * caller's answer stands.
      */
     static void syncNow(@NonNull UUID server) {
-        try {
-            sync(server);
-        } catch (RuntimeException failed) {
-            Blast.log("CLUSTER: a sync after a carried change failed -", failed.getClass().getSimpleName());
-            request(server);
-        }
+        Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() -> {
+            try {
+                sync(server);
+            } catch (RuntimeException failed) {
+                Blast.log("CLUSTER: a sync after a carried change failed -", failed.getClass().getSimpleName());
+                request(server);
+            }
+        });
     }
 
     /** @return the key the record of a linked server is kept under */

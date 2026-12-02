@@ -123,6 +123,14 @@ public class InstanceVolumeModel extends Model {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("host_path"))
             .build());
 
+    /**
+     * The storage area the folder lives on ({@code storage_areas}); null for the server's FIRST area, its volume root,
+     * where every folder made before areas existed lives. Changed only by the move (FolderAreaMoves), which carries
+     * the folder's files with it.
+     */
+    public static final IntegerField AREA_ID = SCHEMA.addField(
+        IntegerField.builder().name("area_id").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area")).build());
+
     public static final LongField USED_BYTES = SCHEMA.addField(
         LongField.builder().name("used_bytes").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("used_bytes"))
             .absent(HohenheimMicrocopy.INSTANCE_VOLUME.of("never_measured")).byteSize(ByteUnit.BYTE).build());

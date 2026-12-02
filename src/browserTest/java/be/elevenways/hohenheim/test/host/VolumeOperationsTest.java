@@ -4,7 +4,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.host.VolumeBackend;
-import be.elevenways.hohenheim.server.host.BtrfsVolumeOperations;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -87,7 +87,7 @@ class VolumeOperationsTest {
     void theBtrfsMemberSpeaksSubvolumesQuotasAndSnapshots() {
 
         FakeShell shell = FakeShell.succeeding();
-        VolumeOperations btrfs = VolumeOperations.forBackend(VolumeBackend.BTRFS, shell);
+        VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), shell);
         String volume = "/srv/data/volumes/42/home";
 
         // 1. CREATE is idempotent by construction: it makes the parent, then creates the
@@ -127,7 +127,7 @@ class VolumeOperationsTest {
                 && script.matches("(?s).*qgroup limit \\S+ '" + volume + "'.*")
             ? new HostShell.Result(1, "ERROR: unable to limit requested quota group: Disk quota exceeded")
             : new HostShell.Result(0, script.contains("rootid") ? "3324\n" : ""));
-        VolumeOperations full = VolumeOperations.forBackend(VolumeBackend.BTRFS, overLimit);
+        VolumeOperations full = VolumeOperations.forBackend(HostFixtures.btrfs(), overLimit);
         full.setQuota(volume, 20L * 1024 * 1024 * 1024);
         full.setQuota(volume, null);
         assertThat(overLimit.all()).as("step 3b: THE ASSERTION, a higher limit and then none were taken by its group")
@@ -139,7 +139,7 @@ class VolumeOperationsTest {
         String snapshot = btrfs.snapshot(volume, "predeploy");
         assertThat(snapshot)
             .as("step 4: the snapshot path is outside the volume it copies")
-            .startsWith("/srv/data/volumes/" + BtrfsVolumeOperations.SNAPSHOT_DIRECTORY
+            .startsWith("/srv/data/volumes/" + VolumeOperations.SNAPSHOT_DIRECTORY
                 + "/42/home@predeploy-")
             .doesNotContain(volume + "/");
         assertThat(shell.last())
@@ -156,7 +156,7 @@ class VolumeOperationsTest {
         assertThat(shell.last())
             .as("step 4b: then the emptied snapshot-tree folder of instance 42, through the prune")
             .contains("rmdir --ignore-fail-on-non-empty '/srv/data/volumes/"
-                + BtrfsVolumeOperations.SNAPSHOT_DIRECTORY + "/42'")
+                + VolumeOperations.SNAPSHOT_DIRECTORY + "/42'")
             .doesNotContain("rm -rf");
 
         // 5. DESTROY deletes the subvolume; only a path that is NOT a subvolume falls back
@@ -174,14 +174,14 @@ class VolumeOperationsTest {
             .as("step 5b: prune removes the empty instance folder and its snapshot mirror, nothing that holds data")
             .contains("rmdir --ignore-fail-on-non-empty '/srv/data/volumes/42'")
             .contains("rmdir --ignore-fail-on-non-empty '/srv/data/volumes/"
-                + BtrfsVolumeOperations.SNAPSHOT_DIRECTORY + "/42'")
+                + VolumeOperations.SNAPSHOT_DIRECTORY + "/42'")
             .doesNotContain("rm -rf");
 
         // 6. A refusing host is a NAMED violation carrying the command's own words, never
         //    a silent success -- a create nobody checked is a deploy onto no storage.
         FakeShell failing = new FakeShell(script ->
             new HostShell.Result(1, "ERROR: cannot create subvolume: Read-only file system"));
-        VolumeOperations broken = VolumeOperations.forBackend(VolumeBackend.BTRFS, failing);
+        VolumeOperations broken = VolumeOperations.forBackend(HostFixtures.btrfs(), failing);
         assertThatThrownBy(() -> broken.create(volume))
             .as("step 6: a failed create refuses by name and quotes the host")
             .isInstanceOf(Violations.class)
@@ -199,7 +199,7 @@ class VolumeOperationsTest {
     void anUnprivilegedShellElevatesEveryPrivilegedBtrfsCommandWithSudo() {
 
         FakeShell shell = FakeShell.succeeding().unprivileged();
-        VolumeOperations btrfs = VolumeOperations.forBackend(VolumeBackend.BTRFS, shell);
+        VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), shell);
         String volume = "/srv/data/volumes/42/home";
 
         // 1. own: chown to the foreign uid and the chmod both need root.
@@ -229,7 +229,7 @@ class VolumeOperationsTest {
         // 3. A root shell keeps the bare commands: sudo is never assumed where it is
         //    not needed (a root ssh target may not even have it installed).
         FakeShell root = FakeShell.succeeding();
-        VolumeOperations asRoot = VolumeOperations.forBackend(VolumeBackend.BTRFS, root);
+        VolumeOperations asRoot = VolumeOperations.forBackend(HostFixtures.btrfs(), root);
         asRoot.own(volume, 100042);
         assertThat(root.last()).as("step 3: root runs chown bare").doesNotContain("sudo");
     }
@@ -247,7 +247,7 @@ class VolumeOperationsTest {
     void anUnprivilegedShellPrefersThePrivilegedHelper() {
 
         FakeShell shell = FakeShell.succeeding().unprivileged();
-        VolumeOperations btrfs = VolumeOperations.forBackend(VolumeBackend.BTRFS, shell);
+        VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), shell);
         String volume = "/srv/data/volumes/42/home";
         String helper = HostShell.quote(PrivilegedHelper.PATH);
         Function<String, String> probe = verb -> "if [ -x " + helper + " ]; then if grep -qxF '    " + verb + ")' "
@@ -288,7 +288,7 @@ class VolumeOperationsTest {
 
         // 3. A root shell needs neither: no helper, no sudo.
         FakeShell root = FakeShell.succeeding();
-        VolumeOperations.forBackend(VolumeBackend.BTRFS, root).own(volume, 100042);
+        VolumeOperations.forBackend(HostFixtures.btrfs(), root).own(volume, 100042);
         assertThat(root.last()).as("step 3: root runs the bare commands")
             .doesNotContain(PrivilegedHelper.PATH).doesNotContain("sudo");
     }
@@ -301,7 +301,7 @@ class VolumeOperationsTest {
             "qgroupid         rfer         excl \n"
                 + "--------         ----         ---- \n"
                 + "0/258        73400320     73400320 "));
-        VolumeOperations btrfs = VolumeOperations.forBackend(VolumeBackend.BTRFS, shell);
+        VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), shell);
 
         assertThat(btrfs.usage("/srv/data/volumes/42/home"))
             .as("step 1: the referenced column is the answer, header lines and all")
@@ -309,7 +309,7 @@ class VolumeOperationsTest {
 
         FakeShell unreadable = new FakeShell(script ->
             new HostShell.Result(1, "ERROR: quotas not enabled"));
-        assertThat(VolumeOperations.forBackend(VolumeBackend.BTRFS, unreadable)
+        assertThat(VolumeOperations.forBackend(HostFixtures.btrfs(), unreadable)
                 .usage("/srv/data/volumes/42/home"))
             .as("step 2: an unreadable usage is -1 -- reporting 0 would read as an empty"
                 + " volume, which is the number an operator acts on")
@@ -320,14 +320,80 @@ class VolumeOperationsTest {
         //    on through the limit verb, keeping the folder's limit, and counts again.
         FakeShell rescanning = new FakeShell(script -> new HostShell.Result(0,
             "WARNING: rescan is running, qgroup data may be incorrect\nqgroupid rfer excl\n0/258 16384 16384"));
-        assertThat(VolumeOperations.forBackend(VolumeBackend.BTRFS, rescanning).usage("/srv/data/volumes/42/home"))
+        assertThat(VolumeOperations.forBackend(HostFixtures.btrfs(), rescanning).usage("/srv/data/volumes/42/home"))
             .as("step 3: a count during a rescan is unknown").isEqualTo(-1L);
-        assertThat(VolumeOperations.forBackend(VolumeBackend.BTRFS, rescanning)
+        assertThat(VolumeOperations.forBackend(HostFixtures.btrfs(), rescanning)
                 .measure("/srv/data/volumes/42/home", 1024L))
             .as("step 3: and stays unknown when switching it on did not end the rescan").isEqualTo(-1L);
         assertThat(rescanning.last()).as("step 3: the last thing asked is the count again").contains("qgroup show");
         assertThat(rescanning.all()).as("step 3: switched on keeping its limit")
             .contains("quota enable").contains("qgroup limit 1024");
+    }
+
+    /**
+     * The XFS project-quota kind end to end: a plain folder given a project id of its own under a lock, a hard block
+     * limit on that project, its use read off the quota report (no walk), a consistent copy in the area's snapshot
+     * tree, no in-place mark to set, and every verb asking the helper that carries the kind.
+     */
+    @Test
+    void theXfsMemberSpeaksProjectQuotas() {
+
+        FakeShell shell = FakeShell.succeeding();
+        VolumeOperations xfs = VolumeOperations.forBackend(HostFixtures.xfs(), shell);
+        String volume = "/srv/fast/42/db";
+
+        // 1. CREATE makes the folder and gives it a project id: its own when it has one, else the next free one above
+        //    every id the root's report or folders hold, under a lock on the root.
+        xfs.create(volume);
+        assertThat(shell.last()).as("step 1: a folder with a project id of its own")
+            .contains("mkdir -p '" + volume + "'").contains("xfs_io -c lsproj '" + volume + "'")
+            .contains("flock 9").contains("report -p -n -N' '/srv/fast'").contains("project -s -p");
+
+        // 2. The limit is a hard block limit on the folder's project, on the area's root; none clears it.
+        xfs.setQuota(volume, 5L * 1024 * 1024 * 1024);
+        assertThat(shell.last()).as("step 2: the limit in bytes on the folder's project")
+            .contains("limit -p bhard=5368709120 $id").contains("'/srv/fast'");
+        xfs.setQuota(volume, null);
+        assertThat(shell.last()).as("step 2: no limit is a zero hard limit").contains("limit -p bhard=0 $id");
+
+        // 3. Its use is the quota report's line for its project, in 1 KiB blocks; no project id is no reading.
+        FakeShell reporting = new FakeShell(script -> new HostShell.Result(0,
+            "projid=100004\n#100003    10     0       0  00 [------]\n#100004  2048     0 5242880  00 [------]\n"));
+        assertThat(VolumeOperations.forBackend(HostFixtures.xfs(), reporting).usage(volume))
+            .as("step 3: the report's line of its own project").isEqualTo(2048L * 1024);
+        FakeShell projectless = new FakeShell(script -> new HostShell.Result(0, "projid=\n#100003 10 0 0 00\n"));
+        assertThat(VolumeOperations.forBackend(HostFixtures.xfs(), projectless).usage(volume))
+            .as("step 3: a folder without a project is unmeasured, never 0").isEqualTo(-1L);
+
+        // 4. Held still by a consistent copy in the area's snapshot tree, never inside the folder.
+        String copy = xfs.snapshot(volume, "backup");
+        assertThat(copy).as("step 4: the copy lands in the area's snapshot tree")
+            .startsWith("/srv/fast/" + VolumeOperations.SNAPSHOT_DIRECTORY + "/42/db@backup-");
+        assertThat(shell.last()).as("step 4: a copy keeping owners, a reflink where the filesystem has them")
+            .contains("cp -a --reflink=auto '" + volume + "'");
+
+        // 5. XFS never copies on write: an in-place mark is nothing to set.
+        int asked = shell.all().split("\n").length;
+        xfs.overwriteInPlace(volume);
+        assertThat(shell.all().split("\n").length).as("step 5: no command for the mark").isEqualTo(asked);
+
+        // 6. On a non-root controller every verb asks the helper that carries the kind: an installed one that is older
+        //    refuses saying so, and a server with no helper at all refuses saying none is there, never running sudo
+        //    by hand.
+        FakeShell plain = FakeShell.succeeding().unprivileged();
+        VolumeOperations.forBackend(HostFixtures.xfs(), plain).create(volume);
+        assertThat(plain.last()).as("step 6: helper " + PrivilegedHelper.AREAS_SINCE + " is asked")
+            .contains("-ge " + PrivilegedHelper.AREAS_SINCE + " ]")
+            .contains("volume-create")
+            .contains("else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi;"
+                + " else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }; fi")
+            .doesNotContain("sudo -n mkdir");
+
+        // 7. A btrfs folder on an area beside the first asks the same helper version, which confines it there.
+        FakeShell area = FakeShell.succeeding().unprivileged();
+        VolumeOperations.forBackend(HostFixtures.btrfs(), area, PrivilegedHelper.AREAS_SINCE).create(volume);
+        assertThat(area.last()).as("step 7: an area's btrfs folder asks the area helper")
+            .contains("-ge " + PrivilegedHelper.AREAS_SINCE + " ]");
     }
 
     /**
@@ -338,7 +404,7 @@ class VolumeOperationsTest {
     void everyBackendMeasuresTheFilesystemHoldingAPath() {
 
         String path = "/srv/data/volumes";
-        for (VolumeBackend backend : VolumeBackend.values()) {
+        for (VolumeBackend backend : VolumeBackendRegistry.REGISTRY) {
             FakeShell shell = new FakeShell(script -> new HostShell.Result(0,
                 "     1B-blocks        Avail\n 85899345920 64424509440"));
 
@@ -380,7 +446,7 @@ class VolumeOperationsTest {
         List<VolumeBackend> implemented = new ArrayList<>();
         List<VolumeBackend> refusing = new ArrayList<>();
 
-        for (VolumeBackend backend : VolumeBackend.values()) {
+        for (VolumeBackend backend : VolumeBackendRegistry.REGISTRY) {
             FakeShell shell = FakeShell.succeeding();
             VolumeOperations operations = VolumeOperations.forBackend(backend, shell);
 

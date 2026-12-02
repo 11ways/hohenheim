@@ -3,9 +3,9 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -14,8 +14,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * THE volume-backend probe: what the filesystem under a host's volume root can actually do,
@@ -27,33 +29,45 @@ import java.util.Locale;
  * cannot: both answer "xfs" to stat, and only the {@code prjquota}/{@code pquota} mount
  * option makes the quota real. Guessing there would hand a workspace a cap nothing enforces.
  *
- * AIDEV-NOTE: this probe is per DATA ROOT, not per host. Both live twins (daystrom,
- * nightstrom) run an ext4 root with a SEPARATE btrfs device, so a host-level answer would
- * be right about the machine and wrong about every volume on it.
+ * AIDEV-NOTE: this probe is per ROOT, not per host. Both live twins (daystrom, nightstrom) run an ext4 root with a
+ * SEPARATE btrfs device, so a host-level answer would be right about the machine and wrong about every volume on it;
+ * a server's further storage areas are probed the same way, each at its own root ({@link #probeRoot}).
+ *
+ * AIDEV-NOTE: which kind a root is, the KINDS say ({@link VolumeBackendKind#recognises}): this class names no
+ * filesystem.
  */
 public final class VolumeBackends {
 
-    /** The mount options that make an XFS project quota actually enforce. */
-    private static final List<String> PRJQUOTA_OPTIONS = List.of("prjquota", "pquota");
-
-    /** The stored check saying whether a btrfs volume root counts what its folders hold. */
+    /** The stored check saying whether a volume root counts what its folders hold. */
     public static final String ACCOUNTING_CHECK = "volume_accounting";
 
-    /** The probe line naming a btrfs root's accounting: {@code accounting=on} or {@code accounting=off}. */
-    private static final String ACCOUNTING_LINE = "accounting=";
+    /** The probe line naming a root's accounting: {@code accounting=on} or {@code accounting=off}. */
+    private static final String ACCOUNTING_LINE = VolumeBackendKind.ACCOUNTING_LINE;
 
     /**
      * What a probe found, and the raw evidence it found it in.
      *
-     * @param accounting whether a btrfs root's quota accounting is on, null where it was not read (another
-     *                   filesystem, or a kernel that does not show it)
+     * @param accounting  whether the root's quota accounting is on, null where it was not read (a kind with none to
+     *                    switch, or a kernel that does not show it)
+     * @param mountTarget the mount point the probed path lies on, null where the probe did not say
      */
     public record Detection(@NonNull VolumeBackend backend, @NonNull String root,
-                            @NonNull String detail, @Nullable Boolean accounting) {
+                            @NonNull String detail, @Nullable Boolean accounting, @Nullable String mountTarget) {
 
-        /** A finding that says nothing of accounting. */
+        /** A finding that says nothing of accounting or its mount point. */
         public Detection(@NonNull VolumeBackend backend, @NonNull String root, @NonNull String detail) {
-            this(backend, root, detail, null);
+            this(backend, root, detail, null, null);
+        }
+
+        /** A finding that says nothing of its mount point. */
+        public Detection(@NonNull VolumeBackend backend, @NonNull String root, @NonNull String detail,
+                         @Nullable Boolean accounting) {
+            this(backend, root, detail, accounting, null);
+        }
+
+        /** @return whether the probed root is itself the mount point of its filesystem */
+        public boolean mountedAt(@NonNull String path) {
+            return path.equals(this.mountTarget);
         }
     }
 
@@ -95,7 +109,7 @@ public final class VolumeBackends {
     }
 
     /**
-     * Store a finding on the host record, so placement never has to re-probe.
+     * Store a finding on the server's first storage area, its volume root, so placement never has to re-probe.
      *
      * AIDEV-NOTE: a probe's finding is bookkeeping, never activity: inside Check again it was the first of two saves
      * of one host, so the host page's Recent card said "Jelle checked local" twice per press (Starfleet's ten
@@ -103,15 +117,12 @@ public final class VolumeBackends {
      * this save records nothing; the preflight's report save records the act.
      */
     public static void store(@NonNull Row server, @NonNull Detection detection) {
-        server.set(HostModel.VOLUME_BACKEND, detection.backend().token());
-        server.set(HostModel.VOLUME_ROOT, detection.root());
-        server.set(HostModel.VOLUME_BACKEND_DETAIL, detection.detail());
-        server.set(HostModel.VOLUME_PROBED_AT, Now.instant());
-        Models.get(HostModel.class).save(server);
+        // Its room is measured where a read asks it (StorageAreas.readLines), never by a store a fixture or a check runs.
+        StorageAreas.storeFirst(server, detection, null);
     }
 
     /**
-     * Read the filesystem type and mount options of this host's volume root.
+     * Read the filesystem type and mount options of this host's volume root, its first storage area.
      *
      * AIDEV-NOTE: an UNREADABLE root is {@link VolumeBackend#UNCHECKED} with the shell's own text as its detail, never
      * an exception and never {@link VolumeBackend#NONE}. It refuses workspaces like a host with no quota (throwing here
@@ -119,21 +130,32 @@ public final class VolumeBackends {
      * to mount btrfs on a host whose pool is btrfs and whose only fault was a refused SSH key (round r2o, daystrom).
      */
     public static @NonNull Detection probe(@NonNull Row server) {
+        return probeRoot(HostShell.forHost(server), volumeRoot(), false);
+    }
 
-        String root = volumeRoot();
+    /**
+     * Read the filesystem type and mount options under one root of a server.
+     *
+     * @param mountPoint whether the root must be the mount point itself (a storage area beside the first is one); a
+     *                   root that is not reads as {@link VolumeBackend#NONE}, its detail saying so
+     */
+    public static @NonNull Detection probeRoot(@NonNull HostShell shell, @NonNull String root, boolean mountPoint) {
 
-        // stat -f answers even for a path that does not exist yet only if a parent does,
-        // so probe the deepest existing ancestor: the volume root is created on first use.
-        // A btrfs root's quota accounting is read off sysfs, which needs no root: its qgroups folder exists
-        // exactly while accounting is on (R12 B2: a fresh root had it off, and a size limit then went unjudged).
-        String script = "p=" + HostShell.quote(root) + "; "
+        // stat -f answers even for a path that does not exist yet only if a parent does, so probe the deepest existing
+        // ancestor: the volume root is created on first use. Each kind adds its own lines for a root of its
+        // filesystem (a btrfs root's accounting), guarded by the type the kind names.
+        StringBuilder script = new StringBuilder("p=" + HostShell.quote(root) + "; "
             + "while [ ! -e \"$p\" ] && [ \"$p\" != \"/\" ]; do p=$(dirname \"$p\"); done; "
-            + "echo \"$p\"; stat -f -c %T \"$p\"; findmnt -no OPTIONS --target \"$p\" || true; "
-            + "if [ \"$(stat -f -c %T \"$p\")\" = btrfs ]; then u=$(findmnt -no UUID --target \"$p\" || true); "
-            + "if [ -n \"$u\" ] && [ -d \"/sys/fs/btrfs/$u\" ]; then if [ -d \"/sys/fs/btrfs/$u/qgroups\" ];"
-            + " then echo " + ACCOUNTING_LINE + "on; else echo " + ACCOUNTING_LINE + "off; fi; fi; fi";
+            + "echo \"$p\"; t=$(stat -f -c %T \"$p\"); echo \"$t\"; findmnt -no OPTIONS --target \"$p\" || true; "
+            + "echo \"target=$(findmnt -no TARGET --target \"$p\" || true)\"; ");
+        for (VolumeBackend member : VolumeBackendRegistry.REGISTRY) {
+            if (member instanceof VolumeBackendKind kind && !kind.probeLines().isEmpty()) {
+                script.append("if [ \"$t\" = ").append(HostShell.quote(kind.filesystem())).append(" ]; then ")
+                    .append(kind.probeLines()).append("; fi; ");
+            }
+        }
 
-        HostShell.Result result = HostShell.forHost(server).run(script);
+        HostShell.Result result = shell.run(script.toString());
 
         if (result.exitCode() != 0) {
             String said = result.text().strip();
@@ -141,24 +163,34 @@ public final class VolumeBackends {
                 said.isEmpty() ? "exit " + result.exitCode() : said);
         }
 
-        return classify(root, result.text());
+        Detection detection = classify(root, result.text());
+        if (mountPoint && !detection.mountedAt(root)) {
+            return new Detection(VolumeBackend.NONE, root, detection.detail() + " (not a mount point: "
+                + root + " is a folder of the filesystem mounted at " + detection.mountTarget() + ")",
+                detection.accounting(), detection.mountTarget());
+        }
+        return detection;
     }
 
     /**
-     * Turn the probe's output lines (probed path, filesystem type, mount options, and a btrfs root's accounting)
-     * into a backend.
+     * Turn the probe's output lines (probed path, filesystem type, mount options, mount target, and a kind's own
+     * lines) into a kind: the first registered kind that recognises them.
      *
-     * @return {@link VolumeBackend#NONE} for anything unrecognised -- fail closed
+     * @return {@link VolumeBackend#NONE} for anything no kind recognises -- fail closed; its detail names the mount
+     *         option a kind of that filesystem would need where one would
      */
     public static @NonNull Detection classify(@NonNull String root, @NonNull String output) {
 
         List<String> lines = new ArrayList<>();
         Boolean accounting = null;
+        String target = null;
 
         for (String line : output.split("\n")) {
             String trimmed = line.trim();
             if (trimmed.startsWith(ACCOUNTING_LINE)) {
                 accounting = "on".equals(trimmed.substring(ACCOUNTING_LINE.length()));
+            } else if (trimmed.startsWith(TARGET_LINE)) {
+                target = trimmed.substring(TARGET_LINE.length());
             } else {
                 lines.add(trimmed);
             }
@@ -168,37 +200,43 @@ public final class VolumeBackends {
         String type = lines.size() > 1 ? lines.get(1).toLowerCase(Locale.ROOT) : "";
         String options = lines.size() > 2 ? lines.get(2).toLowerCase(Locale.ROOT) : "";
         String detail = "path=" + probed + " fstype=" + type + " options=" + options;
-
-        if ("btrfs".equals(type)) {
-            return new Detection(VolumeBackend.BTRFS, root, detail, accounting);
+        Set<String> optionSet = new LinkedHashSet<>();
+        for (String option : options.split(",")) {
+            optionSet.add(option.trim());
         }
 
-        if ("zfs".equals(type)) {
-            return new Detection(VolumeBackend.ZFS, root, detail);
-        }
-
-        if ("xfs".equals(type)) {
-            for (String option : options.split(",")) {
-                if (PRJQUOTA_OPTIONS.contains(option.trim())) {
-                    return new Detection(VolumeBackend.XFS_PRJQUOTA, root, detail);
-                }
+        String advice = null;
+        for (VolumeBackend member : VolumeBackendRegistry.REGISTRY) {
+            if (!(member instanceof VolumeBackendKind kind)) {
+                continue;
             }
-            return new Detection(VolumeBackend.NONE, root,
-                detail + " (xfs without prjquota: mount it with prjquota to enforce quotas)");
+            if (kind.recognises(type, optionSet)) {
+                return new Detection(kind, root, detail, accounting, target);
+            }
+            if (advice == null && kind.filesystem().equals(type) && !kind.mountOptions().isEmpty()) {
+                advice = " (" + type + " without " + String.join(" or ", kind.mountOptions()) + ": mount it with "
+                    + kind.mountOptions().getFirst() + " to enforce quotas)";
+            }
         }
 
-        return new Detection(VolumeBackend.NONE, root, detail);
+        return new Detection(VolumeBackend.NONE, root, advice == null ? detail : detail + advice, null, target);
     }
 
+    /** The probe line naming the mount point the probed path lies on. */
+    private static final String TARGET_LINE = "target=";
+
     /**
-     * The check saying whether a btrfs volume root counts what its folders hold: off, a size limit cannot be judged
-     * against a folder's use until Hohenheim's first limit switches it on, so the server's page and the attention list
-     * say so with the command that switches it on.
+     * The check saying whether a volume root counts what its folders hold: off, a size limit cannot be judged against
+     * a folder's use until Hohenheim's first limit switches it on, so the server's page and the attention list say so
+     * with the command that switches it on.
      *
-     * @return the check, null where it says nothing (another filesystem, or accounting the probe could not read)
+     * @return the check, null where it says nothing (a kind with no accounting to switch, or accounting the probe could
+     *         not read)
      */
     public static HostPreflight.@Nullable Check accountingCheck(@NonNull Detection detection) {
-        if (detection.backend() != VolumeBackend.BTRFS || detection.accounting() == null) {
+        String command = detection.backend() instanceof VolumeBackendKind kind
+            ? kind.accountingCommand(detection.root()) : null;
+        if (command == null || detection.accounting() == null) {
             return null;
         }
         if (detection.accounting()) {
@@ -206,12 +244,11 @@ public final class VolumeBackends {
                 PreflightFinding.VOLUME_ACCOUNTING_ON.with("root", detection.root()));
         }
         return HostPreflight.Check.of(ACCOUNTING_CHECK, HostPreflight.STATUS_WARN, false,
-            PreflightFinding.VOLUME_ACCOUNTING_OFF.with("root", detection.root(), "command",
-                "sudo btrfs quota enable " + HostShell.quote(detection.root())));
+            PreflightFinding.VOLUME_ACCOUNTING_OFF.with("root", detection.root(), "command", command));
     }
 
     /**
-     * Refuse a host that cannot enforce a per-volume quota.
+     * Refuse a host none of whose storage areas can enforce a per-folder quota.
      *
      * @param kindLabel the kind's translated label, so the refusal names what was refused
      * @throws Violations {@code host_no_volume_quota}
@@ -223,8 +260,12 @@ public final class VolumeBackends {
         VolumeBackend backend = server == null
             ? VolumeBackend.NONE : HostModel.volumeBackendOf(server);
 
-        if (backend.supportsQuota()) {
-            return;
+        if (server != null) {
+            for (StorageAreas.Area area : StorageAreas.of(server)) {
+                if (area.kind().supportsQuota()) {
+                    return;
+                }
+            }
         }
 
         throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("host_no_volume_quota")

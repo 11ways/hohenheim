@@ -47,6 +47,7 @@ final class HohenheimHostTools {
     private static final String SSH = "ssh";
     private static final String INCUS = "incus";
     private static final String REMOVE = "remove";
+    private static final String RENAME = "rename";
 
     private HohenheimHostTools() {
     }
@@ -84,6 +85,17 @@ final class HohenheimHostTools {
             .choice(KIND, HohenheimTools.words("mcp_client_key_kind"), List.of(SSH, INCUS), null)
             .route(HostParts.NEW_SSH_KEY, HohenheimMcpAnswers::said, KIND, SSH)
             .route(HostParts.NEW_INCUS_CERT, HohenheimMcpAnswers::said, KIND, INCUS)
+            .build();
+        // A server's storage areas: a mount point registered under a name, an area renamed, or an empty one given up;
+        // its read lists them, and volume_move moves a folder between them.
+        McpHostTool areaSet = McpCodeTool.builder("server_area_set", HohenheimTools.words("mcp_tool_host_area_set"),
+                HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .flag(REMOVE, HohenheimTools.words("mcp_remove_area"))
+            .flag(RENAME, HohenheimTools.words("mcp_rename_area"))
+            .route(HostParts.REGISTER_AREA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "false")
+            .route(HostParts.RENAME_AREA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "true")
+            .route(HostParts.UNREGISTER_AREA, HohenheimMcpAnswers::said, REMOVE, "true", RENAME, "false")
             .build();
         McpHostTool leftovers = McpCodeTool.builder("server_leftover_cleanup",
                 HohenheimTools.words("mcp_tool_host_leftover_cleanup"), HohenheimTools.destroys())
@@ -160,7 +172,7 @@ final class HohenheimHostTools {
                 HohenheimTools.words("stack_service_thing"))
             .route(HostingRecordWrites.SERVICES.change(), HohenheimMcpAnswers::changed)
             .build();
-        return List.of(hostSet, admission, trust, keyReset, leftovers, images, media, projectSet, personSet,
+        return List.of(hostSet, admission, trust, keyReset, areaSet, leftovers, images, media, projectSet, personSet,
             addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet, purge);
     }
 

@@ -76,7 +76,7 @@ class ZfsVolumeLiveTest {
 
     @Test
     void aZfsVolumeIsADatasetWithAnEnforcedQuotaAndARealSnapshot() throws IOException {
-        VolumeOperations zfs = VolumeOperations.forBackend(VolumeBackend.ZFS, shell);
+        VolumeOperations zfs = VolumeOperations.forBackend(HostFixtures.zfs(), shell);
         String volume = root + "/1/home";
 
         // 1. CREATE makes a DATASET mounted exactly at the volume's path.
@@ -144,14 +144,14 @@ class ZfsVolumeLiveTest {
         HostShell.Result probe = shell.run("p=" + HostShell.quote(root) + "; echo \"$p\"; stat -f -c %T \"$p\";"
             + " findmnt -no OPTIONS --target \"$p\" || true");
         VolumeBackends.Detection detection = VolumeBackends.classify(root, probe.text());
-        assertThat(detection.backend()).as("step 1: a real ZFS dataset classifies as ZFS").isEqualTo(VolumeBackend.ZFS);
+        assertThat(detection.backend()).as("step 1: a real ZFS dataset classifies as ZFS").isEqualTo(HostFixtures.zfs());
         assertThat(detection.backend().supportsQuota() && detection.backend().supportsSnapshot())
             .as("step 2: and therefore admits an application and its pre-deploy snapshot").isTrue();
     }
 
     @Test
     void aVolumeRootThatIsNoDatasetMountpointIsRefused() {
-        VolumeOperations zfs = VolumeOperations.forBackend(VolumeBackend.ZFS, shell);
+        VolumeOperations zfs = VolumeOperations.forBackend(HostFixtures.zfs(), shell);
         shell.run("mkdir -p " + HostShell.quote(root + "/plain/volumes"));
         assertThatThrownBy(() -> zfs.create(root + "/plain/volumes/1/home"))
             .as("a volume root inside a dataset, not its mountpoint, refuses by name")

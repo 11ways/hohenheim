@@ -1,0 +1,121 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.instance.VolumeOperations;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.server.operation.OperationHandlers;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.Objects;
+
+/**
+ * A server's storage areas as operations: registering an existing mount point as an area under a name, renaming an
+ * area, and giving an empty one up (StorageAreas holds the mechanism; HostParts registers the server read's lines that
+ * list them).
+ *
+ * AIDEV-NOTE: no screen of their own yet (FO142 draws them): the server's read lists the areas, the server_area_set
+ * tool registers, renames and gives them up, volume_move moves a folder between them.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+final class StorageAreaActions {
+
+    /** The mount point an area is registered or given up by. */
+    static final StringField ROOT = StringField.builder("root")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area_root"))
+        .help(HohenheimMicrocopy.HELP.of("storage_area_root")).required().build();
+
+    /** What every screen calls the area. */
+    static final StringField NAME = StringField.builder("name")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area_name"))
+        .help(HohenheimMicrocopy.HELP.of("storage_area_name")).required().build();
+
+    /** @param root the mount point */
+    record Root(@Nullable String root) {}
+
+    /**
+     * @param root the mount point
+     * @param name the name
+     */
+    record Named(@Nullable String root, @Nullable String name) {}
+
+    /**
+     * @param area the area, by its name or mount point
+     * @param name its new name
+     */
+    record Renamed(@Nullable String area, @Nullable String name) {}
+
+    /** Registers an existing mount point of a server as a storage area under a name, its kind detected there. */
+    static final Operation<Row, Named, Microcopy> REGISTER = declared("register_storage_area")
+        .input(OperationInput.of(FormSpec.builder().add(ROOT).add(NAME).build(), Named.class,
+            values -> new Named(values.get(ROOT), values.get(NAME))))
+        .result(Microcopy.class).register();
+
+    /** Gives a storage area of a server another name. */
+    static final Operation<Row, Renamed, Microcopy> RENAME = declared("rename_storage_area")
+        .input(OperationInput.of(FormSpec.builder().add(VolumeOperations.AREA).add(NAME).build(), Renamed.class,
+            values -> new Renamed(values.get(VolumeOperations.AREA), values.get(NAME))))
+        .result(Microcopy.class).register();
+
+    /** Gives up a storage area of a server that holds no folder; its mount point and files stay. */
+    static final Operation<Row, Root, Microcopy> UNREGISTER = declared("unregister_storage_area")
+        .input(OperationInput.of(FormSpec.builder().add(ROOT).build(), Root.class,
+            values -> new Root(values.get(ROOT))))
+        .result(Microcopy.class).register();
+
+    static {
+        OperationHandlers.attach(REGISTER).handle(call -> {
+            Row server = call.subject();
+            Named input = Objects.requireNonNull(call.input());
+            StorageAreas.Area area = StorageAreas.register(server, input.name(), Objects.requireNonNull(input.root()));
+            // The helper's check names the areas from now on in the command that brings it level.
+            PrivilegedHelperCheck.askAndStore(server);
+            return HohenheimMicrocopy.STORAGE_AREA.of("registered").withArg("area", area.words())
+                .withArg("server", serverName(server)).withArg("read", StorageAreas.areaWords(area, null));
+        });
+        OperationHandlers.attach(RENAME).handle(call -> {
+            Row server = call.subject();
+            Renamed input = Objects.requireNonNull(call.input());
+            StorageAreas.Area area = StorageAreas.rename(server, Objects.requireNonNull(input.area()), input.name());
+            return HohenheimMicrocopy.STORAGE_AREA.of("renamed").withArg("area", area.words())
+                .withArg("server", serverName(server));
+        });
+        OperationHandlers.attach(UNREGISTER).handle(call -> {
+            Row server = call.subject();
+            StorageAreas.Area area = StorageAreas.unregister(server,
+                Objects.requireNonNull(Objects.requireNonNull(call.input()).root()));
+            return HohenheimMicrocopy.STORAGE_AREA.of("unregistered").withArg("area", area.words())
+                .withArg("server", serverName(server));
+        });
+    }
+
+    private StorageAreaActions() {
+    }
+
+    private static Operation.@NonNull Builder<Row, Void, Void> declared(@NonNull String id) {
+        return Operation.declare(HohenheimIds.id(id))
+            .happened(OperationSentences.of(id))
+            .label(HohenheimMicrocopy.HOHENHEIM.of(id))
+            .description(HohenheimMicrocopy.HOHENHEIM.of(id + "_description"))
+            .one(SubjectType.record(HostModel.REF)).gate(HohenheimSources.OPERATOR)
+            .command(CmsCommands.EXTERNAL);
+    }
+
+    private static @NonNull String serverName(@NonNull Row server) {
+        return String.valueOf((Object) server.get(HostModel.NAME));
+    }
+}

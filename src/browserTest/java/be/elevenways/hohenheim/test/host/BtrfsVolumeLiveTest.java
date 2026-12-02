@@ -110,7 +110,7 @@ class BtrfsVolumeLiveTest {
     @Test
     void aBtrfsVolumeIsASubvolumeWithAnEnforcedQuotaAndARealSnapshot() {
 
-        VolumeOperations btrfs = VolumeOperations.forBackend(VolumeBackend.BTRFS, shell);
+        VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), shell);
         String volume = root + "/1/home";
 
         // 1. CREATE really makes a SUBVOLUME, not a directory. `subvolume show` is the
@@ -184,7 +184,7 @@ class BtrfsVolumeLiveTest {
         VolumeBackends.Detection detection = VolumeBackends.classify(root, probe.text());
         assertThat(detection.backend())
             .as("step 2: a real btrfs filesystem classifies as BTRFS")
-            .isEqualTo(VolumeBackend.BTRFS);
+            .isEqualTo(HostFixtures.btrfs());
         assertThat(detection.backend().supportsQuota() && detection.backend().supportsSnapshot())
             .as("step 3: and therefore admits both an application and its pre-deploy"
                 + " snapshot").isTrue();
@@ -193,7 +193,7 @@ class BtrfsVolumeLiveTest {
     /** A path the host refuses is a NAMED violation, never a quiet no-op. */
     @Test
     void anImpossibleVolumeRefusesByName() {
-        VolumeOperations btrfs = VolumeOperations.forBackend(VolumeBackend.BTRFS, shell);
+        VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), shell);
         assertThatThrownBy(() -> btrfs.create("/proc/hohenheim-cannot-exist/volume"))
             .as("a create the kernel refuses surfaces as volume_create_failed")
             .isInstanceOf(Violations.class)

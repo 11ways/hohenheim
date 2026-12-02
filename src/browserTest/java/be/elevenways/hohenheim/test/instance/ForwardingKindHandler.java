@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
@@ -153,4 +154,5 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     }
 
     @Override public boolean keepsOwnDisk() { return this.real.keepsOwnDisk(); }
+    @Override public @NonNull StorageNeed storageNeed() { return this.real.storageNeed(); }
 }

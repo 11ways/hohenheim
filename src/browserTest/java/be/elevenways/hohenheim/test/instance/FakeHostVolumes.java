@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -16,6 +18,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,6 +45,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
     /** What every fake host reports free on its volume storage. */
     static volatile long availableBytes = Long.MAX_VALUE / 4;
+
+    /** What one storage area reports free instead, by its root: a path under it reads its figure. */
+    static final Map<String, Long> FREE_UNDER = new ConcurrentHashMap<>();
 
     /** The uid each restored volume (host path on a host) was last given, by {@code <server>:<path>}. */
     static final Map<String, Integer> RESTORED_OWNERS = new ConcurrentHashMap<>();
@@ -87,6 +93,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         FakeHostVolumes fake = new FakeHostVolumes(Files.createTempDirectory("fake-host-volumes"));
         VolumeOperations.HOSTS.install(fake);
         availableBytes = Long.MAX_VALUE / 4;
+        FREE_UNDER.clear();
         RESTORED_OWNERS.clear();
         IN_PLACE.clear();
         SEEN.clear();
@@ -114,6 +121,13 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     @Override
     public @NonNull VolumeOperations forHost(@NonNull Row server) {
         return new Host(String.valueOf((Object) server.get(HostModel.NAME)));
+    }
+
+    /** Every storage area of a fake host keeps its folders in that host's one tree, by their paths. */
+    @Override
+    public @NonNull VolumeOperations forArea(@NonNull Row server, @NonNull String root, @NonNull VolumeBackend kind,
+                                             boolean first) {
+        return forHost(server);
     }
 
     @Override
@@ -319,6 +333,20 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             }
         }
 
+        /** The zip {@link #archive} wrote, read back as entries: each file by its path, its size its own. */
+        @Override
+        public @NonNull Map<String, Tar.Entry> entriesOf(@NonNull Path archive) throws IOException {
+            Map<String, Tar.Entry> entries = new LinkedHashMap<>();
+            try (InputStream in = Files.newInputStream(archive); ZipInputStream zip = new ZipInputStream(in)) {
+                for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                    long size = zip.transferTo(OutputStream.nullOutputStream());
+                    entries.put(entry.getName(), new Tar.Entry(entry.getName(), Tar.Kind.FILE, size, "", 0644,
+                        new Tar.Owner(0, 0), 0));
+                }
+            }
+            return entries;
+        }
+
         @Override
         public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid) {
             Path directory = dir(hostPath);
@@ -338,11 +366,17 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public @Nullable DiskSpace space(@NonNull String path) {
-            return availableBytes > 0 ? new DiskSpace(availableBytes, availableBytes) : null;
+            long free = this.availableBytes(path);
+            return free > 0 ? new DiskSpace(free, free) : null;
         }
 
         @Override
         public long availableBytes(@NonNull String path) {
+            for (Map.Entry<String, Long> area : FREE_UNDER.entrySet()) {
+                if (path.equals(area.getKey()) || path.startsWith(area.getKey() + "/")) {
+                    return area.getValue();
+                }
+            }
             return availableBytes;
         }
     }

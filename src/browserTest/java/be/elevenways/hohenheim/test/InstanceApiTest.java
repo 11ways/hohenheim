@@ -121,10 +121,10 @@ class InstanceApiTest extends HohenheimHttpTestBase {
         row.set(HostModel.NAME, name);
         row.set(HostModel.MODE, HostModel.MODE_SSH);
         row.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
-        row.set(HostModel.VOLUME_BACKEND, "btrfs");
         row.set(HostModel.SSH_TARGET, "root@" + name + ".test");
         servers.save(row);
         int id = row.get(HostModel.ID);
+        HostFixtures.setVolumeRootKind(id, HostFixtures.btrfs());
         HostFixtures.admitDockerHost(id, 16384);
         return id;
     }

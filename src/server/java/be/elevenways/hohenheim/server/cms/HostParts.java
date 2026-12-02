@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -77,6 +78,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -139,6 +141,15 @@ public final class HostParts {
     /** Makes a new Incus client certificate for one host. */
     public static final Operation<Row, Void, Microcopy> NEW_INCUS_CERT = HostTrustActions.ROTATE_INCUS;
 
+    /** Registers an existing mount point of a host as a storage area. */
+    public static final Operation<Row, ?, Microcopy> REGISTER_AREA = StorageAreaActions.REGISTER;
+
+    /** Gives up an empty storage area of a host. */
+    public static final Operation<Row, ?, Microcopy> UNREGISTER_AREA = StorageAreaActions.UNREGISTER;
+
+    /** Gives a storage area of a host another name. */
+    public static final Operation<Row, ?, Microcopy> RENAME_AREA = StorageAreaActions.RENAME;
+
     static {
         OperationHandlers.attach(DELETE)
             .availability(Availability.batch((servers, access) -> DeleteImpact.hostsInUse(servers))).handle(call -> {
@@ -148,7 +159,17 @@ public final class HostParts {
             return 1;
         });
         // A server's read says what its privileged helper does, asked again when its answer is stale (F37).
-        RecordReadLines.register(HostModel.MODEL_ID, HostParts.class, PrivilegedHelperCheck::readLines);
+        // and its storage areas: kind, what each offers, its room (StorageAreas). One registration per model.
+        RecordReadLines.register(HostModel.MODEL_ID, HostParts.class, (keys, access) -> {
+            Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>(PrivilegedHelperCheck.readLines(keys,
+                access));
+            StorageAreas.readLines(keys, access).forEach((key, areas) -> lines.merge(key, areas, (helper, more) -> {
+                List<RecordReadLines.Line> both = new ArrayList<>(helper);
+                both.addAll(more);
+                return both;
+            }));
+            return lines;
+        });
     }
 
     /** THE glyph of a host: its panel's, and the one a host pick's option wears in its standing's tone. */

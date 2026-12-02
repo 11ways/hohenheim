@@ -34,7 +34,6 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +43,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The once-per-app move of a container app's Docker named volumes onto its Hohenheim folders ({@link InstanceVolumes}),
@@ -302,6 +302,16 @@ public final class ContainerVolumeMoves {
      *                    then held stopped in error with its named volumes kept
      */
     public InstanceOperations.@NonNull VolumesMoved move(int instanceId) {
+        return exclusiveInOwnScope(this.instances, instanceId, () -> this.moveLocked(instanceId));
+    }
+
+    /**
+     * Runs a move of an app's folders under its operation lock, refused while another operation holds it, after the
+     * caller was found allowed to stop and change it; an engine instance a database owns moves inside its owner's
+     * scope, the one its writes take ({@link OwnedInstances}).
+     */
+    static <T> T exclusiveInOwnScope(@NonNull InstanceService instances, int instanceId,
+                                     @NonNull Supplier<T> work) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.CONFIG);
         Row app = Models.get(InstanceModel.class).findById(instanceId);
@@ -309,13 +319,12 @@ public final class ContainerVolumeMoves {
         Identifier ownerModel = app == null ? null : Identifier.tryParse(app.get(InstanceModel.GENERATED_FOR_MODEL));
         Integer ownerId = app == null ? null : app.get(InstanceModel.GENERATED_FOR_ID);
         if (source == null || ownerModel == null || ownerId == null) {
-            return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
-                () -> this.moveLocked(instanceId));
+            return instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE, work);
         }
         try {
             return OwnedInstances.inScope(source, ownerModel, ownerId,
-                () -> this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
-                    () -> this.moveLocked(instanceId)));
+                () -> instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
+                    work));
         } catch (RuntimeException | Error unchecked) {
             throw unchecked;
         } catch (Exception checked) {
@@ -378,7 +387,8 @@ public final class ContainerVolumeMoves {
         }
         long size = volumeSize(support, named, logical, stored);
         requireRoom(stored, "container_volumes_move_room_staging", size, RestoreCapacity.roomIn(stagingRoot));
-        requireRoom(stored, "container_volumes_move_room_folders", size, InstanceVolumes.availableBytesOn(serverName));
+        requireRoom(stored, "container_volumes_move_room_folders", size,
+            InstanceVolumes.availableBytesFor(instanceId, serverName));
         Path staging = stagingRoot.resolve("volume-move-" + instanceId + "-" + UtcStamp.now());
         List<VolumeSnapshotSupport.CapturedVolume> captured = new ArrayList<>();
         Set<String> declaredHere = new LinkedHashSet<>();
@@ -442,7 +452,7 @@ public final class ContainerVolumeMoves {
                         // archive held is in its folder as it was, and nothing beside them.
                         for (Map.Entry<String, String> volume : logical.entrySet()) {
                             Map<String, Tar.Entry> landed = support.readVolume(spec, volume.getValue(),
-                                ContainerVolumeMoves::entriesOf);
+                                Tar::entriesOf);
                             long[] checkedTotals = requireSame(stored, volume.getKey(), tars.get(volume.getKey()),
                                 landed);
                             totals[0] += checkedTotals[0];
@@ -636,9 +646,20 @@ public final class ContainerVolumeMoves {
         if (captured == null) {
             throw new IOException("Volume '" + volume + "' was read back but never captured");
         }
+        return requireSame(app, volume, Tar.entriesOf(captured), moved);
+    }
+
+    /**
+     * Checks that every entry one copy of a folder held is in the other as it was (kind, size, owner and mode), and
+     * nothing beside them: what a move of a folder compares before it switches.
+     *
+     * @return the entries checked and the bytes their files hold
+     * @throws IOException naming the first entry that differs, is missing or is extra
+     */
+    static long[] requireSame(@NonNull Row app, @NonNull String volume, @NonNull Map<String, Tar.Entry> held,
+                              @NonNull Map<String, Tar.Entry> moved) throws IOException {
         long entries = 0;
         long bytes = 0;
-        Map<String, Tar.Entry> held = entriesOf(captured);
         for (Map.Entry<String, Tar.Entry> each : held.entrySet()) {
             Tar.Entry entry = each.getValue();
             Tar.Entry landed = moved.get(each.getKey());
@@ -663,23 +684,6 @@ public final class ContainerVolumeMoves {
     private static @NonNull String describe(Tar.@NonNull Entry entry) {
         return entry.kind() + " " + entry.size() + " bytes, " + entry.owner().uid() + ":" + entry.owner().gid()
             + " mode " + Integer.toOctalString(entry.mode());
-    }
-
-    /** @return a tar's entries by their names, a directory's trailing slash dropped */
-    private static @NonNull Map<String, Tar.Entry> entriesOf(@NonNull Path tar) throws IOException {
-        try (InputStream in = Files.newInputStream(tar)) {
-            return entriesOf(in);
-        }
-    }
-
-    /** @return the entries of a tar as it streams, by their names, a directory's trailing slash dropped */
-    private static @NonNull Map<String, Tar.Entry> entriesOf(@NonNull InputStream in) throws IOException {
-        Map<String, Tar.Entry> entries = new LinkedHashMap<>();
-        Tar.Reader reader = new Tar.Reader(in);
-        for (Tar.Entry entry = reader.next(); entry != null; entry = reader.next()) {
-            entries.put(entry.name().replaceAll("/+$", ""), entry);
-        }
-        return entries;
     }
 
     /** Takes the named volumes out of the app's stored settings, as its kind keeps them, nothing else of them. */

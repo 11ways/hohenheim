@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.host.HostStanding;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.net.IpLiterals;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -260,35 +261,6 @@ public class HostModel extends Model {
     /** Whether the last preflight passed every REQUIRED check; the admit gate reads this. */
     public static final BooleanField PREFLIGHT_OK = SCHEMA.addField(
         BooleanField.builder("preflight_ok").defaultValue(false).build());
-
-    /**
-     * What the filesystem under this host's {@link #VOLUME_ROOT} can do, DETECTED by the
-     * preflight probe.
-     *
-     * AIDEV-NOTE: per DATA ROOT, not per host: both live twins
-     * run ext4 roots with a separate btrfs device, so "this host has btrfs somewhere" is
-     * not an answer to "can this volume have a quota". An unrecognised filesystem stores
-     * {@code none} and the placement gate then refuses workspaces and applications by
-     * name, which is the whole point of storing it rather than probing at deploy time.
-     */
-    public static final EnumField VOLUME_BACKEND = SCHEMA.addField(
-        VolumeBackend.fieldBuilder("volume_backend")
-            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_backend"))
-            .help(HohenheimMicrocopy.HELP.of("volume_backend"))
-            .build());
-
-    /** The directory that was probed ({@code <data_path>/volumes}), stored as evidence. */
-    public static final StringField VOLUME_ROOT = SCHEMA.addField(
-        StringField.builder().name("volume_root").nullable(true)
-            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_root")).build());
-
-    /** What the probe actually read, so a {@code none} verdict names its own reason. */
-    public static final TextField VOLUME_BACKEND_DETAIL = SCHEMA.addField(
-        TextField.builder().name("volume_backend_detail").nullable(true).build());
-
-    /** When the volume-backend probe last ran; null = never probed, which is not the same as none. */
-    public static final DateTimeField VOLUME_PROBED_AT = SCHEMA.addField(
-        DateTimeField.builder().name("volume_probed_at").build());
 
     /** Last time any probe (preflight, explicit probe action, reconcile sweep) reached the daemon. */
     public static final DateTimeField LAST_SEEN_AT = SCHEMA.addField(
@@ -771,11 +743,13 @@ public class HostModel extends Model {
     }
 
     /**
-     * @return what this host's volume root can do; {@link VolumeBackend#NONE} when never
-     *         probed or unrecognised, which is the fail-closed answer placement needs
+     * @return what this host's first storage area (its volume root) can do; {@link VolumeBackend#UNCHECKED} when never
+     *         probed, {@link VolumeBackend#NONE} when unrecognised: the fail-closed answers placement needs
      */
     public static @NonNull VolumeBackend volumeBackendOf(@NonNull Row server) {
-        return VolumeBackend.resolve(server.get(VOLUME_BACKEND));
+        Integer id = server.get(ID);
+        Row first = id == null ? null : Models.get(StorageAreaModel.class).firstOf(id);
+        return VolumeBackend.resolve(first == null ? null : first.get(StorageAreaModel.KIND));
     }
 
     /** Whether this host declares the Incus runtime. */
@@ -1145,6 +1119,5 @@ public class HostModel extends Model {
      * the port claim fence are bookkeeping no change captures.
      */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .except(LAST_SEEN_AT, LAST_ERROR_KIND, LAST_ERROR, CAPABILITIES, VOLUME_BACKEND, VOLUME_ROOT,
-            VOLUME_BACKEND_DETAIL, VOLUME_PROBED_AT, PORT_CLAIM_FENCE));
+        .except(LAST_SEEN_AT, LAST_ERROR_KIND, LAST_ERROR, CAPABILITIES, PORT_CLAIM_FENCE));
 }

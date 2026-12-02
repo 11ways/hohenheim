@@ -150,7 +150,7 @@ class InstanceVolumesTest {
             //    and snapshot are two capabilities and therefore two refusals, and a
             //    backend can lose them independently (a filesystem that caps but does not
             //    snapshot, or one this build simply has no operations for).
-            setBackend(VolumeBackend.XFS_PRJQUOTA);
+            setBackend(HostFixtures.xfs());
             assertThatThrownBy(() -> InstanceVolumes.snapshotAll(owner, local, "predeploy"))
                 .as("step 3: a quota-capable backend that cannot snapshot refuses the"
                     + " pre-deploy copy by name")
@@ -363,7 +363,7 @@ class InstanceVolumesTest {
 
             // 6. A volume declared overwritten in place (no copy-on-write) on a btrfs host: its folder is made so
             //    before its first file, and its read and row say it.
-            setBackend(VolumeBackend.BTRFS);
+            setBackend(HostFixtures.btrfs());
             String local = HostModel.nameOf(HostModel.localHostId());
             var database = OperationPipeline.invoke(OperationRequest.of(VolumeOperations.CREATE,
                 CmsPlacementSurface.ADMIN_ACTION).caller(operator).form(Map.of("instance_id", ownerId, "name",
@@ -393,7 +393,7 @@ class InstanceVolumesTest {
 
             // 8. On a host whose volume root is ZFS, which copies every write, it is refused by name before any folder
             //    is made, never silently made copy-on-write.
-            setBackend(VolumeBackend.ZFS);
+            setBackend(HostFixtures.zfs());
             Throwable zfs = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(VolumeOperations.CREATE,
                 CmsPlacementSurface.ADMIN_ACTION).caller(operator).form(Map.of("instance_id", ownerId, "name",
                 "zfsdata", "container_path", "/zfsdata", "in_place", true))));
@@ -408,7 +408,7 @@ class InstanceVolumesTest {
 
             // 9. A crash between making a folder and marking it left it copy-on-write: its next materialise asks the
             //    host again, and the EMPTY folder gets its mark then.
-            setBackend(VolumeBackend.BTRFS);
+            setBackend(HostFixtures.btrfs());
             String pgdata = InstanceVolumes.hostPathFor(ownerId, "pgdata");
             FakeHostVolumes.IN_PLACE.remove(local + ":" + pgdata);
             InstanceVolumes.materializeAll(ownerId, local, null);
@@ -433,17 +433,17 @@ class InstanceVolumesTest {
             //     refused, and said to copy on write; on btrfs it is marked before the engine's first file.
             int engineId = engineInstance();
             String engineData = InstanceVolumes.hostPathFor(engineId, DatabaseContainerKind.DATA_FOLDER);
-            setBackend(VolumeBackend.ZFS);
+            setBackend(HostFixtures.zfs());
             assertThat(InstanceVolumes.materializeAll(engineId, local, null).made())
                 .as("step 11: made on ZFS, not refused").containsKey(DatabaseContainerKind.DATA_FOLDER);
             assertThat(FakeHostVolumes.IN_PLACE).as("step 11: and not marked there")
                 .doesNotContainKey(local + ":" + engineData);
             assertThat(MicrocopyText.say(Objects.requireNonNull(InstanceVolumes.inPlaceWords(false,
-                    new DatabaseContainerKind().volumesOverwrittenInPlace(), VolumeBackend.ZFS))))
+                    new DatabaseContainerKind().volumesOverwrittenInPlace(), HostFixtures.zfs()))))
                 .as("step 11: its read says the host's storage always copies on write")
                 .contains("always copies on write");
             storage.forHost(Models.get(HostModel.class).findById(HostModel.localHostId())).destroy(engineData);
-            setBackend(VolumeBackend.BTRFS);
+            setBackend(HostFixtures.btrfs());
             InstanceVolumes.materializeAll(engineId, local, null);
             assertThat(FakeHostVolumes.madeInPlaceEmpty(local, engineData))
                 .as("step 11: THE ASSERTION, on btrfs the engine's folder is marked while it holds nothing").isTrue();
@@ -467,9 +467,7 @@ class InstanceVolumesTest {
     }
 
     private static void setBackend(VolumeBackend backend) {
-        Row server = Models.get(HostModel.class).findById(HostModel.localHostId());
-        server.set(HostModel.VOLUME_BACKEND, backend.token());
-        Models.get(HostModel.class).save(server);
+        HostFixtures.setVolumeRootKind(HostModel.localHostId(), backend);
     }
 
     private static void writeFile(Path file) {

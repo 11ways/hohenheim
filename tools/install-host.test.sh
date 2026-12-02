@@ -209,6 +209,25 @@ else
     expect "bad swap size is named" "$OUT" "--swap takes a size"
 fi
 
+# A further storage area: refused unless it is the mount point of a filesystem Hohenheim drives, and never in or
+# over the volume root; nothing changes before either refusal.
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --volume-root-size 4 --area "$WORK" 2>&1)"; then
+    no "an --area that is no mount point is refused"
+else
+    expect "an --area that is no mount point is named" "$OUT" "--area $WORK is no mount point"
+fi
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --volume-root /srv/volumes --volume-root-size 4 \
+        --area /srv/volumes/fast 2>&1)"; then
+    no "an --area inside the volume root is refused"
+else
+    expect "an --area inside the volume root is named" "$OUT" "--area /srv/volumes/fast lies in or at /srv/volumes"
+fi
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --volume-root-size 4 --area "/srv/it's" 2>&1)"; then
+    no "an --area that is no plain path is refused"
+else
+    expect "an --area that is no plain path is named" "$OUT" "must be a plain absolute path"
+fi
+
 # 4. The dry run must not have touched the host.
 if [ -e /opt/hohenheim ] && [ ! -d /opt/hohenheim ]; then
     no "dry run created /opt/hohenheim"

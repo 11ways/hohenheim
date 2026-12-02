@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostTrustSlot;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.host.HostAdmission;
@@ -716,7 +717,7 @@ class InstancePlacementTest {
 
             // 4. POSITIVE ANCHOR: give the SAME host a quota-capable backend and both land
             //    there. The refusal is about the filesystem, not about the kinds.
-            setVolumeBackend(plain, VolumeBackend.BTRFS);
+            setVolumeBackend(plain, HostFixtures.btrfs());
             assertThat(InstancePlacement.chooseForBucket(BUCKET, workspaceLoad, null))
                 .as("step 4: a btrfs volume root takes a workspace")
                 .isEqualTo(plain);
@@ -727,19 +728,31 @@ class InstancePlacementTest {
                 .as("step 4: and a container app with a volume")
                 .isEqualTo(plain);
 
-            // 5. XFS with project quota is a mount that CAN cap a volume and that this
-            //    build has no operations for, so placement refuses it exactly like a host
-            //    with no quota at all. Until 2026-08-23 it was offered here and the FIRST
-            //    deploy died in VolumeOperations instead -- a promise made by placement and
-            //    broken one screen later.
-            setVolumeBackend(plain, VolumeBackend.XFS_PRJQUOTA);
-            assertThat(VolumeBackend.XFS_PRJQUOTA.filesystemEnforcesQuota())
-                .as("step 5: the mount itself could enforce a cap")
+            // 5. XFS with project quota is driven since S1 (2026-12-02): its folders get a project id and a hard
+            //    limit, so placement takes such a host like a btrfs one. Until then it was refused here, because no
+            //    operations existed and the FIRST deploy would have died in VolumeOperations.
+            setVolumeBackend(plain, HostFixtures.xfs());
+            assertThat(HostFixtures.xfs().supportsQuota())
+                .as("step 5: the mount enforces a cap and this build applies it")
                 .isTrue();
-            assertThat(keyOf(catchThrowable(() ->
-                    InstancePlacement.chooseForBucket(BUCKET, workspaceLoad, null))))
-                .as("step 5: and placement still refuses, because nothing here can apply one")
-                .isEqualTo("host_no_volume_quota");
+            assertThat(InstancePlacement.chooseForBucket(BUCKET, workspaceLoad, null))
+                .as("step 5: so placement takes the host")
+                .isEqualTo(plain);
+
+            // 6. Placement reads EVERY storage area of a server: with its first area unusable again and an XFS area
+            //    registered beside it, the chooser places a workspace there and the create form's host pick offers
+            //    it, the verdict naming nothing.
+            setVolumeBackend(plain, VolumeBackend.NONE);
+            int xfsArea = HostFixtures.plantArea(plain, "Fast", "/srv/placement-xfs", HostFixtures.xfs());
+            try {
+                assertThat(InstancePlacement.chooseForBucket(BUCKET, workspaceLoad, null))
+                    .as("step 6: a second area that keeps folders makes the host placeable")
+                    .isEqualTo(plain);
+                assertThat(InstancePlacement.createRefusalOn(plain, workspace, BUCKET, Map.of(), false))
+                    .as("step 6: and the create form's host pick offers it").isNull();
+            } finally {
+                Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(xfsArea)).delete();
+            }
         });
     }
 

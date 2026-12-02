@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -131,7 +132,7 @@ class WorkspaceIncusLiveTest {
                 hostShell.run("mkdir -p " + HostShell.quote(dataPath));
                 VolumeBackends.Detection detection = VolumeBackends.runAndStore(host);
                 LiveLane.require(LiveLane.Need.INCUS_HOST,
-                    detection.backend() == VolumeBackend.BTRFS,
+                    detection.backend() == HostFixtures.btrfs(),
                     "the live data root on " + host + " is not on btrfs: " + detection.detail());
             }
         });

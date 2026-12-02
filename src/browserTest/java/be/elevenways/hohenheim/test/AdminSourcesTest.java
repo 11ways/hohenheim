@@ -48,8 +48,8 @@ class AdminSourcesTest extends HohenheimTestBase {
         //    vocabulary of HohenheimPickRules, and the bans source sorts (buckets) by created_at.
         RecordSource<?> hosts = RecordSourceRegistry.INSTANCE.requireById(HostModel.MODEL_ID);
         assertThat(names(hosts.projection()))
-            .as("step 2: the host pick narrows on runtime and volume_backend")
-            .contains(HostModel.RUNTIME.getName(), HostModel.VOLUME_BACKEND.getName());
+            .as("step 2: the host pick narrows on runtime")
+            .contains(HostModel.RUNTIME.getName());
         RecordSource<?> images = RecordSourceRegistry.INSTANCE.requireById(RuntimeImageModel.MODEL_ID);
         assertThat(names(images.projection()))
             .as("step 2: the image pick narrows on enabled and incus_image")

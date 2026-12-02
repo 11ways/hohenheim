@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.server.util.PosixPaths;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -9,6 +11,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 /**
  * What every implemented backend does alike over a host shell: owning, archiving and restoring a volume's folder,
@@ -19,20 +22,29 @@ import java.nio.file.Path;
  * @since 0.10.0
  */
 abstract sealed class ShellVolumeOperations implements VolumeOperations
-        permits BtrfsVolumeOperations, ZfsVolumeOperations {
+        permits BtrfsVolumeOperations, ZfsVolumeOperations, XfsVolumeOperations {
 
     protected final HostShell shell;
 
     /** {@code sudo -n } on a shell that is not root, nothing on one that is. */
     protected final String sudo;
 
-    protected ShellVolumeOperations(@NonNull HostShell shell) {
+    private final VolumeBackend kind;
+
+    /** The lowest helper version every verb of these operations asks, beside the verb's own. */
+    private final int helperMinimum;
+
+    protected ShellVolumeOperations(@NonNull VolumeBackend kind, @NonNull HostShell shell, int helperMinimum) {
+        this.kind = kind;
         this.shell = shell;
         this.sudo = shell.sudo();
+        this.helperMinimum = helperMinimum;
     }
 
-    /** @return the backend this member drives, named in its failures */
-    protected abstract @NonNull VolumeBackend backend();
+    /** @return the kind these operations drive, named in their failures */
+    protected final @NonNull VolumeBackend backend() {
+        return this.kind;
+    }
 
     @Override
     public void own(@NonNull String hostPath, int uid) {
@@ -86,7 +98,72 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
      */
     protected final @NonNull String privileged(PrivilegedHelper.@NonNull Verb verb, @NonNull String legacy,
                                                @NonNull String... args) {
-        return this.shell.elevated() ? legacy : PrivilegedHelper.snippet(verb, legacy, args);
+        if (this.shell.elevated()) {
+            return legacy;
+        }
+        // No helper installed: the broad pre-helper grant where this kind may use it, else refused in words that say
+        // none is there (an installed helper that is too old is refused by the snippet itself, TOO_OLD).
+        return PrivilegedHelper.snippet(verb, this.helperMinimum, this.legacyGranted() ? legacy
+            : "{ printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }", args);
+    }
+
+    /**
+     * @return whether a server with no helper installed may run these operations through its broad pre-helper grant;
+     *         a kind that came after the helper never does, and is refused in words there
+     */
+    protected boolean legacyGranted() {
+        return true;
+    }
+
+    /** {@code rmdir} of a real directory that holds nothing; an absent one, a symlink or a full one is left alone. */
+    protected final @NonNull String removedWhenEmpty(@NonNull String path) {
+        String quoted = HostShell.quote(path);
+        return "if [ -d " + quoted + " ] && [ ! -L " + quoted + " ]; then " + this.sudo
+            + "rmdir --ignore-fail-on-non-empty " + quoted + "; fi";
+    }
+
+    /**
+     * Removes an owner's folder ({@code <root>/<instance>}) and its mirror in the root's snapshot tree when nothing is
+     * left in them: the layout every kind keeping its copies in {@code <root>/.snapshots} shares.
+     */
+    protected final void pruneTree(@NonNull String ownerPath) {
+        String mirror = PosixPaths.parentOf(ownerPath) + "/" + SNAPSHOT_DIRECTORY + "/" + PosixPaths.nameOf(ownerPath);
+        run(privileged(PrivilegedHelper.Verb.VOLUME_PRUNE, removedWhenEmpty(ownerPath) + " && "
+                + removedWhenEmpty(mirror), ownerPath),
+            "volume_destroy_failed", ownerPath);
+    }
+
+    /** After a copy in the snapshot tree went: its instance's folder of the tree, once that holds nothing. */
+    protected final void pruneMirrorOf(@NonNull String snapshotPath) {
+        String mirror = PosixPaths.parentOf(snapshotPath);
+        String tree = PosixPaths.parentOf(mirror);
+        if (SNAPSHOT_DIRECTORY.equals(PosixPaths.nameOf(tree))) {
+            pruneTree(PosixPaths.parentOf(tree) + "/" + PosixPaths.nameOf(mirror));
+        }
+    }
+
+    /**
+     * Where a copy of this folder lands: a sibling {@code .snapshots} tree that mirrors the folder's own
+     * {@code <instance>/<name>} layout, so a copy is never inside the folder it copies (which would make the next one
+     * recursive).
+     */
+    public static @NonNull String snapshotPathFor(@NonNull String hostPath, @NonNull String label) {
+        String parent = PosixPaths.parentOf(hostPath);
+        String name = PosixPaths.nameOf(hostPath);
+        String stamp = Now.instant().toString().replace(':', '-').replace('.', '-');
+        return PosixPaths.parentOf(parent) + "/" + SNAPSHOT_DIRECTORY + "/"
+            + PosixPaths.nameOf(parent) + "/" + name + "@"
+            + sanitize(label) + "-" + stamp;
+    }
+
+    /** The area root a folder lives on: {@code <root>/<instance>/<name>}. */
+    protected static @NonNull String rootOf(@NonNull String hostPath) {
+        return PosixPaths.parentOf(PosixPaths.parentOf(hostPath));
+    }
+
+    private static @NonNull String sanitize(@NonNull String label) {
+        String cleaned = label.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_.-]", "-");
+        return cleaned.isBlank() ? "snapshot" : cleaned;
     }
 
     /** @return the shell's answer to a script that succeeded */

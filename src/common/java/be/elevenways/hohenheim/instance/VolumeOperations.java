@@ -17,11 +17,13 @@ import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -77,6 +79,44 @@ public final class VolumeOperations {
         .icon(Icon.of("trash-can")).one(SUBJECT).verb(OperationVerb.DELETE)
         .gate(HohenheimSources.OPERATOR)
         .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE)
+        .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION)).register();
+
+    /** The storage area a folder is moved onto, named by its name or mount point (a server's read lists them). */
+    public static final StringField AREA = StringField.builder("area")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
+        .help(HohenheimMicrocopy.HELP.of("storage_area")).required().build();
+
+    /**
+     * Consent to a move that deletes kept snapshots of the folder (they lie inside it, as a ZFS dataset's do): without
+     * it such a move is refused in words before anything stops.
+     */
+    public static final BooleanField DROP_SNAPSHOTS = BooleanField.builder("drop_snapshots")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("drop_snapshots"))
+        .help(HohenheimMicrocopy.HELP.of("drop_snapshots")).build();
+    public static final FormSpec MOVE_FORM = FormSpec.builder().add(AREA).add(DROP_SNAPSHOTS).build();
+
+    /**
+     * @param area          the name or mount point of the storage area the folder goes to
+     * @param drop_snapshots whether the caller accepts that kept snapshots the move deletes go
+     */
+    public record AreaChoice(@Nullable String area, boolean drop_snapshots) {}
+
+    private static final OperationInput<AreaChoice> MOVE_INPUT = OperationInput.of(MOVE_FORM, AreaChoice.class,
+        values -> new AreaChoice(values.get(AREA), Boolean.TRUE.equals(values.get(DROP_SNAPSHOTS))));
+
+    /**
+     * Moves a folder onto another storage area of its server: its app stopped, its files copied and compared, its
+     * row switched, its old folder removed, its app started again.
+     */
+    public static final Operation<Row, AreaChoice, Microcopy> MOVE_AREA =
+            Operation.declare(HohenheimIds.id("move_volume_area"))
+        .happened(OperationSentences.of("move_volume_area"))
+        .label(HohenheimMicrocopy.INSTANCE_VOLUME.of("move_area"))
+        .description(HohenheimMicrocopy.HOHENHEIM.of("move_volume_area_description"))
+        .icon(Icon.of("arrow-right-arrow-left")).one(SUBJECT)
+        .gate(HohenheimSources.OPERATOR)
+        .facts(OperationFact.REACHES_OUTSIDE)
+        .input(MOVE_INPUT).result(Microcopy.class)
         .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION)).register();
 
     /** Where a put file lands: one relative path below the volume's mount, its parents already there. */

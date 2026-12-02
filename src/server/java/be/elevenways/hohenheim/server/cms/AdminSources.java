@@ -84,7 +84,7 @@ public final class AdminSources {
         // Hosts, for the record pickers and list relations that name a host. The instance form's host pick is a
         // kind-judged select over every host (InstanceParts.hostPick), not this source.
         RecordSourceRegistry.INSTANCE.register(complete(RecordSource.of(HostModel.REF)
-            .project(HostModel.NAME, HostModel.RUNTIME, HostModel.VOLUME_BACKEND)
+            .project(HostModel.NAME, HostModel.RUNTIME)
             .search(HostModel.NAME), HostModel.class, panel, panel.entryBySlug(HohenheimSlugs.HOSTS)));
 
         // Runtime images ("yolks"), for the instance form's dependent image pick: enabled

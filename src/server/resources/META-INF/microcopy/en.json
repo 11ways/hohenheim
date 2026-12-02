@@ -1910,26 +1910,12 @@
     "scope": "instance_console"
   },
   "none": [
-    {
-      "text": "No install step",
-      "scope": "install_state"
-    },
-    {
-      "text": "None",
-      "scope": "crash_policy"
-    },
-    {
-      "text": "None",
-      "scope": "volume_backend"
-    },
-    {
-      "text": "No certificate",
-      "scope": "site_domains"
-    },
-    {
-      "text": "No address",
-      "scope": "site_tls"
-    }
+    {"text": "No install step", "scope": "install_state"},
+    {"text": "None", "scope": "crash_policy"},
+    {"text": "None", "scope": "volume_backend"},
+    {"text": "No certificate", "scope": "site_domains"},
+    {"text": "No address", "scope": "site_tls"},
+    {"text": "A filesystem that keeps no folder with a size limit.", "scope": "volume_backend_description"}
   ],
   "password": [
     {
@@ -12465,22 +12451,22 @@
       "scope": "hohenheim_field"
     }
   ],
-  "btrfs": {
-    "text": "Btrfs",
-    "scope": "volume_backend"
-  },
-  "zfs": {
-    "text": "ZFS",
-    "scope": "volume_backend"
-  },
-  "unchecked": {
-    "text": "Not checked",
-    "scope": "volume_backend"
-  },
-  "xfs_prjquota": {
-    "text": "XFS project quota",
-    "scope": "volume_backend"
-  },
+  "btrfs": [
+    {"text": "Btrfs", "scope": "volume_backend"},
+    {"text": "Btrfs: a subvolume per folder with a size limit and instant snapshots; copy-on-write, so a database's synchronous writes are slower here.", "scope": "volume_backend_description"}
+  ],
+  "zfs": [
+    {"text": "ZFS", "scope": "volume_backend"},
+    {"text": "ZFS: a dataset per folder with a size limit and instant snapshots; it copies every write.", "scope": "volume_backend_description"}
+  ],
+  "unchecked": [
+    {"text": "Not checked", "scope": "volume_backend"},
+    {"text": "Not checked yet, or the server did not answer the check.", "scope": "volume_backend_description"}
+  ],
+  "xfs_prjquota": [
+    {"text": "XFS project quota", "scope": "volume_backend"},
+    {"text": "XFS mounted with project quota: a folder per project with a size limit and fast synchronous writes; no instant snapshot, so a backup stops the app for a copy.", "scope": "volume_backend_description"}
+  ],
   "http": [
     {
       "text": "HTTP path",
@@ -12536,10 +12522,7 @@
   "container_volumes_move_room_folders": {"text": "Moving the volumes of {$name} needs {$needed :bytes} free on its host's volume storage, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
   "database_server_volumes_not_moved": {"text": "Database server {$name} ({$code}) still keeps its data as a Docker named volume, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move with code {$code}). Nothing was changed.", "scope": "violations"},
   "database_volumes_not_moved": {"text": "Database {$name} ({$code}) still keeps its data as a Docker named volume, which Hohenheim no longer deploys: run \"{$operation}\" on it first (by tool: volume_move with code {$code}). Nothing was changed.", "scope": "violations"},
-  "volume_backend_unimplemented": {
-    "text": "Hohenheim cannot manage volumes on the {$backend} backend; only btrfs and ZFS can create, quota and snapshot a volume today.",
-    "scope": "violations"
-  },
+  "volume_backend_unimplemented": {"text": "Hohenheim cannot keep folders on {$backend} storage: it can set no size limit there. Mount XFS with prjquota, btrfs or ZFS for app folders.", "scope": "violations"},
   "volume_create_failed": {
     "text": "The volume directory '{$path}' could not be created on the {$backend} backend: {$reason}",
     "scope": "violations"
@@ -12568,10 +12551,7 @@
     "text": "Volume '{$path}' could not be removed on the {$backend} backend: {$reason}",
     "scope": "violations"
   },
-  "volume_no_snapshot_support": {
-    "text": "Host '{$name}' cannot snapshot a volume (backend: {$backend}), so a deploy that would write to declared volumes is refused. Mount a btrfs filesystem or a ZFS dataset at the volume root, or remove the volumes.",
-    "scope": "violations"
-  },
+  "volume_no_snapshot_support": {"text": "Folder {$volume} on server '{$name}' lives on {$area}, {$backend}, which takes no instant snapshot of a running folder, so it is refused here; a backup copies it while the app stands stopped. Move the folder to an area with snapshots to snapshot it. Nothing was changed.", "scope": "violations"},
   "volume_host_unknown": {
     "text": "No host named '{$name}' is inventoried, so its volumes cannot be prepared",
     "scope": "violations"
@@ -12880,10 +12860,6 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Detected from this host's volume root: it decides whether a quota can be enforced and a snapshot taken.",
-      "scope": "help"
-    },
-    {
       "text": "Volume storage",
       "scope": "server_overview"
     }
@@ -12898,10 +12874,6 @@
       "scope": "help"
     }
   ],
-  "volume_root": {
-    "text": "Volume root",
-    "scope": "hohenheim_field"
-  },
   "workdir": {
     "text": "Working directory",
     "scope": "hohenheim_field"
@@ -22576,7 +22548,7 @@
   "move_database_volumes": {"text": "{$actor} moved the data of database {$subject} to its Hohenheim folder", "scope": "hohenheim", "target": "happened"},
   "move_database_engine_volumes_description": {"text": "Moves the database server's data off its Docker named volume onto its Hohenheim folder (quota, snapshots): the server stops for the copy and starts again if it ran, every file keeps its owner and mode, the folder is checked against the named volume, which then goes.", "scope": "hohenheim"},
   "move_database_volumes_description": {"text": "Moves the database's data off its Docker named volume onto its Hohenheim folder (quota, snapshots): the database stops for the copy and starts again if it ran, every file keeps its owner and mode, the folder is checked against the named volume, which then goes.", "scope": "hohenheim"},
-  "mcp_tool_volume_move": {"text": "Moves the Docker named volumes of a container app (AP12), a database server (DE3) or a database (DB4) onto Hohenheim folders, once: it stops for the copy and starts again if it ran, every file keeps its owner and mode, each folder is checked against its named volume, which then goes. Until it ran, its deploy, backup, snapshot and changes that recreate it are refused naming this. Refused, before anything stops, on a server without a quota-capable volume root or without room for the copy. Administrators only. Answers the volumes moved and what was checked.", "scope": "hohenheim"},
+  "mcp_tool_volume_move": {"text": "Moves the Docker named volumes of a container app (AP12), a database server (DE3) or a database (DB4) onto Hohenheim folders, once: it stops for the copy and starts again if it ran, every file keeps its owner and mode, each folder is checked against its named volume, which then goes. Until it ran, its deploy, backup, snapshot and changes that recreate it are refused naming this. Refused, before anything stops, on a server without a quota-capable volume root or without room for the copy. With a folder's code (VO12) and area (a storage area's name or mount point, as the server's read lists them) it moves that folder onto that area of its server instead, the same way: stopped, copied, every entry checked, switched, started; its answer counts the kept snapshots that stop being restorable in place, and a move that would delete some (they lie inside the folder, as on ZFS) is refused unless drop_snapshots names that loss. Administrators only. Answers what moved and what was checked.", "scope": "hohenheim"},
   "mcp_code_volume_move": {"text": "The code of the app, the database server or the database.", "scope": "hohenheim"},
   "snapshot_how_live": {"text": "Backups and snapshots read its folders as it runs: its game package says it needs no pause.", "scope": "instance_backup"},
   "snapshot_how_paused_saving": {"text": "Backups and snapshots pause its saving for the snapshot's instant ({$before}; after it: {$after}), then read the snapshot as it runs.", "scope": "instance_backup"},
@@ -22748,5 +22720,94 @@
   "app_link_missing": {"text": "This app has no link to that app", "scope": "violations"},
   "migrate_app_linked": {"text": "App {$name} is linked to another app over a link network of one server, so moving it alone would break the link. Remove the link first.", "scope": "violations"},
   "app_network_links": {"text": "Links to other apps: {$links}", "scope": "app_network"},
-  "app_link_remove_failed": {"text": "The link could not be removed: {$reason}", "scope": "violations"}
+  "app_link_remove_failed": {"text": "The link could not be removed: {$reason}", "scope": "violations"},
+  "need_snapshots": {"text": "instant snapshots", "scope": "storage_area"},
+  "need_fast_writes": {"text": "fast synchronous writes", "scope": "storage_area"},
+  "area_named": {"text": "the {$name} area ({$root})", "scope": "storage_area"},
+  "first_area_name": {"text": "Standard", "scope": "storage_area"},
+  "on_area": {"text": "on {$area}, {$kind}", "scope": "storage_area"},
+  "lacks_need_elsewhere": {"text": "{$where}, which lacks the {$need} its kind asks; another area of this server offers them: move it there with \"Move to another storage area\" (by tool: volume_move)", "scope": "storage_area"},
+  "lacks_need_nowhere": {"text": "{$where}: no storage area of this server offers the {$need} its kind asks, so it stays where it is", "scope": "storage_area"},
+  "offers_size_limit": {"text": "size limits", "scope": "storage_area"},
+  "offers_snapshots": {"text": "instant snapshots", "scope": "storage_area"},
+  "offers_fast_writes": {"text": "fast synchronous writes", "scope": "storage_area"},
+  "offers_nothing": {"text": "no folders", "scope": "storage_area"},
+  "room": {"text": "{$free :bytes} free of {$size :bytes}", "scope": "storage_area"},
+  "room_unknown": {"text": "free room not measured", "scope": "storage_area"},
+  "read_first": {"text": "{$name}, the first area (its volume root): {$kind}; offers {$offers}; {$room}", "scope": "storage_area"},
+  "read_area": {"text": "{$name}: {$kind}; offers {$offers}; {$room}", "scope": "storage_area"},
+  "volume_read_on": {"text": "{$read}; {$where}", "scope": "storage_area"},
+  "first_area_cell": {"text": "First area", "scope": "storage_area"},
+  "area_cell": {"text": "{$name} ({$root})", "scope": "storage_area"},
+  "moved": {"text": "Folder {$name} moved from {$from} to {$to}; {$entries} entries and {$bytes :bytes} checked.", "scope": "storage_area"},
+  "moved_leftover": {"text": "{$moved} The old folder {$path} could not be removed; it holds nothing the app uses and may be removed by hand.", "scope": "storage_area"},
+  "registered": {"text": "{$server} keeps folders on {$area} now: {$read}.", "scope": "storage_area"},
+  "renamed": {"text": "That storage area of {$server} is {$area} now.", "scope": "storage_area"},
+  "unregistered": {"text": "{$area} is no storage area of {$server} any more; its mount point and its files stay as they are.", "scope": "storage_area"},
+  "helper_missing": {"text": "no privileged helper is installed there", "scope": "storage_area"},
+  "helper_ungranted": {"text": "its privileged helper is installed but sudo does not run it", "scope": "storage_area"},
+  "helper_older": {"text": "its privileged helper is older than this Hohenheim", "scope": "storage_area"},
+  "helper_without_area": {"text": "its privileged helper was installed without that area", "scope": "storage_area"},
+  "helper_unanswered": {"text": "it did not say which privileged helper it has", "scope": "storage_area"},
+  "storage_area_unknown": {"text": "{$wanted} names no storage area of {$server}; its areas are {$areas}. Nothing was changed.", "scope": "violations"},
+  "storage_area_name_missing": {"text": "Give the storage area a name, as every screen will call it; nothing was changed.", "scope": "violations"},
+  "storage_area_name_too_long": {"text": "A storage area's name is at most {$max} characters; nothing was changed.", "scope": "violations"},
+  "storage_area_name_taken": {"text": "{$server} has {$area} already; give this one another name. Nothing was changed.", "scope": "violations"},
+  "storage_area_root_invalid": {"text": "{$root} is not a plain absolute path (letters, digits and . _ - @ + between slashes); nothing was changed.", "scope": "violations"},
+  "storage_area_overlaps": {"text": "{$root} lies in or over {$other} of {$server}; name the mount point of a filesystem of its own. Nothing was changed.", "scope": "violations"},
+  "storage_area_unusable": {"text": "{$root} on {$server} cannot be a storage area: it is {$kind} ({$detail}). Mount XFS with prjquota, btrfs or ZFS there and register it again. Nothing was changed.", "scope": "violations"},
+  "storage_area_first": {"text": "{$area} is the server's first storage area, its volume root, which stays. Nothing was changed.", "scope": "violations"},
+  "storage_area_in_use": {"text": "{$area} still holds folders of apps on this server ({$count}); move them to another area first. Nothing was changed.", "scope": "violations"},
+  "storage_area_helper": {"text": "{$server} cannot keep folders on {$area} yet: {$why}. Run on the controller's machine: {$command}, then register the area again. Nothing was changed.", "scope": "violations"},
+  "volume_area_same": {"text": "Folder {$name} lives on {$area} already; nothing was changed.", "scope": "violations"},
+  "volume_area_unusable": {"text": "Folder {$name} cannot live on {$area}: it is {$kind}, which keeps no folder with a size limit. Nothing was stopped or changed.", "scope": "violations"},
+  "volume_area_use_unknown": {"text": "What folder {$name} holds on {$area} cannot be counted yet, so the room a move needs is unknown; try again shortly. Nothing was stopped or changed.", "scope": "violations"},
+  "volume_area_room": {"text": "Moving folder {$name} needs {$needed :bytes} free on {$area}, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
+  "volume_area_room_unknown": {"text": "The free room on {$area} cannot be read now, so whether folder {$name} fits there is unknown; try again shortly. Nothing was stopped or changed.", "scope": "violations"},
+  "volume_area_room_staging": {"text": "Moving folder {$name} needs {$needed :bytes} free in Hohenheim's staging folder for its two copies, and {$available :bytes} are free there; nothing was stopped or changed.", "scope": "violations"},
+  "volume_area_move_failed": {"text": "Folder {$name} was not moved to {$area}: {$reason}. It stays where it was, with every file, and its app runs as it did.", "scope": "violations"},
+  "volume_area_moved_not_started": {"text": "Folder {$name} moved to {$area}, but its app did not start again: {$reason}. Start it again; its files are all on the new area.", "scope": "violations"},
+  "storage_area": [
+    {"text": "Storage area", "scope": "hohenheim_field"},
+    {"text": "A storage area of the folder's server, by its name or its mount point, as the server's read lists them.", "scope": "help"}
+  ],
+  "storage_area_root": [
+    {"text": "Mount point", "scope": "hohenheim_field"},
+    {"text": "An existing mount point of the server, a plain absolute path, such as /srv/fast.", "scope": "help"}
+  ],
+  "storage_area_name": [
+    {"text": "Name", "scope": "hohenheim_field"},
+    {"text": "What every screen calls this area, such as Fast; unique on its server.", "scope": "help"}
+  ],
+  "storage_area_size": {"text": "Size", "scope": "hohenheim_field"},
+  "storage_area_free": {"text": "Free", "scope": "hohenheim_field"},
+  "move_area": {"text": "Move to another storage area", "scope": "instance_volume"},
+  "move_volume_area": {"text": "{$actor} moved {$subject} to another storage area", "scope": "hohenheim", "target": "happened"},
+  "move_volume_area_description": {"text": "Stops the app if it runs, copies the folder onto another storage area of its server, checks every entry, switches the folder there and starts the app again.", "scope": "hohenheim"},
+  "register_storage_area": [
+    {"text": "Add a storage area", "scope": "hohenheim"},
+    {"text": "{$actor} added a storage area to {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "register_storage_area_description": {"text": "Registers an existing mount point of the server as a storage area under a name; its kind is detected there.", "scope": "hohenheim"},
+  "rename_storage_area": [
+    {"text": "Rename a storage area", "scope": "hohenheim"},
+    {"text": "{$actor} renamed a storage area of {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "rename_storage_area_description": {"text": "Gives a storage area of the server another name, the first area included.", "scope": "hohenheim"},
+  "unregister_storage_area": [
+    {"text": "Give up a storage area", "scope": "hohenheim"},
+    {"text": "{$actor} gave up a storage area of {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "unregister_storage_area_description": {"text": "Gives up a storage area that holds no folder; its mount point and files stay.", "scope": "hohenheim"},
+  "mcp_tool_host_area_set": {"text": "Adds an existing mount point (root) of a server (SV2) as a storage area for app folders under a name every screen calls it by, its kind detected there (XFS with prjquota: fast synchronous writes, where database servers go; btrfs or ZFS: instant snapshots); with rename gives the area named by area (its name or mount point) the new name; with remove gives up an area that holds no folder. Refused in words for a name another area has, a root that is no mount point, a filesystem that keeps no size limit, or a privileged helper that cannot keep folders there yet (with the command that brings it level). The server's read lists its areas with name, kind, what each offers and free room. Administrators only.", "scope": "hohenheim"},
+  "mcp_remove_area": {"text": "Give the storage area up instead of adding it.", "scope": "hohenheim"},
+  "mcp_rename_area": {"text": "Rename the storage area named by area instead of adding one.", "scope": "hohenheim"},
+  "finding_helper_without_areas": {"text": "Its privileged helper is version {$installed}, but it was installed without the storage areas at {$areas}, so every folder there is refused until it is installed with them. Bring it level with: {$command}", "scope": "host_check"},
+  "moved_snapshots_stranded": {"text": "{$moved} {$count :integer} kept snapshots of it stay on {$area} and can no longer be put back in place; they age out as before.", "scope": "storage_area"},
+  "moved_snapshots_deleted": {"text": "{$moved} {$count :integer} kept snapshots of it can no longer be put back in place; {$deleted :integer} of them lay inside the old folder on {$area} and went with it, as asked.", "scope": "storage_area"},
+  "volume_area_snapshots_deleted": {"text": "Moving folder {$name} off {$area} would delete {$count :integer} kept snapshots of it, which lie inside the folder there. Nothing was stopped or changed. Move it with drop_snapshots to accept that loss.", "scope": "violations"},
+  "drop_snapshots": [{"text": "Delete its snapshots", "scope": "hohenheim_field"}, {"text": "Accept that kept snapshots lying inside the folder (as a ZFS folder's do) are deleted with the old folder; without it such a move is refused.", "scope": "help"}],
+  "volume_move_undone": [{"text": "Folder move undone", "scope": "hohenheim", "target": "history_fact"}, {"text": "The move of a folder of {$subject} did not happen: Hohenheim restarted in its middle, removed what the new area got and handed it back on its old folder", "scope": "hohenheim", "target": "happened"}],
+  "storage_area_ambiguous": {"text": "{$wanted} names more than one storage area: {$areas}. Name the one you mean by its mount point. Nothing was changed.", "scope": "violations"},
+  "storage_area_moving": {"text": "A folder is being moved to or from {$area}, or a restart has yet to settle such a move; give it up once that move ended. Nothing was changed.", "scope": "violations"}
 }

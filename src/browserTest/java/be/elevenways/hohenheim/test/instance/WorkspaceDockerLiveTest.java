@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -135,7 +136,7 @@ class WorkspaceDockerLiveTest {
             shell.run("mkdir -p " + HostShell.quote(dataPath));
             VolumeBackends.Detection detection = VolumeBackends.runAndStore(HOST);
             LiveLane.require(LiveLane.Need.REMOTE_HOST,
-                detection.backend() == VolumeBackend.BTRFS,
+                detection.backend() == HostFixtures.btrfs(),
                 "the live data root is not on btrfs: " + detection.detail());
         });
     }

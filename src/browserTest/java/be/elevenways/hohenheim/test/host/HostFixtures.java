@@ -1,13 +1,19 @@
 package be.elevenways.hohenheim.test.host;
 
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
+import be.elevenways.hohenheim.server.host.BtrfsVolumeKind;
+import be.elevenways.hohenheim.server.host.XfsProjectQuotaKind;
+import be.elevenways.hohenheim.server.host.ZfsVolumeKind;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.server.host.HostPins;
 import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -21,6 +27,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.Map;
 
 /**
@@ -55,6 +62,21 @@ public final class HostFixtures {
             true, Now.instant(), null));
     }
 
+    /** @return the registered btrfs storage area kind */
+    public static @NonNull VolumeBackend btrfs() {
+        return VolumeBackendRegistry.require(BtrfsVolumeKind.ID);
+    }
+
+    /** @return the registered ZFS storage area kind */
+    public static @NonNull VolumeBackend zfs() {
+        return VolumeBackendRegistry.require(ZfsVolumeKind.ID);
+    }
+
+    /** @return the registered XFS project-quota storage area kind */
+    public static @NonNull VolumeBackend xfs() {
+        return VolumeBackendRegistry.require(XfsProjectQuotaKind.ID);
+    }
+
     /** Give the implicit local host a quota-capable volume root, which a workspace and an application need. */
     public static void giveLocalVolumeQuota() {
         giveVolumeQuota(HostModel.localHostId());
@@ -63,7 +85,7 @@ public final class HostFixtures {
     /** Give a host a quota-capable volume root, which an app that declares volumes needs. */
     public static void giveVolumeQuota(int serverId) {
         VolumeBackends.store(Models.get(HostModel.class).findById(serverId),
-            new VolumeBackends.Detection(VolumeBackend.BTRFS, "/fixture/volumes", "fixture: btrfs"));
+            new VolumeBackends.Detection(btrfs(), "/fixture/volumes", "fixture: btrfs"));
     }
 
     /** Withdraw the implicit local host's admission, the state a fresh installation is in. */
@@ -94,7 +116,36 @@ public final class HostFixtures {
         for (Field<?, ?> field : CAPTURED) {
             values.put(field.getName(), row.get(field.getName()));
         }
-        return new LocalHostState(values);
+        // Its first storage area is what giveLocalVolumeQuota and the probe write: captured beside its row (made with
+        // the row, never by a read).
+        Row area = Objects.requireNonNull(Models.get(StorageAreaModel.class).firstOf(HostModel.localHostId()));
+        Map<String, Object> areaValues = new LinkedHashMap<>();
+        for (Field<?, ?> field : List.of(StorageAreaModel.ROOT, StorageAreaModel.NAME, StorageAreaModel.KIND,
+                StorageAreaModel.KIND_DETAIL, StorageAreaModel.PROBED_AT, StorageAreaModel.SIZE_BYTES,
+                StorageAreaModel.FREE_BYTES)) {
+            areaValues.put(field.getName(), area.get(field.getName()));
+        }
+        return new LocalHostState(values, areaValues);
+    }
+
+    /** Stamps a detected kind on a server's first storage area, the way the preflight's probe stores it. */
+    public static void setVolumeRootKind(int serverId, @NonNull VolumeBackend kind) {
+        VolumeBackends.store(Models.get(HostModel.class).findById(serverId),
+            new VolumeBackends.Detection(kind, VolumeBackends.volumeRoot(), "fixture: " + kind.token()));
+    }
+
+    /** @return a storage area of the server beside its first, as a registration stores it after its probe */
+    public static int plantArea(int serverId, @NonNull String name, @NonNull String root,
+                                @NonNull VolumeBackend kind) {
+        Row area = Models.get(StorageAreaModel.class).createEmptyRow();
+        area.set(StorageAreaModel.HOST_ID, serverId);
+        area.set(StorageAreaModel.NAME, name);
+        area.set(StorageAreaModel.ROOT, root);
+        area.set(StorageAreaModel.KIND, kind.token());
+        area.set(StorageAreaModel.KIND_DETAIL, "fixture: " + kind.token());
+        area.set(StorageAreaModel.VOLUME_ROOT, false);
+        Models.get(StorageAreaModel.class).save(area);
+        return area.get(StorageAreaModel.ID);
     }
 
     /** The local-host columns {@link #captureLocal} saves and {@link LocalHostState#restore} writes back. */
@@ -113,18 +164,15 @@ public final class HostFixtures {
         HostModel.ACKNOWLEDGED_AT,
         HostModel.ACKNOWLEDGED_BY,
         HostModel.ACKNOWLEDGED_BY_KIND,
-        HostModel.ACKNOWLEDGED_BY_LABEL,
-        HostModel.VOLUME_BACKEND,
-        HostModel.VOLUME_ROOT,
-        HostModel.VOLUME_BACKEND_DETAIL,
-        HostModel.VOLUME_PROBED_AT);
+        HostModel.ACKNOWLEDGED_BY_LABEL);
 
     /**
      * The implicit local host's fixture-written columns at one moment.
      *
-     * @param values the raw stored value per column name, nulls included
+     * @param values     the raw stored value per column name, nulls included
+     * @param areaValues its first storage area's
      */
-    public record LocalHostState(@NonNull Map<String, Object> values) {
+    public record LocalHostState(@NonNull Map<String, Object> values, @NonNull Map<String, Object> areaValues) {
 
         /**
          * Write the captured columns back onto the local host in ONE save.
@@ -139,6 +187,12 @@ public final class HostFixtures {
                 row.set(value.getKey(), value.getValue());
             }
             Models.get(HostModel.class).save(row);
+            StorageAreaModel areas = Models.get(StorageAreaModel.class);
+            Row area = Objects.requireNonNull(areas.firstOf(HostModel.localHostId()));
+            for (Map.Entry<String, Object> value : this.areaValues.entrySet()) {
+                area.set(value.getKey(), value.getValue());
+            }
+            areas.save(area);
         }
     }
 

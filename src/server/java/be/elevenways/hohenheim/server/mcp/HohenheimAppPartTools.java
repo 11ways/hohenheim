@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.mcp;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceScheduleOperations;
+import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.cms.AppPartWrites;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
@@ -55,6 +56,8 @@ final class HohenheimAppPartTools {
             // code is no record its reader sees.
             .route(DatabaseParts.MOVE_ENGINE_VOLUMES, HohenheimAppPartTools::moved)
             .route(DatabaseParts.MOVE_DATABASE_VOLUMES, HohenheimAppPartTools::moved)
+            // A folder (VO12) moves onto another storage area of its server, named by its root.
+            .route(VolumeOperations.MOVE_AREA, HohenheimMcpAnswers::said)
             .build();
         // A config file has no code: its owner's code (an app, a template or a stack service) and its path name it.
         McpHostTool configFileSet = McpCodeTool.builder("config_file_set",

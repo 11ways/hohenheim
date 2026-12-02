@@ -1,0 +1,624 @@
+package be.elevenways.hohenheim.server.host;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.model.FolderMoveModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.zenit.common.i18n.PlantedNames;
+import be.elevenways.protoblast.common.i18n.LocaleContext;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordReadLines;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.regex.Pattern;
+
+/**
+ * THE storage areas of a server: its first area (the volume root, as the server row says it) and every area
+ * registered beside it ({@link StorageAreaModel}), where a folder lives, which one a new folder is placed on, and how
+ * an area is registered, renamed and given up.
+ *
+ * AIDEV-NOTE: a folder's area is read off its row ({@code area_id}); an id of no area of the server the folder is on
+ * now (a host move carried it) reads as that server's FIRST area, which is where the move's restore put it, so a path
+ * is never derived from another server's area.
+ *
+ * AIDEV-NOTE: a read never writes. A server's first area is made with the server ({@link #install}'s create hook, and
+ * M018 for every server before areas); a read of a server without one fails closed instead of making it (a write on
+ * a read made a shared-kind change a linked master then synced while a page was counting its reads).
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class StorageAreas {
+
+    /** A root an area may have: a plain absolute path, no {@code .} or {@code ..} component, no trailing slash. */
+    private static final Pattern PLAIN_ROOT = Pattern.compile("(/[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,127}){1,16}");
+
+    private static boolean installed;
+    private StorageAreas() {
+    }
+
+    /** Makes every server's first area in the same save that creates the server; idempotent. */
+    public static synchronized void install() {
+        if (installed) {
+            return;
+        }
+        installed = true;
+        HostModel.SCHEMA.addAfterSaveHook(context -> {
+            Row server = context.getRow();
+            Integer id = server == null ? null : server.get(HostModel.ID);
+            if (context.isCreate() && id != null && Models.get(StorageAreaModel.class).firstOf(id) == null) {
+                StorageAreaModel model = Models.get(StorageAreaModel.class);
+                Row first = model.createEmptyRow();
+                first.set(StorageAreaModel.HOST_ID, id);
+                first.set(StorageAreaModel.PLANTING_KEY, StorageAreaModel.FIRST);
+                first.set(StorageAreaModel.KIND, VolumeBackend.UNCHECKED.token());
+                first.set(StorageAreaModel.VOLUME_ROOT, true);
+                model.save(first);
+            }
+        });
+    }
+
+    /**
+     * One storage area of a server.
+     *
+     * @param id       the area's row
+     * @param name     its name, a planted default read in the reader's language until someone renames it
+     * @param root     its mount point
+     * @param kind     its detected kind
+     * @param detail   what its probe read
+     * @param probedAt when its probe last ran, null never
+     * @param first    whether it is the server's first area, its volume root
+     */
+    public record Area(int id, @NonNull Microcopy name, @NonNull String root, @NonNull VolumeBackend kind,
+                       @NonNull String detail, @Nullable Instant probedAt, boolean first) {
+
+        /** @return the area as every sentence names it: its name, its mount point the quiet second fact */
+        public @NonNull Microcopy words() {
+            return HohenheimMicrocopy.STORAGE_AREA.of("area_named").withArg("name", this.name)
+                .withArg("root", this.root);
+        }
+    }
+
+    /**
+     * Where a new folder goes.
+     *
+     * @param area      the area
+     * @param satisfied whether it offers what the folder asks; when no area of the server does, the first area is taken
+     *                  as before areas existed
+     */
+    public record Placed(@NonNull Area area, boolean satisfied) {
+    }
+
+    /**
+     * The server's first area: its volume root, of the kind its last probe found.
+     *
+     * @throws IllegalStateException for a server that has none, which only a writer bypassing the server's model
+     *                               leaves (its create hook and M018 make one for every server)
+     */
+    public static @NonNull Area first(@NonNull Row server) {
+        Integer hostId = server.get(HostModel.ID);
+        Row row = hostId == null ? null : Models.get(StorageAreaModel.class).firstOf(hostId);
+        if (row == null) {
+            throw new IllegalStateException("Server " + server.get(HostModel.NAME) + " has no first storage area:"
+                + " it was stored past its model, whose save makes one");
+        }
+        return areaOf(row);
+    }
+
+    /** @return the server's areas: the first, then the registered ones in the order they were registered */
+    public static @NonNull List<Area> of(@NonNull Row server) {
+        List<Area> areas = new ArrayList<>();
+        for (Row row : Models.get(StorageAreaModel.class).findByHostId(server.get(HostModel.ID))) {
+            areas.add(areaOf(row));
+        }
+        if (areas.isEmpty() || !areas.getFirst().first()) {
+            first(server);
+        }
+        return areas;
+    }
+
+    /**
+     * AIDEV-NOTE: the first area's mount point is the {@code storage.volume_root} setting (its home: the installer
+     * confines the helper to it and the probe probes it); its row's root is the probe's evidence of it, so a folder's
+     * path never follows a stale copy.
+     */
+    private static @NonNull Area areaOf(@NonNull Row row) {
+        String detail = row.get(StorageAreaModel.KIND_DETAIL);
+        boolean first = Boolean.TRUE.equals(row.get(StorageAreaModel.VOLUME_ROOT));
+        String root = first ? VolumeBackends.volumeRoot() : row.get(StorageAreaModel.ROOT);
+        return new Area(row.get(StorageAreaModel.ID), StorageAreaModel.nameOf(row), Objects.requireNonNull(root),
+            VolumeBackend.resolve(row.get(StorageAreaModel.KIND)), detail == null ? "" : detail,
+            row.get(StorageAreaModel.PROBED_AT), first);
+    }
+
+    /**
+     * Stores what a probe found at the server's volume root on its first area.
+     *
+     * @param space the root's size and free bytes, null where they were not measured
+     */
+    public static void storeFirst(@NonNull Row server, VolumeBackends.@NonNull Detection detection,
+                                  @Nullable DiskSpace space) {
+        StorageAreaModel model = Models.get(StorageAreaModel.class);
+        first(server);
+        Row row = Objects.requireNonNull(model.firstOf(server.get(HostModel.ID)));
+        row.set(StorageAreaModel.ROOT, VolumeBackends.volumeRoot());
+        stamp(row, detection, space);
+        model.save(row);
+    }
+
+    /**
+     * @return the area a folder lives on, on the server it is on now: the area its row names, or the server's first
+     *         area for a row naming an area of another server (its app moved servers) or none (its area went)
+     */
+    public static @NonNull Area ofVolume(@NonNull Row volume, @NonNull Row server) {
+        Integer areaId = volume.get(InstanceVolumeModel.AREA_ID);
+        if (areaId == null) {
+            return first(server);
+        }
+        Row row = Models.get(StorageAreaModel.class).findById(areaId);
+        if (row == null || !Objects.equals(row.get(StorageAreaModel.HOST_ID), server.get(HostModel.ID))) {
+            return first(server);
+        }
+        return areaOf(row);
+    }
+    /** @return the server's area of that row, null for one that went or is another server's */
+    public static @Nullable Area byId(@NonNull Row server, int areaId) {
+        Row row = Models.get(StorageAreaModel.class).findById(areaId);
+        return row == null || !Objects.equals(row.get(StorageAreaModel.HOST_ID), server.get(HostModel.ID)) ? null
+            : areaOf(row);
+    }
+
+
+    /** @return the operations of one area of a server */
+    public static @NonNull VolumeOperations operations(@NonNull Row server, @NonNull Area area) {
+        return VolumeOperations.HOSTS.require().forArea(server, area.root(), area.kind(), area.first());
+    }
+
+    /**
+     * @param wanted an area as a caller names it: its name as the caller reads it, or its mount point
+     * @return the server's area of that name or mount point
+     * @throws Violations {@code storage_area_unknown} naming what was asked and the server's areas
+     */
+    public static @NonNull Area named(@NonNull Row server, @NonNull String wanted) {
+        String asked = wanted.trim();
+        String root = trimmed(asked);
+        LocaleContext reader = PlantedNames.caller();
+        List<Area> areas = of(server);
+        for (Area area : areas) {
+            if (area.root().equals(root)) {
+                return area;
+            }
+        }
+        List<Area> byName = areas.stream()
+            .filter(area -> sameName(PlantedNames.text(area.name(), reader), asked)).toList();
+        if (byName.size() == 1) {
+            return byName.getFirst();
+        }
+        if (byName.size() > 1) {
+            // A default name reads as another language's typed one: the mount point tells them apart.
+            List<Microcopy> alike = new ArrayList<>();
+            byName.forEach(area -> alike.add(area.words()));
+            throw Violations.ofField("area", wanted, HohenheimMicrocopy.VIOLATIONS.of("storage_area_ambiguous")
+                .withArg("wanted", wanted).withArg("areas", Microcopy.list(alike)));
+        }
+        List<Microcopy> known = new ArrayList<>();
+        areas.forEach(area -> known.add(area.words()));
+        throw Violations.ofField("area", wanted, HohenheimMicrocopy.VIOLATIONS.of("storage_area_unknown")
+            .withArg("wanted", wanted).withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
+            .withArg("areas", Microcopy.list(known)));
+    }
+
+    /** @return whether two names are one, case and surrounding space aside */
+    private static boolean sameName(@NonNull String first, @NonNull String second) {
+        return first.trim().toLowerCase(Locale.ROOT).equals(second.trim().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * @return the name as it is stored, trimmed
+     * @throws Violations {@code storage_area_name_missing}, {@code storage_area_name_too_long}, or
+     *                    {@code storage_area_name_taken} when another area of the server is called so as the writer
+     *                    reads it
+     */
+    private static @NonNull String requireName(@NonNull Row server, @Nullable String name, int except) {
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty() || trimmed.chars().anyMatch(Character::isISOControl)) {
+            throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("storage_area_name_missing"));
+        }
+        if (trimmed.length() > StorageAreaModel.NAME_MAX) {
+            throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("storage_area_name_too_long")
+                .withArg("max", StorageAreaModel.NAME_MAX));
+        }
+        LocaleContext writer = PlantedNames.caller();
+        for (Area area : of(server)) {
+            if (area.id() != except && sameName(PlantedNames.text(area.name(), writer), trimmed)) {
+                throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("storage_area_name_taken")
+                    .withArg("name", trimmed).withArg("area", area.words())
+                    .withArg("server", String.valueOf((Object) server.get(HostModel.NAME))));
+            }
+        }
+        return trimmed;
+    }
+
+    /**
+     * THE placement of a new folder: beside the owner's other folders when it has any (a database server goes whole
+     * onto one area), else the first area offering what the owner's kind asks, in order; when none does, the first
+     * area that keeps folders with a size limit (the first area as before areas existed, whenever it can), which the
+     * folder's read then says.
+     *
+     * @param siblings the areas the owner's other folders live on
+     */
+    public static @NonNull Placed place(@NonNull Row server, @NonNull StorageNeed need,
+                                        @NonNull Collection<Area> siblings) {
+        if (!siblings.isEmpty()) {
+            Area sibling = siblings.iterator().next();
+            return new Placed(sibling, need.satisfiedBy(sibling.kind()));
+        }
+        List<Area> areas = of(server);
+        for (Area area : areas) {
+            if (area.kind().supportsQuota() && need.satisfiedBy(area.kind())) {
+                return new Placed(area, true);
+            }
+        }
+        // None offers it: the first area that keeps folders (the first area as before areas existed, when it can).
+        for (Area area : areas) {
+            if (area.kind().supportsQuota()) {
+                return new Placed(area, false);
+            }
+        }
+        return new Placed(areas.getFirst(), false);
+    }
+
+    /** @return whether an area of the server offers what is asked */
+    public static boolean offered(@NonNull Row server, @NonNull StorageNeed need) {
+        for (Area area : of(server)) {
+            if (area.kind().supportsQuota() && need.satisfiedBy(area.kind())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * What a folder's read says of where it lives: its area and kind, and, when the area lacks what its owner's kind
+     * asks, whether another area of the server offers it.
+     */
+    public static @NonNull Microcopy words(@NonNull Area area, @NonNull Row server, @NonNull StorageNeed need) {
+        Microcopy on = HohenheimMicrocopy.STORAGE_AREA.of("on_area").withArg("area", area.words())
+            .withArg("kind", area.kind().label());
+        if (need.satisfiedBy(area.kind())) {
+            return on;
+        }
+        return HohenheimMicrocopy.STORAGE_AREA.of(offered(server, need) ? "lacks_need_elsewhere" : "lacks_need_nowhere")
+            .withArg("where", on).withArg("need", need.words());
+    }
+
+    /** @return every root a folder may live under, on any server: what the container funnel's containment accepts */
+    public static @NonNull List<String> allRoots() {
+        List<String> roots = new ArrayList<>();
+        roots.add(VolumeBackends.volumeRoot());
+        try {
+            for (Row row : Models.get(StorageAreaModel.class).find().all()) {
+                String root = row.get(StorageAreaModel.ROOT);
+                if (root != null && !roots.contains(root)) {
+                    roots.add(root);
+                }
+            }
+        } catch (RuntimeException unreadable) {
+            // No datasource in scope: the volume root alone, which is what every folder had before areas.
+            Blast.log("VOLUMES: could not read the storage areas -", unreadable.getMessage());
+        }
+        return roots;
+    }
+
+    /** @return the roots of a server's areas beside its first, what its helper must confine verbs to */
+    public static @NonNull List<String> registeredRoots(@NonNull Row server) {
+        List<String> roots = new ArrayList<>();
+        for (Area area : of(server)) {
+            if (!area.first()) {
+                roots.add(area.root());
+            }
+        }
+        return roots;
+    }
+
+    /**
+     * @return the lowest privileged helper version that does every verb this controller calls of the server: the
+     *         one-area need, the areas' helper where folders may live beside the first area, and each area kind's own
+     */
+    public static int helperNeeded(@NonNull Row server) {
+        int needed = PrivilegedHelper.needed();
+        for (Area area : of(server)) {
+            if (!area.first()) {
+                needed = Math.max(needed, PrivilegedHelper.AREAS_SINCE);
+            }
+            if (area.kind() instanceof VolumeBackendKind kind) {
+                needed = Math.max(needed, kind.helperSince());
+            }
+        }
+        return needed;
+    }
+
+    /**
+     * Registers an existing mount point of a server as a storage area under a name, its kind detected there.
+     *
+     * @return the area
+     * @throws Violations naming why, before anything is stored: a name that is missing, too long or another area's,
+     *                    a root that is no plain absolute path, one that lies in or over another area, one that is no
+     *                    mount point or whose kind cannot hold a folder with a size limit, or a privileged helper that
+     *                    cannot keep folders there yet (with its command)
+     */
+    public static @NonNull Area register(@NonNull Row server, @Nullable String name, @NonNull String root) {
+        String named = requireName(server, name, -1);
+        String wanted = trimmed(root);
+        String serverName = String.valueOf((Object) server.get(HostModel.NAME));
+        if (!PLAIN_ROOT.matcher(wanted).matches() || wanted.contains("/.")) {
+            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_root_invalid")
+                .withArg("root", root));
+        }
+        for (Area area : of(server)) {
+            if (overlaps(area.root(), wanted)) {
+                throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_overlaps")
+                    .withArg("root", wanted).withArg("other", area.words()).withArg("server", serverName));
+            }
+        }
+        HostShell shell = HostShell.forHost(server);
+        VolumeBackends.Detection detection = VolumeBackends.probeRoot(shell, wanted, true);
+        if (!detection.backend().supportsQuota()) {
+            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_unusable")
+                .withArg("root", wanted).withArg("server", serverName).withArg("kind", detection.backend().label())
+                .withArg("detail", detection.detail()));
+        }
+        requireHelperKeeps(server, shell, named, wanted);
+        StorageAreaModel model = Models.get(StorageAreaModel.class);
+        Row row = model.createEmptyRow();
+        row.set(StorageAreaModel.HOST_ID, server.get(HostModel.ID));
+        row.set(StorageAreaModel.NAME, named);
+        row.set(StorageAreaModel.ROOT, wanted);
+        row.set(StorageAreaModel.VOLUME_ROOT, false);
+        stamp(row, detection, VolumeOperations.forBackend(detection.backend(), shell).space(wanted));
+        model.save(row);
+        return areaOf(row);
+    }
+
+    /**
+     * Gives an area of a server, the first one included, another name; a first area renamed to its default as the
+     * writer reads it keeps reading in every reader's language.
+     *
+     * @param wanted the area, by its name or mount point
+     * @return the area as it is called now
+     * @throws Violations {@code storage_area_unknown}, or a name that is missing, too long or another area's
+     */
+    public static @NonNull Area rename(@NonNull Row server, @NonNull String wanted, @Nullable String name) {
+        Area area = named(server, wanted);
+        String named = requireName(server, name, area.id());
+        StorageAreaModel model = Models.get(StorageAreaModel.class);
+        Row row = Objects.requireNonNull(model.findById(area.id()));
+        row.set(StorageAreaModel.NAME, StorageAreaModel.PLANTING.typed(named, row.get(StorageAreaModel.PLANTING_KEY),
+            row.get(StorageAreaModel.NAME), PlantedNames.caller()));
+        model.save(row);
+        return areaOf(row);
+    }
+
+    /**
+     * Gives up a registered area that holds no folder; its mount point and its files stay as they are.
+     *
+     * @throws Violations {@code storage_area_first} for the first area, {@code storage_area_in_use} naming how many
+     *                    folders live there
+     * @return the area given up
+     */
+    public static @NonNull Area unregister(@NonNull Row server, @NonNull String root) {
+        Area area = named(server, root);
+        if (area.first()) {
+            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_first")
+                .withArg("area", area.words()));
+        }
+        // A folder whose app moved to another server since names this area no more (ofVolume): its stale id goes, and
+        // only the folders of apps on this server keep the area in use.
+        List<Row> naming = Models.get(InstanceVolumeModel.class).find()
+            .where(InstanceVolumeModel.AREA_ID.eq(area.id())).all();
+        List<Integer> owners = new ArrayList<>();
+        for (Row volume : naming) {
+            owners.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
+        }
+        List<Integer> here = new ArrayList<>();
+        if (!owners.isEmpty()) {
+            for (Row owner : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(owners))
+                    .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
+                here.add(owner.get(InstanceModel.ID));
+            }
+        }
+        long folders = naming.stream().filter(volume -> here.contains(volume.get(InstanceVolumeModel.INSTANCE_ID)))
+            .count();
+        if (folders > 0) {
+            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_in_use")
+                .withArg("area", area.words()).withArg("count", folders));
+        }
+        int moving = Models.get(FolderMoveModel.class).find().where(Criteria.or(
+            FolderMoveModel.FROM_AREA_ID.eq(area.id()), FolderMoveModel.TO_AREA_ID.eq(area.id()))).all().size();
+        if (moving > 0) {
+            // A move in flight (or one a restart has yet to settle) copies to or from it.
+            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_moving")
+                .withArg("area", area.words()));
+        }
+        Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.AREA_ID.eq(area.id()))
+            .assign(InstanceVolumeModel.AREA_ID, null).bypassBehaviours().updateAll();
+        Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id())).delete();
+        return area;
+    }
+
+    /**
+     * Probes every registered area of a server again and stores what it found; never throws, an area its server did
+     * not answer for keeps its last finding.
+     */
+    public static void refresh(@NonNull Row server) {
+        Integer id = server.get(HostModel.ID);
+        if (id == null) {
+            return;
+        }
+        StorageAreaModel model = Models.get(StorageAreaModel.class);
+        for (Row row : model.findByHostId(id)) {
+            if (Boolean.TRUE.equals(row.get(StorageAreaModel.VOLUME_ROOT))) {
+                // The volume root is probed and stored by the preflight itself (VolumeBackends.store).
+                continue;
+            }
+            try {
+                HostShell shell = HostShell.forHost(server);
+                String root = row.get(StorageAreaModel.ROOT);
+                VolumeBackends.Detection detection = VolumeBackends.probeRoot(shell, root, true);
+                stamp(row, detection, VolumeOperations.forBackend(detection.backend(), shell).space(root));
+                model.save(row);
+            } catch (RuntimeException unprobed) {
+                Blast.log("VOLUMES: could not probe the storage area", row.get(StorageAreaModel.ROOT), "-",
+                    unprobed.getMessage());
+            }
+        }
+    }
+
+    private static void stamp(@NonNull Row row, VolumeBackends.@NonNull Detection detection,
+                              @Nullable DiskSpace space) {
+        row.set(StorageAreaModel.KIND, detection.backend().token());
+        row.set(StorageAreaModel.KIND_DETAIL, detection.detail());
+        row.set(StorageAreaModel.SIZE_BYTES, space == null ? null : space.totalBytes());
+        row.set(StorageAreaModel.FREE_BYTES, space == null ? null : space.freeBytes());
+        row.set(StorageAreaModel.PROBED_AT, Now.instant());
+    }
+
+    /**
+     * Refuses, on a server whose controller is no root shell, an area its privileged helper cannot keep folders on:
+     * none installed, one sudo does not run, one older than {@link PrivilegedHelper#AREAS_SINCE}, or one not installed
+     * with this root among its areas; the refusal says which.
+     *
+     * @throws Violations {@code storage_area_helper} naming why and the command that brings the helper level
+     */
+    private static void requireHelperKeeps(@NonNull Row server, @NonNull HostShell shell, @NonNull String name,
+                                           @NonNull String root) {
+        if (shell.elevated()) {
+            return;
+        }
+        PrivilegedHelper.Standing standing;
+        try {
+            standing = PrivilegedHelper.standing(shell);
+        } catch (IllegalStateException unanswered) {
+            standing = null;
+        }
+        String why;
+        if (standing == null) {
+            why = "helper_unanswered";
+        } else if (standing.installed() <= 0) {
+            why = "helper_missing";
+        } else if (!standing.granted()) {
+            why = "helper_ungranted";
+        } else if (standing.installed() < PrivilegedHelper.AREAS_SINCE) {
+            why = "helper_older";
+        } else {
+            List<String> roots = PrivilegedHelper.roots(shell);
+            if (roots != null && roots.contains(root)) {
+                return;
+            }
+            why = "helper_without_area";
+        }
+        List<String> areas = new ArrayList<>(registeredRoots(server));
+        areas.add(root);
+        throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_helper")
+            .withArg("area", HohenheimMicrocopy.STORAGE_AREA.of("area_named").withArg("name", Microcopy.literal(name))
+                .withArg("root", root))
+            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
+            .withArg("why", HohenheimMicrocopy.STORAGE_AREA.of(why))
+            .withArg("command", PrivilegedHelper.levelCommand(PrivilegedHelper.runningJar(),
+                VolumeBackends.volumeRoot(), areas, HostModel.hasSshLane(server)
+                    ? server.get(HostModel.SSH_TARGET) : null)));
+    }
+
+    /** @return whether one root lies in, over or at the other */
+    private static boolean overlaps(@NonNull String first, @NonNull String second) {
+        return first.equals(second) || first.startsWith(second + "/") || second.startsWith(first + "/");
+    }
+
+    private static @NonNull String trimmed(@NonNull String root) {
+        String trimmed = root.trim();
+        while (trimmed.length() > 1 && trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
+
+    /** The name of a server read's lines saying its storage areas. */
+    public static final String READ_LINE = "storage area ";
+
+    /**
+     * What a server's read says of its storage areas, one line each: its root, kind, what it offers and its free room,
+     * measured as it is read (a {@code df}, never a walk of its folders).
+     *
+     * @return per server key its lines
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        if (ids.isEmpty()) {
+            return lines;
+        }
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            for (Area area : of(server)) {
+                DiskSpace space;
+                try {
+                    space = operations(server, area).space(area.root());
+                } catch (RuntimeException unmeasured) {
+                    space = null;
+                }
+                said.add(new RecordReadLines.Line(READ_LINE + area.root(), access.text(areaWords(area, space))));
+            }
+            lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
+        }
+        return lines;
+    }
+
+    /** @return one area as a read says it: its name, kind, whether it is the first, what it offers and its room */
+    public static @NonNull Microcopy areaWords(@NonNull Area area, @Nullable DiskSpace space) {
+        List<Microcopy> offers = new ArrayList<>();
+        if (area.kind().supportsQuota()) {
+            offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_size_limit"));
+        }
+        if (area.kind().supportsSnapshot()) {
+            offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_snapshots"));
+        }
+        if (area.kind().fastSynchronousWrites()) {
+            offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_fast_writes"));
+        }
+        Microcopy offered = offers.isEmpty() ? HohenheimMicrocopy.STORAGE_AREA.of("offers_nothing")
+            : Microcopy.list(offers);
+        Microcopy room = space == null ? HohenheimMicrocopy.STORAGE_AREA.of("room_unknown")
+            : HohenheimMicrocopy.STORAGE_AREA.of("room").withArg("free", space.freeBytes())
+                .withArg("size", space.totalBytes());
+        return HohenheimMicrocopy.STORAGE_AREA.of(area.first() ? "read_first" : "read_area")
+            .withArg("name", area.name()).withArg("kind", area.kind().label()).withArg("offers", offered)
+            .withArg("room", room);
+    }
+}

@@ -29,6 +29,7 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -121,6 +122,9 @@ public final class InstanceSnapshots {
         if (volumes.isEmpty() && !holds) {
             throw HohenheimViolations.instanceRefusal("snapshot_no_volumes", resolved.row(), null);
         }
+        // A kept snapshot of a folder on an area that takes no instant snapshot could only be a copy made while the app
+        // stands stopped, which a snapshot never asks: refused in words before anything changes.
+        InstanceVolumes.requireInstantSnapshots(instanceId, HostModel.nameOf(resolved.serverId()));
         InstanceStatus live = resolved.liveStatus();
         requirePresent(live, resolved);
         boolean wasRunning = live.running();
@@ -498,7 +502,7 @@ public final class InstanceSnapshots {
             }
         }
         RestoreCapacity.require(resolved.serverId(), total);
-        RestoreCapacity.requireVolumeStorage(resolved.serverId(), hostTotal);
+        RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, hostTotal);
 
         InstanceStatus live = resolved.liveStatus();
         requirePresent(live, resolved);
@@ -1031,6 +1035,27 @@ public final class InstanceSnapshots {
             return typed;
         }
         return Map.of();
+    }
+
+    /**
+     * The kept snapshots of one folder of an app on a server: what a move of that folder strands, since they stay
+     * on the area it leaves (and a snapshot lying inside the folder itself, a ZFS dataset's, goes with it).
+     *
+     * @return the host path of each one, in the order the app's snapshots were taken; failed captures left out
+     */
+    static @NonNull List<String> keptOfFolder(int instanceId, @NonNull String volume, @NonNull String serverName) {
+        List<String> kept = new ArrayList<>();
+        for (Row snapshot : Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(instanceId))
+                .where(InstanceSnapshotModel.STATUS.ne(InstanceSnapshotModel.STATUS_FAILED))
+                .orderBy(InstanceSnapshotModel.ID, SortOrder.ASC).all()) {
+            Map<String, Object> entry = inventoryOf(snapshot).get(volume);
+            if (entry != null && Boolean.TRUE.equals(entry.get(HOST_ENTRY))
+                    && serverName.equals(entry.get(HOST_SERVER)) && entry.get(HOST_SNAPSHOT) instanceof String path) {
+                kept.add(path);
+            }
+        }
+        return kept;
     }
 
 

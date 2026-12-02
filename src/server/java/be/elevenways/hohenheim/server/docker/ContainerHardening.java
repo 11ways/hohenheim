@@ -2,7 +2,7 @@ package be.elevenways.hohenheim.server.docker;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.util.BlastCollection;
@@ -610,10 +610,14 @@ public final class ContainerHardening {
     static void requireVolumeRootSource(@Nullable Object rawSource) {
 
         String source = trimmed(rawSource);
-        String root = VolumeBackends.volumeRoot();
+        List<String> roots = StorageAreas.allRoots();
 
-        boolean contained = source.startsWith(root + "/")
-            && source.length() > root.length() + 1;
+        boolean contained = false;
+        for (String root : roots) {
+            if (source.startsWith(root + "/") && source.length() > root.length() + 1) {
+                contained = true;
+            }
+        }
 
         for (String segment : source.split("/")) {
             if (segment.equals("..")) {
@@ -626,8 +630,8 @@ public final class ContainerHardening {
             throw new Refused("REFUSED to create container: a bind mount"
                 + " of host path '" + source + "' is not an isolation boundary (a bind of"
                 + " the Docker socket is root on the host). The only permitted bind source"
-                + " is a volume directory under '" + root + "/', created by InstanceVolumes;"
-                + " everything else stays a named volume or a tmpfs.");
+                + " is a volume directory under a storage area (" + String.join(", ", roots)
+                + "), created by InstanceVolumes; everything else stays a named volume or a tmpfs.");
         }
     }
 

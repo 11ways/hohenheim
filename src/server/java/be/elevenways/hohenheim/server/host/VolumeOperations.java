@@ -5,38 +5,35 @@ import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
+import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Map;
 
 /**
- * What a host's volume backend can DO to one volume directory -- the per-member operations
- * {@link VolumeBackend} declares the capabilities of.
+ * What a storage area's kind can DO to one folder -- the operations {@link VolumeBackend} declares the facts of.
  *
- * AIDEV-NOTE: the capability FACTS live on the enum (common, TeaVM-safe); the operations
- * live here because every one of them is a command on a host, which common source may not
- * contain. {@link #forBackend} is an EXHAUSTIVE switch with no default arm, so adding a
- * backend member breaks this build until someone decides what it can do -- an unknown
- * backend can never silently fall through to "works like btrfs".
+ * AIDEV-NOTE: the facts live on the kind (common, TeaVM-safe); the operations live here because every one of them is a
+ * command on a host, which common source may not contain. {@link #forBackend} asks the kind for its operations
+ * ({@link VolumeBackendKind#operations}); a registry member that is no filesystem kind (NONE, UNCHECKED) gets the
+ * refusing ones, so an unknown kind can never silently fall through to "works like btrfs".
  *
- * AIDEV-NOTE: btrfs and ZFS are implemented. XFS project quota refuses BY NAME rather than degrading, because a
- * volume whose quota was never applied looks exactly like one whose quota is enforced until the day it fills the
- * host's disk.
- *
- * AIDEV-NOTE: which members this file implements is DECLARED on the enum
- * ({@link VolumeBackend#isImplemented}), and that declaration is what the picker and
- * placement narrow on. The two cannot be trusted to agree by inspection -- they did not,
- * from the day ZFS was declared quota-capable until 2026-08-23 -- so
- * {@code VolumeOperationsTest.theImplementedFlagIsWhatTheOperationsActuallyDo} drives every
- * member through this factory and fails the build when a flag and a behaviour disagree.
+ * AIDEV-NOTE: which members carry operations is DECLARED on the kind ({@link VolumeBackend#isImplemented}), and that
+ * declaration is what the picker and placement narrow on; {@code VolumeOperationsTest} drives every registered member
+ * through this factory and fails the build when a flag and a behaviour disagree.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
  */
 public interface VolumeOperations {
+
+    /** Where the held copies of {@code <root>/<id>/<name>} land: {@code <root>/.snapshots/...}. */
+    String SNAPSHOT_DIRECTORY = ".snapshots";
 
     /**
      * Create the volume directory, idempotently.
@@ -133,6 +130,15 @@ public interface VolumeOperations {
     long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes);
 
     /**
+     * Reads back an archive {@link #archive} wrote, entry by entry: what a move compares its two copies by.
+     *
+     * @return the entries by their names, a directory's trailing slash dropped
+     */
+    default @NonNull Map<String, Tar.Entry> entriesOf(@NonNull Path archive) throws IOException {
+        return Tar.entriesOf(archive);
+    }
+
+    /**
      * Unpack a tar {@link #archive} wrote into the (fresh) volume.
      *
      * @param ownerUid the uid every unpacked entry is given to, or null to keep the captured owners: a workspace's
@@ -182,7 +188,21 @@ public interface VolumeOperations {
     /** Who answers for one host's volume operations; a test installs a directory-backed one. */
     @FunctionalInterface
     interface Hosts {
+
+        /** @return the operations of the host's FIRST area, its volume root */
         @NonNull VolumeOperations forHost(@NonNull Row server);
+
+        /**
+         * @param root the area's root
+         * @param kind the area's kind
+         * @param first whether it is the host's first area, its volume root
+         * @return the operations of one area of a host
+         */
+        default @NonNull VolumeOperations forArea(@NonNull Row server, @NonNull String root,
+                                                  @NonNull VolumeBackend kind, boolean first) {
+            return first ? this.forHost(server)
+                : forBackend(kind, HostShell.forHost(server), PrivilegedHelper.AREAS_SINCE);
+        }
 
         /** Which storage a host keeps its volumes on: two hosts answering alike name one directory tree. */
         default @NonNull String storageOf(@NonNull Row server) {
@@ -194,27 +214,30 @@ public interface VolumeOperations {
         }
     }
 
-    /** The seam behind {@link #forHost}: the host's detected backend over its shell. */
+    /** The seam behind {@link #forHost}: the host's detected kind over its shell. */
     PlatformSeam<Hosts> HOSTS = PlatformSeam.withDefault(Hosts.class,
-        server -> forBackend(HostModel.volumeBackendOf(server), HostShell.forHost(server)));
+        server -> forBackend(HostModel.volumeBackendOf(server), HostShell.forHost(server), 0));
 
-    /** The operations of one inventoried host. */
+    /** The operations of one inventoried host's first area. */
     static @NonNull VolumeOperations forHost(@NonNull Row server) {
         return HOSTS.require().forHost(server);
     }
 
+    /** The operations of one kind over a shell, asking no helper beyond each verb's own. */
+    static @NonNull VolumeOperations forBackend(@NonNull VolumeBackend backend, @NonNull HostShell shell) {
+        return forBackend(backend, shell, 0);
+    }
+
     /**
-     * The operations of one host's backend.
+     * The operations of one kind over a shell.
      *
-     * @throws Violations for a backend nothing implements yet, naming it
+     * @param helperMinimum the lowest helper version every verb asks, beside its own
+     * @return the kind's operations; the refusing ones for a member that is no filesystem kind
      */
-    static @NonNull VolumeOperations forBackend(@NonNull VolumeBackend backend,
-                                                @NonNull HostShell shell) {
-        return switch (backend) {
-            case BTRFS -> new BtrfsVolumeOperations(shell);
-            case ZFS -> new ZfsVolumeOperations(shell);
-            case XFS_PRJQUOTA, NONE, UNCHECKED -> new UnimplementedVolumeOperations(backend, shell);
-        };
+    static @NonNull VolumeOperations forBackend(@NonNull VolumeBackend backend, @NonNull HostShell shell,
+                                                int helperMinimum) {
+        return backend instanceof VolumeBackendKind kind ? kind.operations(shell, helperMinimum)
+            : new UnimplementedVolumeOperations(backend, shell);
     }
 
     /** The refusal every unimplemented backend answers every volume operation with; measuring still answers. */

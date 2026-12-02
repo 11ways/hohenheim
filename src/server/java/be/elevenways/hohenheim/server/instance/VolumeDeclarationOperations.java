@@ -96,6 +96,20 @@ public final class VolumeDeclarationOperations {
                 destroy(call.subject());
                 return null;
             });
+        // A folder moves onto another storage area of its server (FolderAreaMoves), asked of its app's owner.
+        OperationHandlers.attach(VolumeOperations.MOVE_AREA)
+            .authorize((row, input, access) -> ownerRefusal(access, row.get(InstanceVolumeModel.INSTANCE_ID),
+                OWNER_CAPABILITY))
+            .handle(call -> {
+                Row volume = call.subject();
+                VolumeOperations.AreaChoice choice = Objects.requireNonNull(call.input());
+                FolderAreaMoves.Moved moved = new FolderAreaMoves().move(volume,
+                    Objects.requireNonNull(choice.area()), choice.drop_snapshots());
+                History.event(Models.get(InstanceModel.class), volume.get(InstanceVolumeModel.INSTANCE_ID),
+                    Change.fact(HohenheimActivityAction.VOLUME_REDECLARED,
+                        Map.of(HohenheimActivityAction.VOLUME_KEY, moved.name())));
+                return moved.words();
+            });
         // A volume's list row and read say whose it is and where it is mounted, its use against its size limit or
         // that it has none, and how its files are written where that is said (R9: a list said only "VO105 data").
         RecordReadLines.registerListed(InstanceVolumeModel.MODEL_ID, VolumeDeclarationOperations.class,
@@ -197,8 +211,7 @@ public final class VolumeDeclarationOperations {
             Row host = hosts.get((Integer) owner.get(InstanceModel.HOST_ID));
             InstanceKindHandler handler = InstanceKinds.handlerOf(owner);
             RecordReadLines.Line line = InstanceVolumes.readLine(volume, null,
-                handler != null && handler.volumesOverwrittenInPlace(),
-                host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host), access);
+                handler != null && handler.volumesOverwrittenInPlace(), host, access);
             said.add(new RecordReadLines.Line("folder", line.value()));
             lines.put(String.valueOf((Object) volume.get(InstanceVolumeModel.ID)), said);
         }

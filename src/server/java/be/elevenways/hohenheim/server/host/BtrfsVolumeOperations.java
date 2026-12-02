@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.Blast;
-import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -29,16 +28,8 @@ import java.util.Locale;
  */
 public final class BtrfsVolumeOperations extends ShellVolumeOperations {
 
-    /** Where a snapshot of {@code <root>/<id>/<name>} lands: {@code <root>/.snapshots/...}. */
-    public static final String SNAPSHOT_DIRECTORY = ".snapshots";
-
-    public BtrfsVolumeOperations(@NonNull HostShell shell) {
-        super(shell);
-    }
-
-    @Override
-    protected @NonNull VolumeBackend backend() {
-        return VolumeBackend.BTRFS;
+    BtrfsVolumeOperations(@NonNull VolumeBackend kind, @NonNull HostShell shell, int helperMinimum) {
+        super(kind, shell, helperMinimum);
     }
 
     @Override
@@ -182,11 +173,7 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
     @Override
     public void deleteSnapshot(@NonNull String snapshotPath) {
         destroy(snapshotPath);
-        String mirror = PosixPaths.parentOf(snapshotPath);
-        String tree = PosixPaths.parentOf(mirror);
-        if (SNAPSHOT_DIRECTORY.equals(PosixPaths.nameOf(tree))) {
-            pruneOwner(PosixPaths.parentOf(tree) + "/" + PosixPaths.nameOf(mirror));
-        }
+        pruneMirrorOf(snapshotPath);
     }
 
     @Override
@@ -202,42 +189,12 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
 
     @Override
     public void pruneOwner(@NonNull String ownerPath) {
-        String mirror = PosixPaths.parentOf(ownerPath) + "/" + SNAPSHOT_DIRECTORY + "/" + PosixPaths.nameOf(ownerPath);
-        run(privileged(PrivilegedHelper.Verb.VOLUME_PRUNE, removedWhenEmpty(ownerPath) + " && "
-                + removedWhenEmpty(mirror), ownerPath),
-            "volume_destroy_failed", ownerPath);
+        pruneTree(ownerPath);
     }
 
-    /** {@code rmdir} of a real directory that holds nothing; an absent one, a symlink or a full one is left alone. */
-    private @NonNull String removedWhenEmpty(@NonNull String path) {
-        String quoted = HostShell.quote(path);
-        return "if [ -d " + quoted + " ] && [ ! -L " + quoted + " ]; then " + this.sudo
-            + "rmdir --ignore-fail-on-non-empty " + quoted + "; fi";
-    }
-
-    /**
-     * Where a snapshot of this volume lands: a sibling {@code .snapshots} tree that mirrors
-     * the volume's own {@code <instance>/<name>} layout, so a snapshot is never inside the
-     * volume it copies (which would make the next snapshot recursive).
-     */
-    public static @NonNull String snapshotPathFor(@NonNull String hostPath,
-                                                  @NonNull String label) {
-        String parent = PosixPaths.parentOf(hostPath);
-        String name = PosixPaths.nameOf(hostPath);
-        String stamp = Now.instant().toString().replace(':', '-').replace('.', '-');
-        return PosixPaths.parentOf(parent) + "/" + SNAPSHOT_DIRECTORY + "/"
-            + PosixPaths.nameOf(parent) + "/" + name + "@"
-            + sanitize(label) + "-" + stamp;
-    }
-
-    /** The btrfs filesystem a path lives on; the whole volume root is one filesystem. */
+    /** The btrfs filesystem a path lives on; the whole area root is one filesystem. */
     private static @NonNull String mountpointOf(@NonNull String hostPath) {
-        return PosixPaths.parentOf(PosixPaths.parentOf(hostPath));
-    }
-
-    private static @NonNull String sanitize(@NonNull String label) {
-        String cleaned = label.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_.-]", "-");
-        return cleaned.isBlank() ? "snapshot" : cleaned;
+        return rootOf(hostPath);
     }
 
 }

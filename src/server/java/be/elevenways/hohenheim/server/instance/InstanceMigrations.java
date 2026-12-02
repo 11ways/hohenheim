@@ -457,7 +457,7 @@ public final class InstanceMigrations {
                 hostContents.put(volume.name(), volume.file());
                 hostBytes = Math.addExact(hostBytes, volume.size());
             }
-            RestoreCapacity.requireVolumeStorage(targetServerId, hostBytes);
+            RestoreCapacity.requireVolumeStorage(targetServerId, instanceId, hostBytes);
             if (carryHostVolumes) {
                 // An earlier attempt's directories would make the unpack a merge over stale data.
                 InstanceVolumes.removeFrom(instanceId, targetName);

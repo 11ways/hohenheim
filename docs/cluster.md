@@ -145,8 +145,9 @@ engines, databases, DynDNS credentials, DNS peers, records, zones and zone secon
 proxy backends, Git connections, apps (instances) with their attached databases, links to other apps, devices, files,
 quotas, variables and volumes, app templates with their databases, files, variables and volumes, notification
 channels, projects, protected paths,
-runtime images, hosts, site sign-in providers, sites with their addresses and redirects, stacks with their files and
-services, and the backups and database dumps (which say what exists off the server). Not shared: what the system
+runtime images, hosts with their storage areas, site sign-in providers, sites with their addresses and redirects,
+stacks with their files and services, and the backups and database dumps (which say what exists off the server). Not
+shared: what the system
 produces (artifact and build operations, artifact sources, blocked addresses, certificates, install media fetches,
 app logs and snapshots, port allocations, preview deployments, reconcile findings, release operations, released
 addresses, site outages and sessions, stack deployments, webhook deliveries) and what belongs to the install itself
@@ -181,7 +182,8 @@ provider's token) runs there. Its backups still matter as much as theirs.
 
 A shared kind that the system rewrites on a schedule makes the master read that whole kind again after each such
 write. Known today, left as they are: hosts (the host probe stamps `last_seen_at` and the last error at every
-probe), apps (status reconciliation stamps `status` and `status_observed_at`; the disk observation writes
+probe) and their storage areas (every check stamps `probed_at` and the kind it found), apps (status reconciliation
+stamps `status` and `status_observed_at`; the disk observation writes
 `disk_used_bytes` and `disk_observed_at` every ten minutes), app volumes (`used_bytes`, `observed_at`, measured),
 DNS zones (a secondary's refresh stamps `last_checked_at`, `last_transfer_at` and `serial`), DNS zone secondaries
 (every transfer and notify stamps `last_axfr_*` and `last_notify_*`), build hooks (`last_triggered_at` at every call)

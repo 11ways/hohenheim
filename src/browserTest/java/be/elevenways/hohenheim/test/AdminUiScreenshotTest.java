@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.zenit.cms.common.resource.ActivitySources;
@@ -172,10 +174,10 @@ class AdminUiScreenshotTest extends HohenheimTestBase {
         row.set(HostModel.NAME, name);
         row.set(HostModel.MODE, HostModel.MODE_SSH);
         row.set(HostModel.RUNTIME, runtime);
-        row.set(HostModel.VOLUME_BACKEND, backend);
         row.set(HostModel.SSH_TARGET, "root@" + name + ".internal");
         row.set(HostModel.PUBLIC_IPV4, "203.0.113." + (Math.abs(name.hashCode()) % 200 + 10));
         servers.save(row);
+        HostFixtures.setVolumeRootKind(row.get(HostModel.ID), VolumeBackend.resolve(backend));
         return row.get(HostModel.ID);
     }
 

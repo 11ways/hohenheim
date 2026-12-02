@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.host.HostStanding;
 import be.elevenways.hohenheim.host.HostState;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.instance.StopKind;
@@ -32,6 +33,7 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.StreamSupport;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -194,8 +196,9 @@ class StatusPresentationDriftTest {
         //    enum against constants beside it.
         record Bound(String name, EnumField field, List<String> tokens) {}
         List<Bound> bound = List.of(
-            new Bound("volume backend", HostModel.VOLUME_BACKEND,
-                Arrays.stream(VolumeBackend.values()).map(VolumeBackend::token).toList()),
+            new Bound("storage area kind", StorageAreaModel.KIND,
+                StreamSupport.stream(VolumeBackendRegistry.REGISTRY.spliterator(), false).map(VolumeBackend::token)
+                    .toList()),
             new Bound("readiness kind", InstanceTemplateModel.READINESS_KIND,
                 Arrays.stream(ReadinessKind.values()).map(ReadinessKind::token).toList()),
             new Bound("stop kind", InstanceTemplateModel.STOP_KIND,
@@ -221,7 +224,7 @@ class StatusPresentationDriftTest {
 
         // 3. The volume backend also carries the pill facets the host page renders (an icon plumage bundles, never
         //    the missing-icon square), and the refusing member is the one that shouts.
-        for (VolumeBackend backend : VolumeBackend.values()) {
+        for (VolumeBackend backend : VolumeBackendRegistry.REGISTRY) {
             assertThat(backend.icon()).as("step 3: %s declares an icon", backend).isNotBlank();
             assertThat(IconRegistry.isKnown(backend.icon()))
                 .as("step 3: %s's icon %s is bundled", backend, backend.icon()).isTrue();

@@ -40,13 +40,8 @@ public final class ZfsVolumeOperations extends ShellVolumeOperations {
     /** The folder ZFS shows a dataset's snapshots in, below its mountpoint. */
     static final String SNAPSHOT_FOLDER = ".zfs/snapshot";
 
-    public ZfsVolumeOperations(@NonNull HostShell shell) {
-        super(shell);
-    }
-
-    @Override
-    protected @NonNull VolumeBackend backend() {
-        return VolumeBackend.ZFS;
+    ZfsVolumeOperations(@NonNull VolumeBackend kind, @NonNull HostShell shell, int helperMinimum) {
+        super(kind, shell, helperMinimum);
     }
 
     @Override

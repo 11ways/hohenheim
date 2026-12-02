@@ -13,6 +13,10 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
+import be.elevenways.hohenheim.server.cms.HostParts;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseEngines;
@@ -70,11 +74,13 @@ import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -86,6 +92,7 @@ import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
+import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -877,7 +884,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             var backupsBefore = Models.get(InstanceBackupModel.class).find()
                 .where(InstanceBackupModel.INSTANCE_ID.eq(appId)).count();
             VolumeBackends.store(Models.get(HostModel.class).findById(hostId),
-                new VolumeBackends.Detection(VolumeBackend.ZFS, "/fixture/volumes", "fixture: zfs"));
+                new VolumeBackends.Detection(HostFixtures.zfs(), "/fixture/volumes", "fixture: zfs"));
             try {
                 List<String> zfsRefusals = new ArrayList<>();
                 for (ThrowingCallable restore : List.<ThrowingCallable>of(
@@ -906,6 +913,213 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     Files.exists(payload.getParent())))
                 .as("step 5g: its kept snapshot and its folder of the snapshot root are gone")
                 .containsExactly(false, false);
+
+            // 5h. (S1, FO142) Its server keeps folders on a second storage area, an XFS mount with project quota named
+            //     Fast: the server's read lists both areas by name with their kind, what each offers and their room;
+            //     the first one under its planted default name until an operator renames it.
+            Row gameHost = Models.get(HostModel.class).findById(hostId);
+            int fastArea = HostFixtures.plantArea(hostId, "Fast", FAST_AREA, HostFixtures.xfs());
+            try {
+                Map<String, String> serverRead = HohenheimMcpTest.readLines(HostModel.MODEL_ID, hostId,
+                    TenantConduits.operator());
+                assertThat(List.of(String.valueOf(serverRead.get(StorageAreas.READ_LINE + VolumeBackends.volumeRoot())),
+                        String.valueOf(serverRead.get(StorageAreas.READ_LINE + FAST_AREA))))
+                    .as("step 5h: THE ASSERTION, both areas in the server's read, by name")
+                    .satisfiesExactly(
+                        first -> assertThat(first).startsWith("Standard, the first area")
+                            .contains("instant snapshots"),
+                        fast -> assertThat(fast).startsWith("Fast:").contains("XFS project quota")
+                            .contains("fast synchronous writes").contains("free of"));
+                // A name another area has (as its reader reads it), and an area that would lie in another, are
+                // refused in words before the server is asked anything; the first area takes a name of its own.
+                Throwable taken = catchThrowable(() -> areaOperation(HostParts.REGISTER_AREA, gameHost,
+                    Map.of("root", FAST_AREA + "/other", "name", "fast")));
+                Throwable nested = catchThrowable(() -> areaOperation(HostParts.REGISTER_AREA, gameHost,
+                    Map.of("root", FAST_AREA + "/inner", "name", "Inner")));
+                String renamed = MicrocopyText.say((Microcopy) areaOperation(HostParts.RENAME_AREA, gameHost,
+                    Map.of("area", "standard", "name", "Snapshot")));
+                assertThat(List.of(((Violations) taken).all().getFirst().message().key(),
+                        ((Violations) nested).all().getFirst().message().key(), renamed,
+                        String.valueOf(HohenheimMcpTest.readLines(HostModel.MODEL_ID, hostId, TenantConduits.operator())
+                            .get(StorageAreas.READ_LINE + VolumeBackends.volumeRoot()))))
+                    .as("step 5h: a taken name and an area inside an area refused; the first area renamed")
+                    .satisfiesExactly(
+                        key -> assertThat(key).isEqualTo("storage_area_name_taken"),
+                        key -> assertThat(key).isEqualTo("storage_area_overlaps"),
+                        said -> assertThat(said).contains("the Snapshot area (" + VolumeBackends.volumeRoot() + ")"),
+                        line -> assertThat(line).startsWith("Snapshot, the first area"));
+
+                // 5i. Its world folder is on the first area; a move whose target lacks the room is refused in words
+                //     before anything stops, and one onto the area it is on already too.
+                Row dataRow = volumeNamed(appId, "data");
+                assertThat(StorageAreas.ofVolume(dataRow, gameHost).first()).as("step 5i: on the first area").isTrue();
+                FakeHostVolumes.availableBytes = 1;
+                Throwable noRoom = catchThrowable(() -> moveFolder(dataRow, FAST_AREA));
+                FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
+                Throwable same = catchThrowable(() -> moveFolder(dataRow, "Snapshot"));
+                assertThat(List.of(((Violations) noRoom).all().getFirst().message().key(),
+                        MicrocopyText.say(((Violations) noRoom).all().getFirst().message()),
+                        ((Violations) same).all().getFirst().message().key(), daemon.isRunning(handle)))
+                    .as("step 5i: refused in words naming the area, nothing stopped")
+                    .satisfiesExactly(
+                        key -> assertThat(key).isEqualTo("volume_area_room"),
+                        said -> assertThat(String.valueOf(said)).contains("the Fast area (" + FAST_AREA + ")"),
+                        key -> assertThat(key).isEqualTo("volume_area_same"),
+                        running -> assertThat(running).isEqualTo(true));
+
+                // 5i-b. A move that fails after it made the folder on the target (the target's copy cannot be read
+                //       back) removes that folder again and hands the app back running on the old one, so the retry
+                //       below is never refused for a folder already there.
+                String fastPath = FAST_AREA + "/" + appId + "/data";
+                FakeHostVolumes.DURING_SNAPSHOT.set(() -> FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                    throw new IllegalStateException("the target's copy could not be read");
+                }));
+                Throwable failed = catchThrowable(() -> moveFolder(dataRow, "Fast"));
+                assertThat(List.of(((Violations) failed).all().getFirst().message().key(),
+                        Files.exists(storage.directoryOf(PREFIX + "host", fastPath)),
+                        String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
+                        daemon.isRunning(handle)))
+                    .as("step 5i-b: THE ASSERTION, refused, the target folder it made gone, the folder where it was,"
+                        + " running")
+                    .containsExactly("volume_area_move_failed", false, dataPath, true);
+
+                // 5i-c. (B) A kept snapshot of the folder lying inside it (as a ZFS folder keeps its own) would go with
+                //       the old folder: the move is refused in words before anything stops, unless the caller names
+                //       that loss. Lying beside it, as on btrfs, it stays and the answer below counts it.
+                int strandedSnapshot = new InstanceSnapshots().create(appId, null);
+                Row stranded = Models.get(InstanceSnapshotModel.class).findById(strandedSnapshot);
+                Map<String, Object> besideInventory = RawValues.map((Object) stranded.get(InstanceSnapshotModel.VOLUMES));
+                Map<String, Object> insideInventory = new LinkedHashMap<>(besideInventory);
+                Map<String, Object> insideEntry = new LinkedHashMap<>(RawValues.map(besideInventory.get("data")));
+                insideEntry.put("snapshot", dataPath + "/.zfs/snapshot/kept");
+                insideInventory.put("data", insideEntry);
+                Models.get(InstanceSnapshotModel.class).find()
+                    .where(InstanceSnapshotModel.ID.eq(strandedSnapshot))
+                    .assign(InstanceSnapshotModel.VOLUMES, insideInventory).bypassBehaviours().updateAll();
+                Throwable wouldDelete = catchThrowable(() -> moveFolder(dataRow, "Fast"));
+                assertThat(List.of(((Violations) wouldDelete).all().getFirst().message().key(),
+                        MicrocopyText.say(((Violations) wouldDelete).all().getFirst().message()),
+                        String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
+                        daemon.isRunning(handle)))
+                    .as("step 5i-c: THE ASSERTION, a move deleting a kept snapshot refused, naming it, nothing stopped")
+                    .satisfiesExactly(
+                        key -> assertThat(key).isEqualTo("volume_area_snapshots_deleted"),
+                        said -> assertThat(String.valueOf(said)).contains("would delete 1 kept snapshots")
+                            .contains("drop_snapshots"),
+                        path -> assertThat(path).isEqualTo(dataPath),
+                        running -> assertThat(running).isEqualTo(true));
+                Models.get(InstanceSnapshotModel.class).find()
+                    .where(InstanceSnapshotModel.ID.eq(strandedSnapshot))
+                    .assign(InstanceSnapshotModel.VOLUMES, besideInventory).bypassBehaviours().updateAll();
+
+                // 5j. THE ASSERTION: moved onto the Fast area, named by its name, while it ran: stopped, copied,
+                //     every entry compared, switched, its old folder gone, started again on the new one with every file.
+                String movedWords = MicrocopyText.say((Microcopy) moveFolder(dataRow, "Fast"));
+                Row movedRow = volumeNamed(appId, "data");
+                assertThat(List.of(String.valueOf((Object) movedRow.get(InstanceVolumeModel.AREA_ID)),
+                        String.valueOf((Object) movedRow.get(InstanceVolumeModel.HOST_PATH)),
+                        Files.readString(storage.directoryOf(PREFIX + "host", fastPath).resolve("marker.txt")),
+                        Files.exists(storage.directoryOf(PREFIX + "host", dataPath)),
+                        daemon.isRunning(handle), statusOf(appId)))
+                    .as("step 5j: THE ASSERTION, its row on the fast area, its files there, the old folder gone,"
+                        + " running again")
+                    .containsExactly(String.valueOf(fastArea), fastPath, "on zfs", false, true,
+                        InstanceModel.STATUS_RUNNING);
+                assertThat(movedWords).as("step 5j: the answer says where it went by name, what was checked, and"
+                        + " the kept snapshot that stays behind")
+                    .contains("from the Snapshot area (" + VolumeBackends.volumeRoot() + ")")
+                    .contains("to the Fast area (" + FAST_AREA + ")").contains("checked")
+                    .contains("1 kept snapshots of it stay on the Snapshot area")
+                    .contains("can no longer be put back in place");
+                new InstanceSnapshots().delete(strandedSnapshot);
+                assertThat(String.valueOf(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId,
+                        TenantConduits.operator()).get("volume data")))
+                    .as("step 5j: its read names the area, and that it lacks the snapshots its kind asks")
+                    .contains("the Fast area (" + FAST_AREA + ")").contains("XFS project quota")
+                    .contains("instant snapshots");
+
+                // 5j-b. (A) Hohenheim restarts in the middle of a move back to the Snapshot area, after the target
+                //       folder got part of the files: the restart's settle removes that target, hands the app back
+                //       running on the folder it ran on, and its history says the move did not happen.
+                int snapshotArea = StorageAreas.first(gameHost).id();
+                Row journal = Models.get(FolderMoveModel.class).createEmptyRow();
+                journal.set(FolderMoveModel.INSTANCE_ID, appId);
+                journal.set(FolderMoveModel.VOLUME_ID, movedRow.get(InstanceVolumeModel.ID));
+                journal.set(FolderMoveModel.FROM_AREA_ID, fastArea);
+                journal.set(FolderMoveModel.FROM_PATH, fastPath);
+                journal.set(FolderMoveModel.TO_AREA_ID, snapshotArea);
+                journal.set(FolderMoveModel.TO_PATH, dataPath);
+                journal.set(FolderMoveModel.SETTLED_STATUS, InstanceModel.STATUS_STOPPED);
+                journal.set(FolderMoveModel.RESTART, true);
+                Models.get(FolderMoveModel.class).save(journal);
+                Files.createDirectories(storage.directoryOf(PREFIX + "host", dataPath));
+                Files.writeString(storage.directoryOf(PREFIX + "host", dataPath).resolve("partial.txt"), "half");
+                daemon.killWorkload(handle);
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_RESTORING)
+                    .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z")).bypassBehaviours()
+                    .updateAll();
+                InstanceService.recoverInterrupted();
+                assertThat(List.of(Files.exists(storage.directoryOf(PREFIX + "host", dataPath)),
+                        String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
+                        Files.readString(storage.directoryOf(PREFIX + "host", fastPath).resolve("marker.txt")),
+                        daemon.isRunning(handle), statusOf(appId),
+                        Models.get(FolderMoveModel.class).find().where(FolderMoveModel.INSTANCE_ID.eq(appId)).all()
+                            .isEmpty(),
+                        RecordedChanges.withFact(Models.get(InstanceModel.class), appId,
+                            HohenheimActivityAction.VOLUME_MOVE_UNDONE).size()))
+                    .as("step 5j-b: THE ASSERTION, the target gone, back running on its old folder with every file, its"
+                        + " journal settled and its history saying the move did not happen")
+                    .containsExactly(false, fastPath, "on zfs", true, InstanceModel.STATUS_RUNNING, true, 1);
+
+                // 5k. THE ASSERTION (requirement 6): on an area that takes no instant snapshot, a kept snapshot is refused
+                //     in words before anything changes, and a backup holds it still by stopping it for a copy.
+                Throwable snapshotRefused = catchThrowable(() -> new InstanceSnapshots().create(appId, null));
+                assertThat(List.of(((Violations) snapshotRefused).all().getFirst().message().key(),
+                        daemon.isRunning(handle)))
+                    .as("step 5k: the snapshot refused, the app running on").containsExactly(
+                        "volume_no_snapshot_support", true);
+                int stoppedBackup = new InstanceBackups().backupNow(appId, targetId, BackupStorages.forTarget(targetId));
+                Object held = RawValues.map((Object) Models.get(InstanceBackupModel.class).findById(stoppedBackup)
+                    .get(InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_SNAPSHOT);
+                assertThat(List.of(String.valueOf(held), daemon.isRunning(handle), statusOf(appId)))
+                    .as("step 5k: THE ASSERTION, backed up stopped for its copy, running again")
+                    .containsExactly("stopped", true, InstanceModel.STATUS_RUNNING);
+
+                // 5l. A database made now goes whole onto the area with fast synchronous writes; the area is in use
+                //     while it holds that folder, and given up once nothing lives there.
+                Row fastDatabase = databaseRecord(PREFIX + "fast-db");
+                int fastEngine = engineOf(fastDatabase);
+                Row fastEngineRow = Models.get(InstanceModel.class).findById(fastEngine);
+                assertThat(List.of(String.valueOf((Object) fastEngineRow.get(InstanceModel.HOST_ID)),
+                        InstanceVolumes.needOf(fastEngine).name(), String.valueOf((Object) volumeNamed(fastEngine,
+                            DatabaseContainerKind.DATA_FOLDER).get(InstanceVolumeModel.AREA_ID))))
+                    .as("step 5l: THE ASSERTION, the database's engine on the host, asking fast writes, its folder"
+                        + " placed on the fast area")
+                    .containsExactly(String.valueOf(hostId), "FAST_WRITES", String.valueOf(fastArea));
+                moveFolder(volumeNamed(appId, "data"), VolumeBackends.volumeRoot());
+                Throwable inUse = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                        HostParts.UNREGISTER_AREA, CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
+                    .subjects(List.of(gameHost)).form(Map.of("root", FAST_AREA))));
+                assertThat(((Violations) inUse).all().getFirst().message().key())
+                    .as("step 5l: an area holding a folder stays").isEqualTo("storage_area_in_use");
+                InstanceVolumes.destroyAll(fastEngine, PREFIX + "host");
+                removeInstance(Models.get(InstanceModel.class).findById(fastEngine));
+                HardDeletes.byId(Models.get(DatabaseModel.class), fastDatabase.get(DatabaseModel.ID));
+                OperationPipeline.invoke(OperationRequest.of(HostParts.UNREGISTER_AREA,
+                        CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
+                    .subjects(List.of(gameHost)).form(Map.of("root", FAST_AREA)));
+                assertThat(List.of(Models.get(StorageAreaModel.class).findById(fastArea) == null,
+                        String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
+                        daemon.isRunning(handle)))
+                    .as("step 5l: given up; the world back on the first area, running")
+                    .containsExactly(true, dataPath, true);
+            } finally {
+                Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.AREA_ID.eq(fastArea))
+                    .assign(InstanceVolumeModel.AREA_ID, StorageAreas.first(gameHost).id()).bypassBehaviours()
+                    .updateAll();
+                Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(fastArea)).delete();
+            }
 
             // 6. Another app on named volumes deleted with its data: its named volume goes with it.
             int other = namedVolumeApp(PREFIX + "kept-other");
@@ -999,8 +1213,8 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .get(DatabaseParts.STATUS_LINE))
                 .as("step 9a: its read says it runs")
                 .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("running")));
-            // 9b. (R16 B1) Its engine's container left the host port to the daemon ("HostPort":""): a crash's automatic
-            //     restart makes it again on the port it was recorded on, once, and it runs there.
+            // 9a-b. (R16 B1) Its engine's container left the host port to the daemon ("HostPort":""): a crash's
+            //     automatic restart makes it again on the port it was recorded on, once, and it runs there.
             int enginePort = daemon.hostPortOf(engineHandle);
             daemon.leaveHostPortToDaemon(engineHandle);
             // Its crashes here are no crash loop: the flap window is narrowed for this one.
@@ -1014,7 +1228,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             Poll.until("the crashed engine is made again on its port", Duration.ofSeconds(15),
                 () -> daemon.isRunning(engineHandle) && InstanceModel.STATUS_RUNNING.equals(statusOf(serverEngine)));
             assertThat(List.of(daemon.hostPortOf(engineHandle), daemon.callCount("create:" + engineHandle)))
-                .as("step 9b: THE ASSERTION, back on its recorded port, its container made again once")
+                .as("step 9a-b: THE ASSERTION, back on its recorded port, its container made again once")
                 .containsExactly(enginePort, engineCreates + 1);
             // (R12/R13 P11 with R14 U2) After a controller start its engine's running is an earlier process's word: its
             // read says it is coming back until the sweep checked it, never running.
@@ -1123,6 +1337,23 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 HardDeletes.byId(Models.get(DatabaseEngineModel.class), keptServerId);
             }
         }
+    }
+
+    /** The root of the game host's second storage area (5h): a path the hermetic storage keeps per host. */
+    private static final String FAST_AREA = "/srv/game-fast";
+
+    /** @return what a storage area operation of the server answered, as its tool and row action run it */
+    private static Object areaOperation(Operation<Row, ?, Microcopy> operation, Row server, Map<String, Object> form) {
+        return OperationPipeline.invoke(OperationRequest.of(operation, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TestAccessContexts.allAllowed()).subjects(List.of(server)).form(form)).value();
+    }
+
+    /** @return what moving a folder onto the area of that root answered, as its tool and row action run it */
+    private static Object moveFolder(Row volume, String root) {
+        return OperationPipeline.invoke(OperationRequest.of(VolumeOperations.MOVE_AREA,
+                CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
+            .subjects(List.of(Models.get(InstanceVolumeModel.class).findById(volume.get(InstanceVolumeModel.ID))))
+            .form(Map.of("area", root))).value();
     }
 
     /** @return a stopped container app on the host as an earlier Hohenheim made it: data at /data, a named volume */
@@ -1793,6 +2024,10 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             int backupTargetId = backupTarget.get(BackupTargetModel.ID);
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                 .assign(InstanceModel.BACKUP_TARGET_ID, backupTargetId).updateAll();
+            // Its folder lies on the local server's first area, a btrfs one here: an instant snapshot is what the
+            // package's pause holds still (an area without one stops the app for a copy instead).
+            HostFixtures.LocalHostState localBefore = HostFixtures.captureLocal();
+            HostFixtures.giveLocalVolumeQuota();
             InstanceVolumes.declare(appId, "data", "/data", null, false);
             InstanceVolumes.mountsFor(appId, local, null);
             try {
@@ -1854,6 +2089,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(appId))
                     .assign(InstanceVolumeModel.QUOTA_BYTES, (Long) null).bypassBehaviours().updateAll();
             } finally {
+                localBefore.restore();
                 FakeHostVolumes.DURING_SNAPSHOT.set(null);
                 daemon.stopOutside(backupHandle);
                 Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))

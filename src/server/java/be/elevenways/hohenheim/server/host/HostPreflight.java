@@ -150,6 +150,8 @@ public final class HostPreflight {
         // failures are stored as `unchecked` (VolumeBackends.probe), never thrown.
         VolumeBackends.Detection volumes = VolumeBackends.probe(server);
         VolumeBackends.store(server, volumes);
+        // Its further storage areas are probed alike, each at its own root; one not answering keeps its last finding.
+        StorageAreas.refresh(server);
         Report report;
         // The runtime declaration is DATA on the record: an Incus host gets the Incus
         // battery through the same store funnel, never a Docker probe aimed at it.

@@ -42,18 +42,46 @@ public final class PrivilegedHelperCheck {
 
     /**
      * @param standing what the server's helper answered, null for a root shell
-     * @return the check, null where it says nothing (a root shell)
+     * @return the check of a server with one storage area, null where it says nothing (a root shell)
      */
     public static HostPreflight.@Nullable Check of(PrivilegedHelper.@Nullable Standing standing,
                                                    @NonNull String command) {
+        return of(standing, command, PrivilegedHelper.needed());
+    }
+
+    /**
+     * @param needed the helper version the server needs ({@link StorageAreas#helperNeeded}): more for one keeping
+     *               folders on areas beside its first or on a kind that came with a later helper
+     * @return the check, null where it says nothing (a root shell)
+     */
+    public static HostPreflight.@Nullable Check of(PrivilegedHelper.@Nullable Standing standing,
+                                                   @NonNull String command, int needed) {
+        return of(standing, command, needed, List.of());
+    }
+
+    /**
+     * @param lacking the roots of the server's areas beside its first that its level helper does not confine its
+     *                verbs to (it was installed without them), each refused there until it is installed with them
+     * @return the check, null where it says nothing (a root shell)
+     */
+    public static HostPreflight.@Nullable Check of(PrivilegedHelper.@Nullable Standing standing,
+                                                   @NonNull String command, int needed,
+                                                   @NonNull List<String> lacking) {
         if (standing == null) {
             return null;
         }
-        if (standing.level()) {
+        if (standing.level(needed) && !lacking.isEmpty()) {
+            // A helper as new as needed that lost an area (an install run by hand without its --area) refuses every
+            // folder verb there: said like an older one, with the command that names every area again.
+            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false,
+                PreflightFinding.HELPER_WITHOUT_AREAS.with("installed", standing.installed(),
+                    "areas", String.join(", ", lacking), "command", command));
+        }
+        if (standing.level(needed)) {
             // A helper that lacks nothing is no finding to act on: a newer text only drops what this Hohenheim no
-            // longer calls, so it is a quiet line with the command, never the attention list (R13: version 2 read
-            // "behind" a version 3 that only removed a verb).
-            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_PASS, false, standing.newerExists()
+            // longer calls, or serves areas this server does not keep, so it is a quiet line with the command, never
+            // the attention list (R13: version 2 read "behind" a version 3 that only removed a verb).
+            return HostPreflight.Check.of(NAME, HostPreflight.STATUS_PASS, false, standing.newerExists(needed)
                 ? PreflightFinding.HELPER_UPDATE_AVAILABLE.with("installed", standing.installed(), "newest",
                     PrivilegedHelper.VERSION, "command", command)
                 : PreflightFinding.HELPER_LEVEL.with("installed", standing.installed()));
@@ -61,14 +89,15 @@ public final class PrivilegedHelperCheck {
         PreflightFinding.Found found = standing.missing()
             ? PreflightFinding.HELPER_MISSING.with("command", command)
             : standing.ungranted() ? PreflightFinding.HELPER_UNGRANTED.with("command", command)
-            : PreflightFinding.HELPER_OLDER.with("installed", standing.installed(), "needed",
-                PrivilegedHelper.needed(), "command", command);
+            : PreflightFinding.HELPER_OLDER.with("installed", standing.installed(), "needed", needed,
+                "command", command);
         return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false, found);
     }
 
     /** @return the command that brings this server's helper level, run on the controller's machine */
     public static @NonNull String levelCommand(@NonNull Row server) {
         return PrivilegedHelper.levelCommand(PrivilegedHelper.runningJar(), VolumeBackends.volumeRoot(),
+            StorageAreas.registeredRoots(server),
             HostModel.hasSshLane(server) ? server.get(HostModel.SSH_TARGET) : null);
     }
 
@@ -76,7 +105,11 @@ public final class PrivilegedHelperCheck {
     public static void askAndStore(@NonNull Row server) {
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         try {
-            HostPreflight.Check check = of(PrivilegedHelper.standing(HostShell.forHost(server)), levelCommand(server));
+            HostShell shell = HostShell.forHost(server);
+            PrivilegedHelper.Standing standing = PrivilegedHelper.standing(shell);
+            int needed = StorageAreas.helperNeeded(server);
+            HostPreflight.Check check = of(standing, levelCommand(server), needed,
+                standing != null && standing.level(needed) ? lacking(shell, server) : List.of());
             Row fresh = Models.get(HostModel.class).findByName(name);
             if (fresh != null) {
                 HostPreflight.storeCheck(fresh, NAME, check);
@@ -84,6 +117,25 @@ public final class PrivilegedHelperCheck {
         } catch (RuntimeException unasked) {
             Blast.log("HOSTS: could not ask the privileged helper of", name, "-", unasked.getMessage());
         }
+    }
+
+    /**
+     * @return the roots of the server's areas beside its first that its helper does not confine its verbs to, every
+     *         one of them when it did not say which it does; none for a server keeping folders on its first area only
+     */
+    private static @NonNull List<String> lacking(@NonNull HostShell shell, @NonNull Row server) {
+        List<String> registered = StorageAreas.registeredRoots(server);
+        if (registered.isEmpty()) {
+            return List.of();
+        }
+        List<String> kept = PrivilegedHelper.roots(shell);
+        List<String> lacking = new ArrayList<>();
+        for (String root : registered) {
+            if (kept == null || !kept.contains(root)) {
+                lacking.add(root);
+            }
+        }
+        return lacking;
     }
 
     /** The boot's question: the helper of the controller's own machine. */

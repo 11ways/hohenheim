@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.util.PosixPaths;
@@ -57,9 +59,91 @@ public final class InstanceVolumes {
     private InstanceVolumes() {
     }
 
-    /** The directory that holds every volume of one instance. */
+    /** The directory that holds every volume of one instance on the first storage area. */
     public static @NonNull String rootFor(int instanceId) {
         return VolumeBackends.volumeRoot() + "/" + instanceId;
+    }
+
+    /**
+     * The host directory of one declared volume on one storage area: {@code <area root>/<instance>/<name>}.
+     *
+     * @throws Violations {@code volume_name_invalid} when the name is not a plain path segment
+     */
+    public static @NonNull String pathOn(StorageAreas.@NonNull Area area, int instanceId, @NonNull String name) {
+        requirePlainName(name);
+        return area.root() + "/" + instanceId + "/" + name;
+    }
+
+    /** A declared volume found on its owner's server: its row, the area it lives on and its folder there. */
+    record Located(@NonNull Row volume, StorageAreas.@NonNull Area area, @NonNull String hostPath) {
+
+        @NonNull String name() {
+            return this.volume.get(InstanceVolumeModel.NAME);
+        }
+    }
+
+    static @NonNull Located locate(@NonNull Row volume, @NonNull Row server) {
+        StorageAreas.Area area = StorageAreas.ofVolume(volume, server);
+        return new Located(volume, area, pathOn(area, volume.get(InstanceVolumeModel.INSTANCE_ID),
+            volume.get(InstanceVolumeModel.NAME)));
+    }
+
+    /**
+     * The operations of each area a call reaches, made once per area: a call over several folders asks each area's
+     * kind for its own.
+     */
+    private static final class AreaOperations {
+
+        private final Row server;
+        private final Map<String, VolumeOperations> made = new LinkedHashMap<>();
+
+        AreaOperations(@NonNull Row server) {
+            this.server = server;
+        }
+
+        @NonNull VolumeOperations of(StorageAreas.@NonNull Area area) {
+            return this.made.computeIfAbsent(area.root(), root -> StorageAreas.operations(this.server, area));
+        }
+
+        @NonNull VolumeOperations of(@NonNull Located located) {
+            return of(located.area());
+        }
+
+        /** @return the operations of the area a path lies on (a folder's, or one of its copies in the area's tree) */
+        @NonNull VolumeOperations ofPath(@NonNull String path) {
+            StorageAreas.Area best = null;
+            for (StorageAreas.Area area : StorageAreas.of(this.server)) {
+                boolean under = path.startsWith(area.root() + "/");
+                if (under && (best == null || area.root().length() > best.root().length())) {
+                    best = area;
+                }
+            }
+            return of(best == null ? StorageAreas.first(this.server) : best);
+        }
+    }
+
+    /** @return the host directory of a declared volume on the server its owner is on now */
+    public static @NonNull String hostPathOf(@NonNull Row volume, @NonNull String serverName) {
+        return locate(volume, requireHost(serverName)).hostPath();
+    }
+
+    /**
+     * @return the host directory of the owner's volume of that name: where its declaration lives, or where a first
+     *         declaration of it would be placed (a workspace's home, mounted before its row exists)
+     */
+    public static @NonNull String hostPathOrPlacement(int ownerInstanceId, @NonNull String name) {
+        Row server = serverOfOwner(ownerInstanceId);
+        if (server == null) {
+            return hostPathFor(ownerInstanceId, name);
+        }
+        Row volume = declaredNamed(ownerInstanceId, name);
+        return volume != null ? locate(volume, server).hostPath()
+            : pathOn(placementFor(ownerInstanceId, server), ownerInstanceId, name);
+    }
+
+    /** @return the area a declared volume lives on, on the server its owner is on now */
+    public static StorageAreas.@NonNull Area areaOf(@NonNull Row volume, @NonNull String serverName) {
+        return StorageAreas.ofVolume(volume, requireHost(serverName));
     }
 
     /**
@@ -79,8 +163,8 @@ public final class InstanceVolumes {
      * {@link #hostPathFor}, and the reason the container funnel can test containment
      * structurally instead of trusting that nothing else ever mints a bind source.
      *
-     * AIDEV-NOTE: it recognises exactly what {@link #hostPathFor} could have produced and
-     * nothing else: the volume root, then an all-digits instance id, then ONE plain volume
+     * AIDEV-NOTE: it recognises exactly what {@link #pathOn} could have produced and
+     * nothing else: a storage area's root, then an all-digits instance id, then ONE plain volume
      * name. Two segments, never more -- a deeper path, a traversal, a stray directory
      * beside the volume root and a non-numeric first segment all answer null, which the
      * funnel reads as "refuse". Fail closed by construction: a shape this cannot parse is
@@ -90,9 +174,14 @@ public final class InstanceVolumes {
      */
     public static @Nullable Integer instanceOfHostPath(@NonNull String hostPath) {
 
-        String root = VolumeBackends.volumeRoot();
+        String root = null;
+        for (String candidate : StorageAreas.allRoots()) {
+            if (hostPath.startsWith(candidate + "/") && (root == null || candidate.length() > root.length())) {
+                root = candidate;
+            }
+        }
 
-        if (!hostPath.startsWith(root + "/")) {
+        if (root == null) {
             return null;
         }
 
@@ -227,9 +316,21 @@ public final class InstanceVolumes {
                                        @NonNull String containerPath, @Nullable Long quotaBytes,
                                        boolean exclusive, @Nullable Boolean inPlace,
                                        @Nullable Long reviewedVersion) {
+        return declare(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, null);
+    }
+
+    /**
+     * {@link #declare(int, String, String, Long, boolean, Boolean, Long)}, a NEW volume on the area given, or placed
+     * ({@link #placementFor}) when none is; a declared volume keeps its area, which only the move changes.
+     */
+    private static @NonNull Row declare(int instanceId, @NonNull String name,
+                                        @NonNull String containerPath, @Nullable Long quotaBytes,
+                                        boolean exclusive, @Nullable Boolean inPlace,
+                                        @Nullable Long reviewedVersion, StorageAreas.@Nullable Area area) {
         requirePlainName(name);
         InstanceVolumeModel model = Models.get(InstanceVolumeModel.class);
         Row volume = declaredNamed(instanceId, name);
+        Row server = serverOfOwner(instanceId);
         if (volume == null) {
             if (reviewedVersion != null) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("unknown_instance"));
@@ -237,12 +338,15 @@ public final class InstanceVolumes {
             volume = model.createEmptyRow();
             volume.set(InstanceVolumeModel.INSTANCE_ID, instanceId);
             volume.set(InstanceVolumeModel.NAME, name);
+            StorageAreas.Area placed = area != null ? area : server == null ? null : placementFor(instanceId, server);
+            volume.set(InstanceVolumeModel.AREA_ID, placed == null ? null : placed.id());
         }
         volume.set(InstanceVolumeModel.CONTAINER_PATH, containerPath);
         volume.set(InstanceVolumeModel.QUOTA_BYTES, quotaBytes);
         volume.set(InstanceVolumeModel.EXCLUSIVE, exclusive);
         volume.set(InstanceVolumeModel.IN_PLACE, inPlaceOf(name, volume, inPlace));
-        volume.set(InstanceVolumeModel.HOST_PATH, hostPathFor(instanceId, name));
+        volume.set(InstanceVolumeModel.HOST_PATH, server == null ? hostPathFor(instanceId, name)
+            : locate(volume, server).hostPath());
         if (reviewedVersion != null) {
             volume.set(InstanceVolumeModel.VERSION, Math.toIntExact(reviewedVersion));
         }
@@ -282,7 +386,7 @@ public final class InstanceVolumes {
     public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion) {
-        String hostPath = hostPathFor(instanceId, name);
+        requirePlainName(name);
         Row owner = Models.get(InstanceModel.class).findById(instanceId);
         String serverName = HostModel.canonicalNameOf(owner == null ? null : owner.get(InstanceModel.HOST_ID));
         InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
@@ -294,15 +398,20 @@ public final class InstanceVolumes {
         Row stored = declaredNamed(instanceId, name);
         boolean marked = inPlaceOf(name, stored, inPlace);
         Row server = requireHost(serverName);
+        // A new folder is placed by what its owner's kind asks; a declared one stays on its area, which only the move
+        // (FolderAreaMoves) changes.
+        StorageAreas.Area area = stored != null ? StorageAreas.ofVolume(stored, server)
+            : placementFor(instanceId, server);
+        String hostPath = pathOn(area, instanceId, name);
         if (marked) {
-            requireInPlaceOn(server, name);
+            requireInPlaceOn(server, area, name);
         }
         boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
-        VolumeOperations operations = operationsFor(server);
-        boolean written = overwrittenInPlace(marked, prefers, HostModel.volumeBackendOf(server));
+        VolumeOperations operations = StorageAreas.operations(server, area);
+        boolean written = overwrittenInPlace(marked, prefers, area.kind());
         if (stored == null && reviewedVersion == null) {
             materialize(operations, hostPath, quotaBytes, ownerUid, written, name, server);
-            return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null);
+            return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null, area);
         }
         Long held = stored == null ? null : stored.get(InstanceVolumeModel.QUOTA_BYTES);
         if (stored != null) {
@@ -406,16 +515,23 @@ public final class InstanceVolumes {
      *
      * @param code    the volume's code, null where the reader is told of its folder alone (a database server's read)
      * @param prefers whether the owner's kind prefers its folders overwritten in place
+     * @param server  the server the owner is on, whose storage area the line names; null for an owner on none
      * @return the line, named by the volume's name
      */
     public static RecordReadLines.@NonNull Line readLine(@NonNull Row volume, @Nullable String code, boolean prefers,
-                                                         @NonNull VolumeBackend backend,
-                                                         @NonNull AccessContext access) {
+                                                         @Nullable Row server, @NonNull AccessContext access) {
+        StorageAreas.Area area = server == null ? null : StorageAreas.ofVolume(volume, server);
+        VolumeBackend backend = area == null ? VolumeBackend.UNCHECKED : area.kind();
         Microcopy how = inPlaceWords(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), prefers, backend);
         Microcopy said = (how == null ? HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read")
             : HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_written").withArg("how", how))
             .withArg("path", String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)))
             .withArg("use", useWords(volume));
+        if (area != null) {
+            said = HohenheimMicrocopy.STORAGE_AREA.of("volume_read_on").withArg("read", said)
+                .withArg("where", StorageAreas.words(area, server,
+                    needOf(volume.get(InstanceVolumeModel.INSTANCE_ID))));
+        }
         return new RecordReadLines.Line("volume " + volume.get(InstanceVolumeModel.NAME),
             (code == null ? "" : code + ", ") + access.text(said));
     }
@@ -451,22 +567,23 @@ public final class InstanceVolumes {
             return;
         }
         Row server = requireHost(serverName);
-        VolumeBackend backend = HostModel.volumeBackendOf(server);
-        if (!backend.supportsSnapshot() || backend.putsBackKeepingSnapshots()) {
-            return;
+        for (Row volume : declaredFor(id)) {
+            VolumeBackend backend = StorageAreas.ofVolume(volume, server).kind();
+            if (backend.supportsSnapshot() && !backend.putsBackKeepingSnapshots()) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_restore_in_place_unsound")
+                    .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
+                    .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
+                    .withArg("backend", backend.label()));
+            }
         }
-        throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_restore_in_place_unsound")
-            .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
-            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
-            .withArg("backend", backend.label()));
     }
 
     /**
-     * @throws Violations {@code volume_in_place_unsupported} naming the host and its backend when its volume storage
-     *                    copies every write, before anything is made on it
+     * @throws Violations {@code volume_in_place_unsupported} naming the host and the area's kind when the area copies
+     *                    every write, before anything is made on it
      */
-    private static void requireInPlaceOn(@NonNull Row server, @NonNull String name) {
-        VolumeBackend backend = HostModel.volumeBackendOf(server);
+    private static void requireInPlaceOn(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull String name) {
+        VolumeBackend backend = area.kind();
         if (!backend.supportsOverwriteInPlace()) {
             throw Violations.ofField(InstanceVolumeModel.IN_PLACE.getName(), true,
                 HohenheimMicrocopy.VIOLATIONS.of("volume_in_place_unsupported")
@@ -489,8 +606,9 @@ public final class InstanceVolumes {
      */
     public static @NonNull Map<String, String> declaredMounts(int ownerInstanceId) {
         Map<String, String> mounts = new LinkedHashMap<>();
+        Row server = serverOfOwner(ownerInstanceId);
         for (Row volume : declaredFor(ownerInstanceId)) {
-            mountOf(mounts, ownerInstanceId, volume);
+            mountOf(mounts, volume, server);
         }
         return mounts;
     }
@@ -564,15 +682,16 @@ public final class InstanceVolumes {
                                                        @Nullable Integer ownerUid) {
 
         Map<String, String> mounts = new LinkedHashMap<>();
-        Map<String, Row> rows = new LinkedHashMap<>();
+        Map<String, Located> rows = new LinkedHashMap<>();
         Map<String, String> made = new LinkedHashMap<>();
+        Row server = requireHost(serverName);
 
         // The SET is derived FIRST, and refuses as a whole: a conflicting declaration must
         // not be discovered halfway through creating directories on the host.
         for (Row volume : declaredFor(ownerInstanceId)) {
-            String hostPath = mountOf(mounts, ownerInstanceId, volume);
-            if (hostPath != null) {
-                rows.put(hostPath, volume);
+            Located located = mountOf(mounts, volume, server);
+            if (located != null) {
+                rows.put(located.hostPath(), located);
             }
         }
 
@@ -580,27 +699,28 @@ public final class InstanceVolumes {
             return new Materialized(mounts, made);
         }
 
-        Row server = requireHost(serverName);
-        VolumeOperations operations = operationsFor(server);
-        for (Row volume : rows.values()) {
-            if (Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE))) {
+        AreaOperations operations = new AreaOperations(server);
+        for (Located located : rows.values()) {
+            if (Boolean.TRUE.equals(located.volume().get(InstanceVolumeModel.IN_PLACE))) {
                 // Refused before any folder is made: a folder made copy-on-write could not be made in place after.
-                requireInPlaceOn(server, volume.get(InstanceVolumeModel.NAME));
+                requireInPlaceOn(server, located.area(), located.name());
             }
         }
         Row owner = Models.get(InstanceModel.class).findById(ownerInstanceId);
         InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
         boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
-        VolumeBackend backend = HostModel.volumeBackendOf(server);
 
+        Map<String, Located> madeAt = new LinkedHashMap<>();
         try {
-            for (Map.Entry<String, Row> mounted : rows.entrySet()) {
+            for (Map.Entry<String, Located> mounted : rows.entrySet()) {
                 String hostPath = mounted.getKey();
-                Row volume = mounted.getValue();
-                if (materialize(operations, hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES), ownerUid,
-                        overwrittenInPlace(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), prefers,
-                            backend), volume.get(InstanceVolumeModel.NAME), server)) {
-                    made.put(volume.get(InstanceVolumeModel.NAME), mounts.get(hostPath));
+                Located located = mounted.getValue();
+                Row volume = located.volume();
+                if (materialize(operations.of(located), hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES),
+                        ownerUid, overwrittenInPlace(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
+                            prefers, located.area().kind()), located.name(), server)) {
+                    made.put(located.name(), mounts.get(hostPath));
+                    madeAt.put(located.name(), located);
                 }
                 // The stored host path is EVIDENCE (see InstanceVolumeModel): re-stamp it so a
                 // changed data_path shows up as a rewritten row rather than as a mount nobody
@@ -612,9 +732,9 @@ public final class InstanceVolumes {
         } catch (RuntimeException failed) {
             // A folder this step made holds nothing yet: it goes again, so the next deploy makes it anew and gives it
             // its first use then, instead of finding it there and never filling it.
-            for (String name : made.keySet()) {
+            for (Located located : madeAt.values()) {
                 try {
-                    operations.destroy(hostPathFor(ownerInstanceId, name));
+                    operations.of(located).destroy(located.hostPath());
                 } catch (RuntimeException kept) {
                     failed.addSuppressed(kept);
                 }
@@ -644,24 +764,76 @@ public final class InstanceVolumes {
         }
 
         Row server = requireHost(serverName);
-        VolumeBackend backend = HostModel.volumeBackendOf(server);
-
-        if (!backend.supportsSnapshot()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_no_snapshot_support")
-                .withArg("name", serverName)
-                .withArg("backend", backend.label()));
-        }
-
-        VolumeOperations operations = operationsFor(server);
-
+        List<Located> located = new ArrayList<>();
         for (Row volume : declared) {
-            String name = volume.get(InstanceVolumeModel.NAME);
-            if (name != null) {
-                snapshots.add(operations.snapshot(hostPathFor(ownerInstanceId, name), label));
+            if (volume.get(InstanceVolumeModel.NAME) != null) {
+                located.add(locate(volume, server));
             }
+        }
+        requireInstantSnapshots(server, located);
+
+        AreaOperations operations = new AreaOperations(server);
+        for (Located volume : located) {
+            snapshots.add(operations.of(volume).snapshot(volume.hostPath(), label));
         }
 
         return snapshots;
+    }
+
+    /**
+     * Refuses, before anything changes, a running owner's snapshot of folders on an area whose kind takes none
+     * ({@link VolumeBackend#supportsSnapshot}): a deploy's pre-snapshot or an app's kept snapshot.
+     *
+     * @throws Violations {@code volume_no_snapshot_support} naming the server, the folder's area and its kind
+     */
+    private static void requireInstantSnapshots(@NonNull Row server, @NonNull List<Located> volumes) {
+        for (Located volume : volumes) {
+            if (!volume.area().kind().supportsSnapshot()) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_no_snapshot_support")
+                    .withArg("name", String.valueOf((Object) server.get(HostModel.NAME)))
+                    .withArg("volume", volume.name()).withArg("area", volume.area().words())
+                    .withArg("backend", volume.area().kind().label()));
+            }
+        }
+    }
+
+    /**
+     * Refuses, before anything changes, a kept snapshot of an owner with a folder on an area whose kind takes no
+     * instant snapshot: it can only be held still by a copy while the owner is stopped, which a kept snapshot is not.
+     *
+     * @throws Violations {@code volume_no_snapshot_support} naming the folder, its area and its kind
+     */
+    public static void requireInstantSnapshots(int ownerInstanceId, @NonNull String serverName) {
+        List<Row> declared = declaredFor(ownerInstanceId);
+        if (declared.isEmpty()) {
+            return;
+        }
+        Row server = requireHost(serverName);
+        List<Located> located = new ArrayList<>();
+        for (Row volume : declared) {
+            if (volume.get(InstanceVolumeModel.NAME) != null) {
+                located.add(locate(volume, server));
+            }
+        }
+        requireInstantSnapshots(server, located);
+    }
+
+    /**
+     * @return whether every folder of the owner lives on an area whose kind takes an instant snapshot of a running
+     *         folder; false: a backup holds it still by stopping the owner and copying (SnapshotInstant)
+     */
+    public static boolean snapshotsInstantly(int ownerInstanceId, @NonNull String serverName) {
+        List<Row> declared = declaredFor(ownerInstanceId);
+        if (declared.isEmpty()) {
+            return true;
+        }
+        Row server = requireHost(serverName);
+        for (Row volume : declared) {
+            if (!StorageAreas.ofVolume(volume, server).kind().supportsSnapshot()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -705,15 +877,17 @@ public final class InstanceVolumes {
                 declared.add(volume);
             }
         }
+        Held held = new Held();
         if (declared.isEmpty()) {
-            return new Held(null);
+            return held;
         }
-        VolumeOperations operations = operationsFor(requireHost(serverName));
-        Held held = new Held(operations);
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
         try {
             for (Row volume : declared) {
-                String hostPath = hostPathFor(ownerInstanceId, volume.get(InstanceVolumeModel.NAME));
-                held.snapshots.add(Map.entry(volume, operations.snapshot(hostPath, label)));
+                Located located = locate(volume, server);
+                VolumeOperations onArea = operations.of(located);
+                held.snapshots.add(new Held.Copy(volume, onArea.snapshot(located.hostPath(), label), onArea));
             }
         } catch (RuntimeException failed) {
             held.close();
@@ -728,13 +902,14 @@ public final class InstanceVolumes {
      */
     public static final class Held implements AutoCloseable {
 
-        private final @Nullable VolumeOperations operations;
+        /** One held folder: its row, its read-only copy's host path and the operations of the area it lies on. */
+        private record Copy(@NonNull Row volume, @NonNull String path, @NonNull VolumeOperations operations) {
+        }
 
-        /** Each volume's row with its snapshot's host path, in declaration order. */
-        private final List<Map.Entry<Row, String>> snapshots = new ArrayList<>();
+        /** Each volume's copy, in declaration order. */
+        private final List<Copy> snapshots = new ArrayList<>();
 
-        private Held(@Nullable VolumeOperations operations) {
-            this.operations = operations;
+        private Held() {
         }
 
         /** @return whether no volume was snapshotted: the owner declares none */
@@ -748,10 +923,10 @@ public final class InstanceVolumes {
          */
         public @NonNull List<Archived> archive(@NonNull Path directory, long maxBytesPerVolume) {
             List<Archived> archived = new ArrayList<>();
-            for (Map.Entry<Row, String> held : this.snapshots) {
-                Row volume = held.getKey();
+            for (Copy held : this.snapshots) {
+                Row volume = held.volume();
                 Path file = directory.resolve("host-volume-" + (archived.size() + 1) + ".tar");
-                long size = Objects.requireNonNull(this.operations).archive(held.getValue(), file, maxBytesPerVolume);
+                long size = held.operations().archive(held.path(), file, maxBytesPerVolume);
                 archived.add(new Archived(volume.get(InstanceVolumeModel.NAME),
                     volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
                     Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
@@ -773,11 +948,11 @@ public final class InstanceVolumes {
          */
         public @NonNull List<Kept> keep() {
             List<Kept> kept = new ArrayList<>();
-            for (Map.Entry<Row, String> held : this.snapshots) {
-                Row volume = held.getKey();
-                long used = Objects.requireNonNull(this.operations).usage(held.getValue());
+            for (Copy held : this.snapshots) {
+                Row volume = held.volume();
+                long used = held.operations().usage(held.path());
                 kept.add(new Kept(volume.get(InstanceVolumeModel.NAME), volume.get(InstanceVolumeModel.CONTAINER_PATH),
-                    held.getValue(), Math.max(0, used)));
+                    held.path(), Math.max(0, used)));
             }
             this.snapshots.clear();
             return kept;
@@ -786,11 +961,11 @@ public final class InstanceVolumes {
         /** Removes the snapshots; one the host could not remove is logged, never thrown over the work's outcome. */
         @Override
         public void close() {
-            for (Map.Entry<Row, String> held : this.snapshots) {
+            for (Copy held : this.snapshots) {
                 try {
-                    Objects.requireNonNull(this.operations).deleteSnapshot(held.getValue());
+                    held.operations().deleteSnapshot(held.path());
                 } catch (RuntimeException cleanupFailed) {
-                    Blast.log("VOLUMES: could not remove the backup snapshot", held.getValue(), "-",
+                    Blast.log("VOLUMES: could not remove the backup snapshot", held.path(), "-",
                         cleanupFailed.getMessage());
                 }
             }
@@ -820,13 +995,15 @@ public final class InstanceVolumes {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", name));
             }
         }
-        VolumeOperations operations = operationsFor(requireHost(serverName));
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
         for (Map.Entry<String, String> snapshot : snapshots.entrySet()) {
-            String hostPath = hostPathFor(ownerInstanceId, snapshot.getKey());
-            operations.revert(hostPath, snapshot.getValue());
-            Long quota = declared.get(snapshot.getKey()).get(InstanceVolumeModel.QUOTA_BYTES);
+            Located located = locate(declared.get(snapshot.getKey()), server);
+            VolumeOperations onArea = operations.of(located);
+            onArea.revert(located.hostPath(), snapshot.getValue());
+            Long quota = located.volume().get(InstanceVolumeModel.QUOTA_BYTES);
             if (quota != null && quota > 0) {
-                operations.setQuota(hostPath, quota);
+                onArea.setQuota(located.hostPath(), quota);
             }
         }
     }
@@ -840,9 +1017,9 @@ public final class InstanceVolumes {
         if (snapshotPaths.isEmpty()) {
             return;
         }
-        VolumeOperations operations = operationsFor(requireHost(serverName));
+        AreaOperations operations = new AreaOperations(requireHost(serverName));
         for (String snapshotPath : snapshotPaths) {
-            operations.deleteSnapshot(snapshotPath);
+            operations.ofPath(snapshotPath).deleteSnapshot(snapshotPath);
         }
     }
 
@@ -876,10 +1053,12 @@ public final class InstanceVolumes {
             if (names.isEmpty()) {
                 return point;
             }
-            VolumeOperations operations = operationsFor(requireHost(serverName));
+            Row server = requireHost(serverName);
+            AreaOperations operations = new AreaOperations(server);
             try {
                 for (String name : names) {
-                    point.snapshots.put(name, operations.snapshot(hostPathFor(ownerInstanceId, name), "rollback"));
+                    Located located = locate(requireDeclared(ownerInstanceId, name), server);
+                    point.snapshots.put(name, operations.of(located).snapshot(located.hostPath(), "rollback"));
                 }
             } catch (RuntimeException failed) {
                 point.close();
@@ -899,10 +1078,10 @@ public final class InstanceVolumes {
             if (this.snapshots.isEmpty()) {
                 return;
             }
-            VolumeOperations operations = operationsFor(requireHost(this.serverName));
+            AreaOperations operations = new AreaOperations(requireHost(this.serverName));
             for (String snapshot : this.snapshots.values()) {
                 try {
-                    operations.deleteSnapshot(snapshot);
+                    operations.ofPath(snapshot).deleteSnapshot(snapshot);
                 } catch (RuntimeException cleanupFailed) {
                     Blast.log("VOLUMES: could not remove the rollback snapshot", snapshot, "-",
                         cleanupFailed.getMessage());
@@ -923,14 +1102,15 @@ public final class InstanceVolumes {
         if (declared.isEmpty()) {
             return 0L;
         }
-        VolumeOperations operations = operationsFor(requireHost(serverName));
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
         long total = 0;
         for (Row volume : declared) {
-            String name = volume.get(InstanceVolumeModel.NAME);
-            if (name == null) {
+            if (volume.get(InstanceVolumeModel.NAME) == null) {
                 continue;
             }
-            long used = operations.usage(hostPathFor(ownerInstanceId, name));
+            Located located = locate(volume, server);
+            long used = operations.of(located).usage(located.hostPath());
             if (used < 0) {
                 return null;
             }
@@ -955,7 +1135,8 @@ public final class InstanceVolumes {
      * @return null when none is, or none could be measured
      */
     public static @Nullable Full fullFolder(int ownerInstanceId, @NonNull String serverName) {
-        VolumeOperations operations = null;
+        AreaOperations operations = null;
+        Row server = null;
         for (Row volume : declaredFor(ownerInstanceId)) {
             Long limit = volume.get(InstanceVolumeModel.QUOTA_BYTES);
             String name = volume.get(InstanceVolumeModel.NAME);
@@ -963,11 +1144,13 @@ public final class InstanceVolumes {
                 continue;
             }
             if (operations == null) {
-                operations = operationsFor(requireHost(serverName));
+                server = requireHost(serverName);
+                operations = new AreaOperations(server);
             }
             long used;
             try {
-                used = operations.usage(hostPathFor(ownerInstanceId, name));
+                Located located = locate(volume, server);
+                used = operations.of(located).usage(located.hostPath());
             } catch (RuntimeException unmeasured) {
                 // A storage that cannot count its folders is never judged full here; its own lane says what it lacks.
                 continue;
@@ -995,14 +1178,16 @@ public final class InstanceVolumes {
             return;
         }
         Map<String, String> mounts = mountsFor(ownerInstanceId, serverName, ownerUid);
-        VolumeOperations operations = operationsFor(requireHost(serverName));
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
         for (Map.Entry<String, Path> content : contents.entrySet()) {
-            String hostPath = hostPathFor(ownerInstanceId, content.getKey());
-            if (!mounts.containsKey(hostPath)) {
+            Row volume = declaredNamed(ownerInstanceId, content.getKey());
+            Located located = volume == null ? null : locate(volume, server);
+            if (located == null || !mounts.containsKey(located.hostPath())) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown")
                     .withArg("name", content.getKey()));
             }
-            operations.restore(hostPath, content.getValue(), ownerUid);
+            operations.of(located).restore(located.hostPath(), content.getValue(), ownerUid);
         }
     }
 
@@ -1030,9 +1215,11 @@ public final class InstanceVolumes {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", name));
             }
         }
-        VolumeOperations operations = operationsFor(requireHost(serverName));
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
         for (String name : contents.keySet()) {
-            operations.destroy(hostPathFor(ownerInstanceId, name));
+            Located located = locate(requireDeclared(ownerInstanceId, name), server);
+            operations.of(located).destroy(located.hostPath());
         }
         restoreAll(ownerInstanceId, serverName, contents, ownerUid);
     }
@@ -1110,14 +1297,47 @@ public final class InstanceVolumes {
             .assign(InstanceVolumeModel.FILL_BEGAN_AT, begun ? Now.instant() : null).updateAll();
     }
 
-    /** @return bytes free on the volume storage of {@code serverName} */
-    public static long availableBytesOn(@NonNull String serverName) {
-        return operationsFor(requireHost(serverName)).availableBytes(VolumeBackends.volumeRoot());
+    /**
+     * @return bytes free on the areas the owner's folders live on, the least of them when they are on several (each
+     *         area must hold what lands there, and the payload is not split per area), or on the area a first folder
+     *         of it would be placed on: what a restore or a move into its folders is judged against
+     */
+    public static long availableBytesFor(int ownerInstanceId, @NonNull String serverName) {
+        Row server = requireHost(serverName);
+        Map<Integer, StorageAreas.Area> areas = new LinkedHashMap<>();
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            StorageAreas.Area area = StorageAreas.ofVolume(volume, server);
+            areas.put(area.id(), area);
+        }
+        if (areas.isEmpty()) {
+            StorageAreas.Area placed = placementFor(ownerInstanceId, server);
+            areas.put(placed.id(), placed);
+        }
+        long least = Long.MAX_VALUE;
+        for (StorageAreas.Area area : areas.values()) {
+            long free = StorageAreas.operations(server, area).availableBytes(area.root());
+            if (free < 0) {
+                return free;
+            }
+            least = Math.min(least, free);
+        }
+        return least;
+    }
+
+    /**
+     * @return bytes free on the area a new record of this kind would have its first folder placed on: what a restore
+     *         into a record not made yet is judged against
+     */
+    public static long availableBytesForNew(@NonNull InstanceKindHandler kind, @NonNull String serverName) {
+        Row server = requireHost(serverName);
+        StorageAreas.Area area = StorageAreas.place(server, kind.storageNeed(), List.of()).area();
+        return StorageAreas.operations(server, area).availableBytes(area.root());
     }
 
     /** @return the size and free bytes of the volume storage of {@code serverName}, null when it could not answer */
     public static @Nullable DiskSpace spaceOn(@NonNull String serverName) {
-        return operationsFor(requireHost(serverName)).space(VolumeBackends.volumeRoot());
+        Row server = requireHost(serverName);
+        return StorageAreas.operations(server, StorageAreas.first(server)).space(VolumeBackends.volumeRoot());
     }
 
     /**
@@ -1147,11 +1367,18 @@ public final class InstanceVolumes {
         if (names.isEmpty()) {
             return;
         }
-        VolumeOperations operations = operationsFor(requireHost(serverName));
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
         for (String name : names) {
-            operations.destroy(hostPathFor(ownerInstanceId, name));
+            Row volume = declaredNamed(ownerInstanceId, name);
+            if (volume == null) {
+                operations.of(StorageAreas.first(server)).destroy(hostPathFor(ownerInstanceId, name));
+                continue;
+            }
+            Located located = locate(volume, server);
+            operations.of(located).destroy(located.hostPath());
         }
-        pruneOwner(operations, ownerInstanceId);
+        pruneOwner(operations, server, ownerInstanceId);
     }
 
     /**
@@ -1173,13 +1400,13 @@ public final class InstanceVolumes {
     public static void refreshUsage(int ownerInstanceId, @NonNull String serverName) {
         try {
             Row server = requireHost(serverName);
-            VolumeOperations operations = operationsFor(server);
+            AreaOperations operations = new AreaOperations(server);
             for (Row volume : declaredFor(ownerInstanceId)) {
-                String name = volume.get(InstanceVolumeModel.NAME);
-                if (name == null) {
+                if (volume.get(InstanceVolumeModel.NAME) == null) {
                     continue;
                 }
-                long used = operations.usage(hostPathFor(ownerInstanceId, name));
+                Located located = locate(volume, server);
+                long used = operations.of(located).usage(located.hostPath());
                 if (used < 0) {
                     continue;
                 }
@@ -1234,19 +1461,18 @@ public final class InstanceVolumes {
         }
 
         Row server = requireHost(serverName);
-        VolumeOperations operations = operationsFor(server);
+        AreaOperations operations = new AreaOperations(server);
         InstanceVolumeModel model = Models.get(InstanceVolumeModel.class);
 
         for (Row volume : declared) {
-            String name = volume.get(InstanceVolumeModel.NAME);
-            if (name == null) {
+            if (volume.get(InstanceVolumeModel.NAME) == null) {
                 continue;
             }
-            String hostPath = hostPathFor(ownerInstanceId, name);
-            operations.destroy(hostPath);
-            removed.add(hostPath);
+            Located located = locate(volume, server);
+            operations.of(located).destroy(located.hostPath());
+            removed.add(located.hostPath());
         }
-        pruneOwner(operations, ownerInstanceId);
+        pruneOwner(operations, server, ownerInstanceId);
 
         model.find().where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId)).delete();
 
@@ -1278,12 +1504,12 @@ public final class InstanceVolumes {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", name));
         }
         Row server = requireHost(serverName);
-        String hostPath = hostPathFor(ownerInstanceId, name);
-        VolumeOperations operations = operationsFor(server);
-        operations.destroy(hostPath);
-        pruneOwner(operations, ownerInstanceId);
+        Located located = locate(volume, server);
+        AreaOperations operations = new AreaOperations(server);
+        operations.of(located).destroy(located.hostPath());
+        pruneOwner(operations, server, ownerInstanceId);
         forget(ownerInstanceId, name);
-        return hostPath;
+        return located.hostPath();
     }
 
     /** Forgets one declaration of an owner, its folder left as it is. */
@@ -1303,12 +1529,14 @@ public final class InstanceVolumes {
      * AIDEV-NOTE: logged, never thrown: it follows a removal that already happened, and a host whose installed helper
      * predates the prune verb refuses it until the installer runs again; the empty folder is litter, not data.
      */
-    private static void pruneOwner(@NonNull VolumeOperations operations, int ownerInstanceId) {
-        try {
-            operations.pruneOwner(rootFor(ownerInstanceId));
-        } catch (RuntimeException unpruned) {
-            Blast.log("VOLUMES: could not remove the empty folder of instance", ownerInstanceId, "-",
-                unpruned.getMessage());
+    private static void pruneOwner(@NonNull AreaOperations operations, @NonNull Row server, int ownerInstanceId) {
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            try {
+                operations.of(area).pruneOwner(area.root() + "/" + ownerInstanceId);
+            } catch (RuntimeException unpruned) {
+                Blast.log("VOLUMES: could not remove the empty folder of instance", ownerInstanceId, "on",
+                    area.root(), "-", unpruned.getMessage());
+            }
         }
     }
 
@@ -1317,16 +1545,21 @@ public final class InstanceVolumes {
      *
      * @return its host path, or null when the row names no mount at all
      */
-    private static @Nullable String mountOf(@NonNull Map<String, String> mounts,
-                                            int ownerInstanceId, @NonNull Row volume) {
+    private static @Nullable Located mountOf(@NonNull Map<String, String> mounts, @NonNull Row volume,
+                                             @Nullable Row server) {
         String name = volume.get(InstanceVolumeModel.NAME);
         String containerPath = volume.get(InstanceVolumeModel.CONTAINER_PATH);
         if (name == null || containerPath == null || containerPath.isBlank()) {
             return null;
         }
-        String hostPath = hostPathFor(ownerInstanceId, name);
-        addMount(mounts, hostPath, containerPath);
-        return hostPath;
+        if (server == null) {
+            // An owner that is gone mounts nothing anywhere; its declared path is said as its row derives it.
+            addMount(mounts, hostPathFor(volume.get(InstanceVolumeModel.INSTANCE_ID), name), containerPath);
+            return null;
+        }
+        Located located = locate(volume, server);
+        addMount(mounts, located.hostPath(), containerPath);
+        return located;
     }
 
 
@@ -1376,8 +1609,86 @@ public final class InstanceVolumes {
         return made;
     }
 
-    private static @NonNull VolumeOperations operationsFor(@NonNull Row server) {
-        return VolumeOperations.forHost(server);
+    /**
+     * Makes a declared volume's folder on an area as every materialise makes it (its size limit, its in-place mark or
+     * its kind's preference where the area can, its kind's volume owner): the target of a move between areas.
+     *
+     * @return whether the folder was made just now: false, it was there already
+     */
+    static boolean makeOn(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull Row volume,
+                          @NonNull String hostPath) {
+        int ownerId = volume.get(InstanceVolumeModel.INSTANCE_ID);
+        Row owner = Models.get(InstanceModel.class).findById(ownerId);
+        InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
+        boolean marked = Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE));
+        if (marked) {
+            requireInPlaceOn(server, area, volume.get(InstanceVolumeModel.NAME));
+        }
+        boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
+        Integer ownerUid = handler == null ? null
+            : handler.volumeOwnerUid(ownerId, String.valueOf((Object) server.get(HostModel.NAME)));
+        return materialize(StorageAreas.operations(server, area), hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES),
+            ownerUid, overwrittenInPlace(marked, prefers, area.kind()), volume.get(InstanceVolumeModel.NAME), server);
+    }
+
+    /** Records that a declared volume's folder lives on another area now, at that path: a move's switch. */
+    static void switchArea(@NonNull Row volume, StorageAreas.@NonNull Area to, @NonNull String hostPath) {
+        Models.get(InstanceVolumeModel.class).find()
+            .where(InstanceVolumeModel.ID.eq(volume.get(InstanceVolumeModel.ID)))
+            .assign(InstanceVolumeModel.AREA_ID, to.id())
+            .assign(InstanceVolumeModel.HOST_PATH, hostPath).bypassBehaviours().updateAll();
+    }
+
+    /** Removes an owner's emptied folder of every area of a server, logged where one could not go. */
+    static void pruneOwnerOn(@NonNull Row server, int ownerInstanceId) {
+        pruneOwner(new AreaOperations(server), server, ownerInstanceId);
+    }
+
+    /**
+     * @return the server the owner is on now (an owner naming none is on the controller's own), null for an owner
+     *         that is gone
+     */
+    private static @Nullable Row serverOfOwner(int ownerInstanceId) {
+        Row owner = Models.get(InstanceModel.class).findById(ownerInstanceId);
+        return owner == null ? null
+            : Models.get(HostModel.class).findById(HostModel.canonicalHostId(owner.get(InstanceModel.HOST_ID)));
+    }
+
+    /**
+     * Where a new folder of the owner goes on its server: beside its other folders, else where its kind's need is
+     * offered ({@link StorageAreas#place}).
+     */
+    private static StorageAreas.@NonNull Area placementFor(int ownerInstanceId, @NonNull Row server) {
+        List<StorageAreas.Area> siblings = new ArrayList<>();
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            siblings.add(StorageAreas.ofVolume(volume, server));
+        }
+        return StorageAreas.place(server, needOf(ownerInstanceId), siblings).area();
+    }
+
+    /**
+     * @return the area the owner's folders live on, or its first folder would be placed on; null for an owner on no
+     *         server
+     */
+    public static StorageAreas.@Nullable Area placementOf(int ownerInstanceId) {
+        Row server = serverOfOwner(ownerInstanceId);
+        return server == null ? null : placementFor(ownerInstanceId, server);
+    }
+
+    /** @return what the owner's kind asks of the area its folders live on */
+    public static @NonNull StorageNeed needOf(int ownerInstanceId) {
+        Row owner = Models.get(InstanceModel.class).findById(ownerInstanceId);
+        InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
+        return handler == null ? StorageNeed.SNAPSHOTS : handler.storageNeed();
+    }
+
+    /** @throws Violations {@code volume_unknown} for a name the owner does not declare */
+    private static @NonNull Row requireDeclared(int ownerInstanceId, @NonNull String name) {
+        Row volume = declaredNamed(ownerInstanceId, name);
+        if (volume == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", name));
+        }
+        return volume;
     }
 
     private static @NonNull Row requireHost(@NonNull String serverName) {

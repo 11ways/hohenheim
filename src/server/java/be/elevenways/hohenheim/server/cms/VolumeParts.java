@@ -9,6 +9,9 @@ import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -18,6 +21,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.VolumeDeclarationOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
@@ -164,10 +168,8 @@ public final class VolumeParts {
             lines.add(TextBlockWidget.of(refused));
         }
         if (handler.volumesOverwrittenInPlace()) {
-            Row host = Models.get(HostModel.class).findById(HostModel.canonicalHostId(instance.get(
-                InstanceModel.HOST_ID)));
-            Microcopy how = InstanceVolumes.inPlaceWords(false, true,
-                host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host));
+            StorageAreas.Area area = InstanceVolumes.placementOf(instance.get(InstanceModel.ID));
+            Microcopy how = InstanceVolumes.inPlaceWords(false, true, area == null ? VolumeBackend.NONE : area.kind());
             lines.add(TextBlockWidget.of(HohenheimMicrocopy.INSTANCE_VOLUME.of("kind_prefers_in_place")
                 .withArg("how", Objects.requireNonNull(how))));
         }
@@ -197,7 +199,9 @@ public final class VolumeParts {
     private static PanelResource.@NonNull Builder<Row> base(@NonNull Identifier id, @Nullable HeldRecords<Row> held) {
         TableSpec<Row> table = tableSpec();
         ResourceList.Builder<Row> list = ClusterLists.listing(ResourceList.rows(table).chrome(ListChrome.MINIMAL)
-            .computed(Objects.requireNonNull(table.column(USAGE_COLUMN)), (volume, request) -> usageCell(volume)),
+            .computed(Objects.requireNonNull(table.column(USAGE_COLUMN)), (volume, request) -> usageCell(volume))
+            .computed(Objects.requireNonNull(table.column(AREA_COLUMN)),
+                (volume, request) -> areaCell(volume, request.access())),
             held);
         return PanelResource.builder(id, HohenheimSlugs.INSTANCE_VOLUMES,
                 SubjectType.record(InstanceVolumeModel.REF))
@@ -235,6 +239,7 @@ public final class VolumeParts {
             .column(ColumnSpec.fromField(InstanceVolumeModel.CONTAINER_PATH)
                 .subtext(InstanceVolumeModel.HOST_PATH.getName()).build())
             .column(ColumnSpec.fromField(InstanceVolumeModel.HOST_PATH).copyable().hidden().build())
+            .column(ColumnSpec.virtual(AREA_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area")).build())
             .column(ColumnSpec.virtual(USAGE_COLUMN, HohenheimMicrocopy.INSTANCE_VOLUME.of("usage"))
                 .renderer(HohenheimTemplateIds.CELL_USAGE).build())
             .column(ColumnSpec.fromField(InstanceVolumeModel.OBSERVED_AT).build())
@@ -242,6 +247,41 @@ public final class VolumeParts {
             .column(ColumnSpec.fromField(InstanceVolumeModel.USED_BYTES).hidden().build())
             .column(ColumnSpec.fromField(InstanceVolumeModel.EXCLUSIVE).build())
             .column(ColumnSpec.fromField(InstanceVolumeModel.IN_PLACE).build()).build();
+    }
+
+    /** The list's storage area column: the area a folder lives on and its kind. */
+    private static final String AREA_COLUMN = "storage_area";
+
+    /** Every registered storage area, by its id: read once per request, whatever the list's size. */
+    private static final IdentifierKey<Map<Integer, Row>> AREAS = IdentifierKey.of("hohenheim", "storage_areas");
+
+    /**
+     * @return the area a folder lives on as its list cell: its name, the mount point beside it; "the first area" for
+     *         a folder whose row names none (its area went with its server)
+     */
+    static @NonNull Microcopy areaCell(@NonNull Row volume, @NonNull AccessContext access) {
+        Integer areaId = volume.get(InstanceVolumeModel.AREA_ID);
+        if (areaId == null) {
+            return HohenheimMicrocopy.STORAGE_AREA.of("first_area_cell");
+        }
+        Conduit conduit = access.conduit();
+        Map<Integer, Row> areas = conduit == null ? allAreas() : conduit.memo(AREAS, VolumeParts::allAreas);
+        Row area = areas.get(areaId);
+        if (area == null) {
+            return HohenheimMicrocopy.STORAGE_AREA.of("first_area_cell");
+        }
+        String root = Boolean.TRUE.equals(area.get(StorageAreaModel.VOLUME_ROOT)) ? VolumeBackends.volumeRoot()
+            : String.valueOf((Object) area.get(StorageAreaModel.ROOT));
+        return HohenheimMicrocopy.STORAGE_AREA.of("area_cell").withArg("name", StorageAreaModel.nameOf(area))
+            .withArg("root", root);
+    }
+
+    private static @NonNull Map<Integer, Row> allAreas() {
+        Map<Integer, Row> areas = new LinkedHashMap<>();
+        for (Row area : Models.get(StorageAreaModel.class).find().all()) {
+            areas.put(area.get(StorageAreaModel.ID), area);
+        }
+        return areas;
     }
 
     /** @return the volume's use as the usage cell: the bar against its size limit, and the amounts in words */

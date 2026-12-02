@@ -482,11 +482,10 @@ public final class InstanceOperationHandlers {
             said.add(new RecordReadLines.Line("backups taken", access.text(handler.snapshotPause(app, declared)
                 .how(declared == null ? null : declared.snapshot()))));
             Row host = hosts.get((Integer) app.get(InstanceModel.HOST_ID));
-            VolumeBackend backend = host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host);
             for (Row volume : volumes.get(id)) {
                 said.add(InstanceVolumes.readLine(volume, RecordCodes.codeUnjudged(InstanceVolumeModel.MODEL_ID,
                     String.valueOf((Object) volume.get(InstanceVolumeModel.ID))), handler.volumesOverwrittenInPlace(),
-                    backend, access));
+                    host, access));
             }
             lines.put(String.valueOf(id), said);
         }

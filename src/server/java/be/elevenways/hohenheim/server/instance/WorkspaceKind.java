@@ -262,7 +262,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
         // spell HOME_PATH), so an edited container_path on that row never moves it.
         Map<String, String> binds = InstanceVolumes.declaredMounts(instanceId);
         InstanceVolumes.addMount(binds,
-            InstanceVolumes.hostPathFor(instanceId, HOME_VOLUME), HOME_PATH);
+            InstanceVolumes.hostPathOrPlacement(instanceId, HOME_VOLUME), HOME_PATH);
 
         InstanceSpec.Builder spec = InstanceSpec.forInstance(instanceId, RuntimeImages.referenceFor(image, runtime),
                 settings, defaultFootprintMb(settings), incus ? INCUS_HARDENING : HARDENING)

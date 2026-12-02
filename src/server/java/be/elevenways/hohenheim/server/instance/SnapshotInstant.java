@@ -101,17 +101,28 @@ final class SnapshotInstant {
      *                   and so needs the app stopped throughout
      * @param holds      whether the app declares folders, which the instant holds still
      * @return null when nothing is held still (it was not running, or nothing of it is snapshotted), STOPPED for a cold
-     *         capture, else its kind's say ({@link InstanceKindHandler#snapshotPause})
+     *         capture or for folders on an area that takes no instant snapshot (their hold is a copy, a point in time
+     *         only while nothing writes), else its kind's say ({@link InstanceKindHandler#snapshotPause})
      */
     static @Nullable SnapshotPause pauseFor(@NonNull InstanceKindHandler handler, @NonNull Row owner,
                                             boolean wasRunning, boolean cold, boolean holds) {
         if (!wasRunning) {
             return null;
         }
-        if (cold) {
+        if (cold || holds && !instantOn(owner)) {
             return SnapshotPause.STOPPED;
         }
         return holds ? handler.snapshotPause(owner, GamePackages.of(owner)) : null;
+    }
+
+    /**
+     * @return whether every folder of the owner lies on an area that takes an instant snapshot of a running folder;
+     *         one that does not is held still by a copy while the owner stands stopped (stop-copy-start)
+     */
+    private static boolean instantOn(@NonNull Row owner) {
+        Integer id = owner.get(InstanceModel.ID);
+        return id == null || InstanceVolumes.snapshotsInstantly(id,
+            HostModel.canonicalNameOf(owner.get(InstanceModel.HOST_ID)));
     }
 
     /**

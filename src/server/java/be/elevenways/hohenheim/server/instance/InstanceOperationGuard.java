@@ -261,12 +261,15 @@ final class InstanceOperationGuard {
             PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
         }
         // Nobody watched this restart: what keeps the workload down must find an operator (R14 U2: it reached none).
+        // Sent once the claim is given back, so an operator who reads it and starts the workload is never refused by
+        // the restart it is about.
         String said = OwnedInstances.knownAs(row).said();
-        Alerts.trySend(NotificationEvents.DEPLOY_FAILED, Alerts.about(InstanceModel.MODEL_ID, instanceId),
+        InstanceOperationLock.of(leases).afterRelease(instanceId, () -> Alerts.trySend(NotificationEvents.DEPLOY_FAILED,
+            Alerts.about(InstanceModel.MODEL_ID, instanceId),
             HohenheimMicrocopy.ALERT.of("restart_refused_subject").withArg("name", said),
             HohenheimMicrocopy.ALERT.of("restart_refused_body").withArg("name", said)
                 .withArg("reason", refused instanceof Violations words && !words.all().isEmpty()
-                    ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused))));
+                    ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused)))));
         return recorded;
     }
 

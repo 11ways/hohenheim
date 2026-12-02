@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.host.PostureAcknowledgementView;
 import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.host.TrustLaneView;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -149,7 +150,7 @@ public final class HostOverviewState {
             HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend").resolve(locales, resolver),
             WidgetBadge.of(volumeBackend.label().resolve(locales, resolver),
                 volumeBackend.color(), volumeBackend.icon())))));
-        if (volumeBackend == VolumeBackend.UNCHECKED && server.get(HostModel.VOLUME_PROBED_AT) == null) {
+        if (volumeBackend == VolumeBackend.UNCHECKED && StorageAreas.first(server).probedAt() == null) {
             // Never checked at all (a new host's stored default): there is no finding and no reason yet. A host whose
             // verdict already reads "Never checked yet" gets the badge alone: one problem said once.
             if (!verdictSaid || server.get(HostModel.PROBED_AT) != null) {
@@ -164,7 +165,7 @@ public final class HostOverviewState {
             state.add(alert(AlertVariant.WARNING, NoticeData.of(
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_unchecked_title").resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("volume_backend_unchecked_body")
-                    .withArg("reason", Objects.toString(server.get(HostModel.VOLUME_BACKEND_DETAIL), ""))
+                    .withArg("reason", StorageAreas.first(server).detail())
                     .resolve(locales, resolver))));
         } else if (!volumeBackend.supportsQuota() && volumeBackend.filesystemEnforcesQuota()) {
             // The filesystem COULD enforce a quota; this build has no operations for it.

@@ -50,11 +50,22 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
+
+    /**
+     * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
+     * configured root it lies under ({@code --area}) and carries the XFS project-quota branches. The first area's
+     * btrfs and ZFS verbs keep their own minimums, so a server with one area runs on with an older helper.
+     */
+    public static final int AREAS_SINCE = 4;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
         + " and cannot do this yet; nothing was changed. The server's page says how to bring it level.";
+
+    /** What a shell prints, to stderr, for an operation that needs the helper on a server where none is installed. */
+    public static final String MISSING = "No privileged helper is installed on this server, and this operation needs"
+        + " one; nothing was changed. The server's page says how to install it.";
 
     /** The helper's verbs; the token is the first argument it is called with. */
     public enum Verb {
@@ -106,14 +117,26 @@ public final class PrivilegedHelper {
         NFT_LIST("nft-list", 1),
 
         /** Print the helper's {@code HELPER_VERSION}; a helper that predates it answers with its usage. */
-        HELPER_VERSION("helper-version", 2);
+        HELPER_VERSION("helper-version", 2),
+
+        /**
+         * Print every root the helper confines its volume verbs to, one per line: the first area's, then each area's.
+         * Asked only of a server keeping folders on further areas.
+         */
+        HELPER_ROOTS("helper-roots", AREAS_SINCE, true);
 
         private final String token;
         private final int since;
+        private final boolean forAreas;
 
         Verb(@NonNull String token, int since) {
+            this(token, since, false);
+        }
+
+        Verb(@NonNull String token, int since, boolean forAreas) {
             this.token = token;
             this.since = since;
+            this.forAreas = forAreas;
         }
 
         public @NonNull String token() {
@@ -124,16 +147,24 @@ public final class PrivilegedHelper {
         public int since() {
             return this.since;
         }
+
+        /** @return whether only a server keeping folders on areas beside its first is asked this verb */
+        public boolean forAreas() {
+            return this.forAreas;
+        }
     }
 
     /**
-     * The lowest helper version that does every verb this controller calls: the highest {@link Verb#since}. A helper
-     * at it lacks nothing, though {@link #VERSION} may be newer (a version raised only to drop a verb no longer used).
+     * The lowest helper version that does every verb this controller calls of a server with one storage area: the
+     * highest {@link Verb#since} of the verbs not {@link Verb#forAreas}. A helper at it lacks nothing there, though
+     * {@link #VERSION} may be newer (a version raised only to drop a verb no longer used, or for further areas).
      */
     public static int needed() {
         int needed = 1;
         for (Verb verb : Verb.values()) {
-            needed = Math.max(needed, verb.since());
+            if (!verb.forAreas()) {
+                needed = Math.max(needed, verb.since());
+            }
         }
         return needed;
     }
@@ -153,16 +184,26 @@ public final class PrivilegedHelper {
         }
 
         /**
-         * @return whether the installed helper does all this controller asks of it: no verb it calls needs more
-         *         ({@link #needed}), whatever newer text exists
+         * @return whether the installed helper does all this controller asks of a server with one storage area: no
+         *         verb it calls needs more ({@link #needed}), whatever newer text exists
          */
         public boolean level() {
-            return this.granted && this.installed >= needed();
+            return level(needed());
+        }
+
+        /** @return whether the installed helper is granted and at least the version a server needs */
+        public boolean level(int needed) {
+            return this.granted && this.installed >= needed;
         }
 
         /** @return whether it does all this controller asks and a newer helper text still exists */
         public boolean newerExists() {
-            return level() && this.installed < VERSION;
+            return newerExists(needed());
+        }
+
+        /** @return whether it does all a server needs and a newer helper text still exists */
+        public boolean newerExists(int needed) {
+            return level(needed) && this.installed < VERSION;
         }
 
         public boolean missing() {
@@ -253,6 +294,20 @@ public final class PrivilegedHelper {
     }
 
     /**
+     * Asks a granted helper of version {@link #AREAS_SINCE} or later which roots it confines its volume verbs to.
+     *
+     * @return the roots, the first area's first; null when the helper did not answer them
+     */
+    public static @Nullable List<String> roots(@NonNull HostShell shell) {
+        HostShell.Result result = shell.run("sudo -n " + HostShell.quote(PATH) + " " + Verb.HELPER_ROOTS.token());
+        if (!result.ok()) {
+            return null;
+        }
+        return List.of(result.text().split("\n")).stream().map(String::trim).filter(root -> !root.isEmpty())
+            .toList();
+    }
+
+    /**
      * The command an operator runs on the controller's machine to install or update one server's helper from the jar
      * this controller runs: the jar carries its installer ({@code --host-installer}), whose {@code --helper-only}
      * installs the helper and its sudoers grant and nothing else.
@@ -262,9 +317,22 @@ public final class PrivilegedHelper {
      */
     public static @NonNull String levelCommand(@NonNull String jar, @NonNull String volumeRoot,
                                                @Nullable String sshTarget) {
+        return levelCommand(jar, volumeRoot, List.of(), sshTarget);
+    }
+
+    /**
+     * {@link #levelCommand(String, String, String)} for a server keeping folders on further areas too.
+     *
+     * @param areas the roots of the server's areas beside its volume root, each a plain absolute path
+     */
+    public static @NonNull String levelCommand(@NonNull String jar, @NonNull String volumeRoot,
+                                               @NonNull List<String> areas, @Nullable String sshTarget) {
         // A private file from mktemp, never a fixed /tmp name root would run; the jar's printout is complete and
         // checked before anything is copied or run.
-        String install = " --helper-only --volume-root \"" + volumeRoot + "\"";
+        StringBuilder install = new StringBuilder(" --helper-only --volume-root \"" + volumeRoot + "\"");
+        for (String area : areas) {
+            install.append(" --area \"").append(area).append('"');
+        }
         String printed = "f=$(mktemp) && java -jar " + HostShell.quote(jar) + " " + HostInstallerCommand.FLAG
             + " > \"$f\" && ";
         return sshTarget == null
@@ -293,6 +361,16 @@ public final class PrivilegedHelper {
      */
     public static @NonNull String snippet(@NonNull Verb verb, @NonNull String legacy,
                                           @NonNull String... args) {
+        return snippet(verb, 0, legacy, args);
+    }
+
+    /**
+     * {@link #snippet(Verb, String, String...)}, asking at least {@code minimum} of the helper beside the verb's own
+     * {@link Verb#since}: a folder on a further area, or of a kind whose branch a verb gained later.
+     */
+    public static @NonNull String snippet(@NonNull Verb verb, int minimum, @NonNull String legacy,
+                                          @NonNull String... args) {
+        int since = Math.max(verb.since(), minimum);
         StringBuilder call = new StringBuilder("sudo -n ").append(HostShell.quote(PATH))
             .append(' ').append(verb.token());
         for (String arg : args) {
@@ -300,9 +378,9 @@ public final class PrivilegedHelper {
         }
         String helper = HostShell.quote(PATH);
         String answers = "grep -qxF " + HostShell.quote(dispatchArm(verb)) + ' ' + helper;
-        if (verb.since() > 1) {
+        if (since > 1) {
             answers += " && [ \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + ")\" -ge "
-                + verb.since() + " ] 2>/dev/null";
+                + since + " ] 2>/dev/null";
         }
         return "if [ -x " + helper + " ]; then if " + answers + "; then " + call + "; else { printf '%s\\n' "
             + HostShell.quote(TOO_OLD) + " >&2; false; }; fi; else " + legacy + "; fi";

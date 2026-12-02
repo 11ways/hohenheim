@@ -72,6 +72,8 @@ public enum HohenheimActivityAction implements ActivityAction {
     TEMPLATE_CAPTURED("template_captured"),
     VOLUME_DECLARED("volume_declared"),
     VOLUME_REDECLARED("volume_redeclared"),
+    /** A folder's move between storage areas a controller restart cut off, undone (or finished) after it. */
+    VOLUME_MOVE_UNDONE("volume_move_undone"),
     APP_UPDATED("app_updated"),
     APP_UPDATE_FAILED("app_update_failed"),
     PREVIEW_TRIGGERED("preview_triggered"),
@@ -477,7 +479,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                 FactShape.key(NAME_KEY, CoreTypes.TEXT));
             case REAPED_CONTROLLER_OBJECTS -> FactShape.of(FactShape.key(OBJECTS_KEY, CoreTypes.LIST));
             case TEMPLATE_CAPTURED -> FactShape.of(FactShape.key(TEMPLATE_KEY, FactShape.RECORD));
-            case VOLUME_DECLARED, VOLUME_REDECLARED -> FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT));
+            case VOLUME_DECLARED, VOLUME_REDECLARED, VOLUME_MOVE_UNDONE ->
+                FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT));
             case APP_UPDATE_FAILED, BACKUP_FAILED, RENEWAL_FAILED, RESTARTED_UNANSWERED ->
                 FactShape.of(FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
             case QUARANTINED -> FactShape.of(FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
@@ -598,8 +601,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                  FILES_ARCHIVE ->
                 List.of(InstanceModel.MODEL_ID, SiteModel.MODEL_ID);
             case CONSOLE_COMMAND, DEVICE_ATTACHED, DEVICE_RESIZED, DEVICE_DETACHED, TEMPLATE_CAPTURED, VOLUME_DECLARED,
-                 VOLUME_REDECLARED, APP_UPDATED, APP_UPDATE_FAILED, PREVIEW_TRIGGERED, RESTORED_SNAPSHOT, EXEC,
-                 EXEC_ENDED, MIGRATED,
+                 VOLUME_REDECLARED, VOLUME_MOVE_UNDONE, APP_UPDATED, APP_UPDATE_FAILED, PREVIEW_TRIGGERED,
+                 RESTORED_SNAPSHOT, EXEC, EXEC_ENDED, MIGRATED,
                  DELETED_DATA, SETTLED_INTERRUPTED, RECONCILED, RESTARTED_UNANSWERED, FOLLOWED_APP, APP_FOLLOW_REFUSED,
                  BACKUP, BACKUP_FAILED, SNAPSHOT,
                  SHELL_OPEN, SHELL_CLOSE, WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED,

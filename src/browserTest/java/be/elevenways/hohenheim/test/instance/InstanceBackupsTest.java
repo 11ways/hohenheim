@@ -6,6 +6,7 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
@@ -720,6 +721,8 @@ class InstanceBackupsTest {
                 int instanceId = instanceRecord("backup-host-volumes", hostId);
                 service.deploy(instanceId);
                 String hostName = HostModel.nameOf(hostId);
+                // Its folders live on the host's first area, a btrfs one: an instant snapshot holds them (step 5).
+                HostFixtures.setVolumeRootKind(hostId, HostFixtures.btrfs());
                 InstanceVolumes.declare(instanceId, "home", "/home/dev", 512L * 1024 * 1024, true);
                 InstanceVolumes.mountsFor(instanceId, hostName, null);
                 Path sourceHome = storage.directoryOf(hostName, InstanceVolumes.hostPathFor(instanceId, "home"));
@@ -748,17 +751,25 @@ class InstanceBackupsTest {
                         .isEqualTo("restore_capacity ");
                     assertThat(Models.get(InstanceModel.class).find().count())
                         .as("step 2: no instance record was created").isEqualTo(instancesBefore);
-                    FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
 
-                    // 3. Restored elsewhere, the new record declares the volume and its host holds the contents.
+                    // 3. Restored elsewhere, the new record declares the volume and its host holds the contents. The
+                    //    target's room is judged on the area its first folder is placed on, never its first area
+                    //    alone: with the first area still full, a second area offering the snapshots the kind asks
+                    //    takes it.
+                    String spareArea = "/srv/spare-snapshots";
+                    int spareAreaId = HostFixtures.plantArea(spareId, "Spare", spareArea, HostFixtures.btrfs());
+                    FakeHostVolumes.FREE_UNDER.put(spareArea, Long.MAX_VALUE / 4);
                     int newId = backups.restoreToNew(backupId, "hv-restored", spareId).instanceId();
                     restored.add(newId);
                     List<Row> declared = InstanceVolumes.declaredFor(newId);
                     assertThat(declared).as("step 3: the restored record declares the host volume").hasSize(1);
                     assertThat((String) declared.get(0).get(InstanceVolumeModel.CONTAINER_PATH))
                         .as("step 3: at its captured path").isEqualTo("/home/dev");
-                    assertThat(storage.directoryOf("backup-volume-spare", InstanceVolumes.hostPathFor(newId, "home"))
-                            .resolve("notes.txt"))
+                    assertThat((Object) declared.get(0).get(InstanceVolumeModel.AREA_ID))
+                        .as("step 3: on the area with room that offers what its kind asks").isEqualTo(spareAreaId);
+                    FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
+                    assertThat(storage.directoryOf("backup-volume-spare",
+                            InstanceVolumes.hostPathOrPlacement(newId, "home")).resolve("notes.txt"))
                         .as("step 3: the target host's volume storage holds the captured contents")
                         .hasContent("kept in home");
                     assertThat(sourceHome.resolve("notes.txt"))
@@ -826,6 +837,7 @@ class InstanceBackupsTest {
                         .as("step 6: no backup completed").isEqualTo(rowsBefore);
                 } finally {
                     FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
+                    HostFixtures.setVolumeRootKind(hostId, VolumeBackend.UNCHECKED);
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                     restored.forEach(service::destroy);
                     service.destroy(instanceId);

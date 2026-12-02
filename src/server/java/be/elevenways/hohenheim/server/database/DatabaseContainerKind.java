@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.game.GamePackage;
+import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -205,6 +206,12 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     @Override
     public boolean volumesOverwrittenInPlace() {
         return true;
+    }
+
+    /** A database server or a dedicated database goes whole onto an area with fast synchronous writes where one is. */
+    @Override
+    public @NonNull StorageNeed storageNeed() {
+        return StorageNeed.FAST_WRITES;
     }
 
     /** A persistent engine needs a host whose volume root can quota and snapshot; an ephemeral one places anywhere. */

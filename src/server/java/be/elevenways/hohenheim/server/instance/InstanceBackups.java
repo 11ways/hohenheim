@@ -971,7 +971,7 @@ public final class InstanceBackups {
             }
             // The data disks count at their declared size: that is what each restored volume claims on the host.
             RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
-            RestoreCapacity.requireVolumeStorage(serverId, manifest.totalHostVolumeBytes());
+            RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, manifest.totalHostVolumeBytes());
             boolean application = InstanceKinds.isReleaseManaged(manifest.kind());
             Integer runtimeImageId = null;
             if (application) {
@@ -1312,7 +1312,7 @@ public final class InstanceBackups {
                 }
             }
             RestoreCapacity.require(resolved.serverId(), manifest.totalVolumeBytes());
-            RestoreCapacity.requireVolumeStorage(resolved.serverId(), manifest.totalHostVolumeBytes());
+            RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, manifest.totalHostVolumeBytes());
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
             checked.run();
 

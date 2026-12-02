@@ -346,3 +346,20 @@ table migration:be.elevenways.hohenheim@2026_12_02_000003
   op add_index:instance_links:instance_links_target(target_instance_id)
   op create_table:instance_links[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,target_instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,ports|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op data:birth hohenheim:instance_link generation@1
+table migration:be.elevenways.hohenheim@2026_12_02_000004
+  checksum 236123201bd8bc222013edad7a6a58fb934dc1ba461031421386770031bd3e01
+  class be.elevenways.hohenheim.migration.M018_StorageAreas
+  name storage_areas
+  op add_column:instance_volumes:area_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=storage_areas.id:SET_NULL:null
+  op add_index:folder_moves:folder_moves_volume(volume_id):unique
+  op add_index:storage_areas:storage_areas_name(host_id,name):unique
+  op add_index:storage_areas:storage_areas_root(host_id,root):unique
+  op create_table:folder_moves[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,volume_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instance_volumes.id:CASCADE:null,from_area_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,from_path|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null,to_area_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,to_path|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null,settled_status|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,restart|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+  op create_table:storage_areas[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,host_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=servers.id:CASCADE:null,root|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null,name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,planting_key|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,kind|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,kind_detail|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,size_bytes|long|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,free_bytes|long|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,probed_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,volume_root|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+  op data:birth hohenheim:storage_area generation@1
+  op data:every folder names the storage area it lives on@1
+  op data:every server's volume root is its first storage area@1
+  op drop_column:servers:volume_backend
+  op drop_column:servers:volume_backend_detail
+  op drop_column:servers:volume_probed_at
+  op drop_column:servers:volume_root

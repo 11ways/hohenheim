@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -360,6 +361,14 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default boolean volumesOverwrittenInPlace() {
         return false;
+    }
+
+    /**
+     * What this kind's folders ask of the storage area a new one is placed on (StorageAreas.place): a database's
+     * synchronous writes, every other kind's instant snapshots.
+     */
+    default @NonNull StorageNeed storageNeed() {
+        return StorageNeed.SNAPSHOTS;
     }
 
     /**

@@ -190,10 +190,10 @@ class ApiWireInstancesTest extends HohenheimHttpTestBase {
         row.set(HostModel.NAME, name);
         row.set(HostModel.MODE, HostModel.MODE_SSH);
         row.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
-        row.set(HostModel.VOLUME_BACKEND, "btrfs");
         row.set(HostModel.SSH_TARGET, "root@" + name + ".test");
         Models.get(HostModel.class).save(row);
         int id = row.get(HostModel.ID);
+        HostFixtures.setVolumeRootKind(id, HostFixtures.btrfs());
         // The create's host pick judges the kind's placement, so the wire create needs a host that takes it.
         HostFixtures.admitDockerHost(id, 16384);
         return id;

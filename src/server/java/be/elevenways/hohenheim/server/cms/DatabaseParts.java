@@ -588,10 +588,9 @@ public final class DatabaseParts {
             InstanceKindHandler handler = InstanceKinds.handlerOf(engine);
             Row host = Models.get(HostModel.class).findById(HostModel.canonicalHostId(engine.get(
                 InstanceModel.HOST_ID)));
-            VolumeBackend backend = host == null ? VolumeBackend.NONE : HostModel.volumeBackendOf(host);
             for (Row volume : InstanceVolumes.declaredFor(engine.get(InstanceModel.ID))) {
                 said.add(InstanceVolumes.readLine(volume, null, handler != null && handler.volumesOverwrittenInPlace(),
-                    backend, access));
+                    host, access));
             }
             lines.put(key, said);
         }
