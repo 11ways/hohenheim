@@ -63,13 +63,6 @@ public final class InstanceSftpRealm implements SftpRealm {
     /** The permissions an SFTP credential carries beside its capabilities, as far as its holder holds them. */
     private static final List<Permission> PERMISSIONS = List.of(ManagePanel.ACCESS, HohenheimAccess.FILES_ALL);
 
-    private final long maxFileBytes;
-
-    /** @param maxFileBytes the largest file an upload lands, the server's own read cap */
-    public InstanceSftpRealm(long maxFileBytes) {
-        this.maxFileBytes = maxFileBytes;
-    }
-
     @Override
     public @Nullable SftpMount mount(@NonNull Principal principal, @NonNull String mountName) {
         AccessContext access = AccessContext.detached(principal);
@@ -83,7 +76,7 @@ public final class InstanceSftpRealm implements SftpRealm {
             return null;
         }
         InstanceFiles files = new InstanceFiles();
-        return new InstanceSftpMount(root, files, new FileVerbs(files), this.maxFileBytes);
+        return new InstanceSftpMount(root, files, new FileVerbs(files));
     }
 
     /**

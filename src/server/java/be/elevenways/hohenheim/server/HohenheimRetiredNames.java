@@ -45,7 +45,9 @@ public final class HohenheimRetiredNames {
         RetiredName.movedSetting("hohenheim.proxy.fallback_address", HohenheimSettings.Proxy.UNKNOWN_HOSTS_FORWARD)
             .implying(HohenheimSettings.Proxy.UNKNOWN_HOSTS, UnknownHostAnswer.FORWARD.storageKey()),
         RetiredName.movedSetting("hohenheim.database.path", ServerSettings.Database.URL)
-            .converting(DatasourceFactory.SQLITE_FILE_URL));
+            .converting(DatasourceFactory.SQLITE_FILE_URL),
+        RetiredName.setting("hohenheim.sftp.max_file_mb", "nothing: SFTP moves a file of any size, its spool "
+            + "keeping the host's disk reserve free"));
 
     private HohenheimRetiredNames() {
     }

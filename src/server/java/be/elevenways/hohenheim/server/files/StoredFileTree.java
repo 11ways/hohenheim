@@ -128,7 +128,7 @@ public final class StoredFileTree implements InstanceFileSupport {
 
     @Override
     public byte @NonNull [] readFile(@NonNull String handle, @NonNull String path, long maxBytes) throws IOException {
-        try (InputStream in = this.open(path, 0, maxBytes + 1)) {
+        try (InputStream in = this.open(path, 0, oneMore(maxBytes))) {
             byte[] content = in.readAllBytes();
             if (content.length > maxBytes) {
                 throw new IOException("The file is larger than " + maxBytes + " bytes");
@@ -141,7 +141,7 @@ public final class StoredFileTree implements InstanceFileSupport {
     public long readFileTo(@NonNull String handle, @NonNull String path, @NonNull Path out, long maxBytes)
             throws IOException {
         long copied;
-        try (InputStream in = this.open(path, 0, maxBytes + 1);
+        try (InputStream in = this.open(path, 0, oneMore(maxBytes));
              OutputStream target = Files.newOutputStream(out, StandardOpenOption.CREATE,
                  StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
             copied = in.transferTo(target);
@@ -156,7 +156,7 @@ public final class StoredFileTree implements InstanceFileSupport {
     @Override
     public <T> T readFileThrough(@NonNull String handle, @NonNull String path, long maxBytes,
                                  @NonNull StreamRead<T> reading) throws IOException {
-        try (InputStream in = this.open(path, 0, maxBytes + 1)) {
+        try (InputStream in = this.open(path, 0, oneMore(maxBytes))) {
             return reading.read(new UnpackBudget(maxBytes, cap -> {
                 throw new IOException("The file is larger than " + cap + " bytes");
             }).count(in));
@@ -170,6 +170,11 @@ public final class StoredFileTree implements InstanceFileSupport {
      */
     public @NonNull InputStream open(@NonNull String path, long offset, long length) throws IOException {
         return call(() -> this.storage.open(this.keyOf(path), offset, length));
+    }
+
+    /** @return how much a capped read takes to tell a file past {@code cap} from one at it; no cap stays none */
+    private static long oneMore(long cap) {
+        return cap == Long.MAX_VALUE ? cap : cap + 1;
     }
 
     @Override

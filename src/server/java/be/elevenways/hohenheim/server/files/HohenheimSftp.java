@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.files;
 
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.AccountRows;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -18,6 +17,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.zenit.common.peer.SpokenForPrincipal;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -71,7 +71,10 @@ public final class HohenheimSftp {
         return host == null || host.isBlank() ? null : host.strip();
     }
 
-    /** @return the server's settings, the spool under the data path */
+    /**
+     * @return the server's settings, the spool under the data path, keeping the host's disk reserve free
+     *         ({@link DatabaseBackups#DUMP_FREE_RESERVE_BYTES}, every staging lane's)
+     */
     public static @NonNull SftpConfig configured() {
         String bind = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sftp.BIND_ADDRESS);
         Path spool = DataDirectory.resolve("sftp", "spool");
@@ -80,8 +83,7 @@ public final class HohenheimSftp {
             valueOf(HohenheimSettings.Sftp.MAX_SESSIONS),
             valueOf(HohenheimSettings.Sftp.MAX_SESSIONS_PER_ACCOUNT),
             Duration.ofMinutes(valueOf(HohenheimSettings.Sftp.IDLE_TIMEOUT_MINUTES)),
-            ByteUnit.MEGABYTE.bytes(valueOf(HohenheimSettings.Sftp.MAX_FILE_MB)),
-            spool, SftpConfig.FAILED_LOGINS);
+            spool, DatabaseBackups.DUMP_FREE_RESERVE_BYTES, SftpConfig.FAILED_LOGINS);
     }
 
     /**
@@ -96,7 +98,7 @@ public final class HohenheimSftp {
         }
         try {
             SftpConfig config = configured();
-            running = SftpServer.on(config).realm(new InstanceSftpRealm(config.maxFileBytes())).start();
+            running = SftpServer.on(config).realm(new InstanceSftpRealm()).start();
             Blast.slog("hohenheim.sftp_started", Map.of("port", running.port(),
                 "fingerprint", running.hostKeyFingerprint()));
         } catch (IOException | RuntimeException refused) {
@@ -209,8 +211,7 @@ public final class HohenheimSftp {
             .withArg("host", host == null ? "" : host)
             .withArg("port", String.valueOf(server.port()))
             .withArg("scopes", String.join(" ", InstanceSftpRealm.passwordScopes(reader, write)))
-            .withArg("own", String.valueOf(InstanceSftpRealm.passwordWorks(reader, write)))
-            .withArg("max", ByteUnit.MEGABYTE.bytes(valueOf(HohenheimSettings.Sftp.MAX_FILE_MB)));
+            .withArg("own", String.valueOf(InstanceSftpRealm.passwordWorks(reader, write)));
         InstanceSftpRealm.mountNames(InstanceModel.MODEL_ID, apps).forEach((app, mount) ->
             ways.put(app, way.withArg("user", email == null ? "" : InstanceSftpRealm.username(email, mount))));
         return ways;

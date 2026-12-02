@@ -544,7 +544,7 @@ class OwnedFilePartsJourneyTest {
                 Path spool = Files.createTempFile("owned-parts", ".toml");
                 try {
                     Files.writeString(spool, OPERATORS);
-                    files.writeFrom(FileRoot.app(id), path, spool, true, 1024 * 1024);
+                    files.writeFrom(FileRoot.app(id), path, spool, true);
                 } finally {
                     Files.deleteIfExists(spool);
                 }
@@ -635,7 +635,7 @@ class OwnedFilePartsJourneyTest {
                     Path put = Files.createTempFile("owned-parts-l1", ".toml");
                     try {
                         Files.writeString(put, sent);
-                        files.writeFrom(FileRoot.app(id), path, put, true, 1024 * 1024);
+                        files.writeFrom(FileRoot.app(id), path, put, true);
                     } finally {
                         Files.deleteIfExists(put);
                     }

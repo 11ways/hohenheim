@@ -1851,9 +1851,9 @@ public class HohenheimSettings {
             .hostOnly()
             .defaultValue(512)
             .byteSize(ByteUnit.GIGABYTE)
-            .description("Upper bound on what one archive unpacked through the file manager may hold, all its files "
-                + "together, counted as it is read. An archive holding more is refused before anything of it is "
-                + "written; one file of it is bounded by sftp.max_file_mb")
+            .description("Upper bound on what one archive unpacked or packed through the file manager may hold, all "
+                + "its files together, counted as it is read; the archive itself and one file of it too. An archive "
+                + "holding more is refused before anything of it is written")
             .build();
 
         /**
@@ -1916,15 +1916,6 @@ public class HohenheimSettings {
             .hostOnly()
             .description("The address the Files tab tells people to connect to; blank shows the address the "
                 + "admin page itself was opened on")
-            .build();
-
-        public static final SettingDefinition<Integer> MAX_FILE_MB = GROUP.buildSetting("max_file_mb", Integer.class)
-            .hostOnly()
-            .defaultValue(4096)
-            .byteSize(ByteUnit.MEGABYTE)
-            .description("Largest file one SFTP read or upload moves. Separate from files.max_file_kb because SFTP "
-                + "spools to disk while the browser lane holds a file in memory")
-            .restartRequired()
             .build();
 
         public static final SettingDefinition<Integer> MAX_SESSIONS = GROUP.buildSetting("max_sessions", Integer.class)

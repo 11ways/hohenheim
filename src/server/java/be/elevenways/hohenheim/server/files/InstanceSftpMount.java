@@ -48,14 +48,11 @@ final class InstanceSftpMount implements SftpMount {
     private final @NonNull FileRoot root;
     private final InstanceFiles files;
     private final FileVerbs verbs;
-    private final long maxFileBytes;
 
-    InstanceSftpMount(@NonNull FileRoot root, @NonNull InstanceFiles files, @NonNull FileVerbs verbs,
-                      long maxFileBytes) {
+    InstanceSftpMount(@NonNull FileRoot root, @NonNull InstanceFiles files, @NonNull FileVerbs verbs) {
         this.root = root;
         this.files = files;
         this.verbs = verbs;
-        this.maxFileBytes = maxFileBytes;
     }
 
     @Override
@@ -89,14 +86,14 @@ final class InstanceSftpMount implements SftpMount {
     }
 
     @Override
-    public long readTo(@NonNull String path, @NonNull Path spool, long maxBytes) {
-        return refusing(() -> this.files.readTo(this.root, path, spool, maxBytes));
+    public long readTo(@NonNull String path, @NonNull Path spool) {
+        return refusing(() -> this.files.readTo(this.root, path, spool));
     }
 
     @Override
     public void writeFrom(@NonNull String path, @NonNull Path spool, boolean replace) {
         refusing(() -> {
-            this.verbs.uploadFrom(this.root, path, spool, replace, this.maxFileBytes);
+            this.verbs.uploadFrom(this.root, path, spool, replace);
             return null;
         });
     }

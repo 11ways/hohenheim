@@ -218,6 +218,9 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
         PrivateNetns netns = PrivateNetns.installEnforcing();
         LiveLane.require(LiveLane.Need.NETNS, netns != null,
             "no private netns: a record-backed database refuses without an enforceable policy");
+        // The dump's holder is an app with a volume, made on this machine's volume root: one that is no btrfs or ZFS
+        // refuses every volume, so the lane names the skip instead of failing on it.
+        LiveLane.requireLocalVolumeRoot();
         Path work = Files.createTempDirectory("hohenheim-tool-restore");
         Integer appId = null;
         AccessContext operator = TenantConduits.operator();
@@ -238,8 +241,7 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             assertThat(gzipBytes).as("step 2: past an 8 MiB tool argument and the browser lane's cap")
                 .isGreaterThan(8L * 1024 * 1024).isGreaterThan(InstanceFiles.maxFileBytes());
             ExecutionIdentity.run(ExecutionIdentity.caller(operator, CallerChannel.of(operator)), () ->
-                new InstanceFiles().writeFrom(FileRoot.app(app), "/data/ledger.sql.gz", gzip, false,
-                    gzipBytes));
+                new InstanceFiles().writeFrom(FileRoot.app(app), "/data/ledger.sql.gz", gzip, false));
 
             // 3. By the tool, as an assistant calls it: the database's code, in place, the app and the path; a run.
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);

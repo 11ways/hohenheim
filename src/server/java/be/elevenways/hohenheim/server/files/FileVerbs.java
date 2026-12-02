@@ -51,9 +51,8 @@ public final class FileVerbs {
      *
      * @param replace false when only a new file may be created
      */
-    public void uploadFrom(@NonNull FileRoot root, @NonNull String path, @NonNull Path source, boolean replace,
-                           long maxBytes) {
-        this.files.writeFrom(root, path, source, replace, maxBytes);
+    public void uploadFrom(@NonNull FileRoot root, @NonNull String path, @NonNull Path source, boolean replace) {
+        this.files.writeFrom(root, path, source, replace);
         record(root, HohenheimActivityAction.FILES_UPLOAD, path);
     }
 

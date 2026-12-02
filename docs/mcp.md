@@ -75,7 +75,7 @@ API key as the password. It reaches what the Files tab reaches, a stopped or nev
 app included. A whole tree comes in as ONE archive: upload a .tar, .tar.gz or .zip over SFTP and unpack it where it
 lies with `file_move archive=extract` (the Files tab's Extract here), which judges the whole archive before a byte is
 written and lands every file owned as the app runs; `archive=pack` packs a folder into a new archive to take out.
-One file is at most `sftp.max_file_mb` (4096 by default, a setting on the server only).
+A file of any size moves; a transfer is refused only when the server's spool disk would drop under its 2 GiB reserve.
 
 A database dump made elsewhere comes in the same way: put the file (a `pg_dump` or `mysqldump` of ONE database,
 plain or gzip) into an app's volume or an address's files over SFTP, then `database_dump_restore code=DB12

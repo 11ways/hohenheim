@@ -122,7 +122,7 @@ class SiteOwnFilesJourneyTest {
         Path upload = Files.createTempFile("hh-upload", ".bin");
         byte[] installer = "TADOMA-INSTALLER-0123456789".getBytes(StandardCharsets.UTF_8);
         Files.write(upload, installer);
-        verbs.uploadFrom(root, "/releases/Tadoma-1.2.EXE", upload, false, 1L << 30);
+        verbs.uploadFrom(root, "/releases/Tadoma-1.2.EXE", upload, false);
         assertThat(storage.resolve("sites/" + siteId + "/releases/Tadoma-1.2.EXE")).as("step 1: the stored object")
             .hasBinaryContent(installer);
         assertThat(new InstanceFiles().list(root, "/releases").entries()).as("step 1: the file manager lists it")
@@ -150,7 +150,7 @@ class SiteOwnFilesJourneyTest {
             .as("step 4: a missing file").startsWith("HTTP/1.1 404");
 
         // 5. A dot name is no path these files may hold, and nothing was stored for it.
-        assertThat(keyOf(catchThrowable(() -> verbs.uploadFrom(root, "/.env", upload, false, 1L << 30))))
+        assertThat(keyOf(catchThrowable(() -> verbs.uploadFrom(root, "/.env", upload, false))))
             .as("step 5: a dot name is refused").isEqualTo("files_tree_path_refused");
         assertThat(Files.exists(storage.resolve("sites/" + siteId + "/.env"))).as("step 5: nothing stored").isFalse();
 
@@ -167,7 +167,7 @@ class SiteOwnFilesJourneyTest {
         Files.write(tooBig, new byte[1024 * 1024]);
         try {
             Microcopy full = messageOf(catchThrowable(() -> verbs.uploadFrom(root, "/releases/too-big.bin", tooBig,
-                false, 1L << 30)));
+                false)));
             assertThat(full.key()).as("step 6: past the default limit").isEqualTo("site_files_full");
             // (R17 P8) The sentence names the upload and where it would bring the files, never what is used beside an
             // upload of nearly the same size ("585.9 KB ... of which 586 KB is used").
@@ -205,7 +205,7 @@ class SiteOwnFilesJourneyTest {
                 "own_files_limit_mb", 2));
             assertThat(raised.error()).as("step 6c: " + raised.text()).isFalse();
             assertThat(SiteFiles.ownLimitMbOf(settingsOf(siteId))).as("step 6c: the site's own limit").isEqualTo(2);
-            verbs.uploadFrom(root, "/releases/too-big.bin", tooBig, false, 1L << 30);
+            verbs.uploadFrom(root, "/releases/too-big.bin", tooBig, false);
             assertThat(storage.resolve("sites/" + siteId + "/releases/too-big.bin")).as("step 6c: it landed")
                 .hasSize(1024L * 1024);
             assertThat(admin.call("file_read", Map.of("code", siteCode, "path", "/")).text())
@@ -356,7 +356,7 @@ class SiteOwnFilesJourneyTest {
         assertThat(ProxyTestSupport.rawRequest(port, "downloads.files.test", "/releases/Tadoma-1.2.EXE"))
             .as("step 11: the file not moved is served").startsWith("HTTP/1.1 200")
             .contains("TADOMA-INSTALLER-0123456789");
-        verbs.uploadFrom(root, "/releases/new.txt", upload, false, 1L << 30);
+        verbs.uploadFrom(root, "/releases/new.txt", upload, false);
         assertThat(storage.resolve("sites/" + siteId + "/releases/new.txt")).as("step 11: a new file lands in the "
             + "storage chosen").hasBinaryContent(installer);
         assertThat(Files.exists(movedTo.resolve("sites/" + siteId + "/releases/new.txt")))
@@ -395,14 +395,14 @@ class SiteOwnFilesJourneyTest {
         // 14. A whole tree comes in as one zip and is served at once; a name the files cannot hold refuses the whole
         //     archive, nothing of it stored; a folder goes out as one archive beside the files.
         verbs.uploadFrom(root, "/site.zip", zipOf(Map.of("docs/index.html", "<h1>docs</h1>", "docs/a/b.txt", "b")),
-            false, 1L << 30);
+            false);
         InstanceFiles.Archived unpacked = verbs.extract(root, "/site.zip", "/", ProgressSink.SILENT);
         assertThat(unpacked.files()).as("step 14: both files unpacked").isEqualTo(2);
         assertThat(storage.resolve("sites/" + siteId + "/docs/a/b.txt")).as("step 14: stored at its path")
             .hasContent("b");
         assertThat(ProxyTestSupport.rawRequest(port, "downloads.files.test", "/docs/index.html"))
             .as("step 14: and served there").startsWith("HTTP/1.1 200").contains("<h1>docs</h1>");
-        verbs.uploadFrom(root, "/dot.zip", zipOf(Map.of("ok.txt", "ok", "conf/.env", "SECRET=1")), false, 1L << 30);
+        verbs.uploadFrom(root, "/dot.zip", zipOf(Map.of("ok.txt", "ok", "conf/.env", "SECRET=1")), false);
         assertThat(keyOf(catchThrowable(() -> verbs.extract(root, "/dot.zip", "/", ProgressSink.SILENT))))
             .as("step 14: a dot name refuses the archive").isEqualTo("files_archive_name_refused");
         assertThat(Files.exists(storage.resolve("sites/" + siteId + "/ok.txt"))).as("step 14: nothing of it stored")
@@ -422,7 +422,7 @@ class SiteOwnFilesJourneyTest {
 
         // 15. (R17 P6) Trashed, the site keeps its files for a restore; deleted for good, its files go with it from
         //     the storage, through the storage itself, and the other site's files stay.
-        verbs.uploadFrom(FileRoot.site(otherId), "/kept.txt", zipOf(Map.of("x", "y")), false, 1L << 30);
+        verbs.uploadFrom(FileRoot.site(otherId), "/kept.txt", zipOf(Map.of("x", "y")), false);
         McpHttpSession.Answer trashed = admin.call("delete", Map.of("code", siteCode));
         assertThat(trashed.error()).as("step 15: " + trashed.text()).isFalse();
         assertThat(storage.resolve("sites/" + siteId + "/docs/a/b.txt")).as("step 15: kept in the trash").exists();

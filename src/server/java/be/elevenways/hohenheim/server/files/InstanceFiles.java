@@ -279,6 +279,15 @@ public final class InstanceFiles {
         }
     }
 
+    /**
+     * {@link #readTo} of the whole file, whatever its size: SFTP's lane, whose own spool asked its disk for the room.
+     *
+     * @return the bytes written to {@code out}
+     */
+    public long readTo(@NonNull FileRoot root, @NonNull String requestedPath, @NonNull Path out) {
+        return readTo(root, requestedPath, out, Long.MAX_VALUE);
+    }
+
     // -- write lane -----------------------------------------------------------
 
     /**
@@ -348,15 +357,14 @@ public final class InstanceFiles {
     }
 
     /**
-     * {@link #write} from a host file, streamed, for a transport that spools to disk.
+     * {@link #write} from a host file, streamed, for a transport that spools to disk: a file of any size, bounded
+     * only by where it lands (a site's room; an app's volume by its host's own quota).
      *
-     * @param replace  false when only a new file may be created: an existing one refuses
-     * @param maxBytes the caller's cap on the file
+     * @param replace false when only a new file may be created: an existing one refuses
      */
     public void writeFrom(@NonNull FileRoot root, @NonNull String requestedPath, @NonNull Path source,
-                          boolean replace, long maxBytes) {
+                          boolean replace) {
         root.require(WRITE);
-        requireWithin(source, maxBytes);
         writeFrom(resolveOpened(root), root, requestedPath, source, replace);
     }
 
@@ -778,16 +786,18 @@ public final class InstanceFiles {
         }
     }
 
-    /** The largest archive unpacked or packed: the bulk lane's largest file, as SFTP moves it. */
+    /**
+     * The largest archive unpacked or packed, and one entry of it: what one archive may unpack in all. SFTP, the bulk
+     * lane an archive comes in and goes out by, moves a file of any size (F45).
+     */
     private static long maxArchiveBytes() {
-        return HohenheimSettings.positiveMbAsBytes(HohenheimSettings.Sftp.MAX_FILE_MB);
+        return ByteUnit.GIGABYTE.bytes(HohenheimSettings.positiveOrDefault(HohenheimSettings.Files.MAX_UNPACKED_GB));
     }
 
-    /** What one archive may hold: its entries, one entry's bytes (the bulk lane's largest file), all of them. */
+    /** What one archive may hold: its entries, one entry's bytes, all of them. */
     private static BoundedZip.@NonNull Limits archiveLimits() {
         return new BoundedZip.Limits(HohenheimSettings.positiveOrDefault(HohenheimSettings.Files.MAX_ARCHIVE_ENTRIES),
-            maxArchiveBytes(), ByteUnit.GIGABYTE.bytes(
-                HohenheimSettings.positiveOrDefault(HohenheimSettings.Files.MAX_UNPACKED_GB)));
+            maxArchiveBytes(), maxArchiveBytes());
     }
 
     // -- the shared preamble --------------------------------------------------
