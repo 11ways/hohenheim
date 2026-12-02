@@ -134,6 +134,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     private final Map<String, Workload> workloads = new LinkedHashMap<>();
     private final Map<String, Map<String, String>> volumes = new LinkedHashMap<>();
+    /** image reference -> the container paths it declares as volumes; see {@link #declaresVolumes}. */
+    private final Map<String, List<String>> imageVolumes = new ConcurrentHashMap<>();
+    /** Every anonymous volume a container's create made, in order. */
+    private final Set<String> anonymous = new LinkedHashSet<>();
+    /** container handle -> the anonymous volumes its create made. */
+    private final Map<String, Set<String>> anonymousOf = new LinkedHashMap<>();
     private final Set<String> images = new LinkedHashSet<>();
 
     /** The link networks the runtime face holds; see {@link FakeReleaseRuntime#ensureLinkNetwork}. */
@@ -497,6 +503,49 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return this.volumes.containsKey(name);
     }
 
+    /**
+     * The image declares these container paths as its own volumes (a Dockerfile's VOLUME): a container made from it
+     * gets an anonymous volume for each its mounts do not cover, which the daemon removes with the container only when
+     * the removal asks it to ({@code v=true}), as a real daemon does.
+     */
+    public void declaresVolumes(@NonNull String image, @NonNull String... paths) {
+        this.imageVolumes.put(image, List.of(paths));
+    }
+
+    /** @return the anonymous volumes the daemon still holds, whichever container made them */
+    public synchronized @NonNull Set<String> anonymousVolumes() {
+        Set<String> held = new LinkedHashSet<>(this.anonymous);
+        held.retainAll(this.volumes.keySet());
+        return held;
+    }
+
+    /** @return the anonymous volumes the container under the handle made, and the daemon still holds */
+    public synchronized @NonNull Set<String> anonymousVolumesOf(@NonNull String handle) {
+        Set<String> held = new LinkedHashSet<>(this.anonymousOf.getOrDefault(handle, Set.of()));
+        held.retainAll(this.volumes.keySet());
+        return held;
+    }
+
+    /** Makes the anonymous volumes a new container of the image gets for its declared paths no mount covers. */
+    private synchronized void makeAnonymous(@NonNull String handle, @NonNull String image,
+                                            @NonNull Collection<String> covered) {
+        for (String path : this.imageVolumes.getOrDefault(image, List.of())) {
+            if (covered.contains(path)) continue;
+            String name = String.format("%064x", this.anonymous.size() + 1);
+            this.volumes.put(name, Map.of());
+            this.anonymous.add(name);
+            this.anonymousOf.computeIfAbsent(handle, key -> new LinkedHashSet<>()).add(name);
+        }
+    }
+
+    /** A removed container's anonymous volumes go with it when the removal asks ({@code v=true}), else they stay. */
+    private synchronized void forgetContainer(@NonNull String handle, boolean withVolumes) {
+        Set<String> made = this.anonymousOf.remove(handle);
+        if (withVolumes && made != null) {
+            made.forEach(this.volumes::remove);
+        }
+    }
+
     /** One file an image ships, by its path in the image. */
     private record Shipped(@NonNull String path, @NonNull String text, @NonNull String owner, int mode) {
     }
@@ -806,9 +855,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                         || !held.id().equals(owner.id())) {
                     throw new IOException("REFUSED: foreign workload under " + spec.handle());
                 }
-                unbind(existing);
-                FakeDockerDaemon.this.workloads.remove(spec.handle());
-                leaveLinkNetworks(spec.handle());
+                // Removed as the real driver's create removes a leftover of its record: through its own removal.
+                removeThroughDriver(spec.handle());
             }
             int containerPort = spec.publications().isEmpty()
                 ? 0 : spec.publications().get(0).containerPort();
@@ -818,6 +866,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.requestedPort = requested == null ? 0 : requested;
             created.env = Map.copyOf(spec.env());
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);
+            Set<String> covered = new LinkedHashSet<>(spec.volumes().values());
+            covered.addAll(spec.binds().values());
+            covered.addAll(spec.tmpfs().keySet());
+            makeAnonymous(spec.handle(), spec.image(), covered);
             // The container's files outlive a recreate under the handle (its volumes'), now labelled as it is; a
             // Hohenheim folder bound where the last container mounted a named volume hides that volume's files.
             FakeContainerFiles held = FakeDockerDaemon.this.filesOf(spec.handle());
@@ -870,14 +922,22 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             FakeDockerDaemon.this.calls.add("stop:" + handle);
         }
 
+        /** Removed through the real driver's removal call, so the daemon sees what it asks ({@code v=true}). */
         @Override
-        public void destroy(@NonNull String handle) {
-            Workload workload = FakeDockerDaemon.this.workloads.remove(handle);
-            leaveLinkNetworks(handle);
-            if (workload != null) {
-                unbind(workload);
+        public void destroy(@NonNull String handle) throws IOException {
+            removeThroughDriver(handle);
+        }
+
+        /** The production removal over this daemon's API face; a container already gone is the outcome asked. */
+        private void removeThroughDriver(@NonNull String handle) throws IOException {
+            try {
+                new DockerClient(FakeDockerDaemon.this).removeContainer(handle, true);
+            } catch (DockerClient.ApiException absent) {
+                if (!absent.isNotFound()) {
+                    throw absent;
+                }
+                leaveLinkNetworks(handle);
             }
-            FakeDockerDaemon.this.calls.add("destroy:" + handle);
         }
 
         @Override
@@ -1432,6 +1492,21 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             }
             created.env = Map.copyOf(env);
             this.workloads.put(name, created);
+            List<String> covered = new ArrayList<>();
+            if (request.get("HostConfig") instanceof Map<?, ?> host) {
+                for (String bind : strings(host.get("Binds"))) {
+                    String[] parts = bind.split(":");
+                    if (parts.length > 1) covered.add(parts[1]);
+                }
+                if (host.get("Mounts") instanceof List<?> mounts) {
+                    for (Object mount : mounts) {
+                        if (mount instanceof Map<?, ?> each && each.get("Target") != null) {
+                            covered.add(String.valueOf(each.get("Target")));
+                        }
+                    }
+                }
+            }
+            makeAnonymous(name, created.image, covered);
             this.createBodies.put(name, request);
             this.calls.add("create:" + name);
             samplePeaks();
@@ -1473,6 +1548,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             unbind(workload);
             this.hanging.remove(handle);
             leaveLinkNetworks(handle);
+            forgetContainer(handle, "true".equals(param(query, "v")));
             this.calls.add("destroy:" + handle);
             return response(204, "", "application/json");
         }

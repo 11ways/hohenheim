@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
+import be.elevenways.hohenheim.server.cms.DatabasePower;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFileOperations;
@@ -359,6 +360,9 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             volumeLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // A database it uses that does not serve (its server stopped or failed) is said, in the verdict's words.
+            DatabasePower.appLines(apps, access).forEach((key, more) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             // An app still on named volumes says it moves first, and how, to whoever may move it.
             if (InstanceOperations.MOVE_VOLUMES.gate().admits(access)) {
                 for (Row app : apps) {
@@ -688,24 +692,24 @@ public final class InstanceOperationHandlers {
         }
         DeployTrigger trigger = triggerOf(call.surface());
         new InstanceService().start(instanceId, trigger);
-        return new PowerResult(statusOf(instanceId), trigger.word(), false);
+        return new PowerResult(storedStatus(instanceId), trigger.word(), false);
     }
 
     /** A stopped instance's stop runs nothing and answers success: stop is idempotent on every surface. */
     private static @NonNull PowerResult stop(@NonNull OperationCall<Row, Void> call) {
         int instanceId = instanceId(call);
-        if (InstanceModel.STATUS_STOPPED.equals(statusOf(instanceId))) {
+        if (InstanceModel.STATUS_STOPPED.equals(storedStatus(instanceId))) {
             return new PowerResult(InstanceModel.STATUS_STOPPED, null, true);
         }
         new InstanceService().stop(instanceId);
-        return new PowerResult(statusOf(instanceId), null, false);
+        return new PowerResult(storedStatus(instanceId), null, false);
     }
 
     private static @NonNull PowerResult restart(@NonNull OperationCall<Row, Void> call) {
         int instanceId = instanceId(call);
         DeployTrigger trigger = triggerOf(call.surface());
         new InstanceService().restart(instanceId, trigger);
-        return new PowerResult(statusOf(instanceId), trigger.word(), false);
+        return new PowerResult(storedStatus(instanceId), trigger.word(), false);
     }
 
     private static @NonNull Integer backup(@NonNull OperationCall<Row, Void> call) {
@@ -1003,7 +1007,8 @@ public final class InstanceOperationHandlers {
             .assign(InstanceModel.CARD_LAYOUT, arrangement.toStored()).updateAll();
     }
 
-    private static @NonNull String statusOf(int instanceId) {
+    /** @return the instance's stored status token, empty for an instance that is gone */
+    public static @NonNull String storedStatus(int instanceId) {
         Row row = Models.get(InstanceModel.class).findById(instanceId);
         return row == null ? "" : String.valueOf((Object) row.get(InstanceModel.STATUS));
     }

@@ -72,6 +72,7 @@ public final class HohenheimHandlers {
         DynamicDnsHandlers.init();
         ClusterHandlers.init();
         DatabaseHandlers.init();
+        DatabasePower.init();
         HostMediaHandlers.init();
         InstanceDeploymentsPage.registerPart();
         HostMediaTab.registerPart();

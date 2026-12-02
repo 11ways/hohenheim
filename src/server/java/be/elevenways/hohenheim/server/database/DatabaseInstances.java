@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.database;
 
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -14,10 +16,12 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.PlaintextEnvironments;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -548,6 +552,85 @@ public final class DatabaseInstances {
     public static void destroyFor(@NonNull Row database, boolean removeData,
                                   UnfinishedDestroys.@NonNull Policy policy) throws IOException {
         destroyFor(EngineHost.dedicated(database), removeData, policy);
+    }
+
+    // -- power ----------------------------------------------------------------
+
+    /**
+     * Starts the engine instance a host record owns through the instance funnel, as its owner, and answers once the
+     * engine serves: a container that merely runs is no started database server.
+     *
+     * @return the engine instance's stored status afterwards, and the trigger it started on
+     * @throws Exception the funnel's refusal in its words, before anything changed; an engine that never served
+     */
+    public static InstanceOperations.@NonNull PowerResult start(@NonNull EngineHost host,
+                                                                 @NonNull DeployTrigger trigger) throws Exception {
+        int instanceId = poweredInstance(host);
+        OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(),
+            () -> new InstanceService().start(instanceId, trigger));
+        awaitServing(host, instanceId);
+        return new InstanceOperations.PowerResult(InstanceOperationHandlers.storedStatus(instanceId), trigger.word(),
+            false);
+    }
+
+    /**
+     * Stops the engine instance a host record owns through the instance funnel, as its owner; a stopped one stays as
+     * it is and answers success.
+     *
+     * @return the engine instance's stored status afterwards
+     */
+    public static InstanceOperations.@NonNull PowerResult stop(@NonNull EngineHost host) throws Exception {
+        int instanceId = poweredInstance(host);
+        if (InstanceModel.STATUS_STOPPED.equals(InstanceOperationHandlers.storedStatus(instanceId))) {
+            return new InstanceOperations.PowerResult(InstanceModel.STATUS_STOPPED, null, true);
+        }
+        OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(), () -> {
+            new InstanceService().stop(instanceId);
+            return null;
+        });
+        return new InstanceOperations.PowerResult(InstanceOperationHandlers.storedStatus(instanceId), null, false);
+    }
+
+    /**
+     * Restarts the engine instance a host record owns through the instance funnel, as its owner, and answers once the
+     * engine serves again.
+     *
+     * AIDEV-NOTE: an engine still on the named volume an older Hohenheim made is refused its start in the kind's
+     * prepare, which a restart reaches only after its stop half: the server would go down and stay down (R14 U3). So
+     * that refusal is asked here first, before anything stops.
+     *
+     * @return the engine instance's stored status afterwards, and the trigger it started on
+     * @throws Exception the funnel's refusal in its words, before anything changed; an engine that never served
+     */
+    public static InstanceOperations.@NonNull PowerResult restart(@NonNull EngineHost host,
+                                                                   @NonNull DeployTrigger trigger) throws Exception {
+        int instanceId = poweredInstance(host);
+        Row instance = Objects.requireNonNull(Models.get(InstanceModel.class).findById(instanceId));
+        ContainerVolumeMoves.requireMoved(Objects.requireNonNull(InstanceKinds.handlerOf(instance),
+            "the database container kind is registered"), instanceId, InstanceModel.settingsOf(instance));
+        OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(), () -> {
+            new InstanceService().restart(instanceId, trigger);
+            return null;
+        });
+        awaitServing(host, instanceId);
+        return new InstanceOperations.PowerResult(InstanceOperationHandlers.storedStatus(instanceId), trigger.word(),
+            false);
+    }
+
+    /** @throws IllegalStateException for a host record that owns no engine instance (its power is not offered) */
+    private static int poweredInstance(@NonNull EngineHost host) {
+        Row instance = ownedBy(host);
+        if (instance == null) {
+            throw new IllegalStateException(describe(host) + " owns no engine instance to power");
+        }
+        return instance.get(InstanceModel.ID);
+    }
+
+    /** Waits until the engine answers its readiness probe, as a deploy of it does. */
+    private static void awaitServing(@NonNull EngineHost host, int instanceId) throws IOException {
+        ManagedDatabase.awaitReady(new HostService().clientFor(HostModel.nameOf(host.serverId())),
+            ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId), host.engine(), host.rootUser(),
+            host.rootPassword(), host.initDatabase(), 60_000);
     }
 
     /**

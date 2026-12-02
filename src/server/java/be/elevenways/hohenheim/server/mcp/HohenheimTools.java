@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.server.cms.DatabasePower;
+
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.game.GameDomainOperations;
 import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
@@ -198,6 +200,13 @@ public final class HohenheimTools extends McpToolCollection {
         McpHostTool power = McpCodeTool.builder("power", words("mcp_tool_power"), writes())
             .code(words("mcp_code_power"))
             .choice(ACTION, words("mcp_action"), List.of("start", "stop", "restart"), null)
+            // A database server (DE3) and a dedicated database (DB4) are powered as an app is: the engine they own.
+            .route(DatabasePower.START_SERVER, HohenheimMcpAnswers::power, ACTION, "start")
+            .route(DatabasePower.STOP_SERVER, HohenheimMcpAnswers::power, ACTION, "stop")
+            .route(DatabasePower.RESTART_SERVER, HohenheimMcpAnswers::power, ACTION, "restart")
+            .route(DatabasePower.START_DATABASE, HohenheimMcpAnswers::power, ACTION, "start")
+            .route(DatabasePower.STOP_DATABASE, HohenheimMcpAnswers::power, ACTION, "stop")
+            .route(DatabasePower.RESTART_DATABASE, HohenheimMcpAnswers::power, ACTION, "restart")
             .route(InstanceOperations.START, HohenheimMcpAnswers::power, ACTION, "start")
             .route(InstanceOperations.STOP, HohenheimMcpAnswers::power, ACTION, "stop")
             .route(InstanceOperations.RESTART, HohenheimMcpAnswers::power, ACTION, "restart")

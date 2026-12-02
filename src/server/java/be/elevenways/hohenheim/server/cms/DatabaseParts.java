@@ -142,6 +142,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * The managed-database tier's parts: the operator's databases, their /manage twin and the shared engines (stage 4
@@ -161,8 +162,8 @@ import java.util.function.Supplier;
  */
 public final class DatabaseParts {
 
-    private static final SubjectType<Row> DATABASE = SubjectType.record(DatabaseModel.REF);
-    private static final SubjectType<Row> ENGINE = SubjectType.record(DatabaseEngineModel.REF);
+    static final SubjectType<Row> DATABASE = SubjectType.record(DatabaseModel.REF);
+    static final SubjectType<Row> ENGINE = SubjectType.record(DatabaseEngineModel.REF);
 
     /**
      * The list's virtual columns: where a database runs, the project it is made for, what uses it, its newest dump.
@@ -746,9 +747,10 @@ public final class DatabaseParts {
                 .delete(DELETE)
                 .build())
             .deleteConfirmation(deleteConfirmation())
-            .actions(List.of(backUpNow(), backupLink(HohenheimIds.id("backup_database"), false), changePassword(),
-                moveToShared(), finishOldEngine(),
-                forceDelete(FORCE_DELETE, HohenheimMicrocopy.DATABASE, PageShownNames::ofDatabase)))
+            .actions(Stream.concat(Stream.of(backUpNow(), backupLink(HohenheimIds.id("backup_database"), false),
+                changePassword(), moveToShared(), finishOldEngine(),
+                forceDelete(FORCE_DELETE, HohenheimMicrocopy.DATABASE, PageShownNames::ofDatabase)),
+                DatabasePower.databaseActions().stream()).toList())
             // The overview first (the record's front door), then the restore tab; no history, as the legacy subpages()
             // override had it; contributed tabs (zenit-auth's Access tab) join like on every converted entry.
             .tabs(ResourceTabs.<Row>of(List.of(DatabaseOverview.tab(), DatabaseDumpParts.tab(),
@@ -1633,8 +1635,8 @@ public final class DatabaseParts {
                 .forRow((engine,
                     request) -> DeleteConfirmation.body(HohenheimMicrocopy.DATABASE_ENGINE.of("delete_confirm")
                     .withArg("name", String.valueOf((Object) engine.get(DatabaseEngineModel.NAME))))))
-            .actions(List.of(forceDelete(FORCE_DELETE_ENGINE, HohenheimMicrocopy.DATABASE_ENGINE,
-                engine -> engine.get(DatabaseEngineModel.NAME))))
+            .actions(Stream.concat(DatabasePower.serverActions().stream(), Stream.of(forceDelete(FORCE_DELETE_ENGINE,
+                HohenheimMicrocopy.DATABASE_ENGINE, engine -> engine.get(DatabaseEngineModel.NAME)))).toList())
             .tabs(ResourceTabs.<Row>none().withHistory().withContributions())
             .build();
     }

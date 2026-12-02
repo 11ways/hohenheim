@@ -63,11 +63,13 @@ import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.SecretResult;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.code.CodeBlockModel;
 import be.elevenways.zenit.common.orm.code.CodeBlocks;
 import be.elevenways.zenit.common.orm.code.CodeWant;
 import be.elevenways.zenit.common.orm.code.RecordCodeModel;
@@ -82,6 +84,8 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.session.SessionToken;
+import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
+import be.elevenways.zenit.common.task.orm.SystemTaskModel;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.ServerZenitRuntime;
@@ -94,6 +98,9 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRows;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.server.task.TaskRuntime;
+import be.elevenways.zenit.server.task.TaskSchedule;
+import be.elevenways.zenit.server.task.TaskService;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.MigratedDatabase;
@@ -210,8 +217,19 @@ final class ForkedHohenheim implements AutoCloseable {
     static @NonNull ForkedHohenheim start(@NonNull Path directory, @NonNull Path database, @NonNull String name,
                                           @NonNull String masterHost, int masterPort, boolean freshIdentity)
             throws Exception {
+        return start(directory, database, name, masterHost, masterPort, freshIdentity, false);
+    }
+
+    /**
+     * {@link #start(Path, Path, String, String, int, boolean)}, the other server silent from the first call on when
+     * {@code masterSilent}: its calls reach nothing until "mend", as after "cut".
+     */
+    static @NonNull ForkedHohenheim start(@NonNull Path directory, @NonNull Path database, @NonNull String name,
+                                          @NonNull String masterHost, int masterPort, boolean freshIdentity,
+                                          boolean masterSilent)
+            throws Exception {
         RunningProcess process = Subprocess.ofJavaMain(Child.class, database.toString(), name, masterHost,
-                String.valueOf(masterPort), String.valueOf(freshIdentity))
+                String.valueOf(masterPort), String.valueOf(freshIdentity), String.valueOf(masterSilent))
             .maxHeap(HEAP)
             .directory(directory)
             .environment("JANEWAY_DISABLED", "1")
@@ -323,6 +341,7 @@ final class ForkedHohenheim implements AutoCloseable {
             String masterHost = args[2];
             masterPort = Integer.parseInt(args[3]);
             boolean freshIdentity = Boolean.parseBoolean(args[4]);
+            boolean masterSilent = args.length > 5 && Boolean.parseBoolean(args[5]);
 
             HohenheimSettingsBoot.forceDefinitions();
             // Every role off but the databases: the journey makes databases on this server from its master, and a
@@ -347,7 +366,7 @@ final class ForkedHohenheim implements AutoCloseable {
             // once the runtime holds its outbound network, before anything is served or asked.
             relay = TlsRelay.open();
             OutboundTlsStub stub = OutboundFixture.routeTls(masterHost, relay.port());
-            relay.start(stub.serverContext(), masterPort);
+            relay.start(stub.serverContext(), masterSilent ? closedPort() : masterPort);
             ZenitHttpServer http = ServerZenitRuntime.createServer(0);
             http.start();
             ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.BOOT, () -> {
@@ -722,6 +741,88 @@ final class ForkedHohenheim implements AutoCloseable {
                     Now.setOffset(Duration.ofMinutes(Long.parseLong(words[1])));
                     yield "ok";
                 }
+                // "uncode MODEL PREFIX": the model's rows lose their codes and this server its blocks of the prefix,
+                // as rows written before the model declared its code kind, on a server that joined before it did:
+                // "uncoded <rows> <blocks>".
+                case "uncode" -> {
+                    Datasource datasource = Models.get(LinkedServerModel.class).getResolvedDatasource();
+                    RecordCodeModel codes = new RecordCodeModel(datasource);
+                    long rows = codes.find().noCache().where(RecordCodeModel.MODEL.eq(words[1])).count();
+                    codes.find().where(RecordCodeModel.MODEL.eq(words[1])).delete();
+                    CodeBlockModel blocks = new CodeBlockModel(datasource);
+                    long held = blocks.find().noCache().where(CodeBlockModel.PREFIX.eq(words[2])).count();
+                    blocks.find().where(CodeBlockModel.PREFIX.eq(words[2])).delete();
+                    yield "uncoded " + rows + " " + held;
+                }
+                // "uncoded MODEL": "uncoded <rows of the model here with no code> of <rows>".
+                case "uncoded" -> {
+                    Model model = Objects.requireNonNull(Models.get(model(words[1])), "a model of this server");
+                    int rows = 0;
+                    int waiting = 0;
+                    for (Row row : model.find().noCache().withTrashed().all()) {
+                        rows++;
+                        if (RecordCodes.codeUnjudged(model(words[1]),
+                                String.valueOf((Object) row.get(model.getPrimaryKeyField().getName()))) == null) {
+                            waiting++;
+                        }
+                    }
+                    yield "uncoded " + waiting + " of " + rows;
+                }
+                // "tasks": "tasks <whether its task runtime runs>".
+                case "tasks" -> "tasks " + TaskRuntime.isRunning();
+                // "fire TYPE": the type's schedule fires now through its own claim, as its boot slot fires it, measured
+                // on this thread: "run <the schedule's newest run's key> <its code, or none while it waits for one>
+                // new <whether this fire wrote that run> boot <the schedule's last boot fire before, or never> tx
+                // <every transaction settlement and autocommit change, comma-joined, or none> inserts <inserts into
+                // the run table>".
+                case "fire" -> {
+                    TaskService service = Objects.requireNonNull(TaskRuntime.service(), "the task runtime runs");
+                    TaskSchedule schedule = service.schedulesForType(words[1]).getFirst();
+                    Long scheduleId = schedule.scheduleRow().get(SystemTaskModel.ID);
+                    Row scheduled = service.taskModel().find().noCache().where(SystemTaskModel.ID.eq(scheduleId))
+                        .first();
+                    Object lastBoot = scheduled == null ? null : scheduled.get(SystemTaskModel.LAST_BOOT_FIRED_AT);
+                    String before = newestRun(service, scheduleId);
+                    DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) service.historyModel()
+                        .getResolvedDatasource());
+                    DatasourceProbe.Statements cost;
+                    List<String> settled;
+                    try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                        cost = probe.statementsOf(schedule::fireBootNow);
+                        settled = probe.lifecycle();
+                    }
+                    String key = newestRun(service, scheduleId);
+                    String code = key == null ? null
+                        : RecordCodes.codeUnjudged(service.historyModel().getModelId(), key);
+                    long inserts = cost.executed().stream().filter(sql -> sql.trim().toLowerCase().startsWith("insert")
+                        && sql.contains(service.historyModel().getTableName())).count();
+                    yield "run " + key + " " + (code == null ? "none" : code) + " new " + !Objects.equals(key, before)
+                        + " boot " + (lastBoot == null ? "never" : lastBoot) + " tx "
+                        + (settled.isEmpty() ? "none" : String.join(",", settled)) + " inserts " + inserts;
+                }
+                // "record-codes MODEL KEY": every code row this server stores for the record, current and retired, on
+                // the datasource the model resolves to: "record-codes <n> [<code>/<number>/<retired at, or
+                // current>]...".
+                case "record-codes" -> {
+                    Model model = Objects.requireNonNull(Models.get(model(words[1])), "a model of this server");
+                    List<String> held = new ArrayList<>();
+                    for (Row code : new RecordCodeModel(model.getResolvedDatasource()).find().noCache()
+                            .where(RecordCodeModel.MODEL.eq(words[1])).where(RecordCodeModel.RECORD_KEY.eq(words[2]))
+                            .all()) {
+                        Object retired = code.get(RecordCodeModel.RETIRED_AT);
+                        held.add(code.get(RecordCodeModel.CODE) + "/" + code.get(RecordCodeModel.NUMBER) + "/"
+                            + (retired == null ? "current" : retired));
+                    }
+                    yield ("record-codes " + held.size() + " " + String.join(" ", held)).trim();
+                }
+                // "runs-datasource": "runs-datasource <whether the task runtime's run model resolves to the datasource
+                // this server's codes are numbered on> <that datasource>".
+                case "runs-datasource" -> {
+                    Datasource runs = Objects.requireNonNull(TaskRuntime.service(), "the task runtime runs")
+                        .historyModel().getResolvedDatasource();
+                    yield "runs-datasource "
+                        + (runs == Models.get(LinkedServerModel.class).getResolvedDatasource()) + " " + runs;
+                }
                 // "site NAME" makes a site through the site create operation, as an administrator's form does.
                 case "site" -> "site " + OperationPipeline.invoke(OperationRequest.of(SiteWrites.CREATE,
                         CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
@@ -1014,6 +1115,15 @@ final class ForkedHohenheim implements AutoCloseable {
 
         private static @NonNull Identifier model(@NonNull String id) {
             return Objects.requireNonNull(Identifier.tryParse(id), "a model id");
+        }
+
+        /** @return the key of the newest run of the schedule the task runtime's run model holds, null for none */
+        private static @Nullable String newestRun(@NonNull TaskService service, @Nullable Long scheduleId) {
+            Row run = service.historyModel().find().noCache().withTrashed()
+                .where(SystemTaskHistoryModel.SYSTEM_TASK_ID.eq(scheduleId))
+                .orderBy(service.historyModel().getPrimaryKeyField(), SortOrder.DESC).first();
+            return run == null ? null
+                : String.valueOf((Object) run.get(service.historyModel().getPrimaryKeyField().getName()));
         }
 
         /** @return a loopback port nothing listens on */

@@ -1,5 +1,8 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.AttentionSubject;
@@ -9,19 +12,26 @@ import be.elevenways.hohenheim.app.DashboardStat;
 import be.elevenways.hohenheim.host.WorkloadView;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
@@ -34,19 +44,28 @@ import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.EndpointConduit;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
+import be.elevenways.hohenheim.server.database.EngineHost;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.MicrocopyText.say;
@@ -520,6 +539,238 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 cleanup.get(i).run();
             }
         }
+    }
+
+    /**
+     * A database server is started, stopped and restarted by tool and on its page as an app is, through the engine it
+     * owns: a stop says which databases and apps lose it, a stopped server reads not running and the apps using it
+     * say their database is down, a call that would do nothing is refused in words, a restart that could not start
+     * the server again is refused before it stops, and a dedicated database's own server powers the same way. No
+     * container Hohenheim removes (a restart, a move, an app's delete) leaves an anonymous volume behind, and a named
+     * one survives a removal (R14 item 4 and P6).
+     */
+    @Test
+    void aDatabaseServerIsStartedStoppedAndRestartedLikeAnApp() throws Exception {
+        List<Runnable> cleanup = new ArrayList<>();
+        HostFixtures.LocalHostState localBefore = HostFixtures.captureLocal();
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        try {
+            daemon.install();
+            daemon.installContainerKind();
+            daemon.installDatabaseKind();
+            FakeHostVolumes.install();
+            HostFixtures.makeLocalPlaceable(16L * 1024);
+            HostFixtures.giveLocalVolumeQuota();
+            // The engine's image declares a volume beside its data, as mongo's declares /data/configdb: every
+            // container made from it gets an anonymous volume there.
+            daemon.declaresVolumes("postgres:17-alpine", POSTGRES_DATA, "/etc/postgresql");
+            daemon.declaresVolumes("fake/app:v1", "/cache");
+            McpHttpSession admin = HohenheimMcpTest.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+
+            // 1. A shared postgres server runs, holding one database an app uses; its container has its anonymous
+            //    volume.
+            Row server = row(cleanup, Models.get(DatabaseEngineModel.class), Map.of(
+                DatabaseEngineModel.NAME.getName(), PREFIX + "power-server", DatabaseEngineModel.ENGINE.getName(),
+                DatabaseModel.ENGINE_POSTGRES, DatabaseEngineModel.ROOT_USER.getName(), "postgres",
+                DatabaseEngineModel.ROOT_PASSWORD.getName(), "rootpw", DatabaseEngineModel.HOST_ID.getName(),
+                HostModel.localHostId(), DatabaseEngineModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
+            int serverId = server.get(DatabaseEngineModel.ID);
+            String handle = EngineHandles.plantEngine(serverId, PREFIX + "power-server", DatabaseModel.ENGINE_POSTGRES,
+                InstanceModel.STATUS_STOPPED);
+            Row engine = DatabaseInstances.ownedBy(EngineHost.ofEngine(server));
+            cleanup.add(() -> EngineHandles.unplantEngine(serverId, engine));
+            new InstanceService().deploy(engine.get(InstanceModel.ID));
+            Row shop = row(cleanup, Models.get(DatabaseModel.class), Map.of(DatabaseModel.NAME.getName(),
+                PREFIX + "power-shop", DatabaseModel.ENGINE.getName(), DatabaseModel.ENGINE_POSTGRES,
+                DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED,
+                DatabaseModel.ENGINE_ID.getName(), serverId, DatabaseModel.DB_NAME.getName(), "powershop",
+                DatabaseModel.DB_USER.getName(), "powershop", DatabaseModel.DB_PASSWORD.getName(), "shop-password-1",
+                DatabaseModel.HOST_ID.getName(), HostModel.localHostId(),
+                DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
+            Row shopApp = app(cleanup, PREFIX + "power-shop-app", shop);
+            String serverCode = HohenheimMcpTest.code(DatabaseEngineModel.MODEL_ID, serverId,
+                TenantConduits.operator());
+            String shopCode = HohenheimMcpTest.code(DatabaseModel.MODEL_ID, shop.get(DatabaseModel.ID),
+                TenantConduits.operator());
+            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, shopApp.get(InstanceModel.ID),
+                TenantConduits.operator());
+            assertThat(List.of(daemon.isRunning(handle), DatabaseVerdict.ofEngine(server).state(),
+                    daemon.anonymousVolumesOf(handle).size()))
+                .as("step 1: it runs, with the anonymous volume its image declares")
+                .containsExactly(true, DatabaseVerdict.State.RUNNING, 1);
+
+            // 2. Stopped by tool: the answer says which database and app cannot reach it now; it reads not running,
+            //    and the app's read says its database is down, in the verdict's words.
+            McpHttpSession.Answer stopped = admin.call("power", Map.of("code", serverCode, "action", "stop"));
+            assertThat(stopped.error()).as("step 2: " + stopped.text()).isFalse();
+            assertThat(stopped.text()).as("step 2: THE ASSERTION, stopped, naming what loses it")
+                .contains("status: stopped")
+                .contains("Not reachable until it starts again: " + PREFIX + "power-shop, used by " + PREFIX
+                    + "power-shop-app");
+            assertThat(List.of(daemon.isRunning(handle), DatabaseVerdict.ofEngine(server).state()))
+                .as("step 2: its engine stopped, and it reads so").containsExactly(false,
+                    DatabaseVerdict.State.NOT_RUNNING);
+            assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
+                .as("step 2: THE ASSERTION, the app's read says its database is down")
+                .contains("database " + shopCode + ": Not running: Its database server is not running");
+
+            // 3. A stop of a stopped server is refused in words, and nothing is asked of the daemon.
+            int stops = daemon.callCount("stop:" + handle);
+            McpHttpSession.Answer again = admin.call("power", Map.of("code", serverCode, "action", "stop"));
+            assertThat(again.error()).as("step 3: " + again.text()).isTrue();
+            assertThat(again.text()).as("step 3: refused in words").contains("It is not running");
+            assertThat(daemon.callCount("stop:" + handle)).as("step 3: nothing stopped").isEqualTo(stops);
+
+            // 4. Started on its page (the panel's own action): it runs and serves, and the app's read says nothing of
+            //    its database any more.
+            Object started = OperationPipeline.invoke(OperationRequest.of(DatabasePower.START_SERVER,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjects(List.of(Models.get(DatabaseEngineModel.class).findById(serverId)))).value();
+            assertThat(String.valueOf(started)).as("step 4: started").startsWith(InstanceModel.STATUS_RUNNING);
+            assertThat(List.of(daemon.isRunning(handle), DatabaseVerdict.ofEngine(server).state()))
+                .as("step 4: THE ASSERTION, it runs and reads so").containsExactly(true,
+                    DatabaseVerdict.State.RUNNING);
+            assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
+                .as("step 4: the app's database is not said down").doesNotContain("database " + shopCode + ":");
+            assertThat(DatabaseParts.engines().actions()).extracting(PanelAction::id)
+                .as("step 4: its page offers the three verbs")
+                .contains(DatabasePower.START_SERVER.id(), DatabasePower.STOP_SERVER.id(),
+                    DatabasePower.RESTART_SERVER.id());
+
+            // 5. Restarted by tool: it runs again, on a new container, and the old one's anonymous volume went with
+            //    it (P6).
+            int starts = daemon.callCount("start:" + handle);
+            McpHttpSession.Answer restarted = admin.call("power", Map.of("code", serverCode, "action", "restart"));
+            assertThat(restarted.error()).as("step 5: " + restarted.text()).isFalse();
+            assertThat(restarted.text()).as("step 5: restarted").contains("status: running");
+            assertThat(daemon.callCount("start:" + handle)).as("step 5: started anew").isGreaterThan(starts);
+            assertThat(daemon.anonymousVolumes()).as("step 5: THE ASSERTION, no anonymous volume left behind")
+                .isEqualTo(daemon.anonymousVolumesOf(handle)).hasSize(1);
+
+            // 6. A dedicated database's own server is stopped and started by its code the same way; nothing uses it.
+            Row own = row(cleanup, Models.get(DatabaseModel.class), Map.of(DatabaseModel.NAME.getName(),
+                PREFIX + "power-own", DatabaseModel.ENGINE.getName(), DatabaseModel.ENGINE_POSTGRES,
+                DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_DEDICATED,
+                DatabaseModel.DB_NAME.getName(), "powerown", DatabaseModel.DB_USER.getName(), "powerown",
+                DatabaseModel.DB_PASSWORD.getName(), "own-password-1", DatabaseModel.HOST_ID.getName(),
+                HostModel.localHostId(), DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
+            int ownId = own.get(DatabaseModel.ID);
+            String ownHandle = EngineHandles.plant(ownId, PREFIX + "power-own", DatabaseModel.ENGINE_POSTGRES,
+                InstanceModel.STATUS_STOPPED);
+            int ownEngine = DatabaseInstances.owned(ownId).get(InstanceModel.ID);
+            cleanup.add(() -> EngineHandles.unplant(ownId, ownEngine));
+            String ownCode = HohenheimMcpTest.code(DatabaseModel.MODEL_ID, ownId, TenantConduits.operator());
+            McpHttpSession.Answer ownStarted = admin.call("power", Map.of("code", ownCode, "action", "start"));
+            assertThat(ownStarted.error()).as("step 6: " + ownStarted.text()).isFalse();
+            assertThat(daemon.isRunning(ownHandle)).as("step 6: its server runs").isTrue();
+            McpHttpSession.Answer ownStopped = admin.call("power", Map.of("code", ownCode, "action", "stop"));
+            assertThat(ownStopped.text()).as("step 6: THE ASSERTION, stopped, saying no app uses it")
+                .contains("status: stopped")
+                .contains("Not reachable until it starts again: " + PREFIX + "power-own; no app uses it");
+            assertThat(DatabaseVerdict.ofDatabase(Models.get(DatabaseModel.class).findById(ownId)).state())
+                .as("step 6: it reads not running").isEqualTo(DatabaseVerdict.State.NOT_RUNNING);
+
+            // 7. A server an older Hohenheim left on a named volume, running: its restart could not start it again,
+            //    so it is refused before anything stops, naming the move.
+            Row legacy = row(cleanup, Models.get(DatabaseEngineModel.class), Map.of(
+                DatabaseEngineModel.NAME.getName(), PREFIX + "power-legacy", DatabaseEngineModel.ENGINE.getName(),
+                DatabaseModel.ENGINE_POSTGRES, DatabaseEngineModel.ROOT_USER.getName(), "postgres",
+                DatabaseEngineModel.ROOT_PASSWORD.getName(), "legacypw", DatabaseEngineModel.HOST_ID.getName(),
+                HostModel.localHostId(), DatabaseEngineModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
+            int legacyId = legacy.get(DatabaseEngineModel.ID);
+            int legacyEngine = legacyEngine(cleanup, daemon, legacyId, PREFIX + "power-legacy-data");
+            String legacyHandle = FakeDockerDaemon.handleOf(legacyEngine);
+            daemon.seedRunning(legacyEngine);
+            daemon.filesOf(legacyHandle).directory("/var", "0:0").directory("/var/lib", "0:0")
+                .directory("/var/lib/postgresql", "0:0").directory(POSTGRES_DATA, "70:70")
+                .file(POSTGRES_DATA + "/PG_VERSION", "17\n").owned(POSTGRES_DATA + "/PG_VERSION", "70:70", 0600);
+            String legacyCode = HohenheimMcpTest.code(DatabaseEngineModel.MODEL_ID, legacyId,
+                TenantConduits.operator());
+            McpHttpSession.Answer unmoved = admin.call("power", Map.of("code", legacyCode, "action", "restart"));
+            assertThat(unmoved.error()).as("step 7: " + unmoved.text()).isTrue();
+            assertThat(unmoved.text()).as("step 7: THE ASSERTION, refused naming the move").contains("volume_move")
+                .contains(legacyCode);
+            assertThat(List.of(daemon.isRunning(legacyHandle), String.valueOf((Object) Models.get(InstanceModel.class)
+                    .findById(legacyEngine).get(InstanceModel.STATUS))))
+                .as("step 7: THE ASSERTION, nothing stopped").containsExactly(true, InstanceModel.STATUS_RUNNING);
+
+            // 8. Stopped and moved onto its folder, it restarts; the move left no anonymous volume behind (P6): the
+            //    daemon holds only those of the containers still there (the two servers' and the dedicated one's).
+            assertThat(admin.call("power", Map.of("code", legacyCode, "action", "stop")).error())
+                .as("step 8: stopped").isFalse();
+            McpHttpSession.Answer moved = admin.call("volume_move", Map.of("code", legacyCode));
+            assertThat(moved.error()).as("step 8: " + moved.text()).isFalse();
+            McpHttpSession.Answer legacyStarted = admin.call("power", Map.of("code", legacyCode, "action", "start"));
+            assertThat(legacyStarted.text()).as("step 8: it starts once moved").contains("status: running");
+            McpHttpSession.Answer legacyRestarted = admin.call("power", Map.of("code", legacyCode,
+                "action", "restart"));
+            assertThat(legacyRestarted.text()).as("step 8: and restarts").contains("status: running");
+            Set<String> running = new LinkedHashSet<>(daemon.anonymousVolumesOf(handle));
+            running.addAll(daemon.anonymousVolumesOf(legacyHandle));
+            // The dedicated database's stopped container is still there, and so is its own.
+            running.addAll(daemon.anonymousVolumesOf(ownHandle));
+            assertThat(daemon.anonymousVolumes()).as("step 8: THE ASSERTION, none left behind by the move")
+                .isEqualTo(running).isNotEmpty();
+
+            // 9. An app deleted by tool: its container's anonymous volume goes with it, and the named volume an older
+            //    Hohenheim made for it stays: a removal never takes data.
+            Row deleted = row(cleanup, Models.get(InstanceModel.class), Map.of(InstanceModel.NAME.getName(),
+                PREFIX + "power-gone-app", InstanceModel.KIND.getName(), "hohenheim:docker_container",
+                InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")),
+                InstanceModel.HOST_ID.getName(), HostModel.localHostId()));
+            int deletedId = deleted.get(InstanceModel.ID);
+            new InstanceService().deploy(deletedId);
+            String deletedHandle = FakeDockerDaemon.handleOf(deletedId);
+            String named = deletedHandle + "-vol-data";
+            daemon.seedVolume(named, OwnerLabels.of(InstanceModel.MODEL_ID, deletedId));
+            assertThat(daemon.anonymousVolumesOf(deletedHandle)).as("step 9 anchor: its anonymous volume").hasSize(1);
+            McpHttpSession.Answer gone = admin.call("delete", Map.of("code", HohenheimMcpTest.code(
+                InstanceModel.MODEL_ID, deletedId, TenantConduits.operator())));
+            assertThat(gone.error()).as("step 9: " + gone.text()).isFalse();
+            assertThat(List.of(daemon.exists(deletedHandle), daemon.anonymousVolumes().equals(running),
+                    daemon.hasVolume(named)))
+                .as("step 9: THE ASSERTION, its container and anonymous volume gone, its named volume kept")
+                .containsExactly(false, true, true);
+        } finally {
+            for (int i = cleanup.size() - 1; i >= 0; i--) {
+                cleanup.get(i).run();
+            }
+            localBefore.restore();
+            FakeHostVolumes.uninstall();
+            FakeDockerDaemon.restore();
+            daemon.close();
+        }
+    }
+
+    /** Where the postgres engine keeps its data inside its container. */
+    private static final String POSTGRES_DATA = ManagedDatabase.Engine.POSTGRES.dataPath();
+
+    /**
+     * @return a database server's engine instance as an older Hohenheim left it: running, its data on the named volume
+     *         {@code volume}, its declared folders removed with it
+     */
+    private static int legacyEngine(List<Runnable> cleanup, FakeDockerDaemon daemon, int serverId, String volume)
+            throws Exception {
+        int id = OwnedInstances.inScope(DatabaseInstances.SOURCE, DatabaseEngineModel.MODEL_ID, serverId, () -> {
+            Row row = Models.get(InstanceModel.class).createEmptyRow();
+            row.set(InstanceModel.NAME, "dbengine-" + PREFIX + "power-legacy");
+            row.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
+            row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+            row.set(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING);
+            row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("engine", "postgres", "ephemeral", false,
+                DatabaseContainerKind.LEGACY_DATA_VOLUME, volume)));
+            Models.get(InstanceModel.class).save(row);
+            return row.get(InstanceModel.ID);
+        });
+        daemon.seedVolume(volume, OwnerLabels.of(InstanceModel.MODEL_ID, id));
+        cleanup.add(() -> OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseEngineModel.MODEL_ID,
+            serverId, () -> {
+                Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(id)).delete();
+                HardDeletes.byId(Models.get(InstanceModel.class), id);
+            }));
+        return id;
     }
 
     private static AttentionItem rootOf(List<AttentionItem> items, int databaseId) {

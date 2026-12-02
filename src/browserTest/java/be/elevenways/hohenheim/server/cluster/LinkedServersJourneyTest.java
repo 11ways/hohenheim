@@ -100,6 +100,8 @@ import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.SystemPrincipal;
 import be.elevenways.zenit.common.security.ZenitPrincipalKind;
 import be.elevenways.zenit.common.session.SessionToken;
+import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
+import be.elevenways.zenit.common.task.orm.SystemTaskModel;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.delivery.DeliveryChannel;
@@ -205,6 +207,12 @@ class LinkedServersJourneyTest {
 
     /** The master's own app, so its dashboard counts one in the journey of carried tool calls. */
     private static final String OWN_APP = "cluster-carried-own-app";
+
+    /** The model of scheduled tasks, whose code kind (TK) came after linked servers held rows of it. */
+    private static final String SCHEDULES = SystemTaskModel.MODEL_ID.toString();
+
+    /** The model of task runs, whose code kind (TR) came after linked servers held rows of it. */
+    private static final String RUNS = SystemTaskHistoryModel.MODEL_ID.toString();
 
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app()
@@ -610,6 +618,15 @@ class LinkedServersJourneyTest {
             after("site ", kuifje.ask("site after-the-block"));
             settle(kuifje);
 
+            // 4e. (2026-12-02) Kuifje gains two kinds of record code after it holds rows of them: with its master
+            //     silent, its schedules and their runs lose their codes and their blocks, as rows a server wrote
+            //     before a framework change gave those kinds codes (TK, TR) and before its master granted it any.
+            assertThat(kuifje.ask("cut")).isEqualTo("ok");
+            assertThat(kuifje.ask("uncode " + SCHEDULES + " TK")).as("step 4e: its schedules had codes")
+                .doesNotStartWith("uncoded 0 ");
+            assertThat(kuifje.ask("uncode " + RUNS + " TR")).as("step 4e: they lose their runs' too")
+                .doesNotStartWith("uncoded 0 ");
+
             // 5. Kuifje is down: everything kept stays, and so do its counts.
             String keptBefore = kept(peer);
             Integer sitesBefore = only().get(LinkedServerModel.SITES);
@@ -647,6 +664,58 @@ class LinkedServersJourneyTest {
                 .contains(" inactive").contains("Last seen");
             assertThat(silentCertificates).as("step 5: the Certificates notice")
                 .contains("Its certificates are shown as it had them when it last answered.");
+
+            // 5b. Kuifje starts over those rows, its master still silent: it starts and its task runtime with it; a
+            //     schedule that fires meanwhile writes its run, uncoded. Its log says each by its event. Its master
+            //     answers again, the next exchange brings the blocks, and the rows have their codes with no restart.
+            //     A boot slot inside the boot claim window of Kuifje's last start (TaskSettings
+            //     .BOOT_CLAIM_WINDOW_SECONDS, five minutes) is refused its claim, as that start's run stands for it,
+            //     and writes none; the fire that writes one comes ten minutes later. The clock goes back before the
+            //     master answers.
+            //     AIDEV-TODO: the rows read uncoded in words in a tool answer and a list is not asserted: Kuifje's
+            //     tools list no task_schedule or task_run kind (its list kinds are permission and spam_*), and the
+            //     framework's list and read write "?" for a row without a code (zenit-ai McpAnswers).
+            kuifje = boot(directory, kuifjeDb, false, reporter, true);
+            assertThat(kuifje.ask("tasks")).as("step 5b: THE ASSERTION, it started, its task runtime too")
+                .isEqualTo("tasks true");
+            assertThat(kuifje.ask("uncoded " + SCHEDULES)).as("step 5b: its schedules wait for their codes")
+                .doesNotStartWith("uncoded 0 ");
+            assertThat(kuifje.ask("runs-datasource")).as("step 5b: its runs live where its codes are numbered")
+                .startsWith("runs-datasource true ");
+            String shared = kuifje.ask("fire hohenheim:check_foreign_keys");
+            reporter.publishEntry("step5b.sharedFire", shared);
+            reporter.publishEntry("step5b.sharedRunCodes",
+                kuifje.ask("record-codes " + RUNS + " " + shared.split(" ")[1]));
+            assertThat(shared).as("step 5b: a boot slot inside the window shares the last start's run")
+                .contains(" new false ");
+            assertThat(kuifje.ask("offset 10")).isEqualTo("ok");
+            String fired = kuifje.ask("fire hohenheim:check_foreign_keys");
+            reporter.publishEntry("step5b.fire", fired);
+            assertThat(fired).as("step 5b: THE ASSERTION, the fired schedule wrote its run, uncoded")
+                .startsWith("run ").contains(" none new true ").doesNotStartWith("run null");
+            String run = fired.split(" ")[1];
+            assertThat(kuifje.ask("record-codes " + RUNS + " " + run))
+                .as("step 5b: no code row names the run, nor did one").isEqualTo("record-codes 0");
+            assertThat(kuifje.ask("offset 0")).isEqualTo("ok");
+            String log = Files.readString(directory.resolve("Kuifje.log"));
+            assertThat(log).as("step 5b: the start's fill said its rows wait")
+                .contains("zenit.record_code.fill_waiting")
+                .as("step 5b: the run written uncoded said so")
+                .contains("zenit.record_code.written_uncoded")
+                .as("step 5b: no fill failed").doesNotContain("zenit.record_code.fill_skipped");
+            int port = kuifje.port();
+            assertThat(kuifje.ask("mend")).isEqualTo("ok");
+            assertThat(kuifje.ask("probe")).as("step 5b: Kuifje reaches its master")
+                .startsWith("rows Robbedoes|managed_by|reachable|");
+            assertThat(List.of(kuifje.ask("uncoded " + SCHEDULES).startsWith("uncoded 0 of "),
+                    kuifje.ask("uncoded " + RUNS).startsWith("uncoded 0 of "),
+                    kuifje.ask("code " + RUNS + " " + run).startsWith("code TR"), kuifje.port() == port))
+                .as("step 5b: THE ASSERTION, every row has its code now, the run too, in the same process")
+                .containsExactly(true, true, true, true);
+            reporter.publishEntry("step5b.firedRunCodesAfter", kuifje.ask("record-codes " + RUNS + " " + run));
+            assertThat(Files.readString(directory.resolve("Kuifje.log")))
+                .as("step 5b: the block's fill failed nowhere").doesNotContain("zenit.record_code.fill_skipped");
+            kuifje.close();
 
             // 6. Kuifje's database is put back to an earlier state: the copy taken now, before one more site the
             //    master takes in. The state, the attention item and the alert come once; nothing kept changes.
@@ -2529,8 +2598,14 @@ class LinkedServersJourneyTest {
     /** Boots Kuifje on its database and publishes how long it took. */
     private static ForkedHohenheim boot(Path directory, Path database, boolean freshIdentity, TestReporter reporter)
             throws Exception {
+        return boot(directory, database, freshIdentity, reporter, false);
+    }
+
+    /** @param masterSilent whether Kuifje's calls to the master reach nothing from its start until "mend" */
+    private static ForkedHohenheim boot(Path directory, Path database, boolean freshIdentity, TestReporter reporter,
+                                        boolean masterSilent) throws Exception {
         ForkedHohenheim kuifje = ForkedHohenheim.start(directory, database, "Kuifje", MASTER_HOST, APP.port(),
-            freshIdentity);
+            freshIdentity, masterSilent);
         reporter.publishEntry("childBootMs", String.valueOf(kuifje.bootTime().toMillis()));
         return kuifje;
     }
