@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.FreeNames;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
@@ -312,22 +313,14 @@ final class SiteActions {
     }
 
     /**
-     * The name the clone form opens on: the site's own name followed by the first number from 2 whose slug no site
-     * holds, trashed ones included, so the ordinary path never meets the taken-name refusal.
-     *
-     * AIDEV-NOTE: a NUMBER on purpose, never an English "(copy)": the value is saved as the site's NAME, and a number
-     * reads the same in every language, while the opening values are computed from the row alone with no reader
-     * locale to word a suffix in. The suggestion is only a convenience; the clone's insert decides a taken name.
+     * The name the clone form opens on: the site's own name numbered as no site's slug holds it, trashed ones
+     * included, so the ordinary path never meets the taken-name refusal. The suggestion is only a convenience; the
+     * clone's insert decides a taken name.
      */
     private static @NonNull String freeCloneName(@NonNull Row site) {
-        String name = String.valueOf((Object) site.get(SiteModel.NAME));
-        for (int number = 2; ; number++) {
-            String candidate = name + " " + number;
-            if (Models.get(SiteModel.class).find().withTrashed()
-                    .where(SiteModel.SLUG.eq(SlugText.slugify(candidate))).first() == null) {
-                return candidate;
-            }
-        }
+        return FreeNames.numbered(String.valueOf((Object) site.get(SiteModel.NAME)), " ",
+            candidate -> Models.get(SiteModel.class).find().withTrashed()
+                .where(SiteModel.SLUG.eq(SlugText.slugify(candidate))).first() != null);
     }
 
     /**

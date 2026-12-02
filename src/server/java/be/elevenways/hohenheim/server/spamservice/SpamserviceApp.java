@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StarterTemplate;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.FreeNames;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
@@ -211,14 +212,11 @@ public final class SpamserviceApp {
         SpamserviceConnection.get().boot();
     }
 
-    /** @return the first of {@link #APP_NAME}, {@code spam-service-2}, ... no app carries */
+    /** @return the first of {@link #APP_NAME}, {@code spam-service-2}, ... no app carries, trashed ones included */
     private static @NonNull String freeName() {
         InstanceModel apps = Models.get(InstanceModel.class);
-        String name = APP_NAME;
-        for (int number = 2; apps.find().withTrashed().where(InstanceModel.NAME.eq(name)).first() != null; number++) {
-            name = APP_NAME + "-" + number;
-        }
-        return name;
+        return FreeNames.firstFree(APP_NAME, "-",
+            name -> apps.find().withTrashed().where(InstanceModel.NAME.eq(name)).first() != null);
     }
 
     /** The template's settings: the runtime image, the launcher, its port on this server's loopback, its database. */

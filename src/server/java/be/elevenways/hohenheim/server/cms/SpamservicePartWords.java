@@ -128,18 +128,6 @@ public final class SpamservicePartWords {
             .withArg("reason", reason(SpamserviceConnection.Unanswered.of(failure)));
     }
 
-    /** @return the sentences said as one text, a space between each two */
-    public static @NonNull Microcopy sentences(@NonNull List<Microcopy> sentences) {
-        List<Microcopy> said = new ArrayList<>();
-        for (Microcopy sentence : sentences) {
-            if (!said.isEmpty()) {
-                said.add(Microcopy.literal(" "));
-            }
-            said.add(sentence);
-        }
-        return Microcopy.concat(said);
-    }
-
     /** @return when the key in use was last accepted, said after a refusal of it; null when it never was */
     public static @Nullable Microcopy lastAccepted(SpamserviceConnection.@NonNull Snapshot snapshot) {
         Long last = snapshot.lastAnsweredAt();
