@@ -910,6 +910,13 @@
         gap: var(--pl-space-xs);
     }
 
+    // A Players tab row's fact of its player (cell/game-player-fact.hwk): a value as the row's other text, a mark
+    // (Operator) quiet beside it, as the board draws it.
+    .hh-game-player-fact[data-quiet] {
+        color: var(--pl-color-text-muted);
+        font-size: var(--pl-font-size-sm);
+    }
+
     // Under a Players tab card's title (hh-game-lists.hwk): the count, or quietly why nobody is listed, then the card's
     // lists' fields, each a name growing beside its button (board FO134, Players).
     .hh-game-lists {
@@ -922,6 +929,13 @@
         margin: 0;
         color: var(--pl-color-text-muted);
         font-size: var(--pl-font-size-sm);
+    }
+
+    // A list's switch (the whitelist on or off), its words beside it; the form a press submits draws nothing.
+    .hh-game-list-switch {
+        display: flex;
+        align-items: center;
+        gap: var(--pl-space-sm);
     }
 
     .hh-game-list-add {

@@ -1,11 +1,42 @@
 {% tag HhGamePlayerMenu {
-    /* One player's menu of a game package's actions, on a Play card and on a Players tab row alike: each action a form
+    /* One player's actions of a game package, on a Play card and on a Players tab row alike: each action a form
        posting the placed game action with the player filled in; a destructive one confirmed first by the CMS's own
-       question, the others carrying the plain proof. */
+       question, the others carrying the plain proof. Several stand in one menu; a list offering one alone (taking a
+       player off the whitelist, lifting a ban) draws it as one cross at the row's end, named by the action and the
+       player (board FO134 "Players"). */
     public required player: String
     public required menu: GamePlayerMenu
 
     template {
+        {% if (menu{:}.actions |> Array.length) == 1 %}
+        {% each menu{:}.actions as action %}
+        {% if action.confirm %}
+        <form use:Zenit.form={% menu{:}.target %} class="hh-game-action hh-game-action-alone"
+              data-game-action={% action.name %}
+              use:CmsConfirm.destructive={% t("game_action_confirm", scope: "instance_play", action: action.label, player: player{:}) %}>
+            <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
+            <input type="hidden" name="action" value={% action.name %}>
+            <input type="hidden" name="player" value={% player{:} %}>
+            <pl-button type="submit" variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %}
+                       aria-label={{ t("game_player_action", scope: "instance_play", action: action.label, player: player{:}) }}>
+                <pl-icon name="xmark"></pl-icon>
+            </pl-button>
+        </form>
+        {% else %}
+        <form use:Zenit.form={% menu{:}.target %} class="hh-game-action hh-game-action-alone"
+              data-game-action={% action.name %}>
+            <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
+            <input type="hidden" name={% menu{:}.confirmParam %} value={% menu{:}.confirmProof %}>
+            <input type="hidden" name="action" value={% action.name %}>
+            <input type="hidden" name="player" value={% player{:} %}>
+            <pl-button type="submit" variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %}
+                       aria-label={{ t("game_player_action", scope: "instance_play", action: action.label, player: player{:}) }}>
+                <pl-icon name="xmark"></pl-icon>
+            </pl-button>
+        </form>
+        {% /if %}
+        {% /each %}
+        {% else %}
         <pl-dropdown-menu class="hh-game-player-menu">
             <pl-dropdown-menu-trigger>
                 <pl-button variant={% ButtonVariant.QUIET %} size="xs" iconOnly={% true %}
@@ -37,5 +68,6 @@
                 {% /each %}
             </pl-dropdown-menu-content>
         </pl-dropdown-menu>
+        {% /if %}
     }
 } %}

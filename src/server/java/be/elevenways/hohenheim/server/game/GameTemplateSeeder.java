@@ -110,10 +110,76 @@ public final class GameTemplateSeeder implements Seeder {
 
     /**
      * The standalone Minecraft server's game package: who is online and their names, its version and MOTD, the
-     * Players tab's lists (who is online, who is banned, the whitelist) with what each row and list may send, and how
-     * its world is held still for a snapshot (saving paused, every chunk flushed, saving resumed).
+     * Players tab's lists (who is online with who of them is an operator, who is banned, the whitelist with its switch)
+     * with what each row and list may send, and how its world is held still for a snapshot (saving paused, every chunk
+     * flushed, saving resumed). Who is an operator and whether the whitelist is on are read from the server's own files
+     * (ops.json, server.properties): no command of the game tells them. How long each player is online is not declared:
+     * the server tells no join times, so no such column is drawn.
      */
-    public static final String MINECRAFT_PACKAGE = withMember(GameTemplateSeeder.MINECRAFT_PACKAGE_LISTS, """
+    public static final String MINECRAFT_PACKAGE = """
+        {
+          "v": 1,
+          "name": "Minecraft: Java Edition",
+          "headline": "players",
+          "asks": {
+            "ping": {"protocol": "hohenheim:server_list_ping", "port": "game"},
+            "rcon": {"protocol": "hohenheim:rcon", "port": "rcon", "password": "RCON_PASSWORD"},
+            "files": {"protocol": "hohenheim:file", "volume": "data"}
+          },
+          "facts": {
+            "players": {"type": "hohenheim:count", "label": "players online", "ask": "ping",
+                        "read": "players.online", "maximum": "players.max"},
+            "player_names": {"type": "hohenheim:players", "label": "Players", "ask": "rcon", "send": "list",
+                             "pattern": "online: ?(.*)$"},
+            "banned": {"type": "hohenheim:players", "label": "Banned", "ask": "rcon", "send": "banlist players",
+                       "pattern": "([A-Za-z0-9_.]{1,64}) was banned by", "each": true},
+            "whitelisted": {"type": "hohenheim:players", "label": "Whitelist", "ask": "rcon", "send": "whitelist list",
+                            "pattern": "whitelisted players?(?:\\\\(s\\\\))?: ?(.*)$"},
+            "operators": {"type": "hohenheim:operators", "label": "Operators", "ask": "files", "send": "ops.json",
+                          "pattern": "\\"name\\"\\\\s*:\\\\s*\\"([A-Za-z0-9_.]{1,64})\\"", "each": true},
+            "whitelisting": {"type": "hohenheim:switch", "label": "Only players on this list may join",
+                             "ask": "files", "send": "server.properties",
+                             "pattern": "(?m)^white-list=(true|false)\\\\s*$"},
+            "version": {"type": "hohenheim:text", "label": "Version", "ask": "ping", "read": "version.name"},
+            "motd": {"type": "hohenheim:text", "label": "MOTD", "ask": "ping", "read": "description"}
+          },
+          "actions": {
+            "kick": {"label": "Kick", "send": "kick {player}", "inputs": {"player": {"label": "Player"}}},
+            "op": {"label": "Make operator", "send": "op {player}", "inputs": {"player": {"label": "Player"}}},
+            "ban": {"label": "Ban", "send": "ban {player}", "inputs": {"player": {"label": "Player"}},
+                    "confirm": true},
+            "pardon": {"label": "Lift a ban", "send": "pardon {player}", "inputs": {"player": {"label": "Player"}}},
+            "whitelist_add": {"label": "Add", "send": "whitelist add {player}",
+                              "inputs": {"player": {"label": "Player name"}}},
+            "whitelist_remove": {"label": "Take off the whitelist", "send": "whitelist remove {player}",
+                                 "inputs": {"player": {"label": "Player"}}},
+            "whitelist_on": {"label": "Turn the whitelist on", "send": "whitelist on"},
+            "whitelist_off": {"label": "Turn the whitelist off", "send": "whitelist off"}
+          },
+          "cards": [
+            {"widget": "hohenheim:game_players", "title": "Players", "facts": ["player_names", "players"],
+             "actions": ["kick", "op", "ban"]},
+            {"widget": "hohenheim:game_facts", "title": "World", "facts": ["version", "motd"]}
+          ],
+          "lists": {
+            "online": {"label": "Online", "fact": "player_names", "actions": ["kick", "op", "ban"],
+                       "columns": ["operators"]},
+            "banned": {"label": "Banned", "fact": "banned", "actions": ["pardon"]},
+            "whitelist": {"label": "Whitelist", "fact": "whitelisted", "actions": ["whitelist_remove"],
+                          "add": "whitelist_add", "side": true,
+                          "switch": {"fact": "whitelisting", "on": "whitelist_on", "off": "whitelist_off"}}
+          },
+          "snapshot": {"before": ["save-off", "save-all flush"], "wait": "Saved the game", "within": 120,
+                       "after": ["save-on"]}
+        }
+        """;
+
+    /**
+     * The package {@link #declareSnapshotPauses} seeded, before its Players tab said who is an operator and whether
+     * the whitelist is on: frozen, so the step that adds those ({@link #declarePlayerFacts}) recognises a starter
+     * still carrying it.
+     */
+    static final String MINECRAFT_PACKAGE_SNAPSHOT = withMember(GameTemplateSeeder.MINECRAFT_PACKAGE_LISTS, """
         "snapshot": {"before": ["save-off", "save-all flush"], "wait": "Saved the game", "within": 120,
                        "after": ["save-on"]}""");
 
@@ -361,6 +427,7 @@ public final class GameTemplateSeeder implements Seeder {
         ctx.once("hohenheim.game-templates.apps-follow-own-ports", GameTemplateSeeder::appsFollowOwnPorts);
         ctx.once("hohenheim.game-templates.snapshot-pause", GameTemplateSeeder::declareSnapshotPauses);
         ctx.once("hohenheim.game-templates.current-velocity", GameTemplateSeeder::declareCurrentVelocity);
+        ctx.once("hohenheim.game-templates.player-facts", GameTemplateSeeder::declarePlayerFacts);
     }
 
     /** The server type the Minecraft starters offered before they could run what is already in the files: frozen. */
@@ -746,6 +813,23 @@ public final class GameTemplateSeeder implements Seeder {
                 }
             }
         });
+    }
+
+    /**
+     * The standalone Minecraft starter's package says who is an operator and whether the whitelist is on, and turns
+     * the whitelist on and off ({@link #MINECRAFT_PACKAGE}): only a starter still carrying the package seeded before
+     * changes; an operator's edit sticks. The backend builds on it and gains them through it.
+     */
+    public static void declarePlayerFacts() {
+        var model = Models.get(InstanceTemplateModel.class);
+        for (Row row : starters(MINECRAFT_SERVER)) {
+            Map<String, Object> settings = new LinkedHashMap<>(RawValues.map(row.get(InstanceTemplateModel.SETTINGS)));
+            if (MINECRAFT_PACKAGE_SNAPSHOT.equals(settings.get(GamePackages.SETTING))) {
+                settings.put(GamePackages.SETTING, MINECRAFT_PACKAGE);
+                row.set(InstanceTemplateModel.SETTINGS, settings);
+                model.save(row);
+            }
+        }
     }
 
     /**

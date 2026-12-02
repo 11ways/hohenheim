@@ -104,6 +104,7 @@ public final class HohenheimTemplateIds {
     public static final Identifier CELL_LIVE_FIGURE = Identifier.of("hohenheim", "cms/cell/live-figure");
     public static final Identifier CELL_GAME_PLAYER = Identifier.of("hohenheim", "cms/cell/game-player");
     public static final Identifier CELL_GAME_PLAYER_MENU = Identifier.of("hohenheim", "cms/cell/game-player-menu");
+    public static final Identifier CELL_GAME_PLAYER_FACT = Identifier.of("hohenheim", "cms/cell/game-player-fact");
 
     private HohenheimTemplateIds() {
     }

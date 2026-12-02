@@ -319,6 +319,24 @@ public final class HohenheimFigureFunctions {
         return names;
     }
 
+    /** @return whether a switch fact stands on, null when the round read none (the switch is then not drawn) */
+    @HawkeyeFunction(
+        name = "switched",
+        namespace = "InstanceFigure",
+        description = "Whether a switch fact of a live figure stands on, null when it read none",
+        returnType = Boolean.class,
+        returnsReference = false,
+        arguments = {
+            @Arg(name = "figure", required = false, type = Map.class, expectsReference = false,
+                 description = "The newest figure map, or null"),
+            @Arg(name = "name", required = true, type = String.class, expectsReference = false,
+                 description = "The switch fact's name in its package")
+        }
+    )
+    public static @Nullable Boolean switched(@Nullable Object figure, @Nullable String name) {
+        return factOf(figure, name) instanceof Boolean on ? on : null;
+    }
+
     private static @Nullable Object factOf(@Nullable Object figure, @Nullable String name) {
         return answering(figure) && ((Map<?, ?>) figure).get(FACTS_KEY) instanceof Map<?, ?> facts && name != null
             ? facts.get(name) : null;

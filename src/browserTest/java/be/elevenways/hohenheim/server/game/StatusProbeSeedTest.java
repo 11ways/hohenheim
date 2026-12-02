@@ -206,6 +206,29 @@ class StatusProbeSeedTest extends HohenheimHttpTestBase {
             assertThat(settingsOf(server).get("published_ports")).as("step 8: the standalone server's ports stay")
                 .isEqualTo(Map.of("game", "25565/tcp", "rcon", "127.0.0.1::25575/tcp"));
             assertThat(questionsOf(customized)).as("step 8: the edited starter still asks nothing").isEmpty();
+
+            // 9. The standalone server's Players tab says who is an operator and whether the whitelist is on, read
+            //    from its own files, and turns the whitelist on and off: a starter still carrying the package seeded
+            //    before gains it; one an operator edited keeps exactly what it holds.
+            Map<String, Object> asSeeded = new LinkedHashMap<>(settingsOf(server));
+            asSeeded.put(GamePackages.SETTING, GameTemplateSeeder.MINECRAFT_PACKAGE_SNAPSHOT);
+            Row seededBefore = starter(made, GameTemplateSeeder.MINECRAFT_SERVER, asSeeded);
+            String ownWords = GameTemplateSeeder.MINECRAFT_PACKAGE_SNAPSHOT.replace("\"label\": \"Kick\"",
+                "\"label\": \"Boot\"");
+            Map<String, Object> ownPackage = new LinkedHashMap<>(asSeeded);
+            ownPackage.put(GamePackages.SETTING, ownWords);
+            Row editedPackage = starter(made, GameTemplateSeeder.MINECRAFT_SERVER, ownPackage);
+            GameTemplateSeeder.declarePlayerFacts();
+            assertThat(settingsOf(seededBefore)).as("step 9: THE ASSERTION, the starter as seeded gains today's")
+                .containsEntry(GamePackages.SETTING, GameTemplateSeeder.MINECRAFT_PACKAGE);
+            GamePackage.PlayerList whitelist = GamePackages.ofTemplate(fresh(seededBefore)).lists().get("whitelist");
+            assertThat(List.of(String.valueOf(whitelist.toggle()),
+                    GamePackages.ofTemplate(fresh(seededBefore)).lists().get("online").columns()))
+                .as("step 9: its whitelist's switch and the operator column of who is online")
+                .containsExactly("ListSwitch[fact=whitelisting, on=whitelist_on, off=whitelist_off]",
+                    List.of("operators"));
+            assertThat(settingsOf(editedPackage)).as("step 9: THE ASSERTION, the operator's own package is left")
+                .containsEntry(GamePackages.SETTING, ownWords);
         } finally {
             for (Row row : made) {
                 for (Row question : Models.get(InstanceTemplateVariableModel.class)

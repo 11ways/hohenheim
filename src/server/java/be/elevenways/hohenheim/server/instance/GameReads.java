@@ -102,7 +102,7 @@ public final class GameReads {
                                              InstanceFigures.@NonNull Figure figure, @NonNull AccessContext access) {
         Microcopy more = figure.more(fact.name());
         if (more == null || !(value instanceof List<?> names)) {
-            return fact.type().said(value);
+            return fact.type().said(value, access);
         }
         List<Microcopy> items = new ArrayList<>();
         for (Object name : names) items.add(Microcopy.literal(String.valueOf(name)));

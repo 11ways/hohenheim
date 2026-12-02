@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.instance.GamePageView;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.server.game.GameAsk;
 import be.elevenways.hohenheim.server.game.GameInputKind;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
@@ -72,11 +73,10 @@ public final class TemplateGamePage implements RecordTab.Rendered<Row> {
         }
         List<GamePageView.Line> facts = new ArrayList<>();
         for (GamePackage.Fact fact : declared.facts().values()) {
-            Microcopy protocol = declared.asks().get(fact.ask()).protocol().label();
+            GameAsk protocol = declared.asks().get(fact.ask()).protocol();
             facts.add(new GamePageView.Line(Microcopy.literal(fact.label()), fact.send() == null
-                ? HohenheimMicrocopy.INSTANCE_TEMPLATE.of("game_page_asked").withArg("ask", protocol)
-                : HohenheimMicrocopy.INSTANCE_TEMPLATE.of("game_page_asked_line").withArg("ask", protocol)
-                    .withArg("line", fact.send()), markOf(basis, "facts", fact.name())));
+                ? HohenheimMicrocopy.INSTANCE_TEMPLATE.of("game_page_asked").withArg("ask", protocol.label())
+                : protocol.saysLine(fact.send()), markOf(basis, "facts", fact.name())));
         }
         List<GamePageView.ActionLine> actions = new ArrayList<>();
         for (GamePackage.Action action : declared.actions().values()) {

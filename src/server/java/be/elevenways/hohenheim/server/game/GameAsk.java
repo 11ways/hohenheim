@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.game;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -61,6 +62,25 @@ public interface GameAsk {
     /** @return whether a plain setting may hold the value; judged when the package is saved */
     default boolean admits(@NonNull String setting, @NonNull String value) {
         return true;
+    }
+
+    /**
+     * @return whether a fact asked by it may send {@code line}, beyond being one line: a file's path inside its
+     *         folder; judged when the package is saved
+     */
+    default boolean admitsLine(@NonNull String line) {
+        return true;
+    }
+
+    /** @return why a fact asked by it on no port went untold when nothing came back; asked only when not onPort */
+    default InstanceFigures.@NonNull Why silence() {
+        return InstanceFigures.Why.NO_CONSOLE_ANSWER;
+    }
+
+    /** @return how a fact sending {@code line} is asked, as a template's Game page says it ("RCON, sending list") */
+    default @NonNull Microcopy saysLine(@NonNull String line) {
+        return HohenheimMicrocopy.INSTANCE_TEMPLATE.of("game_page_asked_line").withArg("ask", this.label())
+            .withArg("line", line);
     }
 
     /**

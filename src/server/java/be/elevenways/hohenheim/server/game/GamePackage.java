@@ -187,6 +187,7 @@ public record GamePackage(@NonNull String text, @NonNull String name, @Nullable 
     public record Card(@NonNull Identifier widget, @NonNull String title, @NonNull List<String> facts,
                        @NonNull List<String> actions) {
     }
+
     /**
      * One list of the Players tab: the names a players fact holds, each with a menu of actions.
      *
@@ -195,9 +196,23 @@ public record GamePackage(@NonNull String text, @NonNull String name, @Nullable 
      * @param actions the actions each row's menu offers, each filling the player alone
      * @param add     the action its own field sends with a typed name ("add to whitelist"), null for none
      * @param side    whether it stands in the card beside the main one instead of being a view of the main one
+     * @param columns the facts each row shows a column of beside the player ("online for", "operator"), in order,
+     *                at most one per fact type ({@link GameFactType#playerColumn})
+     * @param toggle  the switch the list stands under (the whitelist on or off), null for none
      */
     public record PlayerList(@NonNull String name, @NonNull String label, @NonNull String fact,
-                             @NonNull List<String> actions, @Nullable String add, boolean side) {
+                             @NonNull List<String> actions, @Nullable String add, boolean side,
+                             @NonNull List<String> columns, @Nullable ListSwitch toggle) {
+    }
+
+    /**
+     * The switch of a list: a switch fact saying whether it is on, and the actions turning it on and off.
+     *
+     * @param fact the switch fact its state is read from
+     * @param on   the action that turns it on
+     * @param off  the action that turns it off
+     */
+    public record ListSwitch(@NonNull String fact, @NonNull String on, @NonNull String off) {
     }
 
     /** @return the facts read from one ask, in document order */
@@ -206,14 +221,16 @@ public record GamePackage(@NonNull String text, @NonNull String name, @Nullable 
     }
 
     /**
-     * @return whether only the Players tab's lists show the fact, so a round asks it only while someone has that tab
-     *         open; a fact the headline or a card shows is asked whenever the app is watched
+     * @return whether only the Players tab's lists show the fact (their rows, a column of them, their switch), so a
+     *         round asks it only while someone has that tab open; a fact the headline or a card shows is asked
+     *         whenever the app is watched
      */
     public boolean listOnly(@NonNull String fact) {
         if (fact.equals(this.headline) || this.cards.stream().anyMatch(card -> card.facts().contains(fact))) {
             return false;
         }
-        return this.lists.values().stream().anyMatch(list -> list.fact().equals(fact));
+        return this.lists.values().stream().anyMatch(list -> list.fact().equals(fact) || list.columns().contains(fact)
+            || list.toggle() != null && list.toggle().fact().equals(fact));
     }
 
     /** @return the list that stands beside the main card, null for none */

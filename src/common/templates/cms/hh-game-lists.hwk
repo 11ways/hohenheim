@@ -1,10 +1,13 @@
 {% tag HhGameLists {
     /* The head of an app's Players tab: how many are online while the server answers, else quietly why nobody can be
        listed (its own state, or that it does not answer: never an error look), how many more names a list its server
-       answered past the bound had, and each list's own field. Showing it joins the Players tab's figure link
-       (InstanceFigure.connectLists), so the hub asks the facts the lists show while this tab is open, in the same one
-       round per app as every other viewer. The lists below re-read when a round's lists change
-       (InstanceFigures.LISTS_TOPIC). */
+       answered past the bound had, each list's switch and each list's own field. Showing it joins the Players tab's
+       figure link (InstanceFigure.connectLists), so the hub asks the facts the lists show while this tab is open, in
+       the same one round per app as every other viewer. The lists below re-read when a round's lists change
+       (InstanceFigures.LISTS_TOPIC). A switch stands as its fact reads live and is drawn only while the figure holds
+       that fact: what the server does not tell is not shown. A press submits the form posting the action that turns
+       it the other way, confirmed first where that action destroys something; a viewer who may send no game action
+       sees the state alone. */
     public required view: GameListsView
 
     private transient latest: Map = null
@@ -35,6 +38,37 @@
             {% /if %}
             {% each view{:}.more as cut %}
             <p class="hh-game-lists-state hh-game-lists-quiet" data-game-lists-more>{{ cut }}</p>
+            {% /each %}
+            {% each view{:}.switches as toggle %}
+            {% let standing = InstanceFigure.switched(now{:}, toggle.fact) %}
+            {% if standing != null %}
+            <div class="hh-game-list-switch" data-game-list-switch={% toggle.list %}
+                 attr:data-on={% standing ? true : null %}>
+                {% if toggle.offered %}
+                {% let sent = standing ? toggle.off : toggle.on %}
+                {% if sent.confirm %}
+                <form id={% toggle.formId %} use:Zenit.form={% view{:}.target %} class="hh-game-action"
+                      data-game-action={% sent.name %}
+                      use:CmsConfirm.destructive={% t("game_switch_confirm", scope: "instance_play", action: sent.label) %}>
+                    <input type="hidden" name={% view{:}.returnParam %} value={% view{:}.returnUrl %}>
+                    <input type="hidden" name="action" value={% sent.name %}>
+                </form>
+                {% else %}
+                <form id={% toggle.formId %} use:Zenit.form={% view{:}.target %} class="hh-game-action"
+                      data-game-action={% sent.name %}>
+                    <input type="hidden" name={% view{:}.returnParam %} value={% view{:}.returnUrl %}>
+                    <input type="hidden" name={% view{:}.confirmParam %} value={% view{:}.confirmProof %}>
+                    <input type="hidden" name="action" value={% sent.name %}>
+                </form>
+                {% /if %}
+                <pl-switch checked={% standing %} ariaLabel={{ toggle.label }}
+                           event:change={% Browser.submitForm(toggle.formId) %}></pl-switch>
+                {% else %}
+                <pl-switch checked={% standing %} disabled={% true %} ariaLabel={{ toggle.label }}></pl-switch>
+                {% /if %}
+                <span class="hh-game-list-switch-label">{{ toggle.label }}</span>
+            </div>
+            {% /if %}
             {% /each %}
             {% each view{:}.adds as add %}
             <form use:Zenit.form={% view{:}.target %} class="hh-game-list-add" data-game-list-add={% add.list %}>

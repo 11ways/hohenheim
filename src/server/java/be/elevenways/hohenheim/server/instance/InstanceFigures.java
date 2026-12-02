@@ -267,6 +267,8 @@ public final class InstanceFigures {
         DEPLOY_OWED("game_untold_deploy_owed"),
         /** Typed into the console, nothing came back. */
         NO_CONSOLE_ANSWER("game_untold_no_console_answer"),
+        /** A file of the app's own folder was asked for, and no file was there to read (or it could not be read). */
+        NO_FILE("game_untold_no_file"),
         /** The ask answered, but not this fact's line whole within its wait and size bound. */
         LINE_UNANSWERED("game_untold_line_unanswered"),
         /** The round's time was spent before this ask's turn. */
@@ -669,7 +671,7 @@ public final class InstanceFigures {
                 continue;
             }
             GameAsk.Answer answer = protocol.ask(asking);
-            Why silent = !protocol.onPort() ? Why.NO_CONSOLE_ANSWER
+            Why silent = !protocol.onPort() ? protocol.silence()
                 : answer == null && deployOwed(target.instanceId(), hostPort) ? Why.DEPLOY_OWED : Why.NO_ANSWER;
             for (GamePackage.Fact fact : asked) {
                 if (answer == null) {
@@ -841,9 +843,8 @@ public final class InstanceFigures {
             if (fact.pattern() != null) {
                 List<List<String>> finds = GamePatterns.find(fact.pattern(), text, fact.each());
                 if (fact.each()) {
-                    // Every find is one entry, its first group the name (a list said in sentences of its own).
-                    return fact.type().value(finds.stream().map(List::getFirst).filter(Objects::nonNull).toList(),
-                        null);
+                    // Every find is one entry, its groups the entry's parts (a name; a name and its time).
+                    return fact.type().value(finds, null);
                 }
                 if (finds.isEmpty()) {
                     return null;
@@ -871,15 +872,22 @@ public final class InstanceFigures {
     }
 
 
-    /** @return whether the figure's Players list facts differ from the held one's (a first answer counts as one) */
+    /**
+     * @return whether the figure's Players list facts (each list's names and the facts its rows show a column of)
+     *         differ from the held one's (a first answer counts as one)
+     */
     private static boolean listsDiffer(@Nullable Figure held, @NonNull Figure figure, @Nullable Target target) {
         if (target == null || target.gamePackage().lists().isEmpty()) {
             return false;
         }
         for (GamePackage.PlayerList list : target.gamePackage().lists().values()) {
-            Object before = held == null ? null : held.facts().get(list.fact());
-            if (!Objects.equals(before, figure.facts().get(list.fact()))) {
-                return true;
+            List<String> shown = new ArrayList<>(list.columns());
+            shown.add(list.fact());
+            for (String fact : shown) {
+                Object before = held == null ? null : held.facts().get(fact);
+                if (!Objects.equals(before, figure.facts().get(fact))) {
+                    return true;
+                }
             }
         }
         return held != null && held.state() != figure.state();

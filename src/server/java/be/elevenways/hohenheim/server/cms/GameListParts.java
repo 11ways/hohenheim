@@ -10,10 +10,13 @@ import be.elevenways.hohenheim.HohenheimWidgets;
 import be.elevenways.hohenheim.instance.GameCardView;
 import be.elevenways.hohenheim.instance.GameListsView;
 import be.elevenways.hohenheim.instance.GamePlayerCell;
+import be.elevenways.hohenheim.instance.GamePlayerFact;
 import be.elevenways.hohenheim.instance.GamePlayerMenu;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.game.GameFactType;
+import be.elevenways.hohenheim.server.game.GameFactTypes;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
@@ -54,14 +57,16 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * A game server's Players tab (board FO134 "Players"): the lists its game package declares, drawn by Hohenheim, which
  * knows no game. The main card holds every list that is not set beside it (who is online, who is banned), one at a
  * time through the section's views, with its own search and pager; the card beside it the one list that is (the
- * whitelist), counted under its title, with its own pager. Each row a player with their initials and the menu of
- * actions their list offers; under the main card's title how many are online or quietly why nobody can be listed, and
- * under each card's title its lists' own fields.
+ * whitelist), counted under its title, with its own pager. Each row a player with their initials, the columns of the
+ * facts its list names per player (how long they are online, whether they are an operator), and the actions their list
+ * offers; under the main card's title how many are online or quietly why nobody can be listed, and under each card's
+ * title its lists' switches and own fields.
  *
  * AIDEV-NOTE: the rows are no records. They are the names the app's ONE live figure holds (InstanceFigures), paged and
  * searched in memory by the CMS's typed store ({@link StorePages#inMemory}), so opening the tab asks the server
@@ -70,6 +75,10 @@ import java.util.Map;
  * on which the open sections read again. A tab nobody has open costs no read of those facts at all.
  * AIDEV-NOTE: a row's actions are its list's, read with the page (the package, once), and offered only where the game
  * action is (the console right every action of a package answers to); a row opens no page of its own.
+ * AIDEV-NOTE: the per-player columns are one per fact TYPE that declares one ({@link GameFactTypes#playerColumns}),
+ * headed in Hohenheim's words, so the tab's columns stay fixed whatever the package; a column is hidden on an app
+ * whose card's lists name no fact of its type, or whose figure holds no value for it (what the server does not tell is
+ * not drawn, never an empty column).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -95,9 +104,11 @@ public final class GameListParts {
      * One row: a player on one of the app's lists.
      *
      * @param actions the actions their list offers them, empty where the viewer may send none
+     * @param facts   what the row shows of the player per column ({@link GameFactTypes#columnOf}), only the columns
+     *                its list names that say something of them
      */
     public record GameListRow(int instanceId, @NonNull String list, @NonNull String listLabel, @NonNull String player,
-                              @NonNull List<GameCardView.Action> actions) {
+                              @NonNull List<GameCardView.Action> actions, @NonNull Map<String, GamePlayerFact> facts) {
 
         /** @return the row's key, unique within its app */
         public @NonNull String key() {
@@ -130,8 +141,9 @@ public final class GameListParts {
 
     /** @return the Players tab: shown only on an app whose package declares lists, its side card only with a side list */
     static @NonNull ChildList<Row> tab() {
-        return ChildList.<Row>sections(HohenheimSlugs.Tab.PLAYERS, HohenheimMicrocopy.INSTANCE_PLAY.of("players_tab"),
-                HohenheimSlugs.GAME_PLAYERS, HohenheimSlugs.GAME_PLAYERS_SIDE)
+        ChildList<Row> tab = ChildList.<Row>sections(HohenheimSlugs.Tab.PLAYERS,
+                HohenheimMicrocopy.INSTANCE_PLAY.of("players_tab"), HohenheimSlugs.GAME_PLAYERS,
+                HohenheimSlugs.GAME_PLAYERS_SIDE)
             .icon(Icon.of("users"))
             .visibleWhen((instance, access) -> declared(instance) != null)
             .sectionWhen(HohenheimSlugs.GAME_PLAYERS_SIDE, (instance, access) -> sideOf(instance) != null)
@@ -148,6 +160,42 @@ public final class GameListParts {
             .column(HohenheimSlugs.GAME_PLAYERS_SIDE, ROW, menuColumn(), GameListParts::menuCell)
             .underTitle(HohenheimSlugs.GAME_PLAYERS, (instance, access) -> head(instance, access, false))
             .underTitle(HohenheimSlugs.GAME_PLAYERS_SIDE, (instance, access) -> head(instance, access, true));
+        for (GameFactType type : GameFactTypes.playerColumns()) {
+            String column = GameFactTypes.columnOf(type);
+            tab.hideWhen(HohenheimSlugs.GAME_PLAYERS, (instance, access) -> !drawsColumn(instance, type, false),
+                column);
+            tab.hideWhen(HohenheimSlugs.GAME_PLAYERS_SIDE, (instance, access) -> !drawsColumn(instance, type, true),
+                column);
+        }
+        return tab;
+    }
+
+    /**
+     * @return whether a card of the app draws the column of {@code type}: one of its lists names a fact of that type
+     *         and the app's held figure holds a value for it
+     */
+    private static boolean drawsColumn(@NonNull Row instance, @NonNull GameFactType type, boolean side) {
+        GamePackage declared = declared(instance);
+        Map<?, ?> held = declared == null ? null : heldFacts(instance);
+        if (held == null) {
+            return false;
+        }
+        for (GamePackage.PlayerList list : listsOf(declared, side)) {
+            for (String fact : list.columns()) {
+                if (declared.facts().get(fact).type() == type && held.get(fact) != null) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** @return the facts the app's figure holds while its server answers, null while it holds none */
+    private static @Nullable Map<?, ?> heldFacts(@NonNull Row instance) {
+        // What the head draws from too: the app's own state while it is not meant to run, else the hub's held figure.
+        Map<String, Object> figure = InstanceFigures.seedOf(instance);
+        return figure != null && HohenheimFigureFunctions.answering(figure)
+            && figure.get(HohenheimFigureFunctions.FACTS_KEY) instanceof Map<?, ?> facts ? facts : null;
     }
 
     /** @return the main card's views: one per list it holds, in the package's order, under the list's own words */
@@ -188,8 +236,8 @@ public final class GameListParts {
 
     /**
      * What one card draws under its title: in the main card the count or the quiet state, in each card how many more
-     * names a list cut at its bound had ({@link InstanceFigures.Figure#more}, the words a read of it ends with) and its
-     * lists' fields; either holds the tab's figure link.
+     * names a list cut at its bound had ({@link InstanceFigures.Figure#more}, the words a read of it ends with), its
+     * lists' switches and their fields; either holds the tab's figure link.
      *
      * @param side whether it is the card beside the main one
      */
@@ -201,12 +249,19 @@ public final class GameListParts {
         int instanceId = instance.get(InstanceModel.ID);
         boolean acts = InstanceOperationHandlers.offered(InstanceOperations.GAME_ACTION, access, instance);
         InstanceFigures.Figure shown = InstanceFigures.shownOf(instance);
+        List<GameListsView.Toggle> switches = new ArrayList<>();
         List<GameListsView.Add> adds = new ArrayList<>();
         List<String> more = new ArrayList<>();
         for (GamePackage.PlayerList list : listsOf(declared, side)) {
             Microcopy cut = shown == null ? null : shown.more(list.fact());
             if (cut != null) {
                 more.add(access.text(cut));
+            }
+            GamePackage.ListSwitch toggle = list.toggle();
+            if (toggle != null) {
+                switches.add(new GameListsView.Toggle(list.name(), toggle.fact(),
+                    declared.facts().get(toggle.fact()).label(), actionOf(declared, toggle.on()),
+                    actionOf(declared, toggle.off()), acts, "hh-game-switch-" + instanceId + "-" + list.name()));
             }
             GamePackage.Action add = !acts || list.add() == null ? null : declared.actions().get(list.add());
             if (add != null) {
@@ -215,10 +270,16 @@ public final class GameListParts {
         }
         String panelSlug = CmsSupport.panelSlug(access.conduit());
         GameListsView view = new GameListsView(instanceId, shown == null ? null : shown.toMap(), !side,
-            declared.headline(), adds, more, InstancePlayPage.gameActionTarget(panelSlug, instanceId),
+            declared.headline(), switches, adds, more, InstancePlayPage.gameActionTarget(panelSlug, instanceId),
             CmsConfirmation.FIELD, CmsConfirmation.PLAIN_PROOF, ReturnTarget.PARAM,
             ReturnTarget.capture(access.conduit()));
         return new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.GAME_LISTS.id(), Map.of()).withData(view)));
+    }
+
+    /** @return the package's action {@code name} as a list draws it */
+    private static GameCardView.@NonNull Action actionOf(@NonNull GamePackage declared, @NonNull String name) {
+        GamePackage.Action action = declared.actions().get(name);
+        return new GameCardView.Action(name, action.label(), action.confirm());
     }
 
     /** @return the lists one card holds: the side list beside, every other one in the main card */
@@ -276,13 +337,22 @@ public final class GameListParts {
             .build();
     }
 
-    /** The player with their initials, and the list each row is on, which the main card's views narrow by. */
+    /**
+     * The player with their initials, the list each row is on, which the main card's views narrow by, and one column
+     * per fact type a row shows of its player ({@link GameFactTypes#playerColumns}), each hidden on an app that draws
+     * none of it ({@link #tab}).
+     */
     private static @NonNull TableSpec<GameListRow> table(boolean side) {
-        return TableSpec.<GameListRow>builder()
+        TableSpec.Builder<GameListRow> table = TableSpec.<GameListRow>builder()
             .column(ColumnSpec.fromField(PLAYER).renderer(HohenheimTemplateIds.CELL_GAME_PLAYER).build())
-            .column(ColumnSpec.fromField(LIST).hidden().build())
-            .filter(FilterSpec.forValues(LIST).uncounted().build())
-            .build();
+            .column(ColumnSpec.fromField(LIST).hidden().build());
+        for (GameFactType type : GameFactTypes.playerColumns()) {
+            GameFactType.PlayerColumn drawn = Objects.requireNonNull(type.playerColumn(), "a player column");
+            ColumnSpec.Builder column = ColumnSpec.virtual(GameFactTypes.columnOf(type), drawn.header())
+                .renderer(HohenheimTemplateIds.CELL_GAME_PLAYER_FACT).sortable(false);
+            table.column((drawn.headed() ? column : column.labelHidden()).build());
+        }
+        return table.filter(FilterSpec.forValues(LIST).uncounted().build()).build();
     }
 
     private static @Nullable Object cell(@NonNull GameListRow row, @NonNull ColumnSpec column) {
@@ -290,7 +360,7 @@ public final class GameListParts {
     }
 
     private static @NonNull Map<String, Object> values(@NonNull GameListRow row) {
-        Map<String, Object> values = new HashMap<>();
+        Map<String, Object> values = new HashMap<>(row.facts());
         values.put(PLAYER.getName(), row.player());
         values.put(LIST.getName(), row.list());
         return values;
@@ -330,12 +400,30 @@ public final class GameListParts {
                 for (Object name : names) {
                     if (name instanceof String player) {
                         rows.add(new GameListRow(instanceId, list.name(), list.label(), player,
-                            List.copyOf(actions)));
+                            List.copyOf(actions), factsOf(declared, list, held, player, access)));
                     }
                 }
             }
         }
         return rows;
+    }
+
+    /** @return what a row of {@code list} shows of {@code player} per column its list names, in the reader's words */
+    private static @NonNull Map<String, GamePlayerFact> factsOf(@NonNull GamePackage declared,
+                                                                GamePackage.@NonNull PlayerList list,
+                                                                @NonNull Map<?, ?> held, @NonNull String player,
+                                                                @NonNull AccessContext access) {
+        Map<String, GamePlayerFact> facts = new HashMap<>();
+        for (String name : list.columns()) {
+            GameFactType type = declared.facts().get(name).type();
+            GameFactType.PlayerColumn column = type.playerColumn();
+            Object value = held.get(name);
+            Microcopy said = column == null || value == null ? null : type.cellOf(value, player);
+            if (said != null) {
+                facts.put(GameFactTypes.columnOf(type), new GamePlayerFact(access.text(said), column.quiet()));
+            }
+        }
+        return facts;
     }
 
     private static @Nullable Integer parse(@NonNull String key) {

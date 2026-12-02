@@ -3,7 +3,12 @@ package be.elevenways.hohenheim.server.game;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
+import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.server.instance.ServerListPing;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
@@ -20,6 +25,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -33,8 +39,9 @@ import java.util.regex.Pattern;
 
 /**
  * The registry of the protocols a game package may ask a server by ({@link GameAsk}), and the ones Hohenheim itself
- * speaks: the Minecraft server-list ping, RCON, a line typed into the console and read back from its output, and a
- * GET of the server's own web interface answering JSON. Another module registers its own the same way.
+ * speaks: the Minecraft server-list ping, RCON, a line typed into the console and read back from its output, a
+ * GET of the server's own web interface answering JSON, and a file of the app's own folder. Another module registers
+ * its own the same way.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -56,6 +63,9 @@ public final class GameAsks {
     /** The server's own web interface: one GET of a path on one of its ports, answered with JSON. */
     public static final GameAsk HTTP_JSON = register(new HttpJsonAsk());
 
+    /** A file of the app's own folder: each line a path inside it, its text read by the facts' patterns. */
+    public static final GameAsk FILE = register(new FileAsk());
+
     /** The RCON setting naming the app variable that holds its password. */
     public static final String PASSWORD = "password";
 
@@ -64,6 +74,12 @@ public final class GameAsks {
 
     /** The web interface's setting naming the app variable that holds its token, sent as a bearer token. */
     public static final String TOKEN = "token";
+
+    /** The file ask's setting naming the app's folder (one of its volumes) its paths are inside. */
+    public static final String VOLUME = "volume";
+
+    /** The most of one file a file ask reads; a longer file is no answer. */
+    static final int MAX_FILE = 256 * 1024;
 
     /** The most a web interface's answer may be; a longer one is no answer. */
     static final int MAX_JSON = 256 * 1024;
@@ -323,6 +339,84 @@ public final class GameAsks {
                     new String(answer.body(), StandardCharsets.UTF_8)));
                 return structure == null ? null : new Answer(structure, List.of());
             } catch (RuntimeException | StackOverflowError malformed) {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * AIDEV-NOTE: a file of the app's OWN folder (one of its volumes, by name), read through the file manager's one
+     * read lane ({@link InstanceFiles}) on the round's system thread: each line is a path inside that folder, never
+     * absolute or leaving it (refused when the package is saved, {@link GamePackages#insideFolder}), and a file past
+     * {@link #MAX_FILE}, a link or nothing at all is no answer for its line. Reading sends the server nothing.
+     */
+    private static final class FileAsk implements GameAsk {
+
+        @Override public @NonNull Identifier id() { return HohenheimIds.id("file"); }
+        @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.INSTANCE_TEMPLATE.of("game_ask_file"); }
+        @Override public boolean asksLines() { return true; }
+        @Override public boolean onPort() { return false; }
+        @Override public boolean needsPattern() { return true; }
+        @Override public @NonNull Set<String> settings() { return Set.of(VOLUME); }
+        @Override public @NonNull Set<String> variableSettings() { return Set.of(); }
+        @Override public InstanceFigures.@NonNull Why silence() { return InstanceFigures.Why.NO_FILE; }
+
+        @Override
+        public boolean admits(@NonNull String setting, @NonNull String value) {
+            return !VOLUME.equals(setting) || GamePackages.VOLUME_NAME.matcher(value).matches();
+        }
+
+        @Override
+        public boolean admitsLine(@NonNull String line) {
+            return GamePackages.insideFolder(line);
+        }
+
+        @Override
+        public @NonNull Microcopy says(GamePackage.@NonNull Ask ask) {
+            return HohenheimMicrocopy.INSTANCE_TEMPLATE.of("game_page_ask_file")
+                .withArg("volume", String.valueOf(ask.settings().get(VOLUME))).withArg("every", ask.every());
+        }
+
+        @Override
+        public @NonNull Microcopy saysLine(@NonNull String line) {
+            return HohenheimMicrocopy.INSTANCE_TEMPLATE.of("game_page_asked_file").withArg("ask", this.label())
+                .withArg("line", line);
+        }
+
+        @Override
+        public boolean canAsk(@NonNull Asking asking) {
+            return asking.settings().get(VOLUME) != null && !asking.lines().isEmpty();
+        }
+
+        @Override
+        public @Nullable Answer ask(@NonNull Asking asking) {
+            if (!this.canAsk(asking)) {
+                return null;
+            }
+            String root = OwnedFileParts.volumeRoot(InstanceVolumes.declaredPaths(asking.instanceId()),
+                Objects.requireNonNull(asking.settings().get(VOLUME), "canAsk holds a volume"));
+            if (root == null) {
+                return null;
+            }
+            List<@Nullable String> answers = new ArrayList<>();
+            for (String line : asking.lines()) {
+                answers.add(textOf(asking.instanceId(), root.replaceAll("/+$", "") + "/" + line));
+            }
+            return answers.stream().allMatch(Objects::isNull) ? null : new Answer(null, answers);
+        }
+
+        /** @return the file's text, null when no regular file within the bound is there or it cannot be read now */
+        private static @Nullable String textOf(int instanceId, @NonNull String path) {
+            try {
+                InstanceFiles files = new InstanceFiles();
+                FileRoot root = FileRoot.app(instanceId);
+                InstanceFiles.Entry found = files.stat(root, path);
+                if (found == null || !"FILE".equals(found.kind()) || found.size() > MAX_FILE) {
+                    return null;
+                }
+                return files.readText(root, path);
+            } catch (RuntimeException unreadable) {
+                // Stopped, no files on its runtime, or the path refused: no answer.
                 return null;
             }
         }

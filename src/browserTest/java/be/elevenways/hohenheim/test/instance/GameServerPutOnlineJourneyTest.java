@@ -1360,7 +1360,8 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
 
     /**
      * A second game, nothing like Minecraft: asked by RCON alone, a count and a map, one action without input and the
-     * Change map quick command taking one.
+     * Change map quick command taking one; its Players tab lists its fighters with how long each one is in, read from
+     * the one status line that says both (as a Source server's status does), and declares no operator and no switch.
      */
     private static final String ARENA_PACKAGE = """
         {
@@ -1373,7 +1374,11 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
           "facts": {
             "fighters": {"type": "hohenheim:count", "label": "fighters in", "ask": "admin", "send": "status",
                          "pattern": "fighters (\\\\d+)/(\\\\d+)"},
-            "map": {"type": "hohenheim:text", "label": "Map", "ask": "admin", "send": "map"}
+            "map": {"type": "hohenheim:text", "label": "Map", "ask": "admin", "send": "map"},
+            "fighter_names": {"type": "hohenheim:players", "label": "Fighters", "ask": "admin", "send": "users",
+                              "pattern": "\\"([^\\"]+)\\"", "each": true},
+            "fighter_times": {"type": "hohenheim:online_times", "label": "In for", "ask": "admin", "send": "users",
+                              "pattern": "\\"([^\\"]+)\\" (\\\\d+(?::\\\\d\\\\d){1,2})", "each": true}
           },
           "actions": {
             "save": {"label": "Save the match", "send": "save-match"},
@@ -1382,16 +1387,21 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
           "cards": [
             {"widget": "hohenheim:game_facts", "title": "Match", "facts": ["fighters", "map"]}
           ],
+          "lists": {
+            "fighters": {"label": "Fighters", "fact": "fighter_names", "actions": [], "columns": ["fighter_times"]}
+          },
           "commands": ["change_map", "save"]
         }
         """;
 
     /**
      * A game server draws its page from its template's game package: one asking per app however many cards follow
-     * it, the players card listing who RCON says is online with each one's menu, the World card the ping's facts;
-     * Kick sends its line through the console's writer; a stopped server's cards say nothing; a second game's package
-     * draws its own facts; the template's Game page reads the package to an operator; a malformed package is refused
-     * when it is saved, naming its line.
+     * it, the players card listing who RCON says is online with each one's menu, the World card the ping's facts; the
+     * Players tab marks the operator and stands the whitelist's switch as the server's own files say, a press of it
+     * sending the package's line; Kick sends its line through the console's writer; a stopped server's cards say
+     * nothing; a second game's package draws its own facts and how long each player is in, and nothing it does not
+     * declare; the template's Game page reads the package to an operator; a malformed package is refused when it is
+     * saved, naming its line.
      */
     @Test
     void aGamePackageDrawsThePlayPageFromTheRunningServer(TestReporter reporter) throws Exception {
@@ -1445,7 +1455,9 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 // 2b. Nobody had the Players tab open, so its lists were never asked. A Players tab's viewer joins
                 //     the same ONE asking: the next RCON exchange carries the lists' lines with the players line,
                 //     and the tab draws each list's rows with their menus and the whitelist's own field. The whitelist
-                //     is past the most a list holds (R6: 990 names), so its card says how many more there are.
+                //     is past the most a list holds (R6: 990 names), so its card says how many more there are. Who
+                //     is an operator and whether the whitelist is on are read in the same round from the server's own
+                //     files in its data folder (ops.json, server.properties), which no command of the game tells.
                 server.answer("banlist players",
                     "There are 1 ban(s):Griefer_X was banned by Server: Banned by an operator.");
                 StringBuilder whitelisted = new StringBuilder("There are 990 whitelisted player(s): skerit, LotteBuilds");
@@ -1453,6 +1465,12 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     whitelisted.append(", member_").append(member);
                 }
                 server.answer("whitelist list", whitelisted.toString());
+                InstanceVolumes.declare(appId, "data", "/data", null, false);
+                InstanceVolumes.mountsFor(appId, HostModel.nameOf(HostModel.localHostId()), null);
+                String filesHandle = daemon.seedRunning(appId);
+                daemon.filesOf(filesHandle).directory("/data")
+                    .file("/data/ops.json", "[{\"uuid\": \"6f3b2c1a\", \"name\": \"skerit\", \"level\": 4}]")
+                    .file("/data/server.properties", "motd=fake\nwhite-list=true\nmax-players=20\n");
                 int signInsBefore = server.signIns();
                 // The two viewers above and the Play page the browser still shows.
                 int viewersBefore = InstanceFigures.viewers(appId);
@@ -1478,6 +1496,14 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     assertThat(List.<Object>copyOf((List<?>) lists.facts().get("whitelisted")))
                         .as("step 2b: the whitelist's first names")
                         .hasSize(GameFactTypes.MAX_PLAYERS).startsWith("skerit", "LotteBuilds");
+                    assertThat(lists.facts()).as("step 2b: THE ASSERTION, its operators and its whitelist switch read"
+                            + " from its own files, never by a command")
+                        .containsEntry("operators", List.of("skerit")).containsEntry("whitelisting", true);
+                    assertThat(GameReads.linesOf(GamePackages.of(app), lists, TenantConduits.operator()).stream()
+                            .filter(line -> List.of("operators", "whitelisting").contains(line.name()))
+                            .map(line -> line.name() + "=" + line.value()).toList())
+                        .as("step 2b: an app's read says them in tool words, as the tab draws them")
+                        .containsExactly("operators=skerit", "whitelisting=on");
                     String tab = adminGet("/admin/instances/" + appId + "/page/players").body();
                     assertThat(tab).as("step 2b: the main card shows who is online, its first view")
                         .contains("data-game-row=\"skerit\"").contains("data-game-row=\"Woutie_\"")
@@ -1493,12 +1519,36 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         .contains("data-cms-child-list-beside").contains(GameFactTypes.MAX_PLAYERS + " players");
                     assertThat(tab).as("step 2b: THE ASSERTION, and how many more it has, in the words a read ends with")
                         .contains("data-game-lists-more").contains("490 more");
-                    assertThat(tab).as("step 2b: each row with its list's actions, the whitelist with its field")
-                        .contains("data-game-action=\"kick\"").contains("data-game-action=\"whitelist_remove\"")
-                        .contains("data-game-list-add=\"whitelist\"");
+                    assertThat(tab).as("step 2b: the menu of each online row, the whitelist with its field")
+                        .contains("data-game-action=\"kick\"").contains("data-game-list-add=\"whitelist\"");
+                    assertThat(tab).as("step 2b: THE ASSERTION, a whitelist row's one action is its cross")
+                        .containsPattern("<form[^>]*class=\"hh-game-action hh-game-action-alone\"[^>]*"
+                            + "data-game-action=\"whitelist_remove\"");
+                    Matcher marks = Pattern.compile("<span class=\"hh-game-player-fact\" data-quiet[^>]*>([^<]*)<")
+                        .matcher(tab);
+                    List<Integer> markedAt = new ArrayList<>();
+                    List<String> markWords = new ArrayList<>();
+                    while (marks.find()) {
+                        markedAt.add(marks.start());
+                        markWords.add(marks.group(1).strip());
+                    }
+                    assertThat(List.of(markWords, markedAt.size() == 1
+                            && tab.indexOf("data-game-row=\"skerit\"") < markedAt.getFirst()
+                            && markedAt.getFirst() < tab.indexOf("data-game-row=\"Woutie_\"")))
+                        .as("step 2b: THE ASSERTION, the one operator online marked on his own row alone")
+                        .containsExactly(List.of("Operator"), true);
+                    assertThat(tab).as("step 2b: Minecraft tells no join times: no Online for column")
+                        .doesNotContain("data-column=\"" + GameFactTypes.columnOf(GameFactTypes.ONLINE_TIMES) + "\"")
+                        .doesNotContain("Online for");
+                    assertThat(tab).as("step 2b: THE ASSERTION, the whitelist's switch stands on, its press turning"
+                            + " it off, in the package's words")
+                        .containsPattern("data-game-list-switch=\"whitelist\"[^>]*data-on")
+                        .contains("data-game-action=\"whitelist_off\"")
+                        .contains("Only players on this list may join")
+                        .doesNotContain("data-game-action=\"whitelist_on\"");
                     assertThat(banned).as("step 2b: a banned row offers its pardon")
                         .contains("data-game-action=\"pardon\"");
-                    page.setViewportSize(1280, 800);
+                    page.setViewportSize(1440, 1010);
                     navigateToApp("/admin/instances/" + appId + "/page/players");
                     waitForHydration();
                     page.waitForSelector("[data-game-row=\"skerit\"]");
@@ -1508,8 +1558,19 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                             && page.locator("[data-game-lists-quiet]").count() == 0);
                     assertThat(page.locator("[data-game-lists-count]").innerText().strip())
                         .as("step 2b: how many are online").isEqualTo("2 of 20 online");
-                    shoot(reporter, "players-1280", 1280, 800);
+                    shoot(reporter, "players-1440", 1440, 1010);
                     shoot(reporter, "players-390", 390, 1500);
+
+                    // 2c. A press of the switch sends the package's line turning the whitelist off, by RCON, as the
+                    //     game action every other row action posts.
+                    page.setViewportSize(1440, 1010);
+                    page.locator("[data-game-list-switch=\"whitelist\"] pl-switch button").click();
+                    Poll.until("step 2c: the switch's line was sent", Duration.ofSeconds(10), () ->
+                        server.commands().contains("whitelist off"));
+                    assertThat(server.commands()).as("step 2c: THE ASSERTION, its off line alone, never its on line")
+                        .contains("whitelist off").doesNotContain("whitelist on");
+                    // The tab left: no page keeps the lists asked while the lines below are counted.
+                    page.navigate("about:blank");
                 } finally {
                     players.values().forEach(InstanceFigures.Subscription::close);
                 }
@@ -1713,11 +1774,13 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             // 5. A second game's package draws its own facts, read by its own lines.
             server.answer("status", "fighters 7/24 bots 4");
             server.answer("map", "ctf_2fort");
+            server.answer("users", "# 1 \"Scout_Ada\" 1:29:07 STEAM_1\n# 2 \"Heavy_Bo\" 04:12 STEAM_2");
             int arenaId = packagedApp(PREFIX + "arena", null, ARENA_PACKAGE, server, "ADMIN_PASSWORD");
             Row arena = Models.get(InstanceModel.class).findById(arenaId);
             List<InstanceFigures.Figure> arenaFigures = new CopyOnWriteArrayList<>();
+            // Its Players tab watched too, so the round asks its list's lines with the rest.
             Map<Integer, InstanceFigures.Subscription> watching = InstanceFigures.subscribe(List.of(arena),
-                arenaFigures::add);
+                arenaFigures::add, id -> { }, true);
             try {
                 Poll.until("step 5: the arena answered", Duration.ofSeconds(10), () -> arenaFigures.stream()
                     .anyMatch(figure -> figure.state() == LiveFigureState.ANSWERING));
@@ -1733,6 +1796,30 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 assertThat(arenaPlay).as("step 5: and its quick commands by the console, Change map asking its map")
                     .contains("data-game-command=\"change_map\"").contains("data-game-command=\"save\"")
                     .contains("Change map").contains("name=\"text\"");
+
+                // 5b. Its Players tab draws how long each fighter is in, in the reader's hours and minutes, under
+                //     Hohenheim's own column header; it declares no operator and no switch, so none is drawn, and
+                //     the whitelist's line Minecraft's package sends is no action of it: refused in words, nothing
+                //     sent.
+                assertThat(match.facts()).as("step 5b: each fighter's time, read from the one status line")
+                    .containsEntry("fighter_names", List.of("Scout_Ada", "Heavy_Bo"))
+                    .containsEntry("fighter_times", Map.of("Scout_Ada", 5347L, "Heavy_Bo", 252L));
+                String arenaPlayers = adminGet("/admin/instances/" + arenaId + "/page/players").body();
+                assertThat(arenaPlayers).as("step 5b: THE ASSERTION, the Online for column with each one's time")
+                    .contains("data-column=\"" + GameFactTypes.columnOf(GameFactTypes.ONLINE_TIMES) + "\"")
+                    .contains("Online for").contains(">1h29m<").contains(">4m<");
+                assertThat(arenaPlayers).as("step 5b: THE ASSERTION, no operator mark, no switch: it declares none")
+                    .doesNotContain("hh-game-player-fact\" data-quiet").doesNotContain("data-game-list-switch")
+                    .doesNotContain("data-column=\"" + GameFactTypes.columnOf(GameFactTypes.OPERATORS) + "\"");
+                assertThat(GameReads.linesOf(GamePackages.of(arena), match, TenantConduits.operator()).stream()
+                        .filter(line -> line.name().equals("fighter_times")).map(RecordReadLines.Line::value).toList())
+                    .as("step 5b: an app's read says the times in tool words, as the column does")
+                    .containsExactly("Scout_Ada 1h29m, Heavy_Bo 4m");
+                Throwable undeclared = catchThrowable(() -> GameActions.line(arena,
+                    new InstanceOperations.GameActionInput("whitelist_off", null, null)));
+                assertThat(MicrocopyText.say(((Violations) undeclared).all().getFirst().message()))
+                    .as("step 5b: THE ASSERTION, refused before any line is made, naming the actions it declares")
+                    .startsWith("whitelist_off is not an action of this app's game package").contains("change_map");
             } finally {
                 watching.values().forEach(InstanceFigures.Subscription::close);
             }
@@ -1790,7 +1877,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         GamePackage variant = GamePackages.ofTemplate(Models.get(InstanceTemplateModel.class).findById(variantId));
         assertThat(variant).as("step 1: the variant reads").isNotNull();
         assertThat(variant.asks().keySet()).as("step 1: the base's asks and its own HTTP ask")
-            .containsExactly("ping", "rcon", "api");
+            .containsExactly("ping", "rcon", "files", "api");
         assertThat(variant.facts()).as("step 1: its own fact beside the base's").containsKey("tps")
             .containsKey("player_names");
         assertThat(variant.commands()).as("step 1: its one quick command").containsExactly("restart_soon");
@@ -1901,7 +1988,8 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         // 6. A starter's package is named by its name as well.
         GamePackage byName = GamePackages.parse(variantOf("Minecraft: Java Edition"));
         assertThat(byName.basis().parentName()).as("step 6: the starter by name").isEqualTo("Minecraft: Java Edition");
-        assertThat(byName.asks().keySet()).as("step 6: merged the same").containsExactly("ping", "rcon", "api");
+        assertThat(byName.asks().keySet()).as("step 6: merged the same")
+            .containsExactly("ping", "rcon", "files", "api");
 
         // 6b. Its cards are named by their titles: a second card of one title is refused on its line.
         Throwable twice = catchThrowable(() -> GamePackages.parse(GameTemplateSeeder.MINECRAFT_PACKAGE.replaceAll(
@@ -2059,8 +2147,8 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
 
     /**
      * A package reaches nothing beyond its own app: an ask is sent the app's own variable, never one set on its
-     * environment; a package is bounded in length and entries; a line it sends is one line; and a player's name the
-     * server tells is drawn as text, a quote in it included.
+     * environment; a package is bounded in length and entries; a line it sends is one line; a file it reads is one of
+     * its app's own folder; and a player's name the server tells is drawn as text, a quote in it included.
      */
     @Test
     void aPackageReachesNothingBeyondItsOwnApp() throws Exception {
@@ -2135,6 +2223,15 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             .replace("\"send\": \"list\"", "\"send\": \"list\\nop Griefer_X\"")));
         assertThat(((Violations) twoLines).all()).as("step 4: a second line").anySatisfy(violation ->
             assertThat(violation.message().key()).isEqualTo("game_package_shape"));
+
+        // 5. A file a package reads is one of its app's own folder: a path leaving that folder, or an absolute one,
+        //    is refused when the package is saved, so a round never reads beyond the app.
+        for (String outside : List.of("../../etc/passwd", "/etc/passwd", "world/../../ops.json")) {
+            Throwable leaving = catchThrowable(() -> GamePackages.parse(GameTemplateSeeder.MINECRAFT_PACKAGE
+                .replace("\"send\": \"ops.json\"", "\"send\": \"" + outside + "\"")));
+            assertThat(((Violations) leaving).all()).as("step 5: THE ASSERTION, " + outside + " refused")
+                .anySatisfy(violation -> assertThat(violation.message().key()).isEqualTo("game_package_shape"));
+        }
     }
 
     /** Gives the app a package of its own, saved as a row. */

@@ -1,0 +1,5 @@
+{#- A Players tab row's fact of its player (GameFactType.playerColumn): a value, or a quiet mark such as Operator. -#}
+{% declare value: GamePlayerFact %}
+{% if value != null %}
+<span class="hh-game-player-fact" attr:data-quiet={% value.quiet ? true : null %}>{{ value.text }}</span>
+{% /if %}

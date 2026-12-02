@@ -105,6 +105,16 @@ public final class GamePackages {
     /** The longest package text a template or an app may hold, in characters. */
     public static final int MAX_TEXT = 65_536;
 
+    /** The name of one of an app's folders (volumes) a package names. */
+    public static final Pattern VOLUME_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}");
+
+    /** @return whether {@code file} is a path inside one folder: relative, never leaving it, one line */
+    public static boolean insideFolder(@NonNull String file) {
+        return !file.isEmpty() && !file.startsWith("/") && !file.endsWith("/") && !file.contains("//")
+            && List.of(file.split("/")).stream().noneMatch(step -> step.equals("..") || step.equals("."))
+            && GameInputKind.TEXT.admits(file);
+    }
+
     /**
      * The most entries a package holds per section, so one package's round stays bounded however it is written.
      * AIDEV-NOTE: asks are few on purpose: a round asks them one after another inside {@code InstanceFigures}'s round
@@ -1078,7 +1088,7 @@ public final class GamePackages {
         /** @return the volume an entry names: one of the app's by its name */
         private @NonNull String volume(@NonNull Map<String, Object> entry, @NonNull String at) {
             String volume = Tree.requiredString(entry, "volume", at);
-            if (!volume.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")) {
+            if (!VOLUME_NAME.matcher(volume).matches()) {
                 throw shape(Tree.child(at, "volume"));
             }
             return volume;
@@ -1087,9 +1097,7 @@ public final class GamePackages {
         /** @return the file an entry names: a path inside its volume, never absolute or leaving it */
         private @NonNull String file(@NonNull Map<String, Object> entry, @NonNull String at) {
             String file = Tree.requiredString(entry, "file", at);
-            if (file.startsWith("/") || file.endsWith("/") || file.contains("//")
-                    || List.of(file.split("/")).stream().anyMatch(step -> step.equals("..") || step.equals("."))
-                    || !GameInputKind.TEXT.admits(file)) {
+            if (!insideFolder(file)) {
                 throw shape(Tree.child(at, "file"));
             }
             return file;
@@ -1212,8 +1220,9 @@ public final class GamePackages {
             if (maximum != null && (!type.counts() || ask.protocol().asksLines())) {
                 throw shape(Tree.child(at, "maximum"));
             }
-            if (send != null && !GameInputKind.TEXT.admits(send)) {
-                // One line, no control character: a package never sends a second line where it asks one.
+            if (send != null && (!GameInputKind.TEXT.admits(send) || !ask.protocol().admitsLine(send))) {
+                // One line, no control character: a package never sends a second line where it asks one. A line
+                // its protocol reads as more than a line (a file's path) is judged by it too.
                 throw shape(Tree.child(at, "send"));
             }
             Pattern pattern = null;
@@ -1227,8 +1236,8 @@ public final class GamePackages {
                 }
             }
             boolean each = Tree.optionalBoolean(entry, "each", false, at);
-            if (each && (pattern == null || !type.listsPlayers())) {
-                // Every match is one name: only a players fact read by a pattern lists them so.
+            if (each && (pattern == null || !type.readsEach())) {
+                // Every match is one entry: only a type read entry by entry (names, a time per player) lists so.
                 throw shape(Tree.child(at, "each"));
             }
             return new GamePackage.Fact(name, type, Tree.requiredString(entry, "label", at), askName, read, maximum,
@@ -1239,7 +1248,7 @@ public final class GamePackages {
                                                      @NonNull Map<String, GamePackage.Fact> facts,
                                                      @NonNull Map<String, GamePackage.Action> actions) {
             String at = Tree.child("lists", name);
-            Tree.onlyKeys(entry, at, "label", "fact", "actions", "add", "side");
+            Tree.onlyKeys(entry, at, "label", "fact", "actions", "add", "side", "columns", "switch");
             String fact = Tree.requiredString(entry, "fact", at);
             if (facts.get(fact) == null || !facts.get(fact).type().listsPlayers()) {
                 throw unknown(Tree.child(at, "fact"), fact);
@@ -1252,8 +1261,55 @@ public final class GamePackages {
             if (add != null) {
                 playerAction(at, add, actions);
             }
+            List<String> columns = entry.get("columns") == null ? List.of() : Tree.stringList(entry, "columns", at);
+            Set<GameFactType> drawn = new HashSet<>();
+            for (String column : columns) {
+                GamePackage.Fact shown = facts.get(column);
+                if (shown == null || shown.type().playerColumn() == null) {
+                    throw unknown(Tree.child(at, "columns"), column);
+                }
+                if (!drawn.add(shown.type())) {
+                    // A row draws one column per kind of fact: a second of the same kind would stand in its place.
+                    throw shape(Tree.child(at, "columns"));
+                }
+            }
             return new GamePackage.PlayerList(name, Tree.requiredString(entry, "label", at), fact,
-                List.copyOf(offered), add, Tree.optionalBoolean(entry, "side", false, at));
+                List.copyOf(offered), add, Tree.optionalBoolean(entry, "side", false, at), List.copyOf(columns),
+                this.listSwitch(at, entry, facts, actions));
+        }
+
+        /**
+         * @return the list's switch: a switch fact it stands as and the actions turning it on and off, each asking
+         *         nothing (an optional input aside), so a press sends it as it is; null for a list with none
+         */
+        private GamePackage.@Nullable ListSwitch listSwitch(@NonNull String listAt, @NonNull Map<String, Object> entry,
+                                                            @NonNull Map<String, GamePackage.Fact> facts,
+                                                            @NonNull Map<String, GamePackage.Action> actions) {
+            if (entry.get("switch") == null) {
+                return null;
+            }
+            String at = Tree.child(listAt, "switch");
+            Map<String, Object> declared = Tree.map(entry.get("switch"), at);
+            Tree.onlyKeys(declared, at, "fact", "on", "off");
+            String fact = Tree.requiredString(declared, "fact", at);
+            if (facts.get(fact) == null || !facts.get(fact).type().switches()) {
+                throw unknown(Tree.child(at, "fact"), fact);
+            }
+            String on = Tree.requiredString(declared, "on", at);
+            String off = Tree.requiredString(declared, "off", at);
+            for (String action : List.of(on, off)) {
+                GamePackage.Action sent = actions.get(action);
+                if (sent == null) {
+                    throw unknown(at, action);
+                }
+                if (sent.inputs().values().stream().anyMatch(input -> !input.optional())) {
+                    throw shape(Tree.child("actions", action));
+                }
+            }
+            if (on.equals(off)) {
+                throw shape(at);
+            }
+            return new GamePackage.ListSwitch(fact, on, off);
         }
 
         /**
@@ -1336,6 +1392,10 @@ public final class GamePackages {
             for (String fact : shown) {
                 if (!facts.containsKey(fact)) {
                     throw unknown(Tree.child(at, "facts"), fact);
+                }
+                if (!facts.get(fact).type().drawnOnCards()) {
+                    // A switch or a time per player is drawn by a list, never as a line of a card.
+                    throw shape(Tree.child(at, "facts"));
                 }
             }
             List<String> offered = Tree.stringList(entry, "actions", at);
