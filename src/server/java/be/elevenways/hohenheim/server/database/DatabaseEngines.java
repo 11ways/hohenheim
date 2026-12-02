@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.database;
 
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.HohenheimActivityAction;
@@ -392,6 +393,21 @@ public final class DatabaseEngines {
             .assign(DatabaseEngineModel.FAILURE_REASON,
                 ConsoleRedaction.redactedReason(DatabaseEngineModel.MODEL_ID, engineId, reason))
             .updateAll();
+    }
+
+    /**
+     * Settles a database server's status once its engine's data moved onto its folder: a failed one is active again,
+     * its reason gone, when the move started the engine on that folder, or when what failed it was that its data had
+     * not moved (R10 Q4: DE109 read failed, "still keeps its volumes", after its move).
+     *
+     * @param started whether the move started the engine again
+     */
+    public static void settleMoved(int engineId, boolean started) {
+        Row row = model().findById(engineId);
+        if (row != null && DatabaseModel.STATUS_FAILED.equals(row.get(DatabaseEngineModel.STATUS))
+                && (started || ContainerVolumeMoves.saysNotMoved(row.get(DatabaseEngineModel.FAILURE_REASON)))) {
+            setStatus(engineId, DatabaseModel.STATUS_ACTIVE, null);
+        }
     }
 
     /**

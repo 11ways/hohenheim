@@ -36,6 +36,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -45,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Driver-level snapshots of one instance's volumes: a container's own volumes captured cold (the EXPLICIT
@@ -127,6 +129,7 @@ public final class InstanceSnapshots {
         // from the snapshots once the workload runs again; the capturing stamp still gates rival power actions.
         SnapshotPause pause = SnapshotInstant.pauseFor(resolved.handler(), resolved.row(), wasRunning,
             !volumes.isEmpty(), holds);
+        SnapshotInstant.requireSavable(resolved.row(), pause);
         boolean stops = pause == SnapshotPause.STOPPED;
         String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
 
@@ -799,6 +802,16 @@ public final class InstanceSnapshots {
                 Models.get(InstanceSnapshotModel.class).saveWritten(row);
                 Blast.log("SNAPSHOT: settled interrupted capture row", id, "as failed");
             }
+        }
+        // An app's folder of the snapshot root its last snapshot left empty before deletes removed it (R10 Q8:
+        // instance-29 and instance-46 stayed from an earlier release): litter, gone at boot.
+        Path root = snapshotRoot();
+        try (Stream<Path> folders = Files.isDirectory(root) ? Files.list(root) : Stream.empty()) {
+            folders.filter(folder -> folder.getFileName().toString().startsWith("instance-")
+                    && Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS))
+                .forEach(InstanceSnapshots::removeWhenEmpty);
+        } catch (IOException unlisted) {
+            Blast.log("SNAPSHOT: could not look for empty folders in", root, "-", unlisted.getMessage());
         }
     }
 

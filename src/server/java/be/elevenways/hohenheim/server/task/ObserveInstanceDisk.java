@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.RootDiskUsageSupport;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -81,7 +82,11 @@ public class ObserveInstanceDisk extends ScheduledTask {
         sweep();
     }
 
-    /** Observe and stamp every running instance whose driver can measure its root disk. */
+    /**
+     * Observe and stamp every running instance whose driver can measure its root disk, then every declared folder's
+     * use as its volume storage counts it ({@link InstanceVolumes#refreshAllUsage}): one cheap reading per folder, for
+     * a stopped app's folders too, which its files still fill.
+     */
     public static @NonNull List<Observation> sweep() {
         List<Observation> observations = new ArrayList<>();
         for (Row instance : Models.get(InstanceModel.class).find()
@@ -96,6 +101,7 @@ public class ObserveInstanceDisk extends ScheduledTask {
                 observations.add(observation);
             }
         }
+        InstanceVolumes.refreshAllUsage();
         return List.copyOf(observations);
     }
 

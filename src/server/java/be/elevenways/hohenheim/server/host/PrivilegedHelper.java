@@ -134,17 +134,42 @@ public final class PrivilegedHelper {
      * Where a non-root controller stands with the helper of one server.
      *
      * @param installed the installed helper's version: 0 for none, 1 for one that predates {@link Verb#HELPER_VERSION}
+     * @param granted   whether sudo lets this controller run it: an installed helper without its sudoers grant does
+     *                  nothing, whatever its version
      */
-    public record Standing(int installed) {
+    public record Standing(int installed, boolean granted) {
+
+        /** A helper sudo runs, of that version. */
+        public Standing(int installed) {
+            this(installed, true);
+        }
 
         /** @return whether the installed helper does all this controller asks of it */
         public boolean level() {
-            return this.installed >= VERSION;
+            return this.granted && this.installed >= VERSION;
         }
 
         public boolean missing() {
             return this.installed == 0;
         }
+
+        /** @return whether it is installed and sudo refuses to run it: its grant is missing, not its version */
+        public boolean ungranted() {
+            return this.installed > 0 && !this.granted;
+        }
+    }
+
+    /** How the controller's own machine runs one verb ({@link #localLane}): the three arms of {@link #snippet}. */
+    public enum Lane {
+
+        /** Through its helper, which does what the verb asks now. */
+        HELPER,
+
+        /** Refused in words ({@link #TOO_OLD}): a helper is installed and older than the verb, or unreadable. */
+        TOO_OLD,
+
+        /** Through the legacy grant of a machine with no helper installed. */
+        LEGACY
     }
 
     private PrivilegedHelper() {
@@ -158,17 +183,21 @@ public final class PrivilegedHelper {
         return "    " + verb.token() + ")";
     }
 
-    /** Whether the helper on the controller's own machine is installed and does what the verb asks now. */
-    public static boolean answersLocally(@NonNull Verb verb) {
+    /**
+     * How the controller's own machine runs a verb, the local twin of {@link #snippet}: a helper that does what the
+     * verb asks runs it, one installed and older refuses in words before anything runs, and only a machine with none
+     * keeps the legacy grant (F37: the local lanes fell back to the legacy argv, which an installer had revoked).
+     */
+    public static @NonNull Lane localLane(@NonNull Verb verb) {
         Path helper = Path.of(PATH);
         if (!Files.isExecutable(helper)) {
-            return false;
+            return Lane.LEGACY;
         }
         try {
             List<String> lines = Files.readAllLines(helper);
-            return lines.contains(dispatchArm(verb)) && versionIn(lines) >= verb.since();
+            return lines.contains(dispatchArm(verb)) && versionIn(lines) >= verb.since() ? Lane.HELPER : Lane.TOO_OLD;
         } catch (IOException unreadable) {
-            return false;
+            return Lane.TOO_OLD;
         }
     }
 
@@ -183,7 +212,8 @@ public final class PrivilegedHelper {
     }
 
     /**
-     * Asks the helper of the server a shell reaches for its version.
+     * Asks the helper of the server a shell reaches for its version, and whether sudo lets this controller run it: a
+     * helper sudo refuses answers with the version its file declares, read without it.
      *
      * @return null for a root shell, which needs no helper and says nothing of one
      * @throws IllegalStateException when the server gave no answer: an unreachable server is no missing helper
@@ -193,13 +223,17 @@ public final class PrivilegedHelper {
             return null;
         }
         String helper = HostShell.quote(PATH);
-        HostShell.Result result = shell.run("if [ -x " + helper + " ]; then sudo -n " + helper + " "
-            + Verb.HELPER_VERSION.token() + " 2>/dev/null || echo 1; else echo 0; fi");
+        HostShell.Result result = shell.run("if [ -x " + helper + " ]; then if sudo -n -l " + helper
+            + " >/dev/null 2>&1; then echo \"$(sudo -n " + helper + " " + Verb.HELPER_VERSION.token()
+            + " 2>/dev/null || echo 1) 1\"; else echo \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper
+            + " | head -n 1) 0\"; fi; else echo '0 1'; fi");
         String answer = result.text().trim();
-        if (!result.ok() || !answer.matches("\\d{1,6}")) {
+        if (!result.ok() || !answer.matches("(\\d{1,6})? ?[01]")) {
             throw new IllegalStateException("the server did not say which helper it has: " + answer);
         }
-        return new Standing(Integer.parseInt(answer));
+        String[] parts = answer.split(" ");
+        int installed = parts.length == 2 && !parts[0].isEmpty() ? Integer.parseInt(parts[0]) : 1;
+        return new Standing(installed, "1".equals(parts[parts.length - 1]));
     }
 
     /**

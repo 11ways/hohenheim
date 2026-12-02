@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.game.GameAsks;
 import be.elevenways.hohenheim.server.game.GamePackage;
@@ -14,6 +16,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -136,6 +139,43 @@ final class SnapshotInstant {
     }
 
     /**
+     * Refuses, before its saving is paused, a snapshot instant that would wait for the app to save into a folder at its
+     * size limit: it cannot save there, so the wait could only run out (R10 Q1: "did not say within 2m").
+     *
+     * @throws Violations {@code snapshot_folder_full} naming the folder, what it holds and its limit; nothing changed
+     */
+    static void requireSavable(@NonNull Row owner, @Nullable SnapshotPause pause) {
+        if (pause != SnapshotPause.PAUSED_SAVING) {
+            return;
+        }
+        GamePackage declared = GamePackages.of(owner);
+        GamePackage.Snapshot said = declared == null ? null : declared.snapshot();
+        if (said == null || !said.pauses()) {
+            return;
+        }
+        Microcopy full = fullWords(owner);
+        if (full != null) {
+            throw Violations.ofForm(full);
+        }
+    }
+
+    /** @return the words of a folder of the app at its size limit, null when none is */
+    private static @Nullable Microcopy fullWords(@NonNull Row owner) {
+        Integer id = owner.get(InstanceModel.ID);
+        InstanceVolumes.Full full = id == null ? null
+            : InstanceVolumes.fullFolder(id, HostModel.canonicalNameOf(owner.get(InstanceModel.HOST_ID)));
+        if (full == null) {
+            return null;
+        }
+        return HohenheimMicrocopy.VIOLATIONS.of("snapshot_folder_full")
+            .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
+            .withArg("volume", String.valueOf((Object) full.volume().get(InstanceVolumeModel.NAME)))
+            .withArg("code", String.valueOf(RecordCodes.codeUnjudged(InstanceVolumeModel.MODEL_ID,
+                String.valueOf((Object) full.volume().get(InstanceVolumeModel.ID)))))
+            .withArg("used", full.used()).withArg("limit", full.limit());
+    }
+
+    /**
      * Takes the snapshot inside the app's package's pause: its "before" lines, the wait for what the server says once
      * they took effect, the snapshot, then its "after" lines whatever the snapshot did.
      *
@@ -188,6 +228,11 @@ final class SnapshotInstant {
         // Null: the wait ran out reaching the console, so no line went and the server was never asked to pause.
         String refusal = heard == null ? "snapshot_pause_not_sent"
             : waitFor != null && !GamePatterns.finds(waitFor, heard) ? "snapshot_pause_unanswered" : null;
+        // A folder that filled up meanwhile is why it never said it saved: said as that, never as its silence.
+        Microcopy full = "snapshot_pause_unanswered".equals(refusal) ? fullWords(instance) : null;
+        if (full != null) {
+            throw Violations.ofForm(full);
+        }
         if (refusal != null) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(refusal)
                 .withArg("name", instance.get(InstanceModel.NAME))

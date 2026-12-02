@@ -1,11 +1,22 @@
 package be.elevenways.hohenheim.server.host;
 
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * The host check that says whether a server's privileged helper does what this controller asks of it: asked at start
@@ -44,6 +55,7 @@ public final class PrivilegedHelperCheck {
         }
         PreflightFinding.Found found = standing.missing()
             ? PreflightFinding.HELPER_MISSING.with("command", command)
+            : standing.ungranted() ? PreflightFinding.HELPER_UNGRANTED.with("command", command)
             : PreflightFinding.HELPER_OLDER.with("installed", standing.installed(), "needed",
                 PrivilegedHelper.VERSION, "command", command);
         return HostPreflight.Check.of(NAME, HostPreflight.STATUS_WARN, false, found);
@@ -75,5 +87,46 @@ public final class PrivilegedHelperCheck {
         if (local != null) {
             askAndStore(local);
         }
+    }
+
+    /** The name of a server read's line saying what its helper does. */
+    public static final String READ_LINE = "privileged helper";
+
+    /**
+     * What a server's read says of its helper: its stored check, asked again first, through the one ask Check
+     * again runs ({@link #askAndStore}), when it is older than the host facts' freshness
+     * ({@code capacity.facts_max_age_hours}, {@link HostPreflight#measuredRecently}) or was never asked (F37: the read
+     * said the answer of the last start).
+     *
+     * @return per server key its line; a root controller's server says nothing of a helper
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        if (ids.isEmpty()) {
+            return lines;
+        }
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
+            Row read = server;
+            Instant asked = HostPreflight.storedCheckAt(server, NAME);
+            if (asked == null || !HostPreflight.measuredRecently(asked)) {
+                askAndStore(server);
+                Row fresh = Models.get(HostModel.class).findById(server.get(HostModel.ID));
+                read = fresh == null ? server : fresh;
+            }
+            Microcopy finding = HostPreflight.storedFinding(read, NAME);
+            if (finding != null) {
+                lines.put(String.valueOf((Object) server.get(HostModel.ID)),
+                    List.of(new RecordReadLines.Line(READ_LINE, access.text(finding))));
+            }
+        }
+        return lines;
     }
 }

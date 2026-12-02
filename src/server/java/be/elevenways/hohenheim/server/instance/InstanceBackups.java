@@ -106,7 +106,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Portable, encrypted instance exports to a configured backup target, and their
@@ -146,6 +145,16 @@ public final class InstanceBackups {
      * @throws Violations naming the refusal or failure
      */
     public int backupNow(int instanceId) {
+        return backupNow(instanceId, true);
+    }
+
+    /**
+     * {@link #backupNow(int)}.
+     *
+     * @param keepsFailed whether a failed capture leaves its failed row, the evidence a backup nobody waits on is read
+     *                    by; a restore's fresh backup leaves none, its caller told why in its answer (R10 Q1)
+     */
+    private int backupNow(int instanceId, boolean keepsFailed) {
         // The capability gate BEFORE the target resolves: its violations name
         // the instance's backup-target configuration (and an SSH-era target adds the host's
         // admission state), which is operator information. Resolving first handed that
@@ -165,7 +174,7 @@ public final class InstanceBackups {
             throw Violations.ofForm(named == null ? noTarget(row)
                 : HohenheimMicrocopy.DATABASE.of("back_up_target_missing").withArg("target", named));
         }
-        return backupNow(instanceId, target.id(), BackupStorages.forTarget(target.id()));
+        return backupNow(instanceId, target.id(), BackupStorages.forTarget(target.id()), keepsFailed);
     }
 
     /**
@@ -249,9 +258,14 @@ public final class InstanceBackups {
      * nothing, and its caller is told (found 2026-11-30: a refused back_up left "You backed up" in the history).
      */
     public int backupNow(int instanceId, @Nullable Integer targetId, @NonNull StorageAdapter target) {
+        return backupNow(instanceId, targetId, target, true);
+    }
+
+    private int backupNow(int instanceId, @Nullable Integer targetId, @NonNull StorageAdapter target,
+                          boolean keepsFailed) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.BACKUPS);
         Row owner = requireRow(instanceId);
-        AtomicBoolean began = new AtomicBoolean();
+        Attempt attempt = new Attempt(keepsFailed);
         int backupId;
         try {
             if (InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))) {
@@ -259,15 +273,15 @@ public final class InstanceBackups {
                 // serving release a backup captures must be the one a finished converge left.
                 backupId = this.instances.operations().exclusive(instanceId,
                     InstanceOperationLock.Contention.QUEUE,
-                    () -> backupApplication(instanceId, targetId, target, began));
+                    () -> backupApplication(instanceId, targetId, target, attempt));
             } else {
                 backupId = this.instances.operations().exclusive(instanceId,
                     InstanceOperationLock.Contention.REFUSE,
                     () -> backupResolved(instanceId, targetId, target, requireRow(instanceId),
-                        this.instances.resolve(instanceId), false, began));
+                        this.instances.resolve(instanceId), false, attempt));
             }
         } catch (RuntimeException failed) {
-            if (began.get() || !(failed instanceof Violations || failed instanceof DomainRefusal)) {
+            if (attempt.began || !(failed instanceof Violations || failed instanceof DomainRefusal)) {
                 History.event(Models.get(InstanceModel.class), instanceId,
                     Change.fact(HohenheimActivityAction.BACKUP_FAILED, Map.of(HohenheimActivityAction.REASON_KEY,
                         String.valueOf(HohenheimViolations.reasonOf(failed)))));
@@ -281,7 +295,7 @@ public final class InstanceBackups {
 
     /** The application lane of {@link #backupNow}; the caller holds the application's lock. */
     private int backupApplication(int instanceId, @Nullable Integer targetId,
-                                  @NonNull StorageAdapter target, @NonNull AtomicBoolean began) {
+                                  @NonNull StorageAdapter target, @NonNull Attempt attempt) {
         Row owner = requireRow(instanceId);
         if (sourceUnreproducible(owner)) {
             throw Violations.ofForm(Objects.requireNonNull(backupRefusal(owner)));
@@ -294,14 +308,27 @@ public final class InstanceBackups {
         int[] result = new int[1];
         ApplicationReleases.inScopeUnchecked(instanceId, () -> result[0] =
             backupResolved(instanceId, targetId, target, owner,
-                this.instances.resolve(serving.get(InstanceModel.ID)), true, began));
+                this.instances.resolve(serving.get(InstanceModel.ID)), true, attempt));
         return result[0];
     }
 
-    /** @param began set once the capture begins: a throw before it is a refusal, one after it a failed backup */
+    /**
+     * One backup's attempt: whether its capture began (a throw before it is a refusal, one after it a failed backup),
+     * and whether a failure leaves a failed row ({@link #backupNow(int, boolean)}).
+     */
+    private static final class Attempt {
+
+        private final boolean keepsFailed;
+        private boolean began;
+
+        private Attempt(boolean keepsFailed) {
+            this.keepsFailed = keepsFailed;
+        }
+    }
+
     private int backupResolved(int instanceId, @Nullable Integer targetId,
                                StorageAdapter target, Row owner, Resolved resolved,
-                               boolean application, @NonNull AtomicBoolean began) {
+                               boolean application, @NonNull Attempt attempt) {
         int runtimeId = resolved.row().get(InstanceModel.ID);
         InstanceOperationGuard.requireOperable(owner);
         InstanceOperationGuard.requireOperable(resolved.row());
@@ -324,6 +351,11 @@ public final class InstanceBackups {
         if (application) {
             requireCoherentApplication(owner, resolved);
         }
+        // A folder at its size limit cannot take the save its game's pause waits for: refused before anything pauses,
+        // stops or is written, its words naming the folder (R10 Q1), never a wait that ran out.
+        SnapshotInstant.requireSavable(owner, SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning,
+            nativeSupport == null && (application || !volumes.isEmpty()),
+            !application && InstanceVolumes.declaresAny(instanceId)));
 
         String stamp = UtcStamp.now();
         Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
@@ -333,7 +365,7 @@ public final class InstanceBackups {
             ? measuredData(instanceId, resolved, support, volumes, application) : null);
         // The backup's duration starts here, its capture next; every row it writes keeps it, failed ones too.
         Instant started = Now.instant();
-        began.set(true);
+        attempt.began = true;
         BackupManifest.ApplicationEntry applicationEntry = null;
         ImageIdentity applicationImage = null;
         Map<String, Path> applicationFiles = new LinkedHashMap<>();
@@ -345,7 +377,7 @@ public final class InstanceBackups {
                     staging, applicationFiles);
             } catch (IOException | RuntimeException error) {
                 FileTrees.deleteQuietly(staging);
-                failedRow(instanceId, targetId, started, null, "Application source/image capture failed");
+                failedRow(attempt, instanceId, targetId, started, null, "Application source/image capture failed");
                 throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner,
                     new IOException("Application source/image capture failed", error));
             }
@@ -373,8 +405,8 @@ public final class InstanceBackups {
                 : InstanceModel.STATUS_STOPPED;
             payload = BackupManifest.PAYLOAD_INSTANCE_EXPORT;
             SnapshotInstant.Taken[] instant = new SnapshotInstant.Taken[1];
-            InstanceVolumes.Held held = heldAtInstant(instanceId, owner, resolved, wasRunning, serverName, instant,
-                targetId, started);
+            InstanceVolumes.Held held = heldAtInstant(attempt, instanceId, owner, resolved, wasRunning, serverName,
+                instant, targetId, started);
             taken = instant[0];
             try (InstanceVolumes.Held snapshots = held) {
                 InstanceMaintenanceWindow.run(this.instances, resolved,
@@ -394,7 +426,7 @@ public final class InstanceBackups {
                     });
             } catch (IOException | RuntimeException error) {
                 FileTrees.deleteQuietly(staging);
-                failedRow(instanceId, targetId, started, null, stored(captureWords(resolved.row(), error)));
+                failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(resolved.row(), error)));
                 if (error instanceof Violations refused) {
                     throw refused;
                 }
@@ -487,7 +519,7 @@ public final class InstanceBackups {
                             HohenheimViolations.reasonOf(restartFailed));
                     }
                     Microcopy notRestarted = notRestarted(restartFailed);
-                    failedRow(instanceId, targetId, started, null, stored(notRestarted));
+                    failedRow(attempt, instanceId, targetId, started, null, stored(notRestarted));
                     if (captureFailure != null) {
                         restartFailed.addSuppressed(captureFailure);
                     }
@@ -500,7 +532,8 @@ public final class InstanceBackups {
                 if (captureFailure != null) {
                     release(held[0]);
                     FileTrees.deleteQuietly(staging);
-                    failedRow(instanceId, targetId, started, null, stored(captureWords(owner, captureFailure)));
+                    failedRow(attempt, instanceId, targetId, started, null,
+                        stored(captureWords(owner, captureFailure)));
                 }
             }
             taken = pause == null && !holds ? null : new SnapshotInstant.Taken(pause,
@@ -513,7 +546,7 @@ public final class InstanceBackups {
                         cap));
                 } catch (IOException | RuntimeException error) {
                     FileTrees.deleteQuietly(staging);
-                    failedRow(instanceId, targetId, started, null, stored(captureWords(owner, error)));
+                    failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(owner, error)));
                     Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
                         "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, error)));
                     refused.initCause(error);
@@ -527,7 +560,7 @@ public final class InstanceBackups {
             requireWithinCap(owner, cap, captured, disks, hostVolumes);
         } catch (Violations outgrown) {
             FileTrees.deleteQuietly(staging);
-            failedRow(instanceId, targetId, started, null, stored(pastRoom(owner)));
+            failedRow(attempt, instanceId, targetId, started, null, stored(pastRoom(owner)));
             throw outgrown;
         }
 
@@ -613,10 +646,16 @@ public final class InstanceBackups {
                 Blast.log("BACKUP: could not remove partial artifact", key, ":",
                     HohenheimViolations.reasonOf(cleanupFailed));
             }
-            backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
-            backup.set(InstanceBackupModel.ERROR, HohenheimViolations.reasonOf(error));
-            backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
-            this.instances.operations().afterRelease(instanceId, () -> publish(backup));
+            if (attempt.keepsFailed) {
+                backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
+                backup.set(InstanceBackupModel.ERROR, HohenheimViolations.reasonOf(error));
+                backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
+                this.instances.operations().afterRelease(instanceId, () -> publish(backup));
+            } else {
+                // Nothing of it stays: its caller is answered why, and no failed row waits to be deleted.
+                Models.get(InstanceBackupModel.class).find()
+                    .where(InstanceBackupModel.ID.eq(backup.get(InstanceBackupModel.ID))).delete();
+            }
             if (error instanceof Violations refused) {
                 throw refused;
             }
@@ -1278,7 +1317,7 @@ public final class InstanceBackups {
             checked.run();
 
             // -- the fresh backup FIRST: its capture and archive are gone before the restore stages its own --------
-            int before = backupNow(instanceId);
+            int before = backupNow(instanceId, false);
             Map<String, Path> tars;
             Map<String, Path> hostTars;
             BackupArchive.Opened opened = openVerified(backup, target, staging);
@@ -1916,9 +1955,15 @@ public final class InstanceBackups {
     }
 
 
-    /** A FAILED row for an attempt that stored nothing, written once the instance's claim is let go. */
-    private void failedRow(int instanceId, @Nullable Integer targetId, @NonNull Instant started,
-                           @Nullable String key, @NonNull String error) {
+    /**
+     * A FAILED row for an attempt that stored nothing, written once the instance's claim is let go; none for an
+     * attempt that keeps no failed row.
+     */
+    private void failedRow(@NonNull Attempt attempt, int instanceId, @Nullable Integer targetId,
+                           @NonNull Instant started, @Nullable String key, @NonNull String error) {
+        if (!attempt.keepsFailed) {
+            return;
+        }
         Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
         backup.set(InstanceBackupModel.INSTANCE_ID, instanceId);
         backup.set(InstanceBackupModel.TARGET_ID, targetId);
@@ -1939,8 +1984,9 @@ public final class InstanceBackups {
      * @return the held snapshots, empty when it declares none
      * @throws Violations naming the backup's failure, its row written, when the stop, the snapshot or the start failed
      */
-    private InstanceVolumes.@NonNull Held heldAtInstant(int instanceId, @NonNull Row owner, @NonNull Resolved resolved,
-                                                        boolean wasRunning, @NonNull String serverName,
+    private InstanceVolumes.@NonNull Held heldAtInstant(@NonNull Attempt attempt, int instanceId, @NonNull Row owner,
+                                                        @NonNull Resolved resolved, boolean wasRunning,
+                                                        @NonNull String serverName,
                                                         SnapshotInstant.@Nullable Taken @NonNull [] taken,
                                                         @Nullable Integer targetId, @NonNull Instant started) {
         if (!InstanceVolumes.declaresAny(instanceId)) {
@@ -1968,7 +2014,7 @@ public final class InstanceBackups {
                     restartFailed.addSuppressed(failure);
                 }
                 Microcopy notRestarted = notRestarted(restartFailed);
-                failedRow(instanceId, targetId, started, null, stored(notRestarted));
+                failedRow(attempt, instanceId, targetId, started, null, stored(notRestarted));
                 Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
                     "instance_backup_failed", owner, null).withArg("reason", notRestarted));
                 refused.initCause(restartFailed);
@@ -1976,7 +2022,7 @@ public final class InstanceBackups {
             }
         }
         if (failure != null) {
-            failedRow(instanceId, targetId, started, null, stored(captureWords(owner, failure)));
+            failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(owner, failure)));
             Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
                 "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, failure)));
             refused.initCause(failure);
@@ -2078,14 +2124,8 @@ public final class InstanceBackups {
     }
 
     /**
-     * How many of the largest backups and dumps a refusal for room names one by one; the rest are summed, unless the
-     * rest is one that may be named, which is then named: naming it takes the room "1 more" would.
-     */
-    private static final int KEPT_NAMED = 5;
-
-    /**
-     * A refusal for room on a staging disk, ending in what this server keeps on that disk ({@link #keptBeside}), which
-     * a tool's caller reads in its own tool words (McpToolSurface.forTool words the sentences a message carries).
+     * A refusal for room on a staging disk, ending in what this server keeps on that disk ({@link #keptBeside}), in
+     * words true on a screen and to a tool's caller alike: each kept one deleted by its code (R10 Q2).
      */
     private static @NonNull Violations noRoom(@NonNull Microcopy words, @NonNull Path staging) {
         return Violations.ofForm(words.withArg("kept", keptBeside(staging)));
@@ -2094,7 +2134,8 @@ public final class InstanceBackups {
     /**
      * What this server keeps on the disk of a staging folder, as a refusal for room says it: the backups and dumps
      * stored in a folder of this server on that disk, largest first, each by its code and size where the work in
-     * flight may read it, the rest summed, with the way to delete them.
+     * flight may read it (every one, never "and 4 more": R10 Q2), the ones it may not read summed, with the way to
+     * delete them.
      *
      * AIDEV-NOTE: only what the records know (a storage's folder, a row's stored size), never a scan of the disk: what
      * else fills it (another program's files, an app's volumes) is not Hohenheim's to name.
@@ -2139,25 +2180,15 @@ public final class InstanceBackups {
         List<Microcopy> named = new ArrayList<>();
         int others = 0;
         long othersBytes = 0;
-        Kept extra = null;
         for (Kept one : kept) {
-            String code = named.size() <= KEPT_NAMED && ReadableRecords.readable(one.readModel(), one.readId())
+            String code = ReadableRecords.readable(one.readModel(), one.readId())
                 ? RecordCodes.codeUnjudged(one.model(), String.valueOf(one.id())) : null;
-            if (code != null && named.size() == KEPT_NAMED) {
-                // One past the bound: named only when nothing else is left to sum.
-                extra = one;
-                named.add(item(code, one));
-            } else if (code == null) {
+            if (code == null) {
                 others++;
                 othersBytes += one.bytes();
             } else {
                 named.add(item(code, one));
             }
-        }
-        if (extra != null && others > 0) {
-            named.removeLast();
-            others++;
-            othersBytes += extra.bytes();
         }
         if (others > 0) {
             named.add(HohenheimMicrocopy.VIOLATIONS.of("staging_kept_others").withArg("count", others)

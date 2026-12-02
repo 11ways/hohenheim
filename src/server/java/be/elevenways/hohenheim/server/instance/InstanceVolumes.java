@@ -940,6 +940,46 @@ public final class InstanceVolumes {
     }
 
     /**
+     * One declared folder at its size limit, read off its backend's own accounting: what no write, a game's save
+     * among them, goes into any more.
+     */
+    public record Full(@NonNull Row volume, long used, long limit) {
+    }
+
+    /** How close to its limit a folder counts as full: less room than one save of a running game writes. */
+    private static final long FULL_MARGIN_BYTES = 1024L * 1024;
+
+    /**
+     * The first declared folder of an owner that is full ({@link Full}); a folder without a limit never is.
+     *
+     * @return null when none is, or none could be measured
+     */
+    public static @Nullable Full fullFolder(int ownerInstanceId, @NonNull String serverName) {
+        VolumeOperations operations = null;
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            Long limit = volume.get(InstanceVolumeModel.QUOTA_BYTES);
+            String name = volume.get(InstanceVolumeModel.NAME);
+            if (limit == null || limit <= 0 || name == null) {
+                continue;
+            }
+            if (operations == null) {
+                operations = operationsFor(requireHost(serverName));
+            }
+            long used;
+            try {
+                used = operations.usage(hostPathFor(ownerInstanceId, name));
+            } catch (RuntimeException unmeasured) {
+                // A storage that cannot count its folders is never judged full here; its own lane says what it lacks.
+                continue;
+            }
+            if (used >= 0 && used + FULL_MARGIN_BYTES >= limit) {
+                return new Full(volume, used, limit);
+            }
+        }
+        return null;
+    }
+
+    /**
      * Create every declared volume of an owner on its host and unpack the captured contents into the ones named,
      * giving them to the kind's volume owner.
      *
@@ -1126,7 +1166,10 @@ public final class InstanceVolumes {
         return hosts.storageOf(requireHost(firstServer)).equals(hosts.storageOf(requireHost(secondServer)));
     }
 
-    /** Record what each volume currently occupies; never throws, the number is advisory. */
+    /**
+     * Records what each volume of one owner currently occupies, by its backend's own accounting; never throws, the
+     * number is advisory.
+     */
     public static void refreshUsage(int ownerInstanceId, @NonNull String serverName) {
         try {
             Row server = requireHost(serverName);
@@ -1148,6 +1191,25 @@ public final class InstanceVolumes {
         } catch (RuntimeException unreadable) {
             Blast.log("VOLUMES: could not refresh usage of instance", ownerInstanceId,
                 "-", unreadable.getMessage());
+        }
+    }
+
+    /**
+     * Records what every declared folder occupies, owner by owner: the folders' reading of the disk sweep
+     * ({@code ObserveInstanceDisk}), so a read says a folder's use from a stored fact and never measures a disk itself
+     * (R10 Q7: every folder read "not measured yet").
+     */
+    public static void refreshAllUsage() {
+        Set<Integer> owners = new LinkedHashSet<>();
+        for (Row volume : Models.get(InstanceVolumeModel.class).find().all()) {
+            owners.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
+        }
+        owners.remove(null);
+        if (owners.isEmpty()) {
+            return;
+        }
+        for (Row owner : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(List.copyOf(owners))).all()) {
+            refreshUsage(owner.get(InstanceModel.ID), HostModel.canonicalNameOf(owner.get(InstanceModel.HOST_ID)));
         }
     }
 

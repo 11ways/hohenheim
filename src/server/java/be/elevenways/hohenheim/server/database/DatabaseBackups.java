@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.diagnostic.FileTrees;
@@ -267,7 +268,12 @@ public final class DatabaseBackups {
             requireTargetRoom(target, name, previousBytes);
             requireRoom(staging, name, Math.multiplyExact(previousBytes, 2));
             String stamp = UtcStamp.now();
-            Path plain = service.backupToFile(name, staging, stamp, contention);
+            Path plain;
+            try {
+                plain = service.backupToFile(name, staging, stamp, contention);
+            } catch (ManagedDatabase.DumpEnded ended) {
+                throw dumpEnded(database, ended);
+            }
             DurableFiles.restrictToOwner(plain);
             String extension = plain.getFileName().toString().substring(stamp.length());
             // AIDEV-NOTE: the controller token leads (a target is shared infrastructure) and the row id is in the
@@ -394,6 +400,20 @@ public final class DatabaseBackups {
     }
 
     /**
+     * A dump its engine ended under it, in words naming the record serving it, never "(exit 128): " (R10 Q5); the
+     * engine's exit goes to the log.
+     */
+    private static @NonNull Violations dumpEnded(@NonNull Row database, ManagedDatabase.@NonNull DumpEnded ended) {
+        Blast.log("DUMP:", ended.getMessage());
+        EngineHost host = EngineHost.serving(database);
+        Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_dump_ended")
+            .withArg("name", String.valueOf((Object) database.get(DatabaseModel.NAME)))
+            .withArg("server", new OwnedInstances.Known(host.ownerModel(), host.ownerId(), host.name()).said()));
+        refused.initCause(ended);
+        return refused;
+    }
+
+    /**
      * {@link #backUp}, where a failure is logged and raised as the {@code BACKUP_FAILED} alert instead of thrown: one
      * database's failure never costs another its backup.
      *
@@ -417,8 +437,12 @@ public final class DatabaseBackups {
     /** Logs a failed dump and sends its alert, in the refusal's own words where it carries them. */
     private static void alert(@NonNull String name, @NonNull Exception e) {
         Blast.log("BACKUP: database", name, "failed:", e.getMessage());
-        // A refusal carrying the operator's words (the dump cap, its sizes worded) is read in them.
+        // A refusal carrying the operator's words (the dump cap, its sizes worded; a dump its engine ended) is read in
+        // them.
         Microcopy words = DumpOverCap.wordsOf(e);
+        if (words == null && e instanceof Violations refused && !refused.isEmpty()) {
+            words = refused.all().getFirst().message();
+        }
         Microcopy body = HohenheimMicrocopy.ALERT.of("database_backup_failed_body").withArg("name", name);
         Alerts.trySend(NotificationEvents.BACKUP_FAILED, Alerts.about(DatabaseModel.MODEL_ID, name),
             HohenheimMicrocopy.ALERT.of("database_backup_failed_subject").withArg("name", name),

@@ -23,7 +23,6 @@ import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.quota.QuotaExceeded;
 import be.elevenways.zenit.common.orm.quota.Quotas;
 import be.elevenways.zenit.common.validation.Violations;
-import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -448,8 +447,8 @@ public final class InstanceCapacity {
         long others = 0;
         int unnamed = 0;
         for (Row row : largest) {
-            String said = appSaid(row);
-            if (said == null) {
+            OwnedInstances.Known known = appSaid(row);
+            if (known == null) {
                 others += held.get(row);
                 unnamed++;
             } else {
@@ -457,7 +456,8 @@ public final class InstanceCapacity {
                 // one holder an operator may not expect.
                 boolean stopped = InstanceModel.STATUS_STOPPED.equals(row.get(InstanceModel.STATUS));
                 holders.add(HohenheimMicrocopy.VIOLATIONS.of(stopped ? "capacity_holder_stopped" : "capacity_holder")
-                    .withArg("app", said).withArg("booked", ByteUnit.MEGABYTE.bytes(held.get(row))));
+                    .withArg("app", known.name()).withArg("code", String.valueOf(known.code()))
+                    .withArg("booked", ByteUnit.MEGABYTE.bytes(held.get(row))));
             }
         }
         if (unnamed > 0) {
@@ -473,14 +473,13 @@ public final class InstanceCapacity {
             : HohenheimMicrocopy.VIOLATIONS.of("capacity_held_by").withArg("holders", List.copyOf(holders));
     }
 
-    /** @return an app by its code and name, null when the work in flight may not read it */
-    private static @Nullable String appSaid(@NonNull Row app) {
-        Integer id = app.get(InstanceModel.ID);
-        boolean readable = ReadableRecords.readable(InstanceModel.MODEL_ID, id);
-        if (!readable) return null;
-        String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
-        String name = String.valueOf((Object) app.get(InstanceModel.NAME));
-        return code == null ? name : code + " " + name;
+    /**
+     * @return an app as its reader knows it ({@link OwnedInstances#knownAs}: a database server's engine as that
+     *         server), null when the work in flight may not read that record
+     */
+    private static OwnedInstances.@Nullable Known appSaid(@NonNull Row app) {
+        OwnedInstances.Known known = OwnedInstances.knownAs(app);
+        return ReadableRecords.readable(known.model(), known.id()) ? known : null;
     }
 
     /** Per thread: host id -> memory a workload this thread is replacing is about to release. */

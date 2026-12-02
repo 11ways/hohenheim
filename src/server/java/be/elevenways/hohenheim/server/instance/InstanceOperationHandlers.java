@@ -267,6 +267,9 @@ public final class InstanceOperationHandlers {
             .handle(call -> {
                 List<String> backups = backupKeys(instanceId(call));
                 new InstanceService().destroyWithData(instanceId(call));
+                // Its record goes to the trash as every delete's does; its folders do not: said, never left to "moved
+                // to the trash" alone (R10 Q9).
+                OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("deleted_data_gone"));
                 tellBackupsKept(backups, call.access());
                 return null;
             });

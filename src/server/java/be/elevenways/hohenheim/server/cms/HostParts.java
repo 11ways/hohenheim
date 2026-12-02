@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.OptionMeter;
@@ -68,6 +69,7 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.widget.common.data.UsageData;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -145,6 +147,8 @@ public final class HostParts {
             HostOptions.refresh();
             return 1;
         });
+        // A server's read says what its privileged helper does, asked again when its answer is stale (F37).
+        RecordReadLines.register(HostModel.MODEL_ID, HostParts.class, PrivilegedHelperCheck::readLines);
     }
 
     /** THE glyph of a host: its panel's, and the one a host pick's option wears in its standing's tone. */

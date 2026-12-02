@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.HostPreflightReportView;
 import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.host.PreflightStatus;
@@ -10,10 +11,12 @@ import be.elevenways.hohenheim.server.cli.HostInstallerCommand;
 import be.elevenways.hohenheim.server.host.HostFact;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -33,7 +36,10 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Stream;
@@ -154,7 +160,7 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
         assertThat(say(HostPreflight.storedFinding(behind, PrivilegedHelperCheck.NAME), EN))
             .as("step 5: THE ASSERTION, the page's finding says it is older and how to bring it level")
             .contains("version 1, older than the version " + PrivilegedHelper.VERSION).contains(command);
-        String title = "The privileged helper on check-journey is missing or older than this Hohenheim";
+        String title = "The privileged helper on check-journey does not do what this Hohenheim asks of it";
         assertThat(AttentionCollector.hosts()).as("step 5: and the attention list says so")
             .anySatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
         HostPreflight.storeCheck(behind, PrivilegedHelperCheck.NAME,
@@ -163,6 +169,38 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
             .noneSatisfy(item -> assertThat(say(item.title(), EN)).isEqualTo(title));
         assertThat(PrivilegedHelperCheck.of(null, command)).as("step 5: a root controller says nothing of a helper")
             .isNull();
+
+        // 5b. (F37) A helper sudo refuses to run is said as its missing grant, with the command that grants it, never
+        //     as "older". Red on eb5e8894: a helper sudo refused read as version 1.
+        HostPreflight.Check ungranted = PrivilegedHelperCheck.of(
+            new PrivilegedHelper.Standing(PrivilegedHelper.VERSION, false), command);
+        assertThat(say(ungranted.found().words(), EN)).as("step 5b: THE ASSERTION, its grant is missing")
+            .contains("sudoers grant is missing").contains(command).doesNotContain("older");
+
+        // 5c. (F37) A server's read says what its helper does, asked again through Check again's own ask when the
+        //     stored answer is older than the host facts' freshness, never the stale answer of the last start. Red on
+        //     eb5e8894: a server's read said nothing of its helper.
+        int localId = HostModel.localHostId();
+        HostPreflight.storeCheck(Models.get(HostModel.class).findById(localId), PrivilegedHelperCheck.NAME,
+            PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(PrivilegedHelper.VERSION), command));
+        Map<String, Object> capabilities = new LinkedHashMap<>(RawValues.map(
+            (Object) Models.get(HostModel.class).findById(localId).get(HostModel.CAPABILITIES)));
+        Map<String, Object> checks = new LinkedHashMap<>(RawValues.map(capabilities.get(HostPreflight.CHECKS_KEY)));
+        Map<String, Object> stale = new LinkedHashMap<>(RawValues.map(checks.get(PrivilegedHelperCheck.NAME)));
+        stale.put("at", "2020-01-01T00:00:00Z");
+        checks.put(PrivilegedHelperCheck.NAME, stale);
+        capabilities.put(HostPreflight.CHECKS_KEY, checks);
+        Models.get(HostModel.class).find().where(HostModel.ID.eq(localId))
+            .assign(HostModel.CAPABILITIES, capabilities).updateAll();
+        Row local = Models.get(HostModel.class).findById(localId);
+        HostPreflight.Check live = PrivilegedHelperCheck.of(PrivilegedHelper.standing(HostShell.forHost(local)),
+            PrivilegedHelperCheck.levelCommand(local));
+        String read = HohenheimMcpTest.readLines(HostModel.MODEL_ID, localId, TenantConduits.operator())
+            .get(PrivilegedHelperCheck.READ_LINE);
+        assertThat(String.valueOf(read)).as("step 5c: THE ASSERTION, its read is what its helper says now")
+            .isEqualTo(live == null ? "null" : say(Objects.requireNonNull(live.found()).words(), EN));
+        // The shared world's own server keeps no answer of this journey's.
+        HostPreflight.storeCheck(Models.get(HostModel.class).findById(localId), PrivilegedHelperCheck.NAME, null);
     }
 
     @Test

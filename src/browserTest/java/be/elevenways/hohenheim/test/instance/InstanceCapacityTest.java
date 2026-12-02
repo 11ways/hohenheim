@@ -31,6 +31,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.quota.Quotas;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -431,8 +432,9 @@ class InstanceCapacityTest {
             assertThat(keyOf("step 1b: a stopped holder still fills the host", whileStopped))
                 .isEqualTo("host_capacity_reached");
             assertThat(HohenheimViolations.textOf(((Violations) whileStopped).all().get(0).message()))
-                .as("step 1b: the refusal names the stopped app and its share")
-                .contains(holder.get(InstanceModel.NAME) + " (stopped, 1 GB)")
+                .as("step 1b: the refusal names the stopped app by its name and code, and its share")
+                .contains(holder.get(InstanceModel.NAME) + " (" + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                    String.valueOf((Object) holder.get(InstanceModel.ID))) + ", stopped, 1 GB)")
                 .doesNotContain("{$");
 
             // 2. POSITIVE ANCHOR: the refusal is about the LAST megabyte, not about the

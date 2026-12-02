@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
@@ -1242,6 +1243,21 @@ public class DatabaseService extends DatasourceScoped {
     }
 
     /**
+     * Settles a dedicated database's status once its engine's data moved onto its folder, as a database server's
+     * ({@code DatabaseEngines.settleMoved}): a failed one is active again where the move started its engine, or where
+     * what failed it was that its data had not moved.
+     *
+     * @param started whether the move started the engine again
+     */
+    public void settleMoved(int recordId, boolean started) {
+        Row row = query(() -> model().findById(recordId));
+        if (row != null && DatabaseModel.STATUS_FAILED.equals(row.get(DatabaseModel.STATUS))
+                && (started || ContainerVolumeMoves.saysNotMoved(row.get(DatabaseModel.FAILURE_REASON)))) {
+            setStatus(recordId, DatabaseModel.STATUS_ACTIVE, null);
+        }
+    }
+
+    /**
      * {@link #setStatus} as the provisioning job's own outcome: the system's work of {@code DATABASE_PROVISION}, never
      * an action of whoever asked for the database, whose own history row is the create.
      *
@@ -1480,11 +1496,16 @@ public class DatabaseService extends DatasourceScoped {
         Row instance = DatabaseModel.isShared(row) || recordId == null ? null
             : query(() -> DatabaseInstances.owned(recordId));
         if (instance == null) {
-            // Shared, or not served yet (the handle lookup refuses that by name).
+            // Shared, or not served yet (the handle lookup refuses that by name). A shared record's work runs after
+            // any recreate of its server running now (a change, a restart), under the lock that recreate holds, so it
+            // never meets the engine half recreated (R10 Q5); a pending password is settled there too.
             Integer engineId = row.get(DatabaseModel.ENGINE_ID);
-            Row current = recordId == null || engineId == null || row.get(DatabaseModel.PENDING_PASSWORD) == null
-                || !DatabaseModel.isShared(row) ? row
-                : DatabaseEngines.underLock(engineId, () -> settlePending(requireRecord(recordId)).row());
+            Row current = recordId == null || engineId == null || !DatabaseModel.isShared(row) ? row
+                : DatabaseEngines.underLock(engineId, () -> {
+                    // Read again under the lock: a password change that landed during the wait is settled too.
+                    Row fresh = requireRecord(recordId);
+                    return fresh.get(DatabaseModel.PENDING_PASSWORD) == null ? fresh : settlePending(fresh).row();
+                });
             return work.run(current, hostOf(current));
         }
         try {

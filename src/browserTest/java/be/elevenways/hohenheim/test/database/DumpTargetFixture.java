@@ -171,6 +171,10 @@ public final class DumpTargetFixture implements AutoCloseable {
             if (name.startsWith("broken")) {
                 throw new IOException("pg_dump exited 1");
             }
+            if (name.startsWith("ended")) {
+                // The engine went away under the dump (recreated while it ran): its tool ended saying nothing.
+                throw new ManagedDatabase.DumpEnded("hohenheim-fixture-instance-32", 128);
+            }
             Files.createDirectories(directory);
             Path dump = directory.resolve(baseName + ".sql");
             StringBuilder sql = new StringBuilder(DUMP_SQL + this.counter.incrementAndGet() + ");\n");

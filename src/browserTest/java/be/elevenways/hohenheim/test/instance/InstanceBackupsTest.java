@@ -333,10 +333,9 @@ class InstanceBackupsTest {
                 .isEqualTo(2 * world + 2 * GIB);
 
             // 4d. The refusal names what this server keeps on that staging disk (the backups and dumps its records
-            //     store in a folder there), largest first, each by its code and size, and how to delete them: the
-            //     lists on a screen, the delete tool and its code to a tool's caller, in ONE refusal (brief F27, F31: the
-            //     tool's words reach the sentence the refusal carries). Six are all named, the sixth never hidden as
-            //     "1 more" (R7's R2); a seventh sums the last two.
+            //     store in a folder there), largest first, each by its code and size, and how to delete them: each by
+            //     its code, in words true on a screen and to a tool's caller alike (R10 Q2: a tool's caller was sent
+            //     to "the Backups and Database backups lists"). Every one is named, never "and 2 more" (R10 Q2).
             Row beside = Models.get(BackupTargetModel.class).createEmptyRow();
             beside.set(BackupTargetModel.NAME, "backup-kept-beside");
             beside.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
@@ -352,24 +351,24 @@ class InstanceBackupsTest {
             assertThat(roomless.all()).as("step 4d: one refusal").hasSize(1);
             Violation keptSaid = roomless.all().getFirst();
             String onScreen = say(keptSaid.message());
-            InOrder.assertThat(onScreen).as("step 4d: THE ASSERTION, the largest first, by code and size, and where to"
-                    + " delete them on a screen")
+            InOrder.assertThat(onScreen).as("step 4d: THE ASSERTION, the largest first, by code and size, and how to"
+                    + " delete them")
                 .contains("Free room there", keptCodes.get(0) + " (6 GB)", keptCodes.get(4) + " (2 GB)",
-                    keptCodes.get(5) + " (1 GB)",
-                    "delete what is no longer needed on the Backups and Database backups lists");
-            assertThat(onScreen).as("step 4d: THE ASSERTION, the sixth named, never \"1 more\"")
-                .doesNotContain("more");
-            assertThat(say(McpToolSurface.forTool(keptSaid.message()))).as("step 4d: THE ASSERTION, and to a tool's "
-                    + "caller the tool that deletes them")
-                .contains(keptCodes.get(0) + " (6 GB)").contains("with delete and its code")
+                    keptCodes.get(5) + " (1 GB)", "delete what is no longer needed, each by its code");
+            assertThat(onScreen).as("step 4d: the sixth named, never \"1 more\"").doesNotContain("more");
+            assertThat(say(McpToolSurface.forTool(keptSaid.message()))).as("step 4d: THE ASSERTION (R10 Q2), and to a"
+                    + " tool's caller in the same words, never a screen's list")
+                .contains(keptCodes.get(0) + " (6 GB)").contains("each by its code")
                 .doesNotContain("Database backups lists");
-            keptBackup(instanceId, beside, GIB);
+            String seventh = keptBackup(instanceId, beside, GIB);
             Violations seventhRefused = (Violations) catchThrowable(() -> InstanceBackups.captureCap(app, targetRoot,
                 GIB, null));
             assertThat(seventhRefused.all()).as("step 4d: a seventh, still one refusal").hasSize(1);
-            InOrder.assertThat(say(seventhRefused.all().getFirst().message()))
-                .as("step 4d: a seventh: five named, the last two summed")
-                .contains(keptCodes.get(4) + " (2 GB)", "2 more (2 GB)");
+            String seventhSaid = say(seventhRefused.all().getFirst().message());
+            assertThat(seventhSaid).as("step 4d: THE ASSERTION (R10 Q2), all seven named by their codes, none summed;"
+                    + " red on eb5e8894 (\"2 more (2 GB)\")")
+                .contains(keptCodes.get(4) + " (2 GB)", keptCodes.get(5) + " (1 GB)", seventh + " (1 GB)")
+                .doesNotContain("more");
             Models.get(InstanceBackupModel.class).find()
                 .where(InstanceBackupModel.TARGET_ID.eq(beside.get(BackupTargetModel.ID))).delete();
             Models.get(BackupTargetModel.class).delete(beside);

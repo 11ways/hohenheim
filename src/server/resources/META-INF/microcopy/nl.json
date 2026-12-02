@@ -6910,7 +6910,7 @@
     "scope": "violations"
   },
   "host_capacity_reached": {
-    "text": "Host '{$name}' heeft geen ruimte voor deze app: ze reserveert {$needed :bytes} en slechts {$free :bytes} van het geheugenbudget is vrij. {$held} Kies minder gereserveerd geheugen, verwijder of verklein een app die er geheugen inneemt, of laat een extra host toe.",
+    "text": "Server '{$name}' heeft geen ruimte voor deze app: ze reserveert {$needed :bytes} en slechts {$free :bytes} van het geheugenbudget is vrij. {$held} Kies minder gereserveerd geheugen, verwijder of verklein een app die er geheugen inneemt, of laat een extra server toe.",
     "scope": "violations"
   },
   "memory_reserved_above_maximum": {
@@ -6926,11 +6926,11 @@
     "scope": "violations"
   },
   "capacity_holder": {
-    "text": "{$app} ({$booked :bytes})",
+    "text": "{$app} ({$code}, {$booked :bytes})",
     "scope": "violations"
   },
   "capacity_holder_stopped": {
-    "text": "{$app} (gestopt, {$booked :bytes})",
+    "text": "{$app} ({$code}, gestopt, {$booked :bytes})",
     "scope": "violations"
   },
   "capacity_holders_other": {
@@ -13091,6 +13091,10 @@
     "text": "'{$name}' en de bijbehorende data zijn verwijderd",
     "scope": "instance"
   },
+  "deleted_data_gone": {
+    "text": "Zijn mappen en de gegevens erin zijn voorgoed verwijderd; alleen het record van de app ging naar de prullenbak.",
+    "scope": "instance"
+  },
   "environment_empty_project": {
     "text": "{$project} heeft nog geen omgevingen. Maak er hier een aan.",
     "scope": "instance"
@@ -18448,6 +18452,7 @@
   "finding_volume_accounting_on": {"text": "Zijn btrfs-volumemap {$root} telt wat elke map bevat, dus een groottelimiet wordt daartegen afgewogen.", "scope": "host_check"},
   "finding_volume_accounting_off": {"text": "Zijn btrfs-volumemap {$root} telt nog niets, dus hoeveel een map bevat is niet bekend en een groottelimiet daaronder wordt geweigerd tot het bekend is. Zet het aan met: {$command}", "scope": "host_check"},
   "finding_helper_older": {"text": "Zijn bevoorrechte helper is versie {$installed}, ouder dan versie {$needed} die deze Hohenheim ervan vraagt: wat alleen de nieuwere kan, wordt geweigerd tot hij bij is. Werk hem bij met: {$command}", "scope": "host_check"},
+  "finding_helper_ungranted": {"text": "Zijn bevoorrechte helper staat op de server, maar sudo laat deze Hohenheim hem niet uitvoeren: zijn sudoers-toelating ontbreekt, dus wat de helper nodig heeft, wordt geweigerd. Geef de toelating met: {$command}", "scope": "host_check"},
   "finding_nft_refused": {
     "text": "nftables weigerde een firewallwijziging: {$error}",
     "scope": "host_check"
@@ -19412,7 +19417,7 @@
     "text": "Zijn database {$name} is {$state}.",
     "scope": "app_health"
   },
-  "helper_behind": {"text": "De bevoorrechte helper op {$host} ontbreekt of is ouder dan deze Hohenheim", "scope": "attention_title"},
+  "helper_behind": {"text": "De bevoorrechte helper op {$host} doet niet wat deze Hohenheim ervan vraagt", "scope": "attention_title"},
   "volume_accounting_off": {"text": "De volumemap op {$host} telt niet wat zijn mappen bevatten", "scope": "attention_title"},
   "isolation_unenforced": [
     {
@@ -20593,6 +20598,7 @@
   "database_restore_failed_mixed_detail": {"text": "Het herstel van {$name} is halverwege mislukt: de database kan nu een mengeling bevatten van de herstelde back-up en haar vorige inhoud. Herstel de back-up van net ervoor, van {$before :datetime} (#{$dump}), om de database terug te zetten. {$reason}", "scope": "violations"},
   "database_restore_new_cleanup_failed_detail": {"text": "Het herstel in de nieuwe database {$name} is mislukt ({$reason}), en de half herstelde database kon niet verwijderd worden ({$cleanup}); verwijder ze voor je de naam opnieuw gebruikt.", "scope": "violations"},
   "database_busy": {"text": "Er loopt al een back-up, herstel of inrichting van deze database; probeer het opnieuw zodra die klaar is.", "scope": "violations"},
+  "database_dump_ended": {"text": "De dump van {$name} stopte voor hij klaar was: {$server}, de server die hem draait, antwoordde niet meer terwijl hij liep, zoals tijdens een herstart of een wijziging. Er werd niets bewaard; maak opnieuw een back-up zodra die server weer werkt.", "scope": "violations"},
   "database_dump_whole_server": {"text": "Een dump gemaakt met --create of pg_dumpall kan niet in een enkele database hersteld worden.", "scope": "violations"},
   "database_dump_whole_server_detail": {"text": "De dump voor {$name} maakt of verbindt met een eigen database ({$statement}): een dump gemaakt met --create, pg_dumpall of mysqldump --databases kan niet in een enkele database hersteld worden. Dump die ene database zonder die opties; er werd niets gewijzigd.", "scope": "violations"},
   "database_staging_unsafe": {"text": "De tijdelijke map voor dumps kan niet tot haar eigenaar beperkt worden.", "scope": "violations"},
@@ -21225,7 +21231,7 @@
   "mcp_tool_database_dump_restore": {"text": "Herstelt een databasedump. De code van een bewaarde dump (DD41): in een nieuwe eigen database met de naam name op de server van haar bron, of met in_place over haar brondatabase na een verse dump ervan. De code van een database (DB12) met in_place, app of address, en path: laadt een elders gemaakte dump (gewoon of .gz, een pg_dump of mysqldump van een database, daar gezet via SFTP) uit die bestanden over de database, na een verse dump ervan. Ter plaatse kan niet ongedaan worden, behalve door die verse dump te herstellen. Alleen beheerders. Antwoordt een RUN-code: volg die met run_read.", "scope": "hohenheim"},
   "mcp_code_database_dump": {"text": "De code van de bewaarde dump (DD41), of de code van de database (DB12) waarin een dumpbestand hersteld wordt.", "scope": "hohenheim"},
   "mcp_in_place_dump": {"text": "Waar vervangt de inhoud van de database na een verse dump, nodig bij de code van een database; onwaar herstelt een bewaarde dump in name.", "scope": "hohenheim"},
-  "mcp_tool_snapshot_restore": {"text": "Zet een snapshot terug: elk volume van de app wordt vervangen door de inhoud van de snapshot, dus bestanden die sindsdien geschreven werden, gaan verloren. De app wordt intussen gestopt en een draaiende app start daarna opnieuw; een herstel dat halverwege mislukt, laat de app in fout achter, niet gestart. Dit kan niet ongedaan worden; maak eerst een nieuwe snapshot als wat er nu staat belangrijk is. Een onvolledige snapshot wordt geweigerd. Antwoordt dat de snapshot teruggezet werd.", "scope": "hohenheim"},
+  "mcp_tool_snapshot_restore": {"text": "Zet een snapshot terug: elk volume van de app wordt vervangen door de inhoud van de snapshot, dus bestanden die sindsdien geschreven werden, gaan verloren. De app wordt intussen gestopt en een draaiende app start daarna opnieuw; een herstel dat halverwege mislukt, zet de gegevens van de app terug zoals ze waren en start hem opnieuw als hij draaide (de eigen snapshot van een virtuele machine of systeemcontainer is de uitzondering: een mislukking daar laat hem in fout achter, niet gestart). Dit kan niet ongedaan worden; maak eerst een nieuwe snapshot als wat er nu staat belangrijk is. Een onvolledige snapshot wordt geweigerd. Antwoordt dat de snapshot teruggezet werd.", "scope": "hohenheim"},
   "mcp_code_snapshot_restore": {"text": "De snapshot om terug te zetten (SN14).", "scope": "hohenheim"},
   "mcp_tool_app_move": {"text": "Verplaatst een app koud naar een andere server: ze stopt, haar container en volumes verhuizen, en ze start op de nieuwe server. Alleen beheerders. Geweigerd als de app bezig is, al op die server staat, van een soort is die niet kan verhuizen, aan een game-adres gebonden is, een poort van haar server publiceert, installatiemedia of apparaten heeft die de servers niet kunnen meenemen, haar image van een andere app haalt, een database gebruikt die op haar oude server draait (ontkoppel die eerst), of als de doelserver haar niet kan opnemen. Antwoordt op welke server ze nu draait.", "scope": "hohenheim"},
   "mcp_code_app_move": {"text": "De app om te verplaatsen (AP12).", "scope": "hohenheim"},
@@ -22533,10 +22539,10 @@
   "instance_backup_past_room": {"text": "De gegevens van {$name} zijn groter dan de werkmap {$folder} kan houden terwijl een back-up gemaakt wordt (tweemaal de gegevens: wat vastgelegd wordt, en het versleutelde archief ernaast; nu {$free :bytes} vrij). Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen).", "scope": "violations"},
   "instance_backup_no_room_for_data": {"text": "{$name} wordt niet geback-upt en blijft draaien: een back-up van zijn {$data :bytes} heeft {$needed :bytes} vrij nodig in de werkmap {$folder} (wat vastgelegd wordt, het versleutelde archief ernaast, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij: {$short :bytes} te weinig. Maak daar ruimte vrij, of vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen). {$kept}", "scope": "violations"},
   "backup_restore_in_place_no_room": {"text": "{$name} wordt niet hersteld en blijft draaien: {$backup} ter plaatse herstellen heeft op zijn volst {$needed :bytes} vrij nodig in de werkmap {$folder} (eerst een verse back-up van zijn {$data :bytes}, dan het archief van {$archive :bytes} en de {$restored :bytes} die het uitpakt, elk opgeruimd voor het volgende, en {$reserve :bytes} dat vrij blijft), en daar is nu {$free :bytes} vrij: {$short :bytes} te weinig. Maak daar ruimte vrij, vraag de beheerder van de host om staging_path naar een grotere schijf te laten wijzen (alleen die kan het wijzigen), of herstel naar een nieuwe app. {$kept}", "scope": "violations"},
-  "staging_kept": [{"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is op de lijsten Back-ups en Databaseback-ups.", "scope": "violations"}, {"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is met delete en zijn code.", "scope": "violations", "target": "tool"}],
+  "staging_kept": {"text": "Op die schijf houdt deze server {$kept}, grootste eerst; verwijder wat niet meer nodig is, elk met zijn code.", "scope": "violations"},
   "staging_kept_nothing": {"text": "Hohenheim houdt geen back-up of dump op die schijf.", "scope": "violations"},
   "staging_kept_item": {"text": "{$code} ({$size :bytes})", "scope": "violations"},
-  "staging_kept_others": {"text": ".match {$count :integer}\none {{nog 1 ({$size :bytes})}}\n* {{nog {$count :integer} ({$size :bytes})}}", "scope": "violations"},
+  "staging_kept_others": {"text": ".match {$count :integer}\none {{nog 1 die u niet mag lezen ({$size :bytes})}}\n* {{nog {$count :integer} die u niet mag lezen ({$size :bytes})}}", "scope": "violations"},
   "role_off": {"text": "Deze server bedient dat niet: zijn rol staat hier uit ({$settings}). Een beheerder zet ze aan in de instellingen, onder Rollen; dat werkt na een herstart.", "scope": "violations"},
   "app_files_way_sftp": {"text": ".match {$own :string}\ntrue {{Grote bestanden gaan erin via SFTP: {$host}, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, en de sleutel waarmee je nu aanroept is er een, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}\n* {{Grote bestanden gaan erin via SFTP: {$host}, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}", "scope": "hohenheim"},
   "app_files_way_sftp_here": {"text": ".match {$own :string}\ntrue {{Grote bestanden gaan erin via SFTP: het eigen adres van deze server, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, en de sleutel waarmee je nu aanroept is er een, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}\n* {{Grote bestanden gaan erin via SFTP: het eigen adres van deze server, poort {$port}, gebruiker {$user}; het wachtwoord is een API-sleutel met de scopes {$scopes}, of meld je aan met een SSH-sleutel van het account. Eén bestand gaat tot {$max :bytes}; een .tar.gz die daar staat, pak je uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}", "scope": "hohenheim"},
@@ -22634,6 +22640,7 @@
   "snapshot_taken_paused_saving": {"text": "Het opslaan werd gepauzeerd voor de snapshot en daarna hervat; hij bleef draaien.", "scope": "instance_backup"},
   "snapshot_taken_stopped": {"text": "Hij werd {$took :duration style=hours precision=second} gestopt voor de snapshot en daarna opnieuw gestart.", "scope": "instance_backup"},
   "snapshot_pause_unanswered": {"text": "{$name} zei niet binnen {$within :duration style=hours precision=second} dat het opslaan gepauzeerd was ({$lines}), dus werd er geen snapshot genomen; het opslaan werd hervat.", "scope": "violations"},
+  "snapshot_folder_full": [{"text": "{$name} blijft draaien en er werd niets gewijzigd: zijn map {$volume} ({$code}) bevat {$used :bytes} van zijn limiet van {$limit :bytes}, dus kan hij niet opslaan, en zijn snapshot wacht tot hij opgeslagen heeft. Verhoog de limiet van de map op zijn tabblad Volumes en probeer het opnieuw.", "scope": "violations"}, {"text": "{$name} blijft draaien en er werd niets gewijzigd: zijn map {$volume} ({$code}) bevat {$used :bytes} van zijn limiet van {$limit :bytes}, dus kan hij niet opslaan, en zijn snapshot wacht tot hij opgeslagen heeft. Verhoog de limiet met volume_set code={$code} en probeer het opnieuw.", "scope": "violations", "target": "tool"}],
   "snapshot_resume_failed": {"text": "Het opslaan van {$name} kon na de snapshot niet hervat worden ({$reason}): stuur nu {$lines} naar zijn console, anders worden zijn wijzigingen niet opgeslagen.", "scope": "violations"},
   "volume_in_place_fixed": {"text": "Volume {$name} zegt al of zijn bestanden ter plaatse overschreven worden, en zijn map kan bestanden bevatten die de wijziging niet zou bereiken. Maak een nieuw volume met de gewenste markering en kopieer de bestanden erin.", "scope": "violations"},
   "volume_limit_below_used": {"text": "Volume {$name} bevat nu {$used :bytes}, meer dan een groottelimiet van {$limit :bytes}: het zou meteen niet meer kunnen schrijven. Er is niets gewijzigd. Geef het een limiet van minstens {$used :bytes}, of verwijder er eerst bestanden uit.", "scope": "violations"},

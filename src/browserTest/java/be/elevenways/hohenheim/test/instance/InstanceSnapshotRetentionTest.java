@@ -399,6 +399,17 @@ class InstanceSnapshotRetentionTest {
                 beforeThisProcess);
             int live = snapshotRow(instanceId, InstanceSnapshotModel.STATUS_CAPTURING, liveDir.toString(), null,
                 null);
+            // (R10 Q8) An app's folder of the snapshot root an earlier release left empty, and one still holding a
+            // payload.
+            Path snapshotRoot = Path.of(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.SNAPSHOT_PATH));
+            Path emptyLeft = snapshotRoot.resolve("instance-" + (instanceId + 100_000));
+            Path stillHolding = snapshotRoot.resolve("instance-" + (instanceId + 100_001));
+            try {
+                Files.createDirectories(emptyLeft);
+                Files.createDirectories(stillHolding.resolve("20261001-1"));
+            } catch (IOException impossible) {
+                throw new IllegalStateException(impossible);
+            }
 
             // 2. The settle, under the identity ServerMain declares for its boot recovery jobs.
             ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.BOOT, snapshots::recoverInterrupted);
@@ -435,6 +446,10 @@ class InstanceSnapshotRetentionTest {
                     .get(InstanceSnapshotModel.STATUS))
                 .as("step 2: and it still reads capturing")
                 .isEqualTo(InstanceSnapshotModel.STATUS_CAPTURING);
+            assertThat(List.of(Files.exists(emptyLeft), Files.exists(stillHolding)))
+                .as("step 2: THE ASSERTION (R10 Q8), the empty folder an earlier release left is gone, the one holding"
+                    + " a payload stays; red on eb5e8894")
+                .containsExactly(false, true);
 
             // 3. The settle's stamp names the system's boot work, never an anonymous writer or an account.
             assertThat(HistoryTestSupport.recordsOptional())

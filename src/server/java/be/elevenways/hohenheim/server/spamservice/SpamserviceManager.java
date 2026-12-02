@@ -882,13 +882,17 @@ public final class SpamserviceManager {
             return;
         }
 
-        // The narrow helper when the installer put one here; the legacy chown grant otherwise.
+        // The narrow helper when the installer put one here, refused in words when it is older than this verb (the
+        // installer revoked the broad grant); the legacy chown grant only where no helper is installed.
         // AIDEV-NOTE: bounded and drained concurrently (Subprocess). An inline readAllBytes
         // followed by an unbounded waitFor held the lifecycle thread forever behind a sudo
         // that hung, and no later start, stop or restart could run.
-        ProcessOutcome result = SystemUsers.withEnvironment(
-                Subprocess.of(PrivilegedHelper.answersLocally(PrivilegedHelper.Verb.SPAMSERVICE_OWN)
-                    ? helperOwnershipCommand(path) : ownershipCommand(path, runAs)),
+        List<String> command = switch (PrivilegedHelper.localLane(PrivilegedHelper.Verb.SPAMSERVICE_OWN)) {
+            case HELPER -> helperOwnershipCommand(path);
+            case TOO_OLD -> throw new IOException(PrivilegedHelper.TOO_OLD);
+            case LEGACY -> ownershipCommand(path, runAs);
+        };
+        ProcessOutcome result = SystemUsers.withEnvironment(Subprocess.of(command),
                 SystemUsers.safeEnvironment(System.getProperty("user.home")))
             .mergeStderr()
             .collectStdout(8_192)

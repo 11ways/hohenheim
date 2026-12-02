@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
 import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
@@ -334,6 +335,18 @@ class InstanceVolumesTest {
                 .contains("journey").contains("not known yet").contains("Nothing was changed");
             assertThat(volumes.findById(created.value()).get(InstanceVolumeModel.QUOTA_BYTES))
                 .as("step 5d: the stored limit stays").isEqualTo(128L * 1024L * 1024L);
+
+            // 5e. (R10 Q7) The disk sweep records what the folder holds by its backend's own accounting, so its read
+            //     says its use against its limit instead of "not measured yet", and never measures a disk itself.
+            //     Red on eb5e8894: nothing measured a folder, its read kept step 2's stored 17 bytes.
+            ObserveInstanceDisk.sweep();
+            Row measured = volumes.findById(created.value());
+            assertThat(List.of(String.valueOf((Object) measured.get(InstanceVolumeModel.USED_BYTES)),
+                    measured.get(InstanceVolumeModel.OBSERVED_AT) != null))
+                .as("step 5e: THE ASSERTION, its use stored as its storage counts it")
+                .containsExactly(String.valueOf(2L * 1024 * 1024), true);
+            assertThat(MicrocopyText.say(InstanceVolumes.useWords(measured))).as("step 5e: its read says it")
+                .doesNotContain("not measured");
 
             // 6. A volume declared overwritten in place (no copy-on-write) on a btrfs host: its folder is made so
             //    before its first file, and its read and row say it.

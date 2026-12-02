@@ -194,13 +194,18 @@ public interface NftRunner {
         @Override
         public @NonNull Result run(@NonNull List<String> nftArgs, @Nullable String stdin) {
             HelperCall call = HelperCall.of(nftArgs, stdin);
-            if (PrivilegedHelper.answersLocally(call.verb())) {
-                return Result.of(PrivilegedHelper.argv(call.verb(),
-                    call.args().toArray(String[]::new)), call.stdin(), COMMAND_TIMEOUT_SECONDS);
-            }
-            List<String> argv = new ArrayList<>(List.of("/usr/bin/sudo", "-n", "--", "nft"));
-            argv.addAll(nftArgs);
-            return Result.of(argv, stdin, COMMAND_TIMEOUT_SECONDS);
+            return switch (PrivilegedHelper.localLane(call.verb())) {
+                case HELPER -> Result.of(PrivilegedHelper.argv(call.verb(), call.args().toArray(String[]::new)),
+                    call.stdin(), COMMAND_TIMEOUT_SECONDS);
+                // Refused in words before anything runs, as the ssh lane's snippet refuses it: the installer revoked
+                // the legacy grant when it installed the helper.
+                case TOO_OLD -> new Result(1, "", PrivilegedHelper.TOO_OLD);
+                case LEGACY -> {
+                    List<String> argv = new ArrayList<>(List.of("/usr/bin/sudo", "-n", "--", "nft"));
+                    argv.addAll(nftArgs);
+                    yield Result.of(argv, stdin, COMMAND_TIMEOUT_SECONDS);
+                }
+            };
         }
     }
 }

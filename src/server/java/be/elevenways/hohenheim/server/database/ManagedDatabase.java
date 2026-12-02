@@ -1453,6 +1453,20 @@ public class ManagedDatabase {
     }
 
     /**
+     * A dump whose tool ended before it finished without a word on its errors: its engine went away under it, as it
+     * does while it is restarted or made again (R10 Q5, "failed (exit 128): ").
+     *
+     * AIDEV-NOTE: its message is the diagnostic, for the log; the reader is told in words where the record serving it
+     * is known (DatabaseBackups.dumpEnded), never the exit code.
+     */
+    public static final class DumpEnded extends IOException {
+
+        public DumpEnded(@NonNull String handle, int exit) {
+            super("Database backup of '" + handle + "' ended with exit " + exit + " and said nothing");
+        }
+    }
+
+    /**
      * The cap refusal for a dump whose size is KNOWN before any byte is transferred: it
      * names the number an operator has to set, and no transfer was started.
      */
@@ -1509,6 +1523,9 @@ public class ManagedDatabase {
                             DatabaseBackups.DUMP_FREE_RESERVE_BYTES)) {
                         result = docker.execStreamed(handle, engine.dumpCommand(user, database),
                             engine.dumpEnv(password), out, maxDumpBytes());
+                    }
+                    if (result.exitCode() != 0 && result.stderr().isBlank()) {
+                        throw new DumpEnded(handle, result.exitCode());
                     }
                     if (result.exitCode() != 0) {
                         throw new IOException("Database backup of '" + handle + "' failed (exit "

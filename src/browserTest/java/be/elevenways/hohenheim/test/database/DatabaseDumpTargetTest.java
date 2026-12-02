@@ -6,10 +6,12 @@ import be.elevenways.zenit.test.support.PrivateNetworkBootFixture;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.HohenheimCounts;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
@@ -46,6 +48,7 @@ import be.elevenways.zenit.common.validation.Proposal;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
@@ -114,6 +117,7 @@ class DatabaseDumpTargetTest {
         Row shop = DumpTargetFixture.databaseRow("dumpshop", DatabaseModel.ENGINE_POSTGRES);
         Row broken = DumpTargetFixture.databaseRow("brokendump", DatabaseModel.ENGINE_POSTGRES);
         Row bulky = DumpTargetFixture.databaseRow("bulkyshop", DatabaseModel.ENGINE_POSTGRES);
+        Row ended = DumpTargetFixture.databaseRow("endeddump", DatabaseModel.ENGINE_POSTGRES);
         Integer shopId = shop.get(DatabaseModel.ID);
         Integer previousRetention = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_RETENTION);
         try {
@@ -230,6 +234,27 @@ class DatabaseDumpTargetTest {
                 assertThat((String) failed.get(DatabaseDumpModel.ERROR)).contains("pg_dump exited 1");
                 assertThat(DatabaseBackups.stored(broken.get(DatabaseModel.ID))).as("step 4: never listed").isEmpty();
 
+                // 4b. (R10 Q5) A dump its engine ended under it, saying nothing (it was recreated while the dump ran):
+                //     answered and recorded in a sentence naming the database and the server that runs it, never
+                //     "failed (exit 128): ". Red on eb5e8894.
+                Throwable cutOff = catchThrowable(() -> DatabaseBackups.backUp(service, "endeddump",
+                    InstanceOperationLock.Contention.QUEUE));
+                String endedCode = RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID,
+                    String.valueOf((Object) ended.get(DatabaseModel.ID)));
+                assertThat(cutOff instanceof Violations words ? MicrocopyText.say(words.all().getFirst().message())
+                        : String.valueOf(cutOff))
+                    .as("step 4b: THE ASSERTION, the database and the server that runs it, in a sentence")
+                    .contains("The dump of endeddump stopped before it finished")
+                    .contains("endeddump (" + endedCode + ")").doesNotContain("exit").doesNotContain("hohenheim-");
+                Row endedRow = Models.get(DatabaseDumpModel.class).find()
+                    .where(DatabaseDumpModel.DATABASE_ID.eq(ended.get(DatabaseModel.ID))).first();
+                assertThat(List.of(String.valueOf((Object) endedRow.get(DatabaseDumpModel.STATUS)),
+                        HohenheimViolations.storedText(String.valueOf((Object) endedRow.get(DatabaseDumpModel.ERROR)))))
+                    .as("step 4b: its row failed, its reason the same sentence")
+                    .satisfies(row -> assertThat(row.get(0)).isEqualTo(BackupStatus.FAILED.key()))
+                    .satisfies(row -> assertThat(row.get(1)).contains("stopped before it finished")
+                        .doesNotContain("exit"));
+
                 // 5. A dump of another kind is refused before anything is dumped or overwritten.
                 setEngine(dumpId, DatabaseModel.ENGINE_REDIS);
                 long rowsBefore = Models.get(DatabaseDumpModel.class).find().count();
@@ -330,6 +355,7 @@ class DatabaseDumpTargetTest {
             Models.get(DatabaseDumpModel.class).find().delete();
             Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("dumpshop")).delete();
             Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("brokendump")).delete();
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("endeddump")).delete();
             Models.get(DatabaseModel.class).find().where(DatabaseModel.NAME.eq("bulkyshop")).delete();
         }
     }

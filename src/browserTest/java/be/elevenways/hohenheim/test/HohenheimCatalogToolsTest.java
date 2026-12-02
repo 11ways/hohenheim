@@ -448,6 +448,10 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                 .isFalse();
             assertThat(gone.text()).as("step 6c: the delete's plain answer, no refusal beside it")
                 .contains("moved to the trash").doesNotContain("published_ports").doesNotContainIgnoringCase("error");
+            assertThat(gone.text()).as("step 6c: THE ASSERTION (R10 Q9), and that its data is gone, not in the trash;"
+                    + " red on eb5e8894")
+                .contains("Its folders and the data in them are deleted for good; only the app's record went to the"
+                    + " trash.");
             assertThat(new InstanceVariables().ownValuesFor(sizedId)).as("step 6c: its variables went with it")
                 .isEmpty();
 

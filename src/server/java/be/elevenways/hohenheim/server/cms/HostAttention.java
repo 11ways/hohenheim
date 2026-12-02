@@ -132,10 +132,10 @@ public final class HostAttention {
     }
 
     /**
-     * The host checks that raise a warning item of their own, each with its attention title: a privileged helper
-     * missing or older than this controller ({@link PrivilegedHelperCheck}), and a btrfs volume root that counts
-     * nothing ({@link VolumeBackends#ACCOUNTING_CHECK}). Each finding names the command that clears it; a server that
-     * stores no such check (a root controller, another filesystem) raises nothing.
+     * The host checks that raise a warning item of their own, each with its attention title: a privileged helper that
+     * does not do what this controller asks of it ({@link PrivilegedHelperCheck}: missing, older or ungranted), and a
+     * btrfs volume root that counts nothing ({@link VolumeBackends#ACCOUNTING_CHECK}). Each finding names the command
+     * that clears it; a server that stores no such check (a root controller, another filesystem) raises nothing.
      */
     private static final Map<String, String> WARNING_CHECKS = Map.of(
         PrivilegedHelperCheck.NAME, "helper_behind",

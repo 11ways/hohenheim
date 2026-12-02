@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
@@ -82,6 +84,7 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
@@ -828,16 +831,42 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     String.valueOf((Object) unchanged.get(DatabaseEngineModel.STATUS))))
                 .as("step 9: and nothing of it changed")
                 .containsExactly("null", DatabaseModel.STATUS_ACTIVE);
+
+            // 9b. (R10 Q2, Q3) Its server read failed with the reason its refused change left (its data not moved
+            //     yet), and a move the daemon refuses: answered in a sentence naming the server by its name and code,
+            //     never its engine's app name or the daemon's own text; its named volume stays. Red on eb5e8894:
+            //     "Moving the volumes of dbengine-... failed, its Docker named volumes kept: the daemon refuses ...".
+            DatabaseEngines.setStatus(serverId, DatabaseModel.STATUS_FAILED, StoredRefusalWords.line(
+                HohenheimMicrocopy.VIOLATIONS.of("database_server_volumes_not_moved")
+                    .withArg("name", PREFIX + "kept-server").withArg("code", serverCode)
+                    .withArg("operation", "Move volumes")));
+            daemon.failNextCreate(new IOException("the daemon refuses this create"));
+            Throwable failedMove = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                    DatabaseParts.MOVE_ENGINE_VOLUMES, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TestAccessContexts.allAllowed())
+                .subjects(List.of(Models.get(DatabaseEngineModel.class).findById(serverId)))).value());
+            assertThat(failedMove instanceof Violations words ? MicrocopyText.say(words.all().getFirst().message())
+                    : String.valueOf(failedMove))
+                .as("step 9b: THE ASSERTION, a sentence naming the server by its name and code")
+                .contains(PREFIX + "kept-server (" + serverCode + ")").doesNotContain("dbengine-")
+                .doesNotContain("the daemon refuses");
+            assertThat(daemon.hasVolume(LEGACY_SERVER_VOLUME)).as("step 9b: its named volume stays").isTrue();
             Object serverMoved = OperationPipeline.invoke(OperationRequest.of(DatabaseParts.MOVE_ENGINE_VOLUMES,
                     CmsPlacementSurface.ADMIN_ACTION)
                 .caller(TestAccessContexts.allAllowed())
-                .subjects(List.of(unchanged))).value();
+                .subjects(List.of(Models.get(DatabaseEngineModel.class).findById(serverId)))).value();
             assertThat(((InstanceOperations.VolumesMoved) serverMoved).volumes())
                 .as("step 9: moved by the server's code").containsExactly(DatabaseContainerKind.DATA_FOLDER);
             assertThat(List.of(daemon.hasVolume(LEGACY_SERVER_VOLUME),
                     String.valueOf(daemon.filesOf(FakeDockerDaemon.handleOf(serverEngine))
                         .text(POSTGRES_DATA + "/PG_VERSION"))))
                 .as("step 9: its named volume gone, its files on its folder").containsExactly(false, "17\n");
+            Row settled = Models.get(DatabaseEngineModel.class).findById(serverId);
+            assertThat(List.of(String.valueOf((Object) settled.get(DatabaseEngineModel.STATUS)),
+                    String.valueOf((Object) settled.get(DatabaseEngineModel.FAILURE_REASON))))
+                .as("step 9: THE ASSERTION (R10 Q4), moved, its failed status and its stale reason are gone; red on"
+                    + " eb5e8894")
+                .containsExactly(DatabaseModel.STATUS_ACTIVE, "null");
             assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
                     .get("volume " + DatabaseContainerKind.DATA_FOLDER))
                 .as("step 9: THE ASSERTION (P4), moved, its read shows its folder and that it is overwritten in place")
@@ -1512,6 +1541,36 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 assertThat(server.commands().subList(failedBefore, server.commands().size()))
                     .as("step 3d: THE ASSERTION, and its saving is still resumed")
                     .containsExactly("save-off", "save-all flush", "save-on");
+
+                // 3e. (R10 Q1) Its folder at its size limit cannot save: its backup, as the fresh backup a restore in
+                //     place takes first, is refused in words naming the folder, before its saving is paused or
+                //     anything is written, and leaves no failed backup row behind. Red on eb5e8894: it waited for a
+                //     save that never came, said that, and left a failed row to delete.
+                String dataPath = InstanceVolumes.hostPathFor(appId, "data");
+                Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(appId))
+                    .where(InstanceVolumeModel.NAME.eq("data"))
+                    .assign(InstanceVolumeModel.QUOTA_BYTES, 2L * 1024 * 1024).bypassBehaviours().updateAll();
+                Path world = storage.directoryOf(local, dataPath).resolve("world.mca");
+                Files.write(world, new byte[1536 * 1024]);
+                long rowsBefore = Models.get(InstanceBackupModel.class).find()
+                    .where(InstanceBackupModel.INSTANCE_ID.eq(appId)).count();
+                int fullBefore = server.commands().size();
+                Throwable full = catchThrowable(() -> new InstanceBackups().backupNow(appId, backupTargetId,
+                    BackupStorages.forTarget(backupTargetId)));
+                assertThat(full).as("step 3e: refused").isInstanceOf(Violations.class);
+                var fullWords = ((Violations) full).all().getFirst().message();
+                assertThat(List.of(fullWords.key(), String.valueOf(fullWords.args().get("limit"))))
+                    .as("step 3e: THE ASSERTION, the full folder and its limit")
+                    .containsExactly("snapshot_folder_full", String.valueOf(2L * 1024 * 1024));
+                assertThat(MicrocopyText.say(fullWords)).as("step 3e: by its name and code, never a wait that ran out")
+                    .contains("its folder data (VO").doesNotContain("did not say");
+                assertThat(List.of((long) (server.commands().size() - fullBefore), Models.get(InstanceBackupModel.class)
+                        .find().where(InstanceBackupModel.INSTANCE_ID.eq(appId)).count()))
+                    .as("step 3e: THE ASSERTION, its saving never paused and no backup row left")
+                    .containsExactly(0L, rowsBefore);
+                Files.delete(world);
+                Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(appId))
+                    .assign(InstanceVolumeModel.QUOTA_BYTES, (Long) null).bypassBehaviours().updateAll();
             } finally {
                 FakeHostVolumes.DURING_SNAPSHOT.set(null);
                 daemon.stopOutside(backupHandle);

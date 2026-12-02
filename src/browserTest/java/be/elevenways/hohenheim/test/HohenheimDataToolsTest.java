@@ -168,6 +168,8 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 Map.of("code", dumpCode, "name", PREFIX + "unplaced-" + tag));
             assertThat(full.error()).as("step 5b: refused " + full.text()).isTrue();
             assertThat(full.text()).as("step 5b: why, in the booking's words").contains("has no room for this app");
+            assertThat(full.text()).as("step 5b: THE ASSERTION (R10 Q2), a server is called a server; red on eb5e8894")
+                .contains("Server '").doesNotContain("Host '");
             assertThat(RUN_CODE.matcher(full.text()).find()).as("step 5b: no run started").isFalse();
             assertThat(Models.get(DatabaseModel.class).findByName(PREFIX + "unplaced-" + tag))
                 .as("step 5b: nothing created").isNull();
@@ -269,6 +271,13 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .as("step 7: neither a snapshot nor an app").isTrue();
             assertThat(admin.call("snapshot_restore", Map.of("code", snapshotCode)).error())
                 .as("step 7: a failed snapshot is not put back").isTrue();
+            // (R10 Q10) The tool says what a failed restore does now: it puts the app's data back and starts it again,
+            // never "leaves the app in error". Red on eb5e8894.
+            assertThat(admin.tools().stream().filter(tool -> "snapshot_restore".equals(tool.get("name")))
+                    .map(tool -> String.valueOf(tool.get("description"))).findFirst().orElse(""))
+                .as("step 7: THE ASSERTION, snapshot_restore's description")
+                .contains("puts the app's data back as it was and starts it again if it ran")
+                .doesNotContain("leaves the app in error, not started. This");
 
             // 7b. Every kind that belongs to an app lists by the app's code, a dump by its database's.
             McpHttpSession.Answer snapshots = admin.call("list", Map.of("kind", "snapshot", "of", appCode));

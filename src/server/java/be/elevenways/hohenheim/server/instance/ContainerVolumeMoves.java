@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
+import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
@@ -25,6 +27,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -123,25 +126,38 @@ public final class ContainerVolumeMoves {
     private static @NonNull Microcopy notMovedText(@Nullable Row app, @NonNull String fallbackName,
                                                    @NonNull Set<String> volumes) {
         var operation = InstanceOperations.MOVE_VOLUMES.label();
-        Identifier ownerModel = app == null ? null : Identifier.tryParse(app.get(InstanceModel.GENERATED_FOR_MODEL));
-        Integer ownerId = app == null ? null : app.get(InstanceModel.GENERATED_FOR_ID);
-        if (ownerId != null && (DatabaseEngineModel.MODEL_ID.equals(ownerModel)
-                || DatabaseModel.MODEL_ID.equals(ownerModel))) {
-            boolean server = DatabaseEngineModel.MODEL_ID.equals(ownerModel);
-            Row owner = server ? Models.get(DatabaseEngineModel.class).findById(ownerId)
-                : Models.get(DatabaseModel.class).findById(ownerId);
-            Object name = owner == null ? null
-                : owner.get(server ? DatabaseEngineModel.NAME : DatabaseModel.NAME);
+        OwnedInstances.Known known = app == null ? null : OwnedInstances.knownAs(app);
+        if (known != null && !InstanceModel.MODEL_ID.equals(known.model())) {
+            boolean server = DatabaseEngineModel.MODEL_ID.equals(known.model());
             return HohenheimMicrocopy.VIOLATIONS.of(server ? "database_server_volumes_not_moved"
                     : "database_volumes_not_moved")
-                .withArg("name", String.valueOf(name == null ? ownerId : name))
-                .withArg("code", String.valueOf(RecordCodes.codeUnjudged(ownerModel, String.valueOf(ownerId))))
+                .withArg("name", known.name())
+                .withArg("code", String.valueOf(RecordCodes.codeUnjudged(known.model(), String.valueOf(known.id()))))
                 .withArg("operation", operation);
         }
         return HohenheimMicrocopy.VIOLATIONS.of("container_volumes_not_moved")
             .withArg("name", app == null ? fallbackName : String.valueOf((Object) app.get(InstanceModel.NAME)))
             .withArg("volumes", String.join(", ", volumes))
             .withArg("operation", operation);
+    }
+
+    /**
+     * A move's refusal or failure, naming the app as its reader knows it ({@link OwnedInstances#knownAs}) and a
+     * failure's cause in words ({@link InstanceBackups#captureWords}); the driver's own text goes to the log under
+     * FILES, never into the answer (R10 Q3).
+     */
+    private static @NonNull Violations refusal(@NonNull String key, @NonNull Row app, @Nullable Throwable cause) {
+        Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(key).withArg("name", OwnedInstances.knownAs(app).said());
+        if (cause != null && !(cause instanceof Violations)) {
+            Blast.log("FILES: the volume move of instance", app.get(InstanceModel.ID), "failed -",
+                HohenheimViolations.reasonOf(cause));
+        }
+        Violations refused = Violations.ofForm(cause == null ? words
+            : words.withArg("reason", InstanceBackups.captureWords(app, cause)));
+        if (cause != null) {
+            refused.initCause(cause);
+        }
+        return refused;
     }
 
     /**
@@ -285,7 +301,7 @@ public final class ContainerVolumeMoves {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("unknown_instance"));
         }
         if (!unmoved(stored)) {
-            throw HohenheimViolations.instanceRefusal("container_volumes_nothing_to_move", stored, null);
+            throw refusal("container_volumes_nothing_to_move", stored, null);
         }
         InstanceOperationGuard.requireOperable(stored);
         Map<String, String> logical = logicalOf(stored);
@@ -293,8 +309,9 @@ public final class ContainerVolumeMoves {
         for (Map.Entry<String, String> volume : logical.entrySet()) {
             String held = declared.get(volume.getKey());
             if (held != null) {
-                throw Violations.ofForm(HohenheimViolations.instanceRefusalText("container_volumes_name_taken",
-                    stored, null).withArg("volume", volume.getKey()).withArg("path", held));
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("container_volumes_name_taken")
+                    .withArg("name", OwnedInstances.knownAs(stored).said()).withArg("volume", volume.getKey())
+                    .withArg("path", held));
             }
         }
         Map<Integer, Integer> credentials = InstanceDatabaseLinks.credentialGenerations(instanceId);
@@ -309,7 +326,7 @@ public final class ContainerVolumeMoves {
         InstanceSpec named = PortPublications.ensureClaimed(resolved, instanceId).withVolumes(namedVolumesOf(stored));
         InstanceStatus live = resolved.liveStatus();
         if (live.state() == ContainerState.UNREACHABLE) {
-            throw HohenheimViolations.instanceRefusal("instance_unreachable", stored, null);
+            throw refusal("instance_unreachable", stored, null);
         }
         boolean wasRunning = live.running();
         // The status word a failed move leaves: the one it found (a never deployed app stays created), running when it
@@ -327,7 +344,7 @@ public final class ContainerVolumeMoves {
             try {
                 resolved.runtime().create(named);
             } catch (IOException refused) {
-                throw HohenheimViolations.instanceRefusal("container_volumes_move_failed", stored, refused);
+                throw refusal("container_volumes_move_failed", stored, refused);
             }
         }
         long size = volumeSize(support, named, logical, stored);
@@ -431,12 +448,12 @@ public final class ContainerVolumeMoves {
                 }
             }
             Violations unfinished = ended == null ? null
-                : HohenheimViolations.instanceRefusal("container_volumes_move_settle_failed", stored, ended);
+                : refusal("container_volumes_move_settle_failed", stored, ended);
             try {
                 support.removeVolumesForRestore(named, logical, logical.keySet());
             } catch (IOException | RuntimeException kept) {
                 if (unfinished == null) {
-                    unfinished = HohenheimViolations.instanceRefusal("container_volumes_move_unfinished", stored,
+                    unfinished = refusal("container_volumes_move_unfinished", stored,
                         kept);
                 } else {
                     unfinished.addSuppressed(kept);
@@ -456,16 +473,17 @@ public final class ContainerVolumeMoves {
             if (unfinished != null) {
                 throw unfinished;
             }
+            settleOwner(stored, wasRunning);
             Blast.log("VOLUMES: moved the named volumes of instance", instanceId, "onto its folders:",
                 String.join(", ", logical.keySet()));
             return new InstanceOperations.VolumesMoved(List.copyOf(logical.keySet()), totals[0], totals[1]);
         } catch (IOException | RuntimeException error) {
             if (committed[0]) {
                 throw error instanceof Violations refused ? refused
-                    : HohenheimViolations.instanceRefusal("container_volumes_move_unfinished", stored, error);
+                    : refusal("container_volumes_move_unfinished", stored, error);
             }
             throw error instanceof Violations refused && declaredHere.isEmpty() ? refused
-                : HohenheimViolations.instanceRefusal("container_volumes_move_failed", stored, error);
+                : refusal("container_volumes_move_failed", stored, error);
         } finally {
             FileTrees.deleteQuietly(staging);
         }
@@ -491,7 +509,7 @@ public final class ContainerVolumeMoves {
             }
             return read;
         } catch (IOException unmeasured) {
-            throw HohenheimViolations.instanceRefusal("container_volumes_move_failed", app, unmeasured);
+            throw refusal("container_volumes_move_failed", app, unmeasured);
         }
     }
 
@@ -503,7 +521,8 @@ public final class ContainerVolumeMoves {
     private static void requireRoom(@NonNull Row app, @NonNull String key, long bytes, long available) {
         long needed = (long) (bytes * RestoreCapacity.HEADROOM_FACTOR);
         if (available < needed) {
-            throw Violations.ofForm(HohenheimViolations.instanceRefusalText(key, app, null)
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(key)
+                .withArg("name", OwnedInstances.knownAs(app).said())
                 .withArg("needed", needed).withArg("available", Math.max(0, available)));
         }
     }
@@ -527,6 +546,35 @@ public final class ContainerVolumeMoves {
             failed.addSuppressed(notStarted);
             Blast.log("VOLUMES: a failed move could not start instance", instanceId, "again -",
                 notStarted.getMessage());
+        }
+    }
+
+    /** The refusals that say an engine still keeps its data on a named volume: what a move makes untrue. */
+    private static final Set<String> NOT_MOVED = Set.of("container_volumes_not_moved",
+        "database_server_volumes_not_moved", "database_volumes_not_moved");
+
+    /**
+     * @param stored a stored failure reason ({@code StoredRefusalWords})
+     * @return whether it says the record's data was not moved yet, which a committed move made stale
+     */
+    public static boolean saysNotMoved(@Nullable String stored) {
+        Microcopy words = StoredRefusalWords.read(stored);
+        return words != null && NOT_MOVED.contains(words.key());
+    }
+
+    /**
+     * Settles the database server or database whose engine just moved: a failed status, and its reason, go where the
+     * move started its engine again or where what failed it was that its data had not moved (R10 Q4).
+     */
+    private static void settleOwner(@NonNull Row app, boolean started) {
+        OwnedInstances.Known known = OwnedInstances.knownAs(app);
+        if (known.id() == null) {
+            return;
+        }
+        if (DatabaseEngineModel.MODEL_ID.equals(known.model())) {
+            DatabaseEngines.settleMoved(known.id(), started);
+        } else if (DatabaseModel.MODEL_ID.equals(known.model())) {
+            new DatabaseService().settleMoved(known.id(), started);
         }
     }
 

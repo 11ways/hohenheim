@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -15,6 +17,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -253,6 +256,49 @@ public final class OwnedInstances {
         }
         Integer id = instance.get(InstanceModel.ID);
         return id == null ? null : new Owner(InstanceModel.MODEL_ID, id);
+    }
+
+    /**
+     * The record a reader knows an app by.
+     *
+     * @param id null for an unsaved app
+     */
+    public record Known(@NonNull Identifier model, @Nullable Integer id, @NonNull String name) {
+
+        /** @return its code, null for a record that has none */
+        public @Nullable String code() {
+            return this.id == null ? null : RecordCodes.codeUnjudged(this.model, String.valueOf(this.id));
+        }
+
+        /** @return its name and code, as "mysql-websites (DE110)"; its name alone where it has no code */
+        public @NonNull String said() {
+            String code = this.code();
+            return code == null ? this.name : this.name + " (" + code + ")";
+        }
+    }
+
+    /**
+     * THE answer to "which record does a reader know this app by", for every sentence that names one: the database
+     * server or database whose engine it is, else the app itself.
+     *
+     * AIDEV-NOTE: an engine's own app code and its name ("dbengine-mysql-websites") name a record its reader can
+     * neither read nor act on (R9 N4, R10 Q2); a refusal, a failure and a read name the owner by its code instead.
+     */
+    public static @NonNull Known knownAs(@NonNull Row instance) {
+        Identifier ownerModel = Identifier.tryParse(instance.get(InstanceModel.GENERATED_FOR_MODEL));
+        Integer ownerId = instance.get(InstanceModel.GENERATED_FOR_ID);
+        if (ownerId != null && DatabaseEngineModel.MODEL_ID.equals(ownerModel)) {
+            Row owner = Models.get(DatabaseEngineModel.class).findById(ownerId);
+            return new Known(ownerModel, ownerId, owner == null ? String.valueOf(ownerId)
+                : String.valueOf((Object) owner.get(DatabaseEngineModel.NAME)));
+        }
+        if (ownerId != null && DatabaseModel.MODEL_ID.equals(ownerModel)) {
+            Row owner = Models.get(DatabaseModel.class).findById(ownerId);
+            return new Known(ownerModel, ownerId, owner == null ? String.valueOf(ownerId)
+                : String.valueOf((Object) owner.get(DatabaseModel.NAME)));
+        }
+        return new Known(InstanceModel.MODEL_ID, instance.get(InstanceModel.ID),
+            String.valueOf((Object) instance.get(InstanceModel.NAME)));
     }
 
     /**
