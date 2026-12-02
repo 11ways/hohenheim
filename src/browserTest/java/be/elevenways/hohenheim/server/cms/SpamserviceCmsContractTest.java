@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.spamservice.client.ManagedClient;
 import be.elevenways.spamservice.client.ManagedClientKey;
 import be.elevenways.spamservice.client.SampleSummary;
@@ -51,14 +52,17 @@ import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Contract tests for Hohenheim's model-independent Spamservice administration. */
-class SpamserviceCmsContractTest {
+/**
+ * Contract tests for Hohenheim's model-independent Spamservice administration; the shared server binds the installation
+ * row the settings' provenance names the spam service in use from.
+ */
+class SpamserviceCmsContractTest extends HohenheimHttpTestBase {
 
-    private HttpServer server;
+    private HttpServer fakeService;
 
     @AfterEach
-    void stopServer() {
-        if (this.server != null) this.server.stop(0);
+    void stopFakeService() {
+        if (this.fakeService != null) this.fakeService.stop(0);
     }
 
     @Test
@@ -206,8 +210,8 @@ class SpamserviceCmsContractTest {
         assertThat(result.revision()).isEqualTo("r2");
         assertThat(patchBody.get()).contains("scoring.threshold").contains("60").doesNotContain("secret-value");
 
-        this.server.stop(0);
-        this.server = null;
+        this.fakeService.stop(0);
+        this.fakeService = null;
         SettingsBackend.Snapshot unavailable = backend.snapshot();
         assertThat(unavailable.available()).isFalse();
         assertThat(unavailable.settings()).containsKeys("scoring.threshold", "datasets.token", "network.port");
@@ -389,10 +393,10 @@ class SpamserviceCmsContractTest {
     }
 
     private SpamserviceClient client(Function<HttpExchange, String> responder) throws IOException {
-        this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        this.server.createContext("/", exchange -> respond(exchange, responder.apply(exchange)));
-        this.server.start();
-        return SpamserviceClient.builder("http://127.0.0.1:" + this.server.getAddress().getPort(), "test-key").build();
+        this.fakeService = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        this.fakeService.createContext("/", exchange -> respond(exchange, responder.apply(exchange)));
+        this.fakeService.start();
+        return SpamserviceClient.builder("http://127.0.0.1:" + this.fakeService.getAddress().getPort(), "test-key").build();
     }
 
     private static void respond(HttpExchange exchange, String body) throws IOException {

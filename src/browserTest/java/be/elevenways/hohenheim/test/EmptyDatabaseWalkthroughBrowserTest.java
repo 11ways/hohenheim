@@ -39,6 +39,7 @@ import be.elevenways.zenit.common.registry.Registries;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.routing.EndpointRoute;
 import be.elevenways.zenit.common.routing.PageEndpoint;
+import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.ServerZenitRuntime;
@@ -226,11 +227,18 @@ class EmptyDatabaseWalkthroughBrowserTest extends HawkeyeBrowserTestBase {
                         && parts.form() != null && parts.offers(ResourceVerb.CREATE);
 
                     // 5. Visit every declared list, page, singleton and settings page, even when the list is empty.
-                    String landing = entry.landingTarget() == null ? null : entry.landingTarget().toUrl();
+                    //    An entry whose address opens another one's page (its landing target, or the page it opens
+                    //    instead while a setting it needs is missing) lands there, and what that page lists is the
+                    //    other entry's: no record of this entry is read from it.
+                    RouteTarget declared = entry.landingTarget() != null ? entry.landingTarget()
+                        : entry.opensInstead(TenantConduits.operator());
+                    String landing = declared == null ? null : declared.toUrl();
+                    String landed = landing == null ? null : URI.create(landing).getPath();
+                    boolean ownPage = landed == null || landed.equals(list) || landed.startsWith(list + "/");
                     if (!hasList && landing != null) work.add(new Visit(landing, List.of(landing), owner, list, null));
                     if (hasList) {
                         work.add(new Visit(list, List.of(landing == null ? list : landing), owner, list,
-                            opened -> openSeededRecord(opened, panel, entry, list, owner, work)));
+                            ownPage ? opened -> openSeededRecord(opened, panel, entry, list, owner, work) : null));
                     }
 
                     // 7. Only resources declaring a create writer get a create-form visit; no form is submitted.

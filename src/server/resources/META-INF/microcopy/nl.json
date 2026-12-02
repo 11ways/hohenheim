@@ -22564,6 +22564,7 @@
   "use_address": {"text": "Er een op een adres gebruiken", "scope": "spamservice"},
   "use_address_hint": {"text": "Een die ergens anders draait. U geeft zijn adres en een sleutel.", "scope": "spamservice"},
   "use_none": {"text": "Geen", "scope": "spamservice"},
+  "use_help": {"text": "Welke spamdienst deze Hohenheim gebruikt: own draait er een op deze Hohenheim als app, address gebruikt er een op een adres met zijn sleutel, none gebruikt er geen.", "scope": "spamservice"},
   "use_required": {"text": "Kies welke spamdienst deze Hohenheim gebruikt: own, address of none.", "scope": "spamservice"},
   "address_required": {"text": "Geef het adres van de spamdienst.", "scope": "spamservice"},
   "address_invalid": {"text": "Dit is geen adres: geef er een dat met https:// of http:// begint.", "scope": "spamservice"},

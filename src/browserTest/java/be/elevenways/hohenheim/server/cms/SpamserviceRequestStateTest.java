@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.QueryConduits;
 import be.elevenways.spamservice.client.ManagedClientKey;
 import be.elevenways.spamservice.client.SpamserviceClient;
@@ -30,14 +31,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * so a list that was not followed by its notice left "disconnected" on the thread, and the
  * next page that thread served told an operator a healthy service was down.
  */
-class SpamserviceRequestStateTest {
+class SpamserviceRequestStateTest extends HohenheimHttpTestBase {
 
-    private HttpServer server;
+    private HttpServer fakeService;
 
     @AfterEach
-    void stopServer() {
-        if (this.server != null) {
-            this.server.stop(0);
+    void stopFakeService() {
+        if (this.fakeService != null) {
+            this.fakeService.stop(0);
         }
     }
 
@@ -61,28 +62,28 @@ class SpamserviceRequestStateTest {
         //    notice BEFORE listing: it learned nothing yet, so the notice says nothing -- never A's.
         current.set(this.serveOneKey(clientId, keyId));
         AccessContext requestB = QueryConduits.accessOf(QueryConduits.request(HohenheimSlugs.ADMIN, scope));
-        assertThat(keys.list().notice(requestB))
+        assertThat(keys.list().unavailable(requestB))
             .as("step 2: request A's outage never reaches request B's page").isNull();
 
         // 3. B lists, and reads its OWN outcome: the rows, the total, no notice.
         RecordPage<ManagedClientKey> page = keys.list().childStorePages().page(clientId, applied, requestB);
         assertThat(page.rows()).as("step 3: request B lists the key").hasSize(1);
         assertThat(page.total()).as("step 3: with its own total").isEqualTo(1L);
-        assertThat(keys.list().notice(requestB)).as("step 3: and no disconnected notice").isNull();
+        assertThat(keys.list().unavailable(requestB)).as("step 3: and no disconnected notice").isNull();
 
         // 4. Request A still reads what IT learned, however often it asks.
-        assertThat(keys.list().notice(requestA)).as("step 4: request A keeps its own notice").isNotNull();
-        assertThat(keys.list().notice(requestA)).as("step 4: reading it does not consume it").isNotNull();
+        assertThat(keys.list().unavailable(requestA)).as("step 4: request A keeps its own notice").isNotNull();
+        assertThat(keys.list().unavailable(requestA)).as("step 4: reading it does not consume it").isNotNull();
     }
 
     private SpamserviceClient serveOneKey(String clientId, String keyId) throws IOException {
-        this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        this.server.createContext("/", exchange -> respond(exchange,
+        this.fakeService = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        this.fakeService.createContext("/", exchange -> respond(exchange,
             "{\"items\":[{\"id\":\"" + keyId + "\",\"code\":\"SPK1\",\"client_id\":\"" + clientId
                 + "\",\"name\":\"primary\",\"active\":true,\"last_used\":null,\"created_at\":null}],"
                 + "\"page\":1,\"page_size\":25,\"total\":1}"));
-        this.server.start();
-        return SpamserviceClient.builder("http://127.0.0.1:" + this.server.getAddress().getPort(), "test-key")
+        this.fakeService.start();
+        return SpamserviceClient.builder("http://127.0.0.1:" + this.fakeService.getAddress().getPort(), "test-key")
             .build();
     }
 

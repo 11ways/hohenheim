@@ -22564,6 +22564,7 @@
   "use_address": {"text": "Use one at an address", "scope": "spamservice"},
   "use_address_hint": {"text": "One that runs somewhere else. You give its address and a key.", "scope": "spamservice"},
   "use_none": {"text": "None", "scope": "spamservice"},
+  "use_help": {"text": "Which spam service this Hohenheim uses: own runs one on this Hohenheim as an app, address uses one at an address with its key, none uses none.", "scope": "spamservice"},
   "use_required": {"text": "Choose which spam service this Hohenheim uses: own, address or none.", "scope": "spamservice"},
   "address_required": {"text": "Give the address of the spam service.", "scope": "spamservice"},
   "address_invalid": {"text": "This is not an address: give one that starts with https:// or http://.", "scope": "spamservice"},

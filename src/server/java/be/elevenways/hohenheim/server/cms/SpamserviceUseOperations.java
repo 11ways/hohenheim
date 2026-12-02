@@ -131,7 +131,8 @@ public final class SpamserviceUseOperations {
         }
         builder.value(SpamserviceUse.NONE, v -> v.displayName("none")
             .label(HohenheimMicrocopy.SPAMSERVICE.of("use_none")).icon("ban"));
-        return builder.label(HohenheimMicrocopy.SPAMSERVICE.of("use")).build();
+        return builder.label(HohenheimMicrocopy.SPAMSERVICE.of("use"))
+            .help(HohenheimMicrocopy.SPAMSERVICE.of("use_help")).build();
     }
 
     /** @return what the choice did, and to the other one */

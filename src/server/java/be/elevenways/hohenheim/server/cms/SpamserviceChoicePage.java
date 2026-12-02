@@ -36,6 +36,7 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.routing.BoundEndpoint;
 import be.elevenways.zenit.common.routing.Endpoint;
+import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.forms.common.render.FormEntryState;
 import be.elevenways.zenit.forms.common.render.ViolationState;
@@ -94,6 +95,12 @@ public final class SpamserviceChoicePage extends PanelPage {
     @Override public @NonNull Icon icon() { return Icon.of("robot"); }
     @Override public boolean showInNav() { return false; }
     @Override public @Nullable String standsUnder() { return SettingsPage.DEFAULT_SLUG; }
+
+    /** Its address opens Settings, Abuse protection, the page it draws; its actions keep their own routes. */
+    @Override
+    public @Nullable RouteTarget landingTarget() {
+        return settingsTarget(HohenheimSlugs.ADMIN);
+    }
 
     @Override
     public @NonNull List<PanelAction<Object>> actions() {
