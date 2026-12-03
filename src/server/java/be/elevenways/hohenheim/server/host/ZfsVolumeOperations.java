@@ -94,8 +94,19 @@ public final class ZfsVolumeOperations extends ShellVolumeOperations {
 
     @Override
     public @NonNull String snapshot(@NonNull String hostPath, @NonNull String label) {
-        String name = snapshotNameFor(label);
-        String target = hostPath + "/" + SNAPSHOT_FOLDER + "/" + name;
+        return snapshotAt(hostPath, hostPath + "/" + SNAPSHOT_FOLDER + "/" + snapshotNameFor(label));
+    }
+
+    /** A ZFS snapshot lies inside its dataset: {@code <folder>/.zfs/snapshot/<label>}. */
+    @Override
+    public @NonNull String holdPath(@NonNull String hostPath, @NonNull String label) {
+        String plain = sanitize(label).replaceAll("^[-.]+", "");
+        return hostPath + "/" + SNAPSHOT_FOLDER + "/" + (plain.isBlank() ? "snapshot" : plain);
+    }
+
+    @Override
+    protected @NonNull String snapshotAt(@NonNull String hostPath, @NonNull String target) {
+        String name = PosixPaths.nameOf(target);
         run(privileged(PrivilegedHelper.Verb.VOLUME_SNAPSHOT, dataset(hostPath)
                 + " && " + this.sudo + "zfs snapshot \"$ds\"@" + HostShell.quote(name), hostPath, target),
             "volume_snapshot_failed", hostPath);

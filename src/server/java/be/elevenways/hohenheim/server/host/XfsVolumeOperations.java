@@ -133,8 +133,7 @@ public final class XfsVolumeOperations extends ShellVolumeOperations {
 
     /** A consistent copy only while nothing writes the folder; its owner holds still for it (see the class note). */
     @Override
-    public @NonNull String snapshot(@NonNull String hostPath, @NonNull String label) {
-        String target = snapshotPathFor(hostPath, label);
+    protected @NonNull String snapshotAt(@NonNull String hostPath, @NonNull String target) {
         run(privileged(PrivilegedHelper.Verb.VOLUME_SNAPSHOT,
             this.sudo + "mkdir -p " + HostShell.quote(PosixPaths.parentOf(target)) + " && [ ! -e "
                 + HostShell.quote(target) + " ] && " + this.sudo + "cp -a --reflink=auto " + HostShell.quote(hostPath)

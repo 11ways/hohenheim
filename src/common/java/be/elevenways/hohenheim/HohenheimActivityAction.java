@@ -74,6 +74,8 @@ public enum HohenheimActivityAction implements ActivityAction {
     VOLUME_REDECLARED("volume_redeclared"),
     /** A folder's move between storage areas a controller restart cut off, undone (or finished) after it. */
     VOLUME_MOVE_UNDONE("volume_move_undone"),
+    /** A folder's move between storage areas that failed in its middle and was undone by the process that ran it. */
+    VOLUME_MOVE_FAILED("volume_move_failed"),
     APP_UPDATED("app_updated"),
     APP_UPDATE_FAILED("app_update_failed"),
     PREVIEW_TRIGGERED("preview_triggered"),
@@ -430,10 +432,13 @@ public enum HohenheimActivityAction implements ActivityAction {
         return this.visibility;
     }
 
-    /** A failed backup is written inside the backup operation's action, whose heading reads this verb's sentence. */
+    /**
+     * A failed backup and a failed folder move are written inside their operation's action, whose heading reads this
+     * verb's sentence.
+     */
     @Override
     public boolean failure() {
-        return this == BACKUP_FAILED;
+        return this == BACKUP_FAILED || this == VOLUME_MOVE_FAILED;
     }
 
     /** @return whether many rows of this verb are written at a time */
@@ -483,6 +488,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                 FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT));
             case APP_UPDATE_FAILED, BACKUP_FAILED, RENEWAL_FAILED, RESTARTED_UNANSWERED ->
                 FactShape.of(FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
+            case VOLUME_MOVE_FAILED -> FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT),
+                FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
             case QUARANTINED -> FactShape.of(FactShape.optionalKey(REASON_KEY, CoreTypes.TEXT));
             case FOLLOWED_APP -> FactShape.of(FactShape.key(APP_KEY, CoreTypes.TEXT));
             case APP_FOLLOW_REFUSED -> FactShape.of(FactShape.key(APP_KEY, CoreTypes.TEXT),
@@ -601,7 +608,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                  FILES_ARCHIVE ->
                 List.of(InstanceModel.MODEL_ID, SiteModel.MODEL_ID);
             case CONSOLE_COMMAND, DEVICE_ATTACHED, DEVICE_RESIZED, DEVICE_DETACHED, TEMPLATE_CAPTURED, VOLUME_DECLARED,
-                 VOLUME_REDECLARED, VOLUME_MOVE_UNDONE, APP_UPDATED, APP_UPDATE_FAILED, PREVIEW_TRIGGERED,
+                 VOLUME_REDECLARED, VOLUME_MOVE_UNDONE, VOLUME_MOVE_FAILED, APP_UPDATED, APP_UPDATE_FAILED,
+                 PREVIEW_TRIGGERED,
                  RESTORED_SNAPSHOT, EXEC, EXEC_ENDED, MIGRATED,
                  DELETED_DATA, SETTLED_INTERRUPTED, RECONCILED, RESTARTED_UNANSWERED, FOLLOWED_APP, APP_FOLLOW_REFUSED,
                  BACKUP, BACKUP_FAILED, SNAPSHOT,

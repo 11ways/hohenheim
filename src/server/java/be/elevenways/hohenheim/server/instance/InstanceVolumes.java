@@ -522,7 +522,13 @@ public final class InstanceVolumes {
                                                          @Nullable Row server, @NonNull AccessContext access) {
         StorageAreas.Area area = server == null ? null : StorageAreas.ofVolume(volume, server);
         VolumeBackend backend = area == null ? VolumeBackend.UNCHECKED : area.kind();
-        Microcopy how = inPlaceWords(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), prefers, backend);
+        boolean marked = Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE));
+        Microcopy how = inPlaceWords(marked, prefers, backend);
+        if (how != null && !marked && prefers) {
+            // Its own mark (the form's in_place) is off: the kind's preference is what the line says, never the mark
+            // (R18 D5: "in_place: false" beside "Overwritten in place").
+            how = HohenheimMicrocopy.INSTANCE_VOLUME.of("kind_prefers_in_place").withArg("how", how);
+        }
         Microcopy said = (how == null ? HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read")
             : HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_written").withArg("how", how))
             .withArg("path", String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)))

@@ -55,6 +55,11 @@ public enum NotificationEvents {
      */
     DATABASE_MOVE_LEFTOVER("database_move_leftover"),
     /**
+     * A folder move, or the settle of one a restart cut off, could not remove a copy it held of the folder: that copy
+     * stays on its storage area and no folder's size counts it.
+     */
+    FOLDER_MOVE_LEFTOVER("folder_move_leftover"),
+    /**
      * The control-plane database holds rows that violate its declared foreign keys
      * (HohenheimDatabase's boot check); writes touching them fail until repaired.
      */

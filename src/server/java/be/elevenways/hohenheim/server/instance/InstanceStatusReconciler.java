@@ -74,7 +74,10 @@ public final class InstanceStatusReconciler {
         SKIPPED,
 
         /** A record a destroy was left in ({@code destroying}): its claim wrote the destroy's end. */
-        FINISHED
+        FINISHED,
+
+        /** A capture or restore an earlier process left ({@code capturing}/{@code restoring}): settled after it. */
+        SETTLED
     }
 
     /**
@@ -112,9 +115,13 @@ public final class InstanceStatusReconciler {
             InstanceModel.STATUS.eq(InstanceModel.STATUS_STARTING));
     }
 
-    /** What the sweep visits: every live-claiming record, and every record a destroy was left in to finish it. */
+    /**
+     * What the sweep visits: every live-claiming record, every record a destroy was left in to finish it, and every
+     * capture or restore an earlier process left, which the boot settle could not take while its claim was held.
+     */
     private static @NonNull Criteria swept() {
-        return Criteria.or(claimsALiveWorkload(), InstanceModel.STATUS.in(InstanceModel.TERMINATING_STATUSES));
+        return Criteria.or(claimsALiveWorkload(), InstanceModel.STATUS.in(InstanceModel.TERMINATING_STATUSES),
+            InstanceService.interruptedStatuses());
     }
 
     /** Reconcile every record whose status claims a live workload, and finish every destroy a record was left in. */
@@ -168,8 +175,13 @@ public final class InstanceStatusReconciler {
             return new Outcome(instanceId, this.instances.finishTerminating(instanceId)
                 ? Verdict.FINISHED : Verdict.SKIPPED, stored, null);
         }
-        // A protected status (capturing/restoring/migrating) is an operation in flight
-        // with its OWN settle; the query does not select them, and this states why.
+        // A capture or restore an EARLIER process left is settled here as at boot, once no operation holds the
+        // record (R18 B1: the dead process's claim outlived the boot settle by its TTL); one this process wrote is an
+        // operation in flight and stays. Any other protected status (migrating) has its OWN settle.
+        if (InstanceModel.STATUS_CAPTURING.equals(stored) || InstanceModel.STATUS_RESTORING.equals(stored)) {
+            return new Outcome(instanceId, this.instances.settleLeftInterrupted(instance)
+                ? Verdict.SETTLED : Verdict.SKIPPED, stored, null);
+        }
         if (!InstanceModel.isOperable(instance)) {
             return new Outcome(instanceId, Verdict.SKIPPED, stored, null);
         }

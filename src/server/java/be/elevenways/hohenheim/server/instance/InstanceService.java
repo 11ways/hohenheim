@@ -1349,10 +1349,16 @@ public final class InstanceService {
      * scoped only by status, so on a multi-process deployment it also returns rows another
      * controller is working on right now -- and that controller's clock is not ours, so the
      * process-start comparison would happily read its live capture as a corpse. Every row
-     * is therefore settled through {@code BootSettle.underBorrowedHostLease}: a host a
-     * rival holds is skipped (its work is its own to settle) and a host taken purely to
+     * is therefore settled through {@code BootSettle.underBorrowedHostLease}: a host a rival
+     * holds is skipped (its work is its own to settle) and a host taken purely to
      * settle is handed straight back, instead of {@code settleInterrupted -> requireFence}
      * seizing it for this process's lifetime and fencing the rightful controller out.
+     *
+     * AIDEV-NOTE: a record whose claim is still held is left, and settled again by the status sweep
+     * (InstanceStatusReconciler, every two minutes), never here by waiting. Found in R18 (B1): a restart while a
+     * folder move stopped its app found the dead process's claim not yet expired (leases carry no process identity,
+     * only a TTL), left the record restoring, and nothing tried again until the next boot. The claim is never reaped:
+     * a dead holder's lease runs out by its TTL, and the sweep after that settles the record under its own claim.
      *
      * A record a destroy left {@code destroying} is FINISHED first, before anything settles the protected statuses:
      * its cleanup is done and only its end remains ({@link #finishInterruptedDestroys}).
@@ -1361,49 +1367,64 @@ public final class InstanceService {
         InstanceService service = new InstanceService();
         service.finishInterruptedDestroys();
         List<Row> stuck = Models.get(InstanceModel.class).find()
-            .where(Criteria.or(
-                InstanceModel.STATUS.eq(InstanceModel.STATUS_CAPTURING),
-                InstanceModel.STATUS.eq(InstanceModel.STATUS_RESTORING)))
+            .where(interruptedStatuses())
             .all();
-        if (stuck.isEmpty()) {
-            return;
-        }
         for (Row row : stuck) {
-            Instant written = row.get(InstanceModel.UPDATED_AT);
-            if (written == null) {
-                written = row.get(InstanceModel.CREATED_AT);
-            }
-            if (BootSettle.writtenByThisProcess(written)) {
-                continue;   // written by THIS process: a live operation, not a corpse
-            }
-            int id = row.get(InstanceModel.ID);
-            Integer serverId = row.get(InstanceModel.HOST_ID);
-            try {
-                // Only a record nobody holds: a live operation's claim (this controller's or a rival's)
-                // means the status is that operation's to finish, whatever the clock says.
-                Runnable settle = () -> {
-                    boolean idle = service.operations.runIfIdle(id, () -> {
-                        if (!service.settleInterrupted(id)) {
-                            Blast.log("INSTANCE: could not settle interrupted",
-                                row.get(InstanceModel.STATUS), "state of", id,
-                                "- the daemon did not answer; retried at the next boot");
-                        }
-                    });
-                    if (!idle) {
-                        Blast.log("INSTANCE: interrupted", row.get(InstanceModel.STATUS), "state of", id,
-                            "is held by a live operation; left to it");
-                    }
-                };
-                if (serverId == null) {
-                    settle.run();   // hostless row: no lease to borrow, nothing to fence
-                } else {
-                    BootSettle.underBorrowedHostLease(service.leases(), serverId, settle);
-                }
-            } catch (RuntimeException error) {
-                Blast.log("INSTANCE: settling interrupted state of", id,
-                    "failed:", error.getMessage());
-            }
+            service.settleLeftInterrupted(row);
         }
+    }
+
+    /** @return the statuses only an in-process outcome path clears, which a dead controller leaves behind */
+    static @NonNull Criteria interruptedStatuses() {
+        return Criteria.or(
+            InstanceModel.STATUS.eq(InstanceModel.STATUS_CAPTURING),
+            InstanceModel.STATUS.eq(InstanceModel.STATUS_RESTORING));
+    }
+
+    /**
+     * Settles one {@code capturing}/{@code restoring} record an earlier process left, when no operation holds it and
+     * no rival controller holds its host; one this process wrote, or one still held, is left as it is.
+     *
+     * @return whether the record was settled
+     */
+    boolean settleLeftInterrupted(@NonNull Row row) {
+        Instant written = row.get(InstanceModel.UPDATED_AT);
+        if (written == null) {
+            written = row.get(InstanceModel.CREATED_AT);
+        }
+        if (BootSettle.writtenByThisProcess(written)) {
+            return false;   // written by THIS process: a live operation, not a corpse
+        }
+        int id = row.get(InstanceModel.ID);
+        Integer serverId = row.get(InstanceModel.HOST_ID);
+        boolean[] settled = {false};
+        try {
+            // Only a record nobody holds: a live operation's claim (this controller's or a rival's)
+            // means the status is that operation's to finish, whatever the clock says.
+            Runnable settle = () -> {
+                boolean idle = this.operations.runIfIdle(id, () -> {
+                    settled[0] = this.settleInterrupted(id);
+                    if (!settled[0]) {
+                        Blast.log("INSTANCE: could not settle interrupted",
+                            row.get(InstanceModel.STATUS), "state of", id,
+                            "- the daemon did not answer; retried by the next status sweep");
+                    }
+                });
+                if (!idle) {
+                    Blast.log("INSTANCE: interrupted", row.get(InstanceModel.STATUS), "state of", id,
+                        "is held by an operation; settled by a status sweep once its claim is free");
+                }
+            };
+            if (serverId == null) {
+                settle.run();   // hostless row: no lease to borrow, nothing to fence
+            } else {
+                BootSettle.underBorrowedHostLease(this.leases(), serverId, settle);
+            }
+        } catch (RuntimeException error) {
+            Blast.log("INSTANCE: settling interrupted state of", id,
+                "failed:", error.getMessage());
+        }
+        return settled[0];
     }
 
     /**

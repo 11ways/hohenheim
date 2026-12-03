@@ -143,8 +143,7 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
     }
 
     @Override
-    public @NonNull String snapshot(@NonNull String hostPath, @NonNull String label) {
-        String target = snapshotPathFor(hostPath, label);
+    protected @NonNull String snapshotAt(@NonNull String hostPath, @NonNull String target) {
         run(privileged(PrivilegedHelper.Verb.VOLUME_SNAPSHOT,
             this.sudo + "mkdir -p " + HostShell.quote(PosixPaths.parentOf(target))
                 + " && " + this.sudo + "btrfs subvolume snapshot -r " + HostShell.quote(hostPath) + " "

@@ -32,12 +32,14 @@ import be.elevenways.hohenheim.instance.NamedVolumeSettings;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
+import be.elevenways.hohenheim.server.instance.FolderAreaMoves;
 import be.elevenways.hohenheim.server.instance.GameReads;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
+import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.MicrocopyText;
@@ -98,6 +100,8 @@ import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
+import be.elevenways.zenit.common.orm.lease.Lease;
+import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
@@ -143,6 +147,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -997,10 +1002,13 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 assertThat(List.of(((Violations) failed).all().getFirst().message().key(),
                         Files.exists(storage.directoryOf(PREFIX + "host", fastPath)),
                         String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
-                        daemon.isRunning(handle)))
+                        daemon.isRunning(handle),
+                        RecordedChanges.withFact(Models.get(InstanceModel.class), appId,
+                            HohenheimActivityAction.VOLUME_MOVE_FAILED).size(),
+                        heldCopies(storage, dataPath), heldCopies(storage, fastPath)))
                     .as("step 5i-b: THE ASSERTION, refused, the target folder it made gone, the folder where it was,"
-                        + " running")
-                    .containsExactly("volume_area_move_failed", false, dataPath, true);
+                        + " running, its history saying the move did not happen (R18 D2), no copy it held left")
+                    .containsExactly("volume_area_move_failed", false, dataPath, true, 1, List.of(), List.of());
 
                 // 5i-c. (B) A kept snapshot of the folder lying inside it (as a ZFS folder keeps its own) would go with
                 //       the old folder: the move is refused in words before anything stops, unless the caller names
@@ -1023,7 +1031,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .as("step 5i-c: THE ASSERTION, a move deleting a kept snapshot refused, naming it, nothing stopped")
                     .satisfiesExactly(
                         key -> assertThat(key).isEqualTo("volume_area_snapshots_deleted"),
-                        said -> assertThat(String.valueOf(said)).contains("would delete 1 kept snapshots")
+                        said -> assertThat(String.valueOf(said)).contains("would delete 1 kept snapshot of it,")
                             .contains("drop_snapshots"),
                         path -> assertThat(path).isEqualTo(dataPath),
                         running -> assertThat(running).isEqualTo(true));
@@ -1044,12 +1052,11 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         + " running again")
                     .containsExactly(String.valueOf(fastArea), fastPath, "on zfs", false, true,
                         InstanceModel.STATUS_RUNNING);
-                assertThat(movedWords).as("step 5j: the answer says where it went by name, what was checked, and"
-                        + " the kept snapshot that stays behind")
+                assertThat(movedWords).as("step 5j: the answer says where it went by name and what was checked; the"
+                        + " kept snapshot beside the old folder is still put back by a copy, so it counts none (R18 D4)")
                     .contains("from the Snapshot area (" + VolumeBackends.volumeRoot() + ")")
                     .contains("to the Fast area (" + FAST_AREA + ")").contains("checked")
-                    .contains("1 kept snapshots of it stay on the Snapshot area")
-                    .contains("can no longer be put back in place");
+                    .doesNotContain("kept snapshot");
                 new InstanceSnapshots().delete(strandedSnapshot);
                 assertThat(String.valueOf(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId,
                         TenantConduits.operator()).get("volume data")))
@@ -1057,9 +1064,9 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .contains("the Fast area (" + FAST_AREA + ")").contains("XFS project quota")
                     .contains("instant snapshots");
 
-                // 5j-b. (A) Hohenheim restarts in the middle of a move back to the Snapshot area, after the target
-                //       folder got part of the files: the restart's settle removes that target, hands the app back
-                //       running on the folder it ran on, and its history says the move did not happen.
+                // 5j-b. (A, R18 B1) Hohenheim restarts in the middle of a move back to the Snapshot area, after the
+                //       target folder got part of the files and while the dead process's claim of the app has not
+                //       run out yet: the boot settle leaves the app to that claim, never reaping it.
                 int snapshotArea = StorageAreas.first(gameHost).id();
                 Row journal = Models.get(FolderMoveModel.class).createEmptyRow();
                 journal.set(FolderMoveModel.INSTANCE_ID, appId);
@@ -1071,14 +1078,35 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 journal.set(FolderMoveModel.SETTLED_STATUS, InstanceModel.STATUS_STOPPED);
                 journal.set(FolderMoveModel.RESTART, true);
                 Models.get(FolderMoveModel.class).save(journal);
+                int journalId = journal.get(FolderMoveModel.ID);
                 Files.createDirectories(storage.directoryOf(PREFIX + "host", dataPath));
                 Files.writeString(storage.directoryOf(PREFIX + "host", dataPath).resolve("partial.txt"), "half");
+                // The copy the dead move held of the folder it left, which no folder's size counts (R18 D1).
+                Path heldCopy = storage.directoryOf(PREFIX + "host",
+                    fastPath + "@" + FolderAreaMoves.holdLabel(journalId, FolderAreaMoves.FROM_SIDE));
+                Files.createDirectories(heldCopy);
+                Files.writeString(heldCopy.resolve("marker.txt"), "held");
                 daemon.killWorkload(handle);
                 Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                     .assign(InstanceModel.STATUS, InstanceModel.STATUS_RESTORING)
                     .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z")).bypassBehaviours()
                     .updateAll();
+                Lease deadClaim = Leases.independent(Datasources.getDefault())
+                    .acquire(InstanceOperationLock.KEY_PREFIX + appId, 0);
+                assertThat(deadClaim).as("step 5j-b: the dead process's claim of the app, not run out").isNotNull();
                 InstanceService.recoverInterrupted();
+                assertThat(List.of(statusOf(appId), daemon.isRunning(handle),
+                        Models.get(FolderMoveModel.class).find().where(FolderMoveModel.INSTANCE_ID.eq(appId)).all()
+                            .size()))
+                    .as("step 5j-b: the boot settle left the held app as it was: restoring, down, its journal kept")
+                    .containsExactly(InstanceModel.STATUS_RESTORING, false, 1);
+
+                // 5j-c. THE ASSERTION (R18 B1): once that claim ran out, the next status sweep settles it as the boot
+                //       would have: the target gone, the held copy gone, back running on its old folder with every
+                //       file, its journal settled and its history saying the move did not happen.
+                deadClaim.release();
+                assertThat(new InstanceStatusReconciler().reconcile(appId).verdict())
+                    .as("step 5j-c: the sweep settled it").isEqualTo(InstanceStatusReconciler.Verdict.SETTLED);
                 assertThat(List.of(Files.exists(storage.directoryOf(PREFIX + "host", dataPath)),
                         String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
                         Files.readString(storage.directoryOf(PREFIX + "host", fastPath).resolve("marker.txt")),
@@ -1086,10 +1114,11 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         Models.get(FolderMoveModel.class).find().where(FolderMoveModel.INSTANCE_ID.eq(appId)).all()
                             .isEmpty(),
                         RecordedChanges.withFact(Models.get(InstanceModel.class), appId,
-                            HohenheimActivityAction.VOLUME_MOVE_UNDONE).size()))
-                    .as("step 5j-b: THE ASSERTION, the target gone, back running on its old folder with every file, its"
-                        + " journal settled and its history saying the move did not happen")
-                    .containsExactly(false, fastPath, "on zfs", true, InstanceModel.STATUS_RUNNING, true, 1);
+                            HohenheimActivityAction.VOLUME_MOVE_UNDONE).size(),
+                        Files.exists(heldCopy)))
+                    .as("step 5j-c: THE ASSERTION, the target gone, back running on its old folder with every file, its"
+                        + " journal settled, its history saying the move did not happen, the held copy removed")
+                    .containsExactly(false, fastPath, "on zfs", true, InstanceModel.STATUS_RUNNING, true, 1, false);
 
                 // 5k. THE ASSERTION (requirement 6): on an area that takes no instant snapshot, a kept snapshot is refused
                 //     in words before anything changes, and a backup holds it still by stopping it for a copy.
@@ -2650,6 +2679,18 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         new InstanceVariables().setValue(id, null, passwordVariable, VariableKind.SECRET.token(), "rcon-g2-secret");
         running(id, InstanceModel.STATUS_RUNNING);
         return id;
+    }
+
+    /** @return the names of the copies a folder move held of a folder that are still beside it */
+    private static List<String> heldCopies(FakeHostVolumes volumes, String hostPath) throws IOException {
+        Path folder = volumes.directoryOf(PREFIX + "host", hostPath);
+        if (!Files.isDirectory(folder.getParent())) {
+            return List.of();
+        }
+        try (Stream<Path> siblings = Files.list(folder.getParent())) {
+            return siblings.map(path -> path.getFileName().toString())
+                .filter(name -> name.startsWith(folder.getFileName() + "@move-")).toList();
+        }
     }
 
     /**

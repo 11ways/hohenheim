@@ -142,18 +142,44 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         }
     }
 
+    @Override
+    public @NonNull String snapshot(@NonNull String hostPath, @NonNull String label) {
+        return snapshotAt(hostPath, snapshotPathFor(hostPath, label));
+    }
+
+    @Override
+    public @NonNull String hold(@NonNull String hostPath, @NonNull String label) {
+        return snapshotAt(hostPath, holdPath(hostPath, label));
+    }
+
+    @Override
+    public @NonNull String holdPath(@NonNull String hostPath, @NonNull String label) {
+        return copyPathFor(hostPath, sanitize(label));
+    }
+
+    /**
+     * Takes the read-only copy of a folder at {@code target}, a path of {@link #snapshot} or {@link #hold}.
+     *
+     * @return the copy's host path
+     */
+    protected abstract @NonNull String snapshotAt(@NonNull String hostPath, @NonNull String target);
+
+    /** Where a stamped copy of this folder lands: {@link #copyPathFor} with the label and the instant it was taken. */
+    static @NonNull String snapshotPathFor(@NonNull String hostPath, @NonNull String label) {
+        String stamp = Now.instant().toString().replace(':', '-').replace('.', '-');
+        return copyPathFor(hostPath, sanitize(label) + "-" + stamp);
+    }
+
     /**
      * Where a copy of this folder lands: a sibling {@code .snapshots} tree that mirrors the folder's own
      * {@code <instance>/<name>} layout, so a copy is never inside the folder it copies (which would make the next one
      * recursive).
      */
-    public static @NonNull String snapshotPathFor(@NonNull String hostPath, @NonNull String label) {
+    private static @NonNull String copyPathFor(@NonNull String hostPath, @NonNull String suffix) {
         String parent = PosixPaths.parentOf(hostPath);
         String name = PosixPaths.nameOf(hostPath);
-        String stamp = Now.instant().toString().replace(':', '-').replace('.', '-');
         return PosixPaths.parentOf(parent) + "/" + SNAPSHOT_DIRECTORY + "/"
-            + PosixPaths.nameOf(parent) + "/" + name + "@"
-            + sanitize(label) + "-" + stamp;
+            + PosixPaths.nameOf(parent) + "/" + name + "@" + suffix;
     }
 
     /** The area root a folder lives on: {@code <root>/<instance>/<name>}. */
@@ -161,7 +187,8 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         return PosixPaths.parentOf(PosixPaths.parentOf(hostPath));
     }
 
-    private static @NonNull String sanitize(@NonNull String label) {
+    /** @return a label as a copy's name carries it: plain, never empty */
+    protected static @NonNull String sanitize(@NonNull String label) {
         String cleaned = label.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_.-]", "-");
         return cleaned.isBlank() ? "snapshot" : cleaned;
     }

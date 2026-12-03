@@ -384,8 +384,11 @@ public final class StorageAreas {
         HostShell shell = HostShell.forHost(server);
         VolumeBackends.Detection detection = VolumeBackends.probeRoot(shell, wanted, true);
         if (!detection.backend().supportsQuota()) {
-            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_unusable")
-                .withArg("root", wanted).withArg("server", serverName).withArg("kind", detection.backend().label())
+            // A filesystem no kind recognises has no kind to name: its own type is in the detail (R18 D5, "it is None").
+            Microcopy unusable = detection.backend() == VolumeBackend.NONE
+                ? HohenheimMicrocopy.VIOLATIONS.of("storage_area_unrecognised")
+                : HohenheimMicrocopy.VIOLATIONS.of("storage_area_unusable").withArg("kind", detection.backend().label());
+            throw Violations.ofField("root", root, unusable.withArg("root", wanted).withArg("server", serverName)
                 .withArg("detail", detection.detail()));
         }
         requireHelperKeeps(server, shell, named, wanted);

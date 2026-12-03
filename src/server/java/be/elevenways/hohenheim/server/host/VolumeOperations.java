@@ -86,6 +86,17 @@ public interface VolumeOperations {
     void deleteSnapshot(@NonNull String snapshotPath);
 
     /**
+     * A {@link #snapshot} at the place its label alone fixes ({@link #holdPath}), so the journal of the operation that
+     * took it finds it again after a restart; one already there under that label is refused as a snapshot is.
+     *
+     * @return the copy's host path
+     */
+    @NonNull String hold(@NonNull String hostPath, @NonNull String label);
+
+    /** @return where {@link #hold} puts the copy {@code label} of a folder; asks the host nothing */
+    @NonNull String holdPath(@NonNull String hostPath, @NonNull String label);
+
+    /**
      * Makes the volume again as one of its {@link #snapshot}s holds it: a writable copy of the snapshot where the volume
      * stood, whatever the volume held gone. The snapshot stays; the caller applies the volume's quota again.
      *
@@ -268,6 +279,12 @@ public interface VolumeOperations {
 
         @Override public @NonNull String snapshot(@NonNull String hostPath,
                                                   @NonNull String label) {
+            throw refuse();
+        }
+
+        @Override public @NonNull String hold(@NonNull String hostPath, @NonNull String label) { throw refuse(); }
+
+        @Override public @NonNull String holdPath(@NonNull String hostPath, @NonNull String label) {
             throw refuse();
         }
 

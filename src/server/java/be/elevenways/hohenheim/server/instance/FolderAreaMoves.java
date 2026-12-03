@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.FolderMoveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -10,6 +11,8 @@ import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.util.Tar;
@@ -18,6 +21,8 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -41,16 +46,20 @@ import java.util.Objects;
  * file, so a failure removes what the new area got and hands the app back as it ran; after the switch the app runs on
  * the new folder, and an old folder that could not be removed is only litter, said in the answer, never data lost.
  * A controller that dies in between leaves the move's journal ({@link FolderMoveModel}, written before the app
- * stops): its boot settle ({@link #settleInterrupted}) removes what the target got, hands the app back on its old
- * folder as it ran, and records that the move did not happen (past the switch: removes the old folder instead).
+ * stops): its settle ({@link #settleInterrupted}, at boot or by the status sweep once the dead claim expired) removes
+ * what the target got and the copies the move held, hands the app back on its old folder as it ran, and records that
+ * the move did not happen (past the switch: removes the old folder instead). A copy it cannot remove is said in an
+ * inbox item naming its place and size, since no folder's size counts it.
  * The copy is read from the area kind's own hold (a snapshot, or the XFS copy made while the app stands stopped), the
  * way a backup reads it, and the new folder is read back the same way and compared entry by entry (kind, size, owner,
- * mode) with the check the named-volume move makes (ContainerVolumeMoves.requireSame).
+ * mode) with the check the named-volume move makes (ContainerVolumeMoves.requireSame). Each hold is named by the
+ * journal ({@link #holdLabel}), so a restart finds it again.
  *
- * AIDEV-NOTE: kept snapshots of the folder stay on the area it leaves and stop being restorable in place, which the
- * answer counts; one lying inside the folder itself (a ZFS dataset's) goes with the old folder, so a move deleting
- * any is refused in words before anything stops unless its caller passed {@code drop_snapshots}. Nothing is lost
- * quietly; what can stay ages out by retention as before.
+ * AIDEV-NOTE: kept snapshots of the folder that lie beside it (btrfs, XFS) stay on the area it leaves and are still
+ * put back by a copy, so the answer does not count them; one lying inside the folder itself (a ZFS dataset's) goes
+ * with the old folder, so a move deleting any is refused in words before anything stops unless its caller passed
+ * {@code drop_snapshots}, and the answer counts those. Found in R18 (D4): every kept snapshot used to be counted as
+ * one that "can no longer be put back in place", which snapshot_restore then did.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -76,11 +85,10 @@ public final class FolderAreaMoves {
      * @param entries  the entries compared
      * @param bytes    the bytes their files hold
      * @param leftover the old folder's path when it could not be removed, null when it went
-     * @param stranded the kept snapshots of the folder that stopped being restorable in place
-     * @param deleted  how many of those went with the old folder
+     * @param deleted  the kept snapshots of the folder that lay inside the old folder and went with it
      */
     public record Moved(@NonNull String name, StorageAreas.@NonNull Area from, StorageAreas.@NonNull Area to,
-                        long entries, long bytes, @Nullable String leftover, int stranded, int deleted) {
+                        long entries, long bytes, @Nullable String leftover, int deleted) {
 
         /** @return the move as its answer says it */
         public @NonNull Microcopy words() {
@@ -91,12 +99,11 @@ public final class FolderAreaMoves {
                 moved = HohenheimMicrocopy.STORAGE_AREA.of("moved_leftover").withArg("moved", moved)
                     .withArg("path", this.leftover);
             }
-            if (this.stranded == 0) {
+            if (this.deleted == 0) {
                 return moved;
             }
-            return HohenheimMicrocopy.STORAGE_AREA.of(this.deleted == 0 ? "moved_snapshots_stranded"
-                    : "moved_snapshots_deleted").withArg("moved", moved).withArg("count", this.stranded)
-                .withArg("deleted", this.deleted).withArg("area", this.from.words());
+            return HohenheimMicrocopy.STORAGE_AREA.of("moved_snapshots_deleted").withArg("moved", moved)
+                .withArg("count", this.deleted).withArg("area", this.from.words());
         }
     }
 
@@ -201,7 +208,8 @@ public final class FolderAreaMoves {
                 () -> {
                     Files.createDirectories(staging);
                     Path carried = staging.resolve("from.tar");
-                    archived(source, from.hostPath(), carried, free);
+                    archived(ownerId, name, source, from.area(), from.hostPath(), holdLabel(journal, FROM_SIDE),
+                        carried, free);
                     // A folder the move did not make is never removed by it: one found there stays as it was.
                     boolean found = false;
                     try {
@@ -213,7 +221,7 @@ public final class FolderAreaMoves {
                         madeTarget(journal, target);
                         destination.restore(target, carried, null);
                         Path landed = staging.resolve("to.tar");
-                        archived(destination, target, landed, free);
+                        archived(ownerId, name, destination, to, target, holdLabel(journal, TO_SIDE), landed, free);
                         long[] checked = ContainerVolumeMoves.requireSame(owner, name, source.entriesOf(carried),
                             destination.entriesOf(landed));
                         totals[0] = checked[0];
@@ -247,6 +255,12 @@ public final class FolderAreaMoves {
                 });
         } catch (IOException | RuntimeException failed) {
             endJournal(journal);
+            if (!switched[0]) {
+                // The heading of the move's history says it did not happen, never the move's past tense (R18 D2).
+                History.event(Models.get(InstanceModel.class), ownerId, Change.fact(
+                    HohenheimActivityAction.VOLUME_MOVE_FAILED, Map.of(HohenheimActivityAction.VOLUME_KEY, name,
+                        HohenheimActivityAction.REASON_KEY, String.valueOf(HohenheimViolations.reasonOf(failed)))));
+            }
             // The window hands a stopped app back by starting it again; past the switch only its start failed.
             if (failed instanceof Violations refused && !switched[0]) {
                 throw refused;
@@ -263,7 +277,7 @@ public final class FolderAreaMoves {
         endJournal(journal);
         Blast.log("VOLUMES: moved folder", name, "of instance", ownerId, "from", from.area().root(), "to",
             to.root());
-        return new Moved(name, from.area(), to, totals[0], totals[1], leftover[0], keptSnapshots.size(), deleted);
+        return new Moved(name, from.area(), to, totals[0], totals[1], leftover[0], deleted);
     }
 
     /**
@@ -302,9 +316,10 @@ public final class FolderAreaMoves {
     }
 
     /**
-     * Settles an app a controller restart left in the middle of a folder's move (its journal says so): what the target
-     * area got is removed, or, past the switch, the old folder; the app is handed back as it ran before the move, on
-     * the folder its row names, and its history says the move did not happen (or that it was finished).
+     * Settles an app a controller restart left in the middle of a folder's move (its journal says so): the copies the
+     * move held and what the target area got are removed, or, past the switch, the old folder; the app is handed back
+     * as it ran before the move, on the folder its row names, and its history says the move did not happen (or that
+     * it was finished). A held copy that cannot be removed is said in an inbox item.
      *
      * @return false when the app has no move journal: its interrupted status is another operation's
      */
@@ -329,6 +344,11 @@ public final class FolderAreaMoves {
             Integer litterArea = move.get(switched ? FolderMoveModel.FROM_AREA_ID : FolderMoveModel.TO_AREA_ID);
             String litter = move.get(switched ? FolderMoveModel.FROM_PATH : FolderMoveModel.TO_PATH);
             StorageAreas.Area area = litterArea == null ? null : StorageAreas.byId(server, litterArea);
+            // The copies first: one of a ZFS folder lies inside the folder removed below.
+            removeHold(instances, instanceId, server, move, FolderMoveModel.FROM_AREA_ID, FolderMoveModel.FROM_PATH,
+                FROM_SIDE);
+            removeHold(instances, instanceId, server, move, FolderMoveModel.TO_AREA_ID, FolderMoveModel.TO_PATH,
+                TO_SIDE);
             if (litter != null && area == null) {
                 Blast.log("VOLUMES: the interrupted move's folder", litter, "lies on an area", litterArea,
                     "that is no area of", serverName, "any more; it is left where it is");
@@ -385,18 +405,88 @@ public final class FolderAreaMoves {
         }
     }
 
-    /** Archives a folder through its area kind's own hold, the hold removed whatever the archive did. */
-    private static void archived(@NonNull VolumeOperations operations, @NonNull String hostPath, @NonNull Path target,
-                                 long maxBytes) {
-        String held = operations.snapshot(hostPath, "move");
+    /** The side of a move a hold copies: the folder it leaves. */
+    public static final String FROM_SIDE = "from";
+
+    /** The side of a move a hold copies: the folder it made. */
+    private static final String TO_SIDE = "to";
+
+    /** @return the label of the copy a move holds of one side, named by its journal so a restart finds it */
+    public static @NonNull String holdLabel(int journal, @NonNull String side) {
+        return "move-" + journal + "-" + side;
+    }
+
+    /**
+     * Archives a folder through its area kind's own hold, the hold removed whatever the archive did; a hold it cannot
+     * remove is said in an inbox item. A copy an earlier move under the same journal number left is removed first.
+     */
+    private void archived(int ownerId, @NonNull String folder, @NonNull VolumeOperations operations,
+                          StorageAreas.@NonNull Area area, @NonNull String hostPath, @NonNull String label,
+                          @NonNull Path target, long maxBytes) {
+        operations.deleteSnapshot(operations.holdPath(hostPath, label));
+        String held = operations.hold(hostPath, label);
         try {
             operations.archive(held, target, maxBytes);
         } finally {
             try {
                 operations.deleteSnapshot(held);
             } catch (RuntimeException kept) {
-                Blast.log("VOLUMES: could not remove the move's copy", held, "-", kept.getMessage());
+                leftBehind(this.instances, ownerId, folder, area, operations, hostPath, held, kept);
             }
+        }
+    }
+
+    /** Removes the copy an interrupted move held of one side, when the journal names that side's folder. */
+    private static void removeHold(@NonNull InstanceService instances, int instanceId, @NonNull Row server,
+                                   @NonNull Row move, @NonNull IntegerField areaField, @NonNull StringField pathField,
+                                   @NonNull String side) {
+        Integer areaId = move.get(areaField);
+        String folder = move.get(pathField);
+        StorageAreas.Area area = areaId == null ? null : StorageAreas.byId(server, areaId);
+        if (folder == null || area == null) {
+            return;   // the side was never made, or its area was given up (said by the folder's own step)
+        }
+        VolumeOperations operations = StorageAreas.operations(server, area);
+        String held = operations.holdPath(folder, holdLabel(move.get(FolderMoveModel.ID), side));
+        try {
+            operations.deleteSnapshot(held);
+        } catch (RuntimeException kept) {
+            Row volume = Models.get(InstanceVolumeModel.class).findById(move.get(FolderMoveModel.VOLUME_ID));
+            String name = volume == null ? folder : String.valueOf((Object) volume.get(InstanceVolumeModel.NAME));
+            leftBehind(instances, instanceId, name, area, operations, folder, held, kept);
+        }
+    }
+
+    /**
+     * Says a copy a move held and could not remove in an inbox item naming its place and size, once the app's claim
+     * is given back: no folder's size counts it (R18 D1, 574 MB found by hand).
+     */
+    private static void leftBehind(@NonNull InstanceService instances, int instanceId, @NonNull String folder,
+                                   StorageAreas.@NonNull Area area, @NonNull VolumeOperations operations,
+                                   @NonNull String hostPath, @NonNull String held, @NonNull RuntimeException kept) {
+        long bytes = measured(operations, held);
+        if (bytes < 0) {
+            bytes = measured(operations, hostPath);   // the copy holds what the folder held
+        }
+        Blast.log("VOLUMES: the move's copy", held, "could not be removed -", kept.getMessage());
+        Row owner = Models.get(InstanceModel.class).findById(instanceId);
+        String app = owner == null ? String.valueOf(instanceId) : OwnedInstances.knownAs(owner).said();
+        Microcopy body = HohenheimMicrocopy.ALERT.of(bytes < 0 ? "folder_move_leftover_body_unmeasured"
+                : "folder_move_leftover_body").withArg("name", folder).withArg("app", app)
+            .withArg("area", area.words()).withArg("path", held).withArg("bytes", Math.max(0, bytes))
+            .withArg("reason", HohenheimViolations.reasonOf(kept));
+        Microcopy subject = HohenheimMicrocopy.ALERT.of("folder_move_leftover_subject").withArg("name", folder)
+            .withArg("app", app);
+        instances.operations().afterRelease(instanceId, () -> Alerts.trySend(NotificationEvents.FOLDER_MOVE_LEFTOVER,
+            Alerts.about(InstanceModel.MODEL_ID, instanceId), subject, body));
+    }
+
+    /** @return the bytes a path holds as its area counts them, -1 when it could not say */
+    private static long measured(@NonNull VolumeOperations operations, @NonNull String path) {
+        try {
+            return operations.usage(path);
+        } catch (RuntimeException unmeasured) {
+            return -1;
         }
     }
 }

@@ -144,9 +144,12 @@ public final class VolumeBackends {
         // stat -f answers even for a path that does not exist yet only if a parent does, so probe the deepest existing
         // ancestor: the volume root is created on first use. Each kind adds its own lines for a root of its
         // filesystem (a btrfs root's accounting), guarded by the type the kind names.
+        // The type is the mount's own (findmnt): stat -f names ext4 "ext2/ext3" (R18 D5); stat answers where findmnt
+        // cannot.
         StringBuilder script = new StringBuilder("p=" + HostShell.quote(root) + "; "
             + "while [ ! -e \"$p\" ] && [ \"$p\" != \"/\" ]; do p=$(dirname \"$p\"); done; "
-            + "echo \"$p\"; t=$(stat -f -c %T \"$p\"); echo \"$t\"; findmnt -no OPTIONS --target \"$p\" || true; "
+            + "echo \"$p\"; t=$(findmnt -no FSTYPE --target \"$p\" 2>/dev/null || true); "
+            + "[ -n \"$t\" ] || t=$(stat -f -c %T \"$p\"); echo \"$t\"; findmnt -no OPTIONS --target \"$p\" || true; "
             + "echo \"target=$(findmnt -no TARGET --target \"$p\" || true)\"; ");
         for (VolumeBackend member : VolumeBackendRegistry.REGISTRY) {
             if (member instanceof VolumeBackendKind kind && !kind.probeLines().isEmpty()) {

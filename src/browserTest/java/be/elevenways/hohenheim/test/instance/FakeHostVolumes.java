@@ -220,11 +220,24 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public @NonNull String snapshot(@NonNull String hostPath, @NonNull String label) {
+            return copied(hostPath, hostPath + "@" + label + "-" + SNAPSHOTS.incrementAndGet());
+        }
+
+        @Override
+        public @NonNull String hold(@NonNull String hostPath, @NonNull String label) {
+            return copied(hostPath, holdPath(hostPath, label));
+        }
+
+        @Override
+        public @NonNull String holdPath(@NonNull String hostPath, @NonNull String label) {
+            return hostPath + "@" + label;
+        }
+
+        private @NonNull String copied(@NonNull String hostPath, @NonNull String target) {
             Runnable during = DURING_SNAPSHOT.getAndSet(null);
             if (during != null) {
                 during.run();
             }
-            String target = hostPath + "@" + label + "-" + SNAPSHOTS.incrementAndGet();
             Path from = dir(hostPath);
             Path to = dir(target);
             try (Stream<Path> walk = Files.exists(from) ? Files.walk(from) : Stream.empty()) {
