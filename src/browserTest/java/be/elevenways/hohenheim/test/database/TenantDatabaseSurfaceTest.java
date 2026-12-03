@@ -142,6 +142,7 @@ class TenantDatabaseSurfaceTest extends HohenheimHttpTestBase {
         for (Integer capRowId : capRowIds) {
             Models.get(InstanceQuotaModel.class).delete(capRowId);
         }
+        capRowIds.clear();
         // Everything this class allocated landed on its OWN admitted host, so that is
         // the honest sweep key -- the stored names are per-owner namespaced and no longer
         // carry the class prefix.

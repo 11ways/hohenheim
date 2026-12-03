@@ -77,6 +77,7 @@ class InstanceScheduleEditorJourneyTest extends HohenheimTestBase {
             }
             Models.get(RecordScheduleModel.class).delete(id);
         }
+        createdId = null;
         if (instanceId != null) {
             HardDeletes.byId(Models.get(InstanceModel.class), instanceId);
         }

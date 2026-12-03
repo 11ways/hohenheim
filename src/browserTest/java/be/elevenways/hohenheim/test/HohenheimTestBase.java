@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.protoblast.testsupport.browser.IsolatedClassRuns;
 import be.elevenways.zenit.browsertest.ZenitBrowserTestBase;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.zenit.auth.AuthKeys;
@@ -67,10 +68,20 @@ import static org.assertj.core.api.Assertions.assertThat;
  * AIDEV-NOTE: every class runs on zenit's served app ({@link HohenheimServedApp#app()}): a database of its own,
  * the JVM's one runtime and one server port (the browser's caches key the bundle by origin), and an admin session
  * seeded over each database, {@link #freshSeededDatabase()} included.
+ *
+ * AIDEV-NOTE: every class run starts from state of its own (IsolatedClassRuns, a warm test host's rerun and reload):
+ * {@link #APP} hands each class run a freshly migrated database, controller identity and admin session, and puts its
+ * settings back after it, so the base names no class-run stores. A subclass keeps no static past its class run: a
+ * value it caches, a list of the ids it made or a provider it registers is assigned or replaced in its
+ * {@code @BeforeAll}, or cleared and withdrawn in its {@code @AfterAll}. A schema hook a class adds stays (Schema
+ * removes no write or find hook) and is inert: it reads only its own class version's statics, which a later run arms
+ * anew and a reloaded version never arms. A helper a test class calls from this package is public or protected, or
+ * its class's reload is refused.
  */
 // The tag is @Inherited: every subclass lands in the shared-server gradle bucket (parallel forks, one runtime and one
 // server per JVM). Classes that boot the runtime themselves run in browserTestSolo, a JVM per class.
 @org.junit.jupiter.api.Tag("shared-server")
+@IsolatedClassRuns
 public abstract class HohenheimTestBase extends ZenitBrowserTestBase {
 
     @RegisterExtension

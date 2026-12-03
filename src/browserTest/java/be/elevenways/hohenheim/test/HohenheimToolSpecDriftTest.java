@@ -11,6 +11,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpToolSetContract;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.model.Models;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -130,6 +131,12 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
 
     /** The session every row calls through, an administrator's preset key, opened once. */
     private static McpHttpSession admin;
+
+    /** The session's key lives in the class run's database: a later run opens its own. */
+    @AfterAll
+    static void forgetSession() {
+        admin = null;
+    }
 
     /** The specified tools not built yet, each with what it waits for; the list only shrinks. */
     static final Map<String, String> NOT_BUILT = Map.of(

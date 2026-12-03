@@ -27,17 +27,15 @@ class ErrorHandlingTest extends HohenheimTestBase {
     private static final String TEST_ERROR_PREFIX = "/_test";
 
     /**
-     * Test-owned deliberately-throwing endpoint; self-registers at class load. It defines no
-     * credential, so it authenticates itself: an anonymous caller reaches it past hohenheim's
-     * login gate on "/", which step 3 of the error-detail journey needs, while a signed-in
-     * request still carries its principal.
+     * Test-owned deliberately-throwing endpoint, built per class run in {@link #registerErrorEndpoint()}. It defines
+     * no credential, so it authenticates itself: an anonymous caller reaches it past hohenheim's login gate on "/",
+     * which step 3 of the error-detail journey needs, while a signed-in request still carries its principal.
+     *
+     * AIDEV-NOTE: built in @BeforeAll, never in a static initializer: the served app's server puts the endpoint table
+     * back as the class found it once the class ends, so a rerun registers it again and a reloaded version of this
+     * class finds its id free.
      */
-    static final PageEndpoint TEST_ERROR = Endpoint.pageBuilder()
-        .identifier(Identifier.of("hohenheim_test", "test_error"))
-        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
-            .addStatic("_test").addDelimiter().addStatic("error").build())
-        .authenticatesItself()
-        .build();
+    private static PageEndpoint testError;
 
     /**
      * Where the admin shell states a failed soft navigation: the flash toast its
@@ -52,7 +50,13 @@ class ErrorHandlingTest extends HohenheimTestBase {
 
     @BeforeAll
     static void registerErrorEndpoint() {
-        TEST_ERROR.setHandler(conduit -> {
+        testError = Endpoint.pageBuilder()
+            .identifier(Identifier.of("hohenheim_test", "test_error"))
+            .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+                .addStatic("_test").addDelimiter().addStatic("error").build())
+            .authenticatesItself()
+            .build();
+        testError.setHandler(conduit -> {
             throw new RuntimeException("Deliberate test error");
         });
     }

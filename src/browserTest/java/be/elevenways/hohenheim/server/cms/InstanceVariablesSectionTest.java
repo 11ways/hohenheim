@@ -62,6 +62,7 @@ class InstanceVariablesSectionTest extends HohenheimTestBase {
 
     @BeforeAll
     static void seed() {
+        KEYS.clear();
         ownInstance = instance(PREFIX + "own");
         foreignInstance = instance(PREFIX + "foreign");
         variable(ownInstance, null, "ZZ_PLAIN", InstanceVariableModel.KIND_PLAIN, "visible-config");

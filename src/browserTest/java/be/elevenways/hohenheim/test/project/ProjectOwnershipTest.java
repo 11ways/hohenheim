@@ -151,6 +151,7 @@ class ProjectOwnershipTest extends HohenheimTestBase {
         }
         if (admittedHostId != null) {
             Models.get(HostModel.class).delete(admittedHostId);
+            admittedHostId = null;
         }
     }
 

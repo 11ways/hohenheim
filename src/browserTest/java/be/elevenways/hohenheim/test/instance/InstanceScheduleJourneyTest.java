@@ -62,6 +62,7 @@ class InstanceScheduleJourneyTest extends HohenheimTestBase {
                 steps.delete(step.get(RecordScheduleStepModel.ID));
             }
             Models.get(RecordScheduleModel.class).delete(scheduleId);
+            scheduleId = null;
         }
         if (instanceId != null) {
             HardDeletes.byId(Models.get(InstanceModel.class), instanceId);

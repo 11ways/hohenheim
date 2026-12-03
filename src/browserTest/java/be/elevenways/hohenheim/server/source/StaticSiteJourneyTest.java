@@ -129,6 +129,8 @@ class StaticSiteJourneyTest extends HohenheimTestBase {
                 System.err.println("teardown: release reclaim failed - " + e.getMessage());
             }
         }
+        instanceId = null;
+        folderAppId = null;
         for (Row site : Models.get(SiteModel.class).find().where(SiteModel.NAME.in(List.of(NAME, FOLDER_SITE))).all()) {
             for (Row domain : Models.get(SiteDomainModel.class).find()
                     .where(SiteDomainModel.SITE_ID.eq(site.get(SiteModel.ID))).all()) {

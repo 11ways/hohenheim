@@ -106,6 +106,7 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             // Only the file step 8 wrote goes: the folders may hold what another run of this host left.
             Files.deleteIfExists(childData().resolve("spamservice.db"));
         } finally {
+            APPS.clear();
             SpamserviceJarHook.CHILD_FILES.restoreInstalled(childFilesBefore);
             localBefore.restore();
             FakeDockerDaemon.restore();

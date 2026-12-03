@@ -33,6 +33,7 @@ class BanStateSurfaceTest extends HohenheimHttpTestBase {
     static void cleanUp() {
         if (banId != null) {
             Models.get(BanModel.class).delete(banId);
+            banId = null;
         }
     }
 

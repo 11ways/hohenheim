@@ -75,6 +75,7 @@ class DeploymentsTabCensorTest extends HohenheimHttpTestBase {
         for (Integer id : operationIds) {
             Models.get(ReleaseOperationModel.class).delete(id);
         }
+        operationIds.clear();
         if (applicationId != null) {
             HardDeletes.byId(Models.get(InstanceModel.class), applicationId);
         }

@@ -82,6 +82,7 @@ class ScheduleStepAuthorityTest extends HohenheimHttpTestBase {
         for (Integer stepId : stepIds) {
             Models.get(RecordScheduleStepModel.class).delete(stepId);
         }
+        stepIds.clear();
         for (Integer id : new Integer[] {scheduleId, otherScheduleId}) {
             if (id != null) {
                 Models.get(RecordScheduleModel.class).delete(id);

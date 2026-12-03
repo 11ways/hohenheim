@@ -8,6 +8,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.routing.EndpointRoute;
 import be.elevenways.zenit.server.http.ServeStreamResult;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -39,25 +40,33 @@ class StreamedDownloadTest extends HohenheimHttpTestBase {
 
     private static final AtomicBoolean CLOSED = new AtomicBoolean();
 
-    @SuppressWarnings("unused")
-    private static final Endpoint<Object> DOWNLOAD_FIXTURE = Endpoint.<Object>builder()
-        .identifier(Identifier.of("hohenheim_test", "streamed_download_fixture"))
-        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
-            .addStatic("streamed-download-fixture").build())
-        .requiresLogin()
-        .handler(conduit -> {
-            byte[] bytes = BODY.getBytes(StandardCharsets.UTF_8);
-            InputStream source = new ByteArrayInputStream(bytes) {
-                @Override
-                public void close() throws IOException {
-                    CLOSED.set(true);
-                    super.close();
-                }
-            };
-            return HandlerSupport.downloadStream("application/sql", "db \"prod\"/../x.sql",
-                source, bytes.length);
-        })
-        .build();
+    /**
+     * Registers the streaming fixture endpoint for this class run.
+     *
+     * AIDEV-NOTE: never a static initializer: the served app's server puts the endpoint table back as the class found
+     * it once the class ends, so a rerun registers it again and a reloaded version of this class finds its id free.
+     */
+    @BeforeAll
+    static void registerDownloadFixture() {
+        Endpoint.<Object>builder()
+            .identifier(Identifier.of("hohenheim_test", "streamed_download_fixture"))
+            .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+                .addStatic("streamed-download-fixture").build())
+            .requiresLogin()
+            .handler(conduit -> {
+                byte[] bytes = BODY.getBytes(StandardCharsets.UTF_8);
+                InputStream source = new ByteArrayInputStream(bytes) {
+                    @Override
+                    public void close() throws IOException {
+                        CLOSED.set(true);
+                        super.close();
+                    }
+                };
+                return HandlerSupport.downloadStream("application/sql", "db \"prod\"/../x.sql",
+                    source, bytes.length);
+            })
+            .build();
+    }
 
     @Test
     void aDumpIsStreamedAsASanitizedAttachmentAndItsSourceClosed() throws Exception {

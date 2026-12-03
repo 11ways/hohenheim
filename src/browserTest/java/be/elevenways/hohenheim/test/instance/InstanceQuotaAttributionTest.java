@@ -81,6 +81,7 @@ class InstanceQuotaAttributionTest extends HohenheimHttpTestBase {
     static void cleanUp() {
         if (tenantCapRowId != null) {
             Models.get(InstanceQuotaModel.class).delete(tenantCapRowId);
+            tenantCapRowId = null;
         }
         // Hard delete: the remove-hook pairing hands every remaining reservation back, so
         // this class leaves the shared server's buckets exactly as it found them.

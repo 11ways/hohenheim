@@ -31,6 +31,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.forms.common.choose.InlineCreateFieldState;
 import be.elevenways.zenit.forms.common.render.FormOptionState;
 import be.elevenways.zenit.test.support.DryAnswers;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
@@ -108,6 +109,11 @@ class InlineCellIsolationTest extends HohenheimHttpTestBase {
 
     /** One row per model, created on first use and reused by every panel that reaches it. */
     private static final Map<Identifier, Integer> ROWS = new LinkedHashMap<>();
+
+    @AfterAll
+    static void forgetRows() {
+        ROWS.clear();
+    }
 
     /**
      * Step 1-4: walk every inline declaration of both panels, commit each field alone

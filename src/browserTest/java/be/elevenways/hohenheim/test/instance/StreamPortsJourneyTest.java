@@ -110,6 +110,7 @@ class StreamPortsJourneyTest extends HohenheimTestBase {
         for (ServerSocket upstream : UPSTREAMS) {
             upstream.close();
         }
+        UPSTREAMS.clear();
         echoes.shutdownNow();
     }
 

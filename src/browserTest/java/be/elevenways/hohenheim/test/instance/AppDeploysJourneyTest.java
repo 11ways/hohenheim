@@ -174,6 +174,9 @@ class AppDeploysJourneyTest extends HohenheimTestBase {
         if (otherAppId != null) {
             HardDeletes.byId(Models.get(InstanceModel.class), otherAppId);
         }
+        for (List<Integer> ids : List.of(deliveryIds, previewIds, operationIds, buildIds, releaseIds)) {
+            ids.clear();
+        }
     }
 
     private static int release(String name, String sha, String role) throws Exception {

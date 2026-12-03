@@ -125,6 +125,8 @@ class InstanceDatabaseSurfaceTest extends HohenheimTestBase {
         for (Row row : servers.find().where(HostModel.NAME.startsWith(PREFIX)).all()) {
             servers.delete(row.get(HostModel.ID));
         }
+        waitingInstanceId = null;
+        waitingDatabaseId = null;
     }
 
     @Test

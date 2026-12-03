@@ -133,6 +133,8 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
             Models.get(HostModel.class).delete(hostId);
             hostId = null;
         }
+        DAEMON.clear();
+        FakeMediaRuntime.publishedAliases.clear();
     }
 
     @AfterEach
@@ -1124,10 +1126,9 @@ class InstallMediaSurfaceTest extends HohenheimTestBase {
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(
             StringField.builder().name("image").build());
 
+        /** Holds the kind's id for this class version: a reloaded class takes it over from the version before it. */
         static void register() {
-            if (InstanceKinds.getHandler(ID.toString()) == null) {
-                InstanceKinds.register(new FakeMediaKind());
-            }
+            InstanceKinds.replace(new FakeMediaKind());
         }
 
         @Override public @NonNull Identifier typeId() { return ID; }

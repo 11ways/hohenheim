@@ -13,6 +13,7 @@ import be.elevenways.zenit.auth.server.identity.IdentityProviderRegistry;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.setting.SettingDefinition;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +37,11 @@ class SsoLoginTest extends HohenheimHttpTestBase {
     @BeforeAll
     static void registerProvider() {
         IdentityProviderRegistry.register(new FakeProvider(), AutoProvisioningSink.builder().build());
+    }
+
+    @AfterAll
+    static void unregisterProvider() {
+        IdentityProviderRegistry.unregister(FakeProvider.SLUG);
     }
 
     /** The login page offers the provider next to password login, and its start route enters the flow. */
@@ -100,18 +106,20 @@ class SsoLoginTest extends HohenheimHttpTestBase {
 
     /** Minimal stand-in for a real provider (Proteus/OIDC); no external server required. */
     private static final class FakeProvider implements IdentityProvider {
-        @Override public String slug() { return "sso-test"; }
+        static final String SLUG = "sso-test";
+
+        @Override public String slug() { return SLUG; }
         @Override public String displayName() { return "SSO Test"; }
 
         @Override public LoginInitiation initiate(Conduit conduit) {
-            return LoginInitiation.redirect("/login/sso-test/callback");
+            return LoginInitiation.redirect("/login/" + SLUG + "/callback");
         }
 
         @Override public IdentityResolution complete(Conduit conduit) {
             return IdentityResolution.success(
                 // emailVerified TRUE: this fake IS the provider, vouching for its own
                 // fixture subject (zenit-auth 4a33483 made the verified signal explicit).
-                new RemoteIdentity("sso-test", "subject-1", "sso@example.com", true,
+                new RemoteIdentity(SLUG, "subject-1", "sso@example.com", true,
                     "SSO User", Map.of()));
         }
     }

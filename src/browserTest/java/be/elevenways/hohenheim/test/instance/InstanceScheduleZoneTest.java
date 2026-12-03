@@ -77,6 +77,7 @@ class InstanceScheduleZoneTest extends HohenheimHttpTestBase {
     static void cleanUp() {
         if (scheduleId != null) {
             Models.get(RecordScheduleModel.class).delete(scheduleId);
+            scheduleId = null;
         }
         if (instanceId != null) {
             HardDeletes.byId(Models.get(InstanceModel.class), instanceId);

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -24,6 +25,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 class InstanceOverviewSurfaceTest extends HohenheimTestBase {
 
     private static Integer instanceId;
+
+    @AfterAll
+    static void forgetInstance() {
+        instanceId = null;
+    }
 
     private int instance() {
         if (instanceId != null) {
