@@ -11,6 +11,11 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -19,16 +24,22 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * AIDEV-NOTE: test support of the two-server journey; production never terminates TLS here. The target port can move
  * (a restarted server listens on another port), {@link #accepted()} counts the connections that reached it, the
- * evidence that nothing was sent, and {@link #dropAnswers} loses what the target answers: the request arrives, the
- * caller is cut off at the first byte of the answer.
+ * evidence that nothing was sent, {@link #asked} reads what they asked, the evidence of what a call carried, and
+ * {@link #dropAnswers} loses what the target answers: the request arrives, the caller is cut off at the first byte of
+ * the answer.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 final class TlsRelay implements AutoCloseable {
 
+    /** What {@link #asked} keeps of one connection at most; each relayed call opens its own connection. */
+    private static final int ASKED_BYTES = 65_536;
+
     private final ServerSocket listener;
     private final AtomicInteger accepted = new AtomicInteger();
+    /** What each connection asked so far, by its number in {@link #accepted()}, bounded per connection. */
+    private final Map<Integer, String> asked = new ConcurrentHashMap<>();
     private volatile int target;
     private volatile @Nullable SSLContext context;
     private volatile boolean dropAnswers;
@@ -69,6 +80,24 @@ final class TlsRelay implements AutoCloseable {
         return this.accepted.get();
     }
 
+    /**
+     * Reads what the connections counted after {@code after} asked so far, in the order they reached the relay.
+     *
+     * AIDEV-NOTE: a connection that sent nothing yet is left out, so {@link #accepted()} is the count of connections.
+     *
+     * @return each one's request head and body as text, its first {@link #ASKED_BYTES}
+     */
+    @NonNull List<String> asked(int after) {
+        List<String> since = new ArrayList<>();
+        for (int number = after + 1; number <= this.accepted.get(); number++) {
+            String request = this.asked.get(number);
+            if (request != null) {
+                since.add(request);
+            }
+        }
+        return since;
+    }
+
     private void acceptAll() {
         while (!this.listener.isClosed()) {
             Socket raw;
@@ -77,12 +106,12 @@ final class TlsRelay implements AutoCloseable {
             } catch (IOException closed) {
                 return;
             }
-            this.accepted.incrementAndGet();
-            Thread.ofVirtual().start(() -> this.relay(raw));
+            int number = this.accepted.incrementAndGet();
+            Thread.ofVirtual().start(() -> this.relay(raw, number));
         }
     }
 
-    private void relay(@NonNull Socket raw) {
+    private void relay(@NonNull Socket raw, int number) {
         SSLContext server = this.context;
         if (server == null) {
             close(raw);
@@ -104,20 +133,28 @@ final class TlsRelay implements AutoCloseable {
                 if (drop) {
                     loseAnswer(upstream, tls);
                 } else {
-                    pump(upstream, tls);
+                    pump(upstream, tls, null);
                 }
             });
-            pump(tls, upstream);
+            pump(tls, upstream, number);
         } catch (IOException failed) {
             close(raw);
         }
     }
 
-    private static void pump(@NonNull Socket from, @NonNull Socket to) {
+    /** Copies {@code from} to {@code to} until either closes, keeping what it read as connection {@code asking}'s. */
+    private void pump(@NonNull Socket from, @NonNull Socket to, @Nullable Integer asking) {
+        StringBuilder request = new StringBuilder();
         try (InputStream in = from.getInputStream(); OutputStream out = to.getOutputStream()) {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = in.read(buffer)) >= 0) {
+                // Kept before it is passed on: what the target answers to was asked here first.
+                if (asking != null && request.length() < ASKED_BYTES) {
+                    request.append(new String(buffer, 0, Math.min(read, ASKED_BYTES - request.length()),
+                        StandardCharsets.ISO_8859_1));
+                    this.asked.put(asking, request.toString());
+                }
                 out.write(buffer, 0, read);
                 out.flush();
             }

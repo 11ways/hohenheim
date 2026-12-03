@@ -50,6 +50,7 @@ import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -213,6 +214,9 @@ class LinkedServersJourneyTest {
 
     /** The model of task runs, whose code kind (TR) came after linked servers held rows of it. */
     private static final String RUNS = SystemTaskHistoryModel.MODEL_ID.toString();
+
+    /** How a carried call of a relayed link names its stream, as the relay reads it. */
+    private static final String STREAM_FIELD = "\"stream\":\"";
 
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app()
@@ -1610,6 +1614,7 @@ class LinkedServersJourneyTest {
             ChannelHandler<Object, Object> gaugesLink = RelayedChannels.handler(gauges);
             gaugesLink.onOpen(gaugedList);
             assertThat(relay.accepted()).as("step 11r: one call opened it on Kuifje").isEqualTo(beforeGauges + 1);
+            String gaugesStream = streamOpened(relay, beforeGauges);
             assertThat(kuifje.ask("push-stats " + gaugedKey + " 268435456")).as("step 11r: Kuifje's hub reads")
                 .isEqualTo("pushed true");
             assertThat(kuifje.ask("push-stats " + gaugedKey + " 536870912")).as("step 11r: and reads again")
@@ -1621,9 +1626,13 @@ class LinkedServersJourneyTest {
                 memories.add(String.valueOf(((Map<?, ?>) sample).get(HohenheimStatsFunctions.Metric.MEMORY.key())));
             }
             assertThat(memories).as("step 11r: both readings, in order").containsExactly("268435456", "536870912");
-            //      The page is left: the end is carried, and Kuifje's hub holds no viewer of the app any more.
+            //      The page is left: the end is carried, and Kuifje's hub holds no viewer of the app any more. The end
+            //      travels beside the close, never waited for, and Kuifje may end the stream first (a reading the closed
+            //      link no longer takes ends it there): the journey waits for that call at the relay before it counts.
+            int beforeLeave = relay.accepted();
             gauges.close();
             gaugesLink.onClose();
+            awaitEndCarried(relay, beforeLeave, gaugesStream, "step 11r");
             assertThat(kuifje.ask("stats-viewers " + gaugedKey + " 0")).as("step 11r: Kuifje's hub is released")
                 .isEqualTo("viewers 0");
             assertThat(RelayedChannels.relaying()).as("step 11r: nothing relayed here").isZero();
@@ -1653,13 +1662,16 @@ class LinkedServersJourneyTest {
             terminalLink.onOpen(gaugedList);
             assertThat(relay.accepted()).as("step 11r: one call opened the console on Kuifje")
                 .isEqualTo(beforeConsole + 1);
+            String consoleStream = streamOpened(relay, beforeConsole);
             assertThat(kuifje.ask("push-console " + gaugedKey + " Server started"))
                 .as("step 11r: the app prints on Kuifje").isEqualTo("pushed true");
             assertThat(terminal.awaitSubmitted(frame -> String.valueOf(frame).contains("Server started"), 1,
                 Duration.ofSeconds(10))).as("step 11r: what it printed, as the terminal writes it")
                 .anySatisfy(frame -> assertThat(frame).isEqualTo("Server started\r\n"));
+            int beforeConsoleLeave = relay.accepted();
             terminal.close();
             terminalLink.onClose();
+            awaitEndCarried(relay, beforeConsoleLeave, consoleStream, "step 11r");
             assertThat(RelayedChannels.relaying()).as("step 11r: the console is no longer relayed here").isZero();
             //      Kuifje not answering for a moment, the tab still opens: its terminal stands and the episodes'
             //      card says in words that Kuifje's kept episodes could not be read, never "none kept".
@@ -2045,6 +2057,27 @@ class LinkedServersJourneyTest {
     /** Waits, the framework's way, until every sync this master asked ended. */
     private static void awaitSyncs() {
         assertThat(ClusterRecords.awaitIdle(Duration.ofSeconds(60))).as("the master's syncs ended").isTrue();
+    }
+
+    /** @return the stream of the relayed link the one call counted after {@code before} opened on Kuifje */
+    private static String streamOpened(TlsRelay relay, int before) {
+        List<String> asked = relay.asked(before);
+        assertThat(asked).as("one call opened the link").hasSize(1);
+        String call = asked.getFirst();
+        assertThat(call).as("the call opened a relayed link").contains("\"op\":\"open\"").contains(STREAM_FIELD);
+        int at = call.indexOf(STREAM_FIELD) + STREAM_FIELD.length();
+        return call.substring(at, call.indexOf('"', at));
+    }
+
+    /**
+     * Waits until the end of the relayed link of {@code stream} reached Kuifje's relay as the one call after
+     * {@code before}: the master carries it beside the link's close, never waited for, so a count taken before it
+     * arrived would count it for whatever the journey does next.
+     */
+    private static void awaitEndCarried(TlsRelay relay, int before, String stream, String step) {
+        Poll.until(step + ": the end carried to Kuifje", Duration.ofSeconds(10), () -> relay.asked(before).stream()
+            .anyMatch(call -> call.contains("\"op\":\"end\"") && call.contains(STREAM_FIELD + stream + "\"")));
+        assertThat(relay.accepted()).as(step + ": one call carried the end").isEqualTo(before + 1);
     }
 
     /**
