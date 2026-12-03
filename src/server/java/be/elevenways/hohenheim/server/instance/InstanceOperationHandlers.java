@@ -606,7 +606,7 @@ public final class InstanceOperationHandlers {
     }
 
     /** @return the keys of the app's backups, every one its delete keeps */
-    private static @NonNull List<String> backupKeys(int instanceId) {
+    static @NonNull List<String> backupKeys(int instanceId) {
         return Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
             .all().stream().map(backup -> String.valueOf((Object) backup.get(InstanceBackupModel.ID))).toList();
     }
@@ -615,7 +615,7 @@ public final class InstanceOperationHandlers {
      * Tells a delete's caller that the app's backups stay, by their codes: a delete removes none of them, and each
      * goes only by its own delete (R9: "delete with_data" left them unsaid).
      */
-    private static void tellBackupsKept(@NonNull List<String> backups, @Nullable AccessContext access) {
+    static void tellBackupsKept(@NonNull List<String> backups, @Nullable AccessContext access) {
         if (backups.isEmpty()) return;
         Map<String, String> codes = access == null ? RecordCodes.codesUnjudged(InstanceBackupModel.MODEL_ID, backups)
             : RecordCodes.codes(InstanceBackupModel.MODEL_ID, backups, access);

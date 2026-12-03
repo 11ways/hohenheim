@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.instance.InstanceChildDeletes;
 import be.elevenways.hohenheim.server.instance.InstanceConsoleHandler;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceFigureHandler;
+import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.instance.InstanceStatsHandler;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
 import be.elevenways.hohenheim.server.instance.TemplateVariables;
@@ -86,6 +87,7 @@ public final class HohenheimHandlers {
         DevNamespaceApi.init();
         initApi();
         InstanceOperationHandlers.init();
+        InstancePurges.init();
         TemplateVariables.init();
         DeployReads.init();
         PreviewOperationHandlers.init();

@@ -8,6 +8,14 @@ import be.elevenways.protoblast.common.Blast;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * THE protected-status window a capture or restore runs its work inside: settle the
@@ -30,9 +38,56 @@ import java.io.IOException;
  * @author Jelle De Loecker
  * @since  0.1.0
  */
-final class InstanceMaintenanceWindow {
+public final class InstanceMaintenanceWindow {
+
+    /** How long a stop waits for the open windows to end; a window past it is settled by the next boot's sweep. */
+    private static final Duration END_WAIT = Duration.ofSeconds(60);
+
+    /** Each open window's end, which a stop waits for ({@link #awaitEnded}). */
+    private static final Set<CompletableFuture<Void>> OPEN = ConcurrentHashMap.newKeySet();
 
     private InstanceMaintenanceWindow() {
+    }
+
+    /**
+     * Waits, within {@link #END_WAIT}, until every window open now has ended: a stop step, run while the datasource is
+     * still open, so a window whose work the stop interrupted puts its record back itself (rehearsal R18B N1).
+     */
+    public static void awaitEnded() {
+        List<CompletableFuture<Void>> open = List.copyOf(OPEN);
+        if (open.isEmpty()) return;
+        try {
+            CompletableFuture.allOf(open.toArray(CompletableFuture[]::new))
+                .get(END_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException unended) {
+            Blast.log("INSTANCE: a maintenance window was still open", END_WAIT, "into the stop; the next boot settles"
+                + " it");
+        }
+    }
+    /** An open window, ended by its close; a stop waits for it ({@link #awaitEnded}). */
+    static final class Open implements AutoCloseable {
+
+        private final CompletableFuture<Void> ended = new CompletableFuture<>();
+
+        private Open() {
+            OPEN.add(this.ended);
+        }
+
+        @Override
+        public void close() {
+            OPEN.remove(this.ended);
+            this.ended.complete(null);
+        }
+    }
+
+    /**
+     * @return a window held open until its close: the record's own window ({@link #run}), and around it the work that
+     *     settles what the window leaves (a folder move's journal and history), so a stop waits for both
+     */
+    static @NonNull Open opened() {
+        return new Open();
     }
 
     /** The work done while the protected status holds the record. */
@@ -87,14 +142,16 @@ final class InstanceMaintenanceWindow {
         // an application's backup opens it over the serving RELEASE, a record its own claim does not cover, so it
         // waits out a reconciler's glance at that release instead of failing the backup.
         IOException[] failed = new IOException[1];
-        instances.operations().exclusive(resolved.row().get(InstanceModel.ID),
-            InstanceOperationLock.Contention.QUEUE, () -> {
-                try {
-                    window(instances, resolved, plan, work);
-                } catch (IOException failure) {
-                    failed[0] = failure;
-                }
-            });
+        try (Open open = opened()) {
+            instances.operations().exclusive(resolved.row().get(InstanceModel.ID),
+                InstanceOperationLock.Contention.QUEUE, () -> {
+                    try {
+                        window(instances, resolved, plan, work);
+                    } catch (IOException failure) {
+                        failed[0] = failure;
+                    }
+                });
+        }
         if (failed[0] != null) {
             throw failed[0];
         }

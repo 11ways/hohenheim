@@ -1558,15 +1558,27 @@ public final class InstanceService {
         if (!InstanceModel.SOFT_DELETE.isTrashed(row)) {
             destroy(instanceId);
         }
+        List<String> removed = removeEverythingKept(row);
+        History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.DELETED_DATA,
+            Map.of(HohenheimActivityAction.REMOVED_KEY, List.copyOf(removed))));
+        Blast.log("INSTANCE: deleted data of", row.get(InstanceModel.NAME), "-",
+            removed.isEmpty() ? "nothing to remove" : String.join(", ", removed));
+        return removed;
+    }
+
+    /**
+     * Removes everything a trashed or verifiably stopped instance keeps beside its row: its checkout, its folders and
+     * named volumes, and its variables; shared by delete with data and the trash's permanent delete.
+     *
+     * @return the folders and named volumes removed or observed absent
+     */
+    static @NonNull List<String> removeEverythingKept(@NonNull Row row) {
+        int instanceId = row.get(InstanceModel.ID);
         // A checkout outlives no delete; this also clears one a record trashed by an older controller left behind.
         GitCheckout.discard(InstanceModel.MODEL_ID, instanceId);
         List<String> removed = removeData(row);
         // Its variables are its data too: a record deleted with its data keeps none a list could still name.
         InstanceVariables.removeAllOwn(instanceId);
-        History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.DELETED_DATA,
-            Map.of(HohenheimActivityAction.REMOVED_KEY, List.copyOf(removed))));
-        Blast.log("INSTANCE: deleted data of", row.get(InstanceModel.NAME), "-",
-            removed.isEmpty() ? "nothing to remove" : String.join(", ", removed));
         return removed;
     }
 

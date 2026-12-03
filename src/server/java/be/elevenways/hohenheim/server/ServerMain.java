@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceMaintenanceWindow;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
@@ -165,6 +166,10 @@ public class ServerMain {
             // The automatic bans the stopped listeners and watcher queued are written now, not after the close.
             HostStep.always("ban writer", ServerMain::drainBanWriter),
             HostStep.on(HohenheimRoles.Role.STACKS, "stack workers", () -> StackRuntime.get().stopWorkers()),
+            // A maintenance window an operation still holds (a folder move, a restore) ends before the datasource
+            // closes: its app's status is put back and its history written by itself, never left for the next boot's
+            // sweep with "has no datasource" logged (rehearsal R18B N1). Before the leases: its stamp is fenced.
+            HostStep.always("maintenance windows", InstanceMaintenanceWindow::awaitEnded),
             // Hand the host leases back so a successor controller does not have to
             // wait out the TTL; a crash still recovers through expiry.
             HostStep.always("host leases", () -> HostLeases.production().releaseAll()));

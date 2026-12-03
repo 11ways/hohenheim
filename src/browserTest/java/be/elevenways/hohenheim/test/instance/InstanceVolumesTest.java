@@ -449,6 +449,12 @@ class InstanceVolumesTest {
                 .as("step 11: THE ASSERTION, on btrfs the engine's folder is marked while it holds nothing").isTrue();
             assertThat((Boolean) InstanceVolumes.declaredFor(engineId).getFirst().get(InstanceVolumeModel.IN_PLACE))
                 .as("step 11: the preference is the kind's, never written as the declaration's own mark").isFalse();
+            // (R18B P7) A read's in_place states the folder as it is written, agreeing with its folder line: the
+            //     kind's preference on btrfs makes it true while the stored mark stays false.
+            assertThat(InstanceVolumes.overwrittenInPlace(InstanceVolumes.declaredFor(engineId).getFirst(),
+                    new DatabaseContainerKind().volumesOverwrittenInPlace(),
+                    Models.get(HostModel.class).findById(HostModel.localHostId())))
+                .as("step 11: THE ASSERTION, in_place reads true beside \"Overwritten in place\"").isTrue();
             volumes.find().where(InstanceVolumeModel.INSTANCE_ID.eq(engineId)).delete();
             setBackend(VolumeBackend.NONE);
 

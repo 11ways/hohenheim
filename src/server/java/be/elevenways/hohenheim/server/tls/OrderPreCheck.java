@@ -74,10 +74,16 @@ public final class OrderPreCheck {
         }
         return switch (reach.verdict()) {
             case POINTS_HERE -> null;
+            // Each nameserver is named with its own answer, never the addresses merged (rehearsal R17B N2); a name
+            // its zone's servers all say does not exist is one line naming the zone, never one per server (N3).
             case POINTS_ELSEWHERE -> strict || reach.declared() ? copy("does_not_point_here")
-                .withArg("hostname", hostname).withArg("addresses", String.join(", ", reach.addresses())) : null;
-            case UNRESOLVED -> strict || reach.declared() ? copy("does_not_resolve").withArg("hostname", hostname)
-                .withArg("answers", source.asked() == null ? "-" : source.asked().said()) : null;
+                .withArg("hostname", hostname).withArg("answers", source.asked() == null
+                    ? String.join(", ", reach.addresses()) : source.asked().said()) : null;
+            case UNRESOLVED -> !strict && !reach.declared() ? null
+                : source.asked() != null && source.asked().absent() ? copy("does_not_exist")
+                    .withArg("hostname", hostname).withArg("zone", source.asked().zone())
+                : copy("does_not_resolve").withArg("hostname", hostname)
+                    .withArg("answers", source.asked() == null ? "-" : source.asked().said());
             // atSource asks the nameservers and waits, so CHECKING and NOT_CHECKED never come from it; like UNKNOWN
             // they leave this host unable to tell.
             case UNKNOWN, CHECKING, NOT_CHECKED -> strict ? copy("cannot_tell_reach").withArg("hostname", hostname)

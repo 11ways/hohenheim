@@ -1009,6 +1009,25 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .as("step 5i-b: THE ASSERTION, refused, the target folder it made gone, the folder where it was,"
                         + " running, its history saying the move did not happen (R18 D2), no copy it held left")
                     .containsExactly("volume_area_move_failed", false, dataPath, true, 1, List.of(), List.of());
+                // 5i-b2. (R18B P4) A step refused in its own words inside the window (a copy ended from outside, its
+                //        command saying nothing): the answer is still the move's own whole sentence, the folder where
+                //        it was, its history saying the move did not happen.
+                FakeHostVolumes.DURING_SNAPSHOT.set(() -> FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_restore_failed")
+                        .withArg("path", fastPath).withArg("backend", "Btrfs")
+                        .withArg("reason", HohenheimMicrocopy.VIOLATIONS.of("volume_command_ended_silently")));
+                }));
+                Throwable cut = catchThrowable(() -> moveFolder(dataRow, "Fast"));
+                assertThat(List.of(((Violations) cut).all().getFirst().message().key(),
+                        String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
+                        RecordedChanges.withFact(Models.get(InstanceModel.class), appId,
+                            HohenheimActivityAction.VOLUME_MOVE_FAILED).size()))
+                    .as("step 5i-b2: THE ASSERTION, the move's own sentence, the folder where it was, a second"
+                        + " \"did not happen\" line")
+                    .containsExactly("volume_area_move_failed", dataPath, 2);
+                assertThat(MicrocopyText.say(((Violations) cut).all().getFirst().message()))
+                    .as("step 5i-b2: whole words, never cut at a colon").doesNotEndWith(":")
+                    .contains("It stays where it was");
 
                 // 5i-c. (B) A kept snapshot of the folder lying inside it (as a ZFS folder keeps its own) would go with
                 //       the old folder: the move is refused in words before anything stops, unless the caller names
@@ -1128,11 +1147,25 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .as("step 5k: the snapshot refused, the app running on").containsExactly(
                         "volume_no_snapshot_support", true);
                 int stoppedBackup = new InstanceBackups().backupNow(appId, targetId, BackupStorages.forTarget(targetId));
-                Object held = RawValues.map((Object) Models.get(InstanceBackupModel.class).findById(stoppedBackup)
-                    .get(InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_SNAPSHOT);
-                assertThat(List.of(String.valueOf(held), daemon.isRunning(handle), statusOf(appId)))
-                    .as("step 5k: THE ASSERTION, backed up stopped for its copy, running again")
-                    .containsExactly("stopped", true, InstanceModel.STATUS_RUNNING);
+                Map<String, Object> heldSummary = RawValues.map((Object) Models.get(InstanceBackupModel.class)
+                    .findById(stoppedBackup).get(InstanceBackupModel.SUMMARY));
+                assertThat(List.of(String.valueOf(heldSummary.get(InstanceBackupModel.SUMMARY_SNAPSHOT)),
+                        String.valueOf(heldSummary.get(InstanceBackupModel.SUMMARY_COPIED)), daemon.isRunning(handle),
+                        statusOf(appId)))
+                    .as("step 5k: THE ASSERTION, backed up stopped for its copy (said so, never \"for the snapshot\","
+                        + " R18B P6), running again")
+                    .containsExactly("stopped", "true", true, InstanceModel.STATUS_RUNNING);
+                // 5k2. (R18B P8) A new folder of the app, its other folder on Fast (no snapshots): it lands on the area
+                //      its need names (snapshots, the first area), never after its sibling onto Fast.
+                Row added = InstanceVolumes.declare(appId, "added", "/added", null, false);
+                try {
+                    assertThat(String.valueOf((Object) added.get(InstanceVolumeModel.AREA_ID)))
+                        .as("step 5k2: THE ASSERTION, on the first area, which takes snapshots")
+                        .isEqualTo(String.valueOf(StorageAreas.first(gameHost).id()));
+                } finally {
+                    Models.get(InstanceVolumeModel.class).find()
+                        .where(InstanceVolumeModel.ID.eq(added.get(InstanceVolumeModel.ID))).delete();
+                }
 
                 // 5l. A database made now goes whole onto the area with fast synchronous writes; the area is in use
                 //     while it holds that folder, and given up once nothing lives there.
@@ -1148,7 +1181,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 moveFolder(volumeNamed(appId, "data"), VolumeBackends.volumeRoot());
                 Throwable inUse = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
                         HostParts.UNREGISTER_AREA, CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
-                    .subjects(List.of(gameHost)).form(Map.of("root", FAST_AREA))));
+                    .subjects(List.of(gameHost)).form(Map.of("area", FAST_AREA))));
                 assertThat(((Violations) inUse).all().getFirst().message().key())
                     .as("step 5l: an area holding a folder stays").isEqualTo("storage_area_in_use");
                 InstanceVolumes.destroyAll(fastEngine, PREFIX + "host");
@@ -1156,7 +1189,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 HardDeletes.byId(Models.get(DatabaseModel.class), fastDatabase.get(DatabaseModel.ID));
                 OperationPipeline.invoke(OperationRequest.of(HostParts.UNREGISTER_AREA,
                         CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
-                    .subjects(List.of(gameHost)).form(Map.of("root", FAST_AREA)));
+                    .subjects(List.of(gameHost)).form(Map.of("area", FAST_AREA)));
                 assertThat(List.of(Models.get(StorageAreaModel.class).findById(fastArea) == null,
                         String.valueOf((Object) volumeNamed(appId, "data").get(InstanceVolumeModel.HOST_PATH)),
                         daemon.isRunning(handle)))

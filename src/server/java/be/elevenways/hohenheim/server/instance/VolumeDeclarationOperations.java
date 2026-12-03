@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.instance.VolumeOperations.Declaration;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
@@ -32,6 +34,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -112,8 +115,10 @@ public final class VolumeDeclarationOperations {
             });
         // A volume's list row and read say whose it is and where it is mounted, its use against its size limit or
         // that it has none, and how its files are written where that is said (R9: a list said only "VO105 data").
+        // Its in_place is stated by these lines too, as it takes effect: a folder its kind overwrites in place reads
+        // true, never the bare stored false beside a line saying it is overwritten in place (rehearsal R18B P7).
         RecordReadLines.registerListed(InstanceVolumeModel.MODEL_ID, VolumeDeclarationOperations.class,
-            VolumeDeclarationOperations::readLines);
+            Set.of(InstanceVolumeModel.IN_PLACE.getName()), VolumeDeclarationOperations::readLines);
     }
 
     private VolumeDeclarationOperations() {}
@@ -151,7 +156,36 @@ public final class VolumeDeclarationOperations {
     public static @Nullable DomainRefusal ownerRefusal(@NonNull AccessContext access, @Nullable Integer instanceId,
                                                        @NonNull String capability) {
         return HohenheimAccess.reachesRecord(access, InstanceModel.MODEL_ID, instanceId, capability) ? null
-            : new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "the volume's app withholds " + capability);
+            : new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "the volume's app withholds " + capability,
+                HohenheimMicrocopy.VIOLATIONS.of("volume_owner_withheld").withArg("capability", capability));
+    }
+
+    /**
+     * A database server's folder is its server's to size (database_server_set size_limit_mb): volume_set is not
+     * offered for it, and a call naming it is refused saying where its limit is set (R18B D3).
+     *
+     * @return per volume, whether it is not a database server's (or a dedicated database's) engine folder
+     */
+    public static @NonNull List<Boolean> notDatabaseFolders(@NonNull List<? extends Row> volumes) {
+        Set<Integer> generated = new HashSet<>();
+        List<Integer> owners = volumes.stream().map(volume -> (Integer) volume.get(InstanceVolumeModel.INSTANCE_ID))
+            .filter(Objects::nonNull).distinct().toList();
+        if (!owners.isEmpty()) {
+            for (Row owner : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(owners))
+                    .where(InstanceModel.GENERATED_FOR_MODEL.in(List.of(DatabaseModel.MODEL_ID.toString(),
+                        DatabaseEngineModel.MODEL_ID.toString()))).all()) {
+                generated.add(owner.get(InstanceModel.ID));
+            }
+        }
+        return volumes.stream().map(volume -> !generated.contains((Integer) volume.get(InstanceVolumeModel.INSTANCE_ID)))
+            .toList();
+    }
+
+    /** @return the words refusing volume_set on a database server's folder: where its size limit is set instead */
+    public static @NonNull DomainRefusal sizedByItsServer(@NonNull Row volume) {
+        return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "a generated engine's folder",
+            HohenheimMicrocopy.VIOLATIONS.of("volume_sized_by_its_server")
+                .withArg("name", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME))));
     }
 
     public static @NonNull Declaration declaration(@NonNull Row row) {
@@ -210,9 +244,11 @@ public final class VolumeDeclarationOperations {
             if (ownerName != null) said.add(new RecordReadLines.Line(AssistantNoun.of(as.getKey()), ownerName));
             Row host = hosts.get((Integer) owner.get(InstanceModel.HOST_ID));
             InstanceKindHandler handler = InstanceKinds.handlerOf(owner);
-            RecordReadLines.Line line = InstanceVolumes.readLine(volume, null,
-                handler != null && handler.volumesOverwrittenInPlace(), host, access);
+            boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
+            RecordReadLines.Line line = InstanceVolumes.readLine(volume, null, prefers, host, access);
             said.add(new RecordReadLines.Line("folder", line.value()));
+            said.add(new RecordReadLines.Line(InstanceVolumeModel.IN_PLACE.getName(),
+                String.valueOf(InstanceVolumes.overwrittenInPlace(volume, prefers, host))));
             lines.put(String.valueOf((Object) volume.get(InstanceVolumeModel.ID)), said);
         }
         return lines;

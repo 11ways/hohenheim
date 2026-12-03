@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
@@ -9,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -454,6 +456,25 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                     + " trash.");
             assertThat(new InstanceVariables().ownValuesFor(sizedId)).as("step 6c: its variables went with it")
                 .isEmpty();
+            // 6e. (R17 P11, Jelle 2026-12-03 "backups should stay") The trashed app is deleted for good by delete
+            //     permanent: the answer says so and that its backups stay; its row goes, its backup keeps its row.
+            Row kept = Models.get(InstanceBackupModel.class).createEmptyRow();
+            kept.set(InstanceBackupModel.INSTANCE_ID, sizedId);
+            kept.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+            kept.set(InstanceBackupModel.REMOTE_KEY, "purge/" + sizedId + ".tar.age");
+            Models.get(InstanceBackupModel.class).save(kept);
+            int keptId = kept.get(InstanceBackupModel.ID);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceBackupModel.class), keptId));
+            McpHttpSession.Answer purged = admin.call("delete", Map.of("code", sizedCode, "permanent", true));
+            assertThat(purged.error()).as("step 6e: a trashed app is deleted for good: " + purged.text()).isFalse();
+            assertThat(purged.text()).as("step 6e: saying it cannot be undone and that its backup stays")
+                .contains("deleted for good").contains("cannot be undone")
+                .contains(HohenheimMcpTest.code(InstanceBackupModel.MODEL_ID, keptId, operator));
+            assertThat(StoredRows.byId(Models.get(InstanceModel.class), sizedId)).as("step 6e: its row is gone")
+                .isNull();
+            Row stays = Models.get(InstanceBackupModel.class).findById(keptId);
+            assertThat(stays).as("step 6e: its backup stays").isNotNull();
+            assertThat(stays.get(InstanceBackupModel.INSTANCE_ID)).as("step 6e: naming no app any more").isNull();
 
             // The app goes as an assistant removes one, its claimed game port with it.
             assertThat(admin.call("delete", Map.of("code", HohenheimMcpTest.code(InstanceModel.MODEL_ID, madeId,

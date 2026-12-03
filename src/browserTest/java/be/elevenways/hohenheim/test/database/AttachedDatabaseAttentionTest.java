@@ -119,8 +119,10 @@ class AttachedDatabaseAttentionTest {
                 AttentionItem stopped = itemFor(PREFIX + "web");
                 assertThat(stopped).as("step 3: a stopped engine raises an item").isNotNull();
                 assertThat(stopped.severity()).as("step 3: as a warning").isEqualTo(AttentionSeverity.WARNING);
-                assertThat(stopped.detail().key()).as("step 3: naming its engine not running")
-                    .isEqualTo("database_engine_stopped");
+                // The database is dedicated: its engine is its own, so the reason speaks of it, never of "its
+                // database server" (R17 P4).
+                assertThat(stopped.detail().key()).as("step 3: naming it stopped, in its own words")
+                    .isEqualTo("database_self_stopped");
                 assertThat(stopped.target().toUrl()).as("step 3: linked to the consumer's Databases tab")
                     .isEqualTo("/admin/instances/" + webId + "/page/databases");
                 assertThat(stopped.causedBy()).as("step 3: caused by the database")
@@ -136,7 +138,7 @@ class AttachedDatabaseAttentionTest {
                 engineStatus(engineId, InstanceModel.STATUS_ERROR);
                 assertThat(itemFor(PREFIX + "web").detail().key())
                     .as("step 4: a failed engine says so, not merely 'not running'")
-                    .isEqualTo("database_engine_error");
+                    .isEqualTo("database_self_error");
                 assertThat(rootFor(databaseId).title().key()).as("step 4: and its database's title says it too")
                     .isEqualTo("database_stopped_after_error");
 
@@ -159,7 +161,7 @@ class AttachedDatabaseAttentionTest {
                 assertThat(killed).as("step 5b: an OOM-killed engine raises an item").isNotNull();
                 assertThat(killed.detail().key())
                     .as("step 5b: naming the kill, never 'running' and never 'not running'")
-                    .isEqualTo("database_engine_killed");
+                    .isEqualTo("database_self_killed");
                 assertThat(transport.calls.get())
                     .as("step 5b: the stored kill surfaced without asking a daemon").isZero();
                 engineKilledAt(engineId, null);

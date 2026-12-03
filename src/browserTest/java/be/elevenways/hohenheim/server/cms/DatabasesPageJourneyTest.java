@@ -6,15 +6,18 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.AttentionSubject;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.WorkloadTier;
 import be.elevenways.hohenheim.app.DashboardStat;
 import be.elevenways.hohenheim.host.WorkloadView;
+import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -678,6 +681,14 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 InstanceModel.STATUS_STOPPED);
             int ownEngine = DatabaseInstances.owned(ownId).get(InstanceModel.ID);
             cleanup.add(() -> EngineHandles.unplant(ownId, ownEngine));
+            // Its engine keeps its data in its own folder, as a server's does.
+            OwnedInstances.inScope(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID, ownId, () -> {
+                InstanceVolumes.declare(ownEngine, DatabaseContainerKind.DATA_FOLDER, POSTGRES_DATA, null, false);
+                return null;
+            });
+            cleanup.add(() -> OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID, ownId,
+                () -> Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(ownEngine))
+                    .delete()));
             String ownCode = HohenheimMcpTest.code(DatabaseModel.MODEL_ID, ownId, TenantConduits.operator());
             McpHttpSession.Answer ownStarted = admin.call("power", Map.of("code", ownCode, "action", "start"));
             assertThat(ownStarted.error()).as("step 6: " + ownStarted.text()).isFalse();
@@ -688,6 +699,55 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .contains("Not reachable until it starts again: " + PREFIX + "power-own; no app uses it");
             assertThat(DatabaseVerdict.ofDatabase(Models.get(DatabaseModel.class).findById(ownId)).state())
                 .as("step 6: it reads not running").isEqualTo(DatabaseVerdict.State.NOT_RUNNING);
+            // 6b. (R17 P4) Its read says it is stopped in its own words, never "its database server", and names its
+            //     folder as a server's read does.
+            String ownRead = admin.call("read", Map.of("codes", List.of(ownCode))).text();
+            assertThat(ownRead).as("step 6b: THE ASSERTION, its own stop and its folder: " + ownRead)
+                .contains("status: Not running: " + say(HohenheimMicrocopy.ATTENTION_DETAIL.of(
+                    "database_self_stopped")))
+                .doesNotContain("Its database server")
+                .contains("volume " + DatabaseContainerKind.DATA_FOLDER + ":");
+            // 6c. (R17 P3) A shared database is powered through its server: its code is refused naming that server,
+            //     never "Nothing here is named", and nothing stops.
+            McpHttpSession.Answer sharedPower = admin.call("power", Map.of("code", shopCode, "action", "stop"));
+            assertThat(sharedPower.error()).as("step 6c: " + sharedPower.text()).isTrue();
+            assertThat(sharedPower.text()).as("step 6c: THE ASSERTION, refused naming the server that powers it")
+                .contains(shopCode).contains("power code=" + serverCode).doesNotContain("Nothing here is named");
+            assertThat(daemon.isRunning(handle)).as("step 6c: its server still runs").isTrue();
+            // 6d. (R18B D3) A database with its own server gets its folder's size limit on database_set; the folder's
+            //     own volume_set is refused saying where its limit is set; a shared database's is refused in words.
+            McpHttpSession.Answer sized = admin.call("database_set", Map.of("code", ownCode, "size_limit_mb", 64));
+            assertThat(sized.error()).as("step 6d: " + sized.text()).isFalse();
+            Row ownFolder = InstanceVolumes.declaredFor(ownEngine).getFirst();
+            assertThat((Long) ownFolder.get(InstanceVolumeModel.QUOTA_BYTES))
+                .as("step 6d: THE ASSERTION, its folder limited to 64 MB").isEqualTo(64L * 1024 * 1024);
+            String folderCode = HohenheimMcpTest.code(InstanceVolumeModel.MODEL_ID,
+                ownFolder.get(InstanceVolumeModel.ID), TenantConduits.operator());
+            McpHttpSession.Answer byVolume = admin.call("volume_set", Map.of("code", folderCode,
+                "size_limit_mb", 32));
+            assertThat(byVolume.error()).as("step 6d: volume_set refused " + byVolume.text()).isTrue();
+            assertThat(byVolume.text()).as("step 6d: in words saying where its limit is set, never a bare forbidden")
+                .contains("database_server_set size_limit_mb").doesNotContain("You are not allowed");
+            McpHttpSession.Answer sharedSized = admin.call("database_set", Map.of("code", shopCode,
+                "size_limit_mb", 64));
+            assertThat(sharedSized.error()).as("step 6d: a shared database refused " + sharedSized.text()).isTrue();
+            assertThat(sharedSized.text()).as("step 6d: naming its server's tool").contains("database_server_set");
+            // 6e. (R18B N2) A server capped below what its engine's kind books for its shape: its read says so, in
+            //     sizes, naming the setting to raise; at its kind's own footprint it says nothing of memory.
+            Row ownEngineRow = Models.get(InstanceModel.class).findById(ownEngine);
+            Map<String, Object> capped = new LinkedHashMap<>(InstanceModel.settingsOf(ownEngineRow));
+            capped.put(InstanceKindFields.MEMORY_LIMIT_MB, 64);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(ownEngine))
+                .assign(InstanceModel.SETTINGS, capped).bypassBehaviours().updateAll();
+            String cappedRead = admin.call("read", Map.of("codes", List.of(ownCode))).text();
+            assertThat(cappedRead).as("step 6e: THE ASSERTION, the read warns of a cap below its engine's need: "
+                    + cappedRead)
+                .contains("memory: its memory limit of ").contains(" is below the ").contains("memory_limit_mb");
+            capped.remove(InstanceKindFields.MEMORY_LIMIT_MB);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(ownEngine))
+                .assign(InstanceModel.SETTINGS, capped).bypassBehaviours().updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(ownCode))).text())
+                .as("step 6e: at its kind's own footprint, no memory line").doesNotContain("memory: its memory limit");
 
             // 7. A server an older Hohenheim left on a named volume, running: its restart could not start it again,
             //    so it is refused before anything stops, naming the move.

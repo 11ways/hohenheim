@@ -542,6 +542,21 @@ public final class InstanceVolumes {
             (code == null ? "" : code + ", ") + access.text(said));
     }
 
+    /**
+     * @return whether the volume's files are overwritten in place as it stands: its own mark, or its kind's preference
+     *     where its area can have it; THE value its read's in_place states, agreeing with its folder line
+     */
+    public static boolean overwrittenInPlace(@NonNull Row volume, boolean prefers, @Nullable Row server) {
+        return overwrittenInPlace(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), prefers,
+            backendOf(volume, server));
+    }
+
+    /** @return the backend of the area the volume lies on, unchecked for an owner on no server */
+    private static @NonNull VolumeBackend backendOf(@NonNull Row volume, @Nullable Row server) {
+        StorageAreas.Area area = server == null ? null : StorageAreas.ofVolume(volume, server);
+        return area == null ? VolumeBackend.UNCHECKED : area.kind();
+    }
+
     /** @return the volume's use against its size limit, or that it has none, measured or not yet */
     public static @NonNull Microcopy useWords(@NonNull Row volume) {
         Long used = volume.get(InstanceVolumeModel.USED_BYTES);

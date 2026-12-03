@@ -1,0 +1,93 @@
+package be.elevenways.hohenheim.server.instance;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.model.ArtifactOperationModel;
+import be.elevenways.hohenheim.model.ArtifactSourceModel;
+import be.elevenways.hohenheim.model.BuildHookModel;
+import be.elevenways.hohenheim.model.GameProxyBackendModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceDeviceModel;
+import be.elevenways.hohenheim.model.InstanceFileModel;
+import be.elevenways.hohenheim.model.InstanceLogModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.model.PreviewDeploymentModel;
+import be.elevenways.hohenheim.model.WebhookDeliveryModel;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.SubjectArity;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.server.operation.LifecycleMetadata;
+import be.elevenways.zenit.server.operation.ModelLifecycleOperations;
+import be.elevenways.zenit.server.operation.OperationCall;
+import be.elevenways.zenit.server.operation.OperationTold;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.util.List;
+
+/**
+ * The permanent delete of an app in the trash: its snapshots and folders with the data in them are deleted, its
+ * record and every row naming it go, and its backups stay, each until its own delete (Jelle's ruling 2026-12-03: "And
+ * yes, backups should stay").
+ *
+ * AIDEV-NOTE: a backup row outlives the app it was taken of, so its {@code instance_id} is set to null as the app's
+ * row goes (the column is nullable for exactly this); an operator still reads, restores into a new app and deletes it
+ * by its code. The folders are deleted inside the purge's transaction, before the row: a purge refused after them
+ * leaves an app in the trash with no data, which is what a delete with data leaves, never a row gone with its data on
+ * the disk unnamed.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class InstancePurges {
+
+    /** Deletes a trashed app for good, from the trash: operator only, as every delete with data is. */
+    public static final Operation<Row, Void, Integer> PURGE = ModelLifecycleOperations.declare(
+        LifecycleMetadata.Role.PURGE, InstanceModel.REF, null, SubjectArity.ONE, HohenheimSources.OPERATOR,
+        app -> InstanceModel.SOFT_DELETE.isTrashed(app) && InstanceOperationHandlers.authored(app), null, null,
+        InstancePurges::purge);
+
+    private InstancePurges() {
+    }
+
+    /** Forces the class to load, so its operation and handler are attached before boot verifies them. */
+    public static void init() {
+        // The static initializer above does the work.
+    }
+
+    private static void purge(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
+        int id = app.get(InstanceModel.ID);
+        List<String> backups = InstanceOperationHandlers.backupKeys(id);
+        InstanceSnapshots snapshots = new InstanceSnapshots();
+        for (Row snapshot : Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(id)).all()) {
+            snapshots.delete(snapshot.get(InstanceSnapshotModel.ID));
+        }
+        List<String> removed = InstanceService.removeEverythingKept(app);
+        // Its backups stay, each until its own delete: they keep their rows and name no app any more.
+        Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(id))
+            .assign(InstanceBackupModel.INSTANCE_ID, null).updateAll();
+        Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(id)).delete();
+        Models.get(InstanceLogModel.class).find().where(InstanceLogModel.INSTANCE_ID.eq(id)).delete();
+        Models.get(InstanceDeviceModel.class).find().where(InstanceDeviceModel.INSTANCE_ID.eq(id)).delete();
+        Models.get(WebhookDeliveryModel.class).find().where(WebhookDeliveryModel.INSTANCE_ID.eq(id)).delete();
+        Models.get(BuildHookModel.class).find().where(BuildHookModel.INSTANCE_ID.eq(id)).delete();
+        Models.get(ArtifactOperationModel.class).find().where(ArtifactOperationModel.INSTANCE_ID.eq(id)).delete();
+        Models.get(ArtifactSourceModel.class).find().where(ArtifactSourceModel.APPLICATION_ID.eq(id)).delete();
+        Models.get(GameProxyBackendModel.class).find().where(Criteria.or(
+            GameProxyBackendModel.PROXY_INSTANCE_ID.eq(id), GameProxyBackendModel.BACKEND_INSTANCE_ID.eq(id))).delete();
+        PreviewDeploymentModel.SOFT_DELETE.forceDeleteWhere(Models.get(PreviewDeploymentModel.class),
+            PreviewDeploymentModel.INSTANCE_ID.eq(id));
+        if (InstanceModel.SOFT_DELETE.forceDeleteWhere(Models.get(InstanceModel.class),
+                Criteria.and(InstanceModel.ID.eq(id), InstanceModel.SOFT_DELETE.isTrashed())) != 1) {
+            throw new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "the trashed app " + id + " moved before its purge");
+        }
+        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("purged_for_good").withArg("count", removed.size())
+            .withArg("folders", String.join(", ", removed)));
+        InstanceOperationHandlers.tellBackupsKept(backups, call.access());
+    }
+}

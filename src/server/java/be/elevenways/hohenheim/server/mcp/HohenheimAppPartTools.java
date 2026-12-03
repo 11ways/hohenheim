@@ -88,9 +88,11 @@ final class HohenheimAppPartTools {
      */
     private static @NonNull McpResponse moved(@NonNull McpToolContext context,
                                               InstanceOperations.@Nullable VolumesMoved moved) {
+        // Its size through the framework's one bytes wording, never a count of bytes spelled by hand (R17 P8).
         return moved == null ? McpResponse.create().line("nothing moved")
-            : McpResponse.create().line("moved to Hohenheim folders: " + String.join(", ", moved.volumes())
-                + "; checked " + moved.entries() + " entries, " + moved.bytes() + " bytes")
+            : McpResponse.create().line(context.access().text(HohenheimMicrocopy.INSTANCE.of("volumes_moved_answer")
+                    .withArg("volumes", String.join(", ", moved.volumes())).withArg("entries", moved.entries())
+                    .withArg("bytes", moved.bytes())))
                 .line(context.access().text(HohenheimMicrocopy.INSTANCE.of("volumes_moved_no_way_back")));
     }
 

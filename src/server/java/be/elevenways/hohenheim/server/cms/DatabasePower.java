@@ -31,6 +31,8 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationCall;
@@ -174,6 +176,9 @@ public final class DatabasePower {
                 return reasons;
             }));
         }
+        // A shared database owns no engine of its own: a call naming one by its code is refused naming the server that
+        // powers it (R17 P3: "Nothing here is named DB118" for a database that exists); its row offers no verb.
+        if (!server) attached = attached.notApplicable(DatabasePower::notPowered);
         attached
             .handle(call -> {
                 EngineHost host = server ? EngineHost.ofEngine(call.subject()) : EngineHost.dedicated(call.subject());
@@ -193,6 +198,28 @@ public final class DatabasePower {
                     throw new IllegalStateException(unexpected);
                 }
             });
+    }
+
+    /**
+     * @return why a database's power verb does not apply to it: a shared one is powered through its server, named by
+     *     its code; a dedicated one whose own server is gone or being removed has none to power
+     */
+    private static @NonNull DomainRefusal notPowered(@NonNull Row database) {
+        String code = RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf((Object) database.get(
+            DatabaseModel.ID)));
+        Integer engineId = database.get(DatabaseModel.ENGINE_ID);
+        if (DatabaseModel.isShared(database) && engineId != null) {
+            Row engine = Models.get(DatabaseEngineModel.class).findById(engineId);
+            String serverCode = RecordCodes.codeUnjudged(DatabaseEngineModel.MODEL_ID, String.valueOf(engineId));
+            return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "database " + code
+                + " is shared, powered through its server " + serverCode,
+                HohenheimMicrocopy.DATABASE.of("power_shared_database").withArg("code", code)
+                    .withArg("server", serverCode).withArg("name", engine == null ? serverCode
+                        : String.valueOf((Object) engine.get(DatabaseEngineModel.NAME))));
+        }
+        return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "database " + code
+            + " has no server of its own to power", HohenheimMicrocopy.DATABASE.of("power_no_own_server")
+            .withArg("code", code));
     }
 
     /**

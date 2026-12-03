@@ -11,7 +11,9 @@ import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StackFileModel;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
+import be.elevenways.hohenheim.server.instance.VolumeDeclarationOperations;
 import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.server.operation.Applicability;
 
 import java.util.List;
 import java.util.Set;
@@ -45,6 +47,8 @@ public final class AppPartWrites {
         .createOnly(List.of(InstanceVolumeModel.NAME))
         .settings(List.of(InstanceVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
             InstanceVolumeModel.EXCLUSIVE, InstanceVolumeModel.IN_PLACE))
+        .changeApplies(Applicability.batch((volumes, access, source) ->
+            VolumeDeclarationOperations.notDatabaseFolders(volumes)), VolumeDeclarationOperations::sizedByItsServer)
         .build();
 
     /** An app's config file, by its path: a content given is written into its volume even when it is the stored one. */

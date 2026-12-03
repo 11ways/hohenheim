@@ -6847,7 +6847,7 @@
     "scope": "violations"
   },
   "host_capacity_reached": {
-    "text": "Server '{$name}' heeft geen ruimte voor deze app: ze reserveert {$needed :bytes} en slechts {$free :bytes} van het geheugenbudget is vrij. {$held} Kies minder gereserveerd geheugen, verwijder of verklein een app die er geheugen inneemt, of laat een extra server toe.",
+    "text": "Server '{$name}' heeft te weinig van zijn geheugenbudget vrij hiervoor: dit reserveert {$needed :bytes} en slechts {$free :bytes} is vrij. {$held} Kies minder gereserveerd geheugen, verwijder of verklein een app of databaseserver die er geheugen inneemt, of laat een extra server toe.",
     "scope": "violations"
   },
   "memory_reserved_above_maximum": {
@@ -16058,7 +16058,7 @@
     "scope": "certificate_request_error"
   },
   "does_not_point_here": {
-    "text": "{$hostname} wijst nog niet hierheen, maar naar {$addresses}.",
+    "text": "{$hostname} wijst nog niet hierheen; zijn naamservers antwoorden {$answers}.",
     "scope": "certificate_request_error"
   },
   "does_not_resolve": {
@@ -20818,11 +20818,11 @@
   "app_thing_static_site": {"text": "een statische-site-app", "scope": "hohenheim"},
   "mcp_tool_logs": {"text": "Leest een log. De code van een app (AP12): de nieuwste regels die ze schreef, elke geheime waarde van de app gemaskeerd; dit werkt ook op een gestopte app. De code van een build (BU60): het hele bewaarde log van die build. De code van een deploy (RL77): het hele stappenlog van die deploy, dat servers en paden noemt en dus alleen voor beheerders is. app_deploy_list noemt ze. Het log is de eigen tekst van de app, gemarkeerd als niet vertrouwd.", "scope": "hohenheim"},
   "mcp_code_logs": {"text": "Wiens log te lezen: een app (AP12), een build (BU60) of een deploy (RL77). Een code van een andere soort wordt geweigerd.", "scope": "hohenheim"},
-  "mcp_tool_delete": {"text": "Verwijdert een record op zijn code; geweigerd zolang het record in gebruik is, met de reden. Een verwijdering kan niet ongedaan gemaakt worden, behalve een adres (S20), dat naar de prullenbak gaat (address_restore haalt het terug; permanent verwijdert een adres uit de prullenbak voorgoed). Voorgoed weg: een database (DB12) of databaseserver (DE3) met haar gegevens, een volume (VO5) of schijfapparaat (DV3) met zijn gegevens, een back-up (BK30), snapshot (SN14) of dump (DD41) met zijn bestand. De volumes van een app blijven tenzij with_data; een server verlaat alleen het paneel; een persoon (U4) gaat samen met elke sessie, een rol (RO2) pas zonder leden, en een van uw eigen API-sleutels (AK3) wordt ingetrokken. Een meldingskanaal (NC2) gaat meteen weg en zijn meldingen stoppen stil. Antwoordt wat verwijderd werd.", "scope": "hohenheim"},
+  "mcp_tool_delete": {"text": "Verwijdert een record op zijn code; geweigerd zolang het record in gebruik is, met de reden. Een verwijdering kan niet ongedaan gemaakt worden, behalve een adres (S20), dat naar de prullenbak gaat (address_restore haalt het terug; permanent verwijdert een adres uit de prullenbak voorgoed). Voorgoed weg: een database (DB12) of databaseserver (DE3) met haar gegevens, een volume (VO5) of schijfapparaat (DV3) met zijn gegevens, een back-up (BK30), snapshot (SN14) of dump (DD41) met zijn bestand. Een app gaat naar de prullenbak, haar volumes blijven tenzij with_data; permanent verwijdert een app uit de prullenbak voorgoed, met haar mappen en hun gegevens, terwijl haar back-ups blijven; een server verlaat alleen het paneel; een persoon (U4) gaat samen met elke sessie, een rol (RO2) pas zonder leden, en een van uw eigen API-sleutels (AK3) wordt ingetrokken. Een meldingskanaal (NC2) gaat meteen weg en zijn meldingen stoppen stil. Antwoordt wat verwijderd werd.", "scope": "hohenheim"},
   "mcp_code_delete": {"text": "Het te verwijderen record, op de code die de tools ervoor tonen.", "scope": "hohenheim"},
   "mcp_with_data": {"text": "Verwijdert ook de volumes van de app en hun gegevens van haar server, wat niet ongedaan kan worden; zonder dit toont de controle van de server ze als restanten.", "scope": "hohenheim"},
   "mcp_force": {"text": "Verwijdert het record zonder na te gaan of zijn container en volume weg zijn, voor een onbereikbare server. De controle van de server toont wat overblijft als restanten.", "scope": "hohenheim"},
-  "mcp_permanent": {"text": "Verwijdert een adres dat in de prullenbak zit voorgoed; zonder dit gaat een adres naar de prullenbak.", "scope": "hohenheim"},
+  "mcp_permanent": {"text": "Verwijdert een record dat in de prullenbak zit voorgoed: een adres met zijn eigen bestanden, of een app met haar snapshots, haar mappen en de gegevens erin, wat niet ongedaan kan worden; de back-ups van een app blijven, elk tot zijn eigen verwijdering. Zonder dit gaat een adres of een app naar de prullenbak.", "scope": "hohenheim"},
   "mcp_drop": {"text": "Verwijdert de release die een app bewaart om terug te zetten in plaats van ernaar terug te gaan: haar container, netwerk en geheugen verdwijnen. Alleen voor apps.", "scope": "hohenheim"},
   "mcp_tool_site_restore": {"text": "Haalt een adres terug. Een adres in de prullenbak komt eruit zoals het verwijderd werd; geweigerd zolang een ander ingeschakeld adres een van zijn hostnamen routeert, of een ervan in vrijgavequarantaine zit, en alleen beheerders halen een adres uit de prullenbak. Een actief adres gaat terug naar de opgegeven bewaarde revisie (history noemt ze); zijn certificaten en app blijven onaangeroerd. Om een adres in de prullenbak naar een oudere revisie terug te zetten, haalt u het eerst uit de prullenbak.", "scope": "hohenheim"},
   "mcp_code_site_restore": {"text": "Het adres (S20) om terug te halen.", "scope": "hohenheim"},
@@ -22088,7 +22088,7 @@
   "site_files_storage": {"text": "de opslag waarin de bestanden van deze site bewaard worden is niet beschikbaar op deze server", "scope": "site_fault"},
   "site_files_not_permitted": {"text": "U mag de bestanden van deze site niet bereiken", "scope": "violations"},
   "files_tree_path_refused": {"text": "Dat pad kan hier geen bestand bevatten: begin met /, laat de map bestaan en gebruik geen deel dat . of .. is of met een punt begint", "scope": "violations"},
-  "site_files_full": {"text": "Deze upload van {$incoming :bytes} zou de bestanden van de site over hun limiet van {$bytes :bytes} brengen, waarvan {$used :bytes} gebruikt is; verwijder eerst bestanden, of vraag een beheerder van deze server de Limiet eigen bestanden van de site te verhogen", "scope": "violations"},
+  "site_files_full": {"text": "Deze upload van {$incoming :bytes} zou de bestanden van de site op {$after :bytes} brengen, over hun limiet van {$bytes :bytes}; verwijder eerst bestanden, of vraag een beheerder van deze server de Limiet eigen bestanden van de site te verhogen", "scope": "violations"},
   "site_files_limit_below_use": {"text": "De bestanden van de site bevatten nu {$used :bytes}, meer dan een limiet van {$limit :bytes}; verwijder eerst bestanden of kies een grotere limiet", "scope": "violations"},
   "site_files_off": {"text": "Deze site serveert geen eigen bestanden; zet eerst Eigen bestanden serveren aan", "scope": "violations"},
   "site_files_storage_missing": {"text": "De opslag {$storage} waarin deze site haar bestanden bewaart is niet beschikbaar op deze server", "scope": "violations"},
@@ -22577,7 +22577,7 @@
   "read_dev_names": {"text": "{$actor} las zijn dev-namen", "scope": "hohenheim", "target": "happened"},
   "move_volumes": {"text": "Volumes naar Hohenheim-mappen verplaatsen", "scope": "instance"},
   "move_volumes_confirm": {"text": "De benoemde Docker-volumes van deze app naar Hohenheim-mappen verplaatsen? Een draaiende app stopt voor de kopie en start daarna opnieuw; elk bestand houdt zijn eigenaar en modus, en elk benoemd volume verdwijnt zodra zijn map dezelfde bestanden bevat.", "scope": "instance"},
-  "volumes_moved_toast": {"text": "{$name}: {$volumes} op Hohenheim-mappen, {$entries :number} items gecontroleerd", "scope": "instance"},
+  "volumes_moved_toast": {"text": ".match {$entries :number}\none {{{$name}: {$volumes} op Hohenheim-mappen, 1 item gecontroleerd}}\n* {{{$name}: {$volumes} op Hohenheim-mappen, {$entries :number} items gecontroleerd}}", "scope": "instance"},
   "volumes_moved_no_way_back": {"text": "Vanaf deze verhuizing kan de Hohenheim-versie van voor de Hohenheim-mappen deze app niet meer bedienen: zijn gegevens staan in mappen die die versie niet kent, dus een terugrol ernaar zou deze app starten op nieuwe, lege benoemde volumes. De weg terug is vooruit.", "scope": "instance"},
   "move_instance_volumes": {"text": "{$actor} verplaatste de volumes van {$subject} naar Hohenheim-mappen", "scope": "hohenheim", "target": "happened"},
   "move_instance_volumes_description": {"text": "Verplaatst de benoemde Docker-volumes van een container-app naar Hohenheim-mappen (quota, snapshots, live back-ups): de app stopt voor de kopie, elk bestand houdt zijn eigenaar en modus, de mappen worden vergeleken met de benoemde volumes, die daarna verdwijnen.", "scope": "hohenheim"},
@@ -22776,7 +22776,7 @@
   "volume_read_on": {"text": "{$read}; {$where}", "scope": "storage_area"},
   "first_area_cell": {"text": "Eerste gebied", "scope": "storage_area"},
   "area_cell": {"text": "{$name} ({$root})", "scope": "storage_area"},
-  "moved": {"text": "Map {$name} verplaatst van {$from} naar {$to}; {$entries} items en {$bytes :bytes} gecontroleerd.", "scope": "storage_area"},
+  "moved": {"text": ".match {$entries :number}\none {{Map {$name} verplaatst van {$from} naar {$to}; 1 item en {$bytes :bytes} gecontroleerd.}}\n* {{Map {$name} verplaatst van {$from} naar {$to}; {$entries :number} items en {$bytes :bytes} gecontroleerd.}}", "scope": "storage_area"},
   "moved_leftover": {"text": "{$moved} De oude map {$path} kon niet verwijderd worden; de app gebruikt niets ervan en ze mag met de hand verwijderd worden.", "scope": "storage_area"},
   "registered": {"text": "{$server} houdt nu mappen op {$area}: {$read}.", "scope": "storage_area"},
   "renamed": {"text": "Dat opslaggebied van {$server} is nu {$area}.", "scope": "storage_area"},
@@ -22795,7 +22795,7 @@
   "storage_area_unusable": {"text": "{$root} op {$server} kan geen opslaggebied zijn: het is {$kind} ({$detail}). Koppel daar XFS met prjquota, btrfs of ZFS en registreer het opnieuw. Er is niets gewijzigd.", "scope": "violations"},
   "storage_area_unrecognised": {"text": "{$root} op {$server} kan geen opslaggebied zijn: Hohenheim houdt geen mappen met groottelimieten op het bestandssysteem ervan ({$detail}). Koppel daar XFS met prjquota, btrfs of ZFS en registreer het opnieuw. Er is niets gewijzigd.", "scope": "violations"},
   "storage_area_first": {"text": "{$area} is het eerste opslaggebied van de server, de volumemap, die blijft. Er is niets gewijzigd.", "scope": "violations"},
-  "storage_area_in_use": {"text": "{$area} houdt nog mappen van apps op deze server ({$count}); verplaats ze eerst naar een ander gebied. Er is niets gewijzigd.", "scope": "violations"},
+  "storage_area_in_use": {"text": ".match {$count :number}\none {{{$area} houdt nog een map op deze server, van {$owners}; verplaats die eerst naar een ander gebied. Er is niets gewijzigd.}}\n* {{{$area} houdt nog {$count :number} mappen op deze server, van {$owners}; verplaats ze eerst naar een ander gebied. Er is niets gewijzigd.}}", "scope": "violations"},
   "storage_area_helper": {"text": "{$server} kan nog geen mappen houden op {$area}: {$why}. Voer op de machine van de controller uit: {$command}, en registreer het gebied daarna opnieuw. Er is niets gewijzigd.", "scope": "violations"},
   "volume_area_same": {"text": "Map {$name} staat al op {$area}; er is niets gewijzigd.", "scope": "violations"},
   "volume_area_unusable": {"text": "Map {$name} kan niet op {$area} staan: het is {$kind}, dat geen map met een groottelimiet houdt. Er is niets gestopt of gewijzigd.", "scope": "violations"},
@@ -22837,7 +22837,7 @@
     {"text": "{$actor} gaf een opslaggebied van {$subject} op", "scope": "hohenheim", "target": "happened"}
   ],
   "unregister_storage_area_description": {"text": "Geeft een opslaggebied op dat geen map houdt; het koppelpunt en de bestanden blijven.", "scope": "hohenheim"},
-  "mcp_tool_host_area_set": {"text": "Voegt een bestaand koppelpunt (root) van een server (SV2) toe als opslaggebied voor app-mappen onder een naam waarmee elk scherm het noemt, de soort daar vastgesteld (XFS met prjquota: snelle synchrone schrijfacties, waar databaseservers heen gaan; btrfs of ZFS: directe snapshots); met rename krijgt het gebied dat area noemt (naam of koppelpunt) de nieuwe naam; met remove geeft het een gebied op dat geen map houdt. Geweigerd in woorden voor een naam die een ander gebied al heeft, een pad dat geen koppelpunt is, een bestandssysteem zonder groottelimiet, of een bevoorrechte helper die er nog geen mappen kan houden (met de opdracht die hem bijwerkt). De server somt zijn gebieden op met naam, soort, wat elk biedt en vrije ruimte. Alleen beheerders.", "scope": "hohenheim"},
+  "mcp_tool_host_area_set": {"text": "Voegt een bestaand koppelpunt (root) van een server toe als opslaggebied voor app-mappen onder een naam waarmee elk scherm het noemt, de soort daar vastgesteld (XFS met prjquota: snelle synchrone schrijfacties, waar databaseservers heen gaan; btrfs of ZFS: directe snapshots); met rename krijgt het gebied dat area noemt (naam of koppelpunt) de nieuwe naam; met remove geeft het het gebied op dat area noemt (naam of koppelpunt) zodra het geen map houdt. Geweigerd in woorden voor een naam die een ander gebied al heeft, een pad dat geen koppelpunt is, een bestandssysteem zonder groottelimiet, of een bevoorrechte helper die er nog geen mappen kan houden (met de opdracht die hem bijwerkt). De server somt zijn gebieden op met naam, soort, wat elk biedt en vrije ruimte. Alleen beheerders.", "scope": "hohenheim"},
   "mcp_remove_area": {"text": "Geef het opslaggebied op in plaats van het toe te voegen.", "scope": "hohenheim"},
   "mcp_rename_area": {"text": "Hernoem het opslaggebied dat area noemt in plaats van er een toe te voegen.", "scope": "hohenheim"},
   "finding_helper_without_areas": {"text": "Zijn bevoorrechte helper is versie {$installed}, maar hij werd geinstalleerd zonder de opslaggebieden op {$areas}, dus elke map daar wordt geweigerd tot hij ermee geinstalleerd is. Werk hem bij met: {$command}", "scope": "host_check"},
@@ -22851,5 +22851,22 @@
   "folder_move_leftover_body": {"text": "De verplaatsing van map {$name} van {$app} hield een kopie ervan op {$path} op {$area} ({$bytes :bytes}) en kon die niet verwijderen: {$reason}. Geen enkele map telt ze mee in haar grootte; verwijder ze met de hand.", "scope": "alert"},
   "folder_move_leftover_body_unmeasured": {"text": "De verplaatsing van map {$name} van {$app} hield een kopie ervan op {$path} op {$area} (haar grootte kon niet gemeten worden) en kon die niet verwijderen: {$reason}. Geen enkele map telt ze mee in haar grootte; verwijder ze met de hand.", "scope": "alert"},
   "storage_area_ambiguous": {"text": "{$wanted} noemt meer dan een opslaggebied: {$areas}. Noem het bedoelde bij zijn koppelpunt. Er is niets gewijzigd.", "scope": "violations"},
-  "storage_area_moving": {"text": "Er wordt een map naar of van {$area} verplaatst, of een herstart moet zo een verplaatsing nog afronden; geef het op als die verplaatsing voorbij is. Er is niets gewijzigd.", "scope": "violations"}
+  "storage_area_moving": {"text": "Er wordt een map naar of van {$area} verplaatst, of een herstart moet zo een verplaatsing nog afronden; geef het op als die verplaatsing voorbij is. Er is niets gewijzigd.", "scope": "violations"},
+  "power_shared_database": {"text": "{$code} is een gedeelde database op databaseserver {$server} ({$name}): ze start, stopt en herstart met die server en elke database erop, met power code={$server}. Er is niets gewijzigd.", "scope": "database"},
+  "power_no_own_server": {"text": "{$code} heeft nu geen eigen databaseserver die draait of gestopt is, dus er is niets aan of uit te zetten. Er is niets gewijzigd.", "scope": "database"},
+  "database_self_stopped": {"text": "Gestopt; bedient weer zodra gestart", "scope": "attention_detail"},
+  "database_self_error": {"text": "Gestopt na een fout", "scope": "attention_detail"},
+  "database_self_killed": {"text": "Draait, maar de engine erin werd gestopt omdat het geheugen op was", "scope": "attention_detail"},
+  "volumes_moved_answer": {"text": ".match {$entries :number}\none {{verplaatst naar Hohenheim-mappen: {$volumes}; 1 item gecontroleerd, {$bytes :bytes}}}\n* {{verplaatst naar Hohenheim-mappen: {$volumes}; {$entries :number} items gecontroleerd, {$bytes :bytes}}}", "scope": "instance"},
+  "purged_for_good": {"text": ".match {$count :number}\n0 {{Ze is voorgoed verwijderd, haar record en haar variabelen; ze had geen mappen. Dit kan niet ongedaan worden.}}\none {{Ze is voorgoed verwijderd, met haar map en de gegevens erin: {$folders}. Dit kan niet ongedaan worden.}}\n* {{Ze is voorgoed verwijderd, met haar {$count :number} mappen en de gegevens erin: {$folders}. Dit kan niet ongedaan worden.}}", "scope": "instance"},
+  "does_not_exist": {"text": "{$hostname} bestaat niet: de naamservers van {$zone} kennen die naam niet. Voeg hem eerst toe aan zijn zone, wijzend naar deze server.", "scope": "certificate_request_error"},
+  "deploy_failed_killed_for_memory": {"text": "haar container werd gestopt wegens geheugentekort zodra hij startte (afsluitcode {$exit}); geef hem een hogere geheugenlimiet. Zijn laatste regels: {$lines}", "scope": "violations"},
+  "storage_area_root_system": {"text": "/ is het hele bestandssysteem van {$server}, nooit een opslaggebied ervan; noem het koppelpunt van een eigen bestandssysteem. Er is niets gewijzigd.", "scope": "violations"},
+  "snapshot_taken_stopped_copied": {"text": "Ze werd {$took :duration style=hours precision=second} gestopt terwijl haar mappen gekopieerd werden, omdat hun gebied geen directe snapshot neemt, en daarna weer gestart.", "scope": "instance_backup"},
+  "volume_command_ended_silently": {"text": "de opdracht werd beeindigd voor ze klaar was en zei niets (een stop van Hohenheim beeindigt de opdrachten die het uitvoert)", "scope": "violations"},
+  "volume_owner_withheld": {"text": "U mag deze map niet wijzigen: haar app onthoudt u haar {$capability}-recht.", "scope": "violations"},
+  "volume_sized_by_its_server": {"text": "Map {$name} is van een databaseserver: ze verandert alleen met die server, haar groottelimiet met database_server_set size_limit_mb (of database_set voor een database met een eigen server), nooit met volume_set. Er is niets gewijzigd.", "scope": "violations"},
+  "database_size_limit_not_own": {"text": "Deze database draait op een gedeelde databaseserver, waarvan ze de map niet bezit: stel de groottelimiet in op die server met database_server_set. Er is niets gewijzigd.", "scope": "violations"},
+  "database_size_limit_no_folder": {"text": "Haar databaseserver houdt nog geen eigen gegevensmap, dus er kan geen groottelimiet op gezet worden. Er is niets gewijzigd.", "scope": "violations"},
+  "memory_below_engine_need": {"text": "zijn geheugenlimiet van {$cap :bytes} ligt onder de {$need :bytes} die zijn engine voor dit werk nodig heeft: hij kan wegens geheugengebrek gestopt worden. Verhoog memory_limit_mb tot minstens dat.", "scope": "database"}
 }

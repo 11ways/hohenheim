@@ -169,9 +169,11 @@ class SiteOwnFilesJourneyTest {
             Microcopy full = messageOf(catchThrowable(() -> verbs.uploadFrom(root, "/releases/too-big.bin", tooBig,
                 false, 1L << 30)));
             assertThat(full.key()).as("step 6: past the default limit").isEqualTo("site_files_full");
-            assertThat(full.args().asMap()).as("step 6: naming the limit, what is used and the upload")
-                .containsEntry("bytes", 1024L * 1024).containsEntry("used", (long) installer.length)
-                .containsEntry("incoming", 1024L * 1024);
+            // (R17 P8) The sentence names the upload and where it would bring the files, never what is used beside an
+            // upload of nearly the same size ("585.9 KB ... of which 586 KB is used").
+            assertThat(full.args().asMap()).as("step 6: naming the limit, the upload and what it would make of them")
+                .containsEntry("bytes", 1024L * 1024).containsEntry("after", installer.length + 1024L * 1024)
+                .containsEntry("incoming", 1024L * 1024).doesNotContainKey("used");
             assertThat(Files.exists(storage.resolve("sites/" + siteId + "/releases/too-big.bin")))
                 .as("step 6: nothing landed").isFalse();
 
@@ -190,6 +192,12 @@ class SiteOwnFilesJourneyTest {
             assertThat(read.text()).as("step 6b: the file tool says it")
                 .contains("Kept in " + room.place() + ": ").contains("of this server's default limit of")
                 .contains("free there");
+            // (R17 P7) The site's own read says the same sentence, from the same source, beside its settings.
+            String siteRead = admin.call("read", Map.of("codes", List.of(siteCode))).text();
+            assertThat(siteRead).as("step 6b: THE ASSERTION, its read says its room as the file tool does: "
+                    + siteRead)
+                .contains(SiteFiles.ROOM_LINE + ": Kept in " + room.place() + ": ")
+                .contains("of this server's default limit of 1 MB, which an administrator changes for this site;");
 
             // 6c. An administrator gives this site a limit of its own with the address's own tool: the same upload
             //     lands, and the read says the site's own limit.

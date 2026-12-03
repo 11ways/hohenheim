@@ -199,7 +199,8 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
             assertThat(typed.error()).as("step 5: the address is made " + typed.text()).isFalse();
             assertThat(typed.text()).as("step 5: none ordered, why and how")
                 .contains("It has no certificate yet, as none was ordered: " + typo
-                    + " does not point here yet, it points to 198.51.100.9. Once that is solved, order one with"
+                    + " does not point here yet; its nameservers answer ns1." + zone + ": 198.51.100.9. Once that is"
+                    + " solved, order one with"
                     + " certificate_order hostname=D")
                 .contains("certificate orders of the hour are left; the next is possible now.");
             assertThat(Models.get(CertificateModel.class).find()

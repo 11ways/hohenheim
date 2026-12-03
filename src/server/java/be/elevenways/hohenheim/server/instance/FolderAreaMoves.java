@@ -120,8 +120,12 @@ public final class FolderAreaMoves {
     public @NonNull Moved move(@NonNull Row volume, @NonNull String area, boolean dropSnapshots) {
         int ownerId = volume.get(InstanceVolumeModel.INSTANCE_ID);
         int volumeId = volume.get(InstanceVolumeModel.ID);
-        return ContainerVolumeMoves.exclusiveInOwnScope(this.instances, ownerId,
-            () -> this.moveLocked(volumeId, area, dropSnapshots));
+        // Held open as a maintenance window for its whole span, the journal's end and the history line after its app's
+        // window included: a stop in its middle waits for it while the datasource is open (rehearsal R18B N1, P4).
+        try (InstanceMaintenanceWindow.Open held = InstanceMaintenanceWindow.opened()) {
+            return ContainerVolumeMoves.exclusiveInOwnScope(this.instances, ownerId,
+                () -> this.moveLocked(volumeId, area, dropSnapshots));
+        }
     }
 
     private @NonNull Moved moveLocked(int volumeId, @NonNull String area, boolean dropSnapshots) {
@@ -261,10 +265,9 @@ public final class FolderAreaMoves {
                     HohenheimActivityAction.VOLUME_MOVE_FAILED, Map.of(HohenheimActivityAction.VOLUME_KEY, name,
                         HohenheimActivityAction.REASON_KEY, String.valueOf(HohenheimViolations.reasonOf(failed)))));
             }
-            // The window hands a stopped app back by starting it again; past the switch only its start failed.
-            if (failed instanceof Violations refused && !switched[0]) {
-                throw refused;
-            }
+            // Every refusal of a move that did not happen is said as one: the folder named, where it stays, and why
+            // in words, never a step's bare text cut where its process ended (rehearsal R18B P4: "... on the Btrfs
+            // backend:"). Past the switch only its start failed.
             Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(switched[0]
                     ? "volume_area_moved_not_started" : "volume_area_move_failed")
                 .withArg("name", name).withArg("area", to.words())

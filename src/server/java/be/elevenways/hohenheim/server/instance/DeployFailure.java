@@ -70,6 +70,13 @@ public enum DeployFailure {
     DAEMON_UNREACHABLE("deploy_failed_unreachable", failure -> failure instanceof SocketException
         || failure instanceof SocketTimeoutException || failure instanceof UnknownHostException),
 
+    /**
+     * The container stopped as it started because the kernel killed it for lack of memory, whatever exit code its
+     * entrypoint made of that; read from the daemon's own state, for every kind of workload ({@link #reasonOf}).
+     */
+    KILLED_FOR_MEMORY("deploy_failed_killed_for_memory", failure -> failure instanceof
+        DockerClient.ContainerExitedException exited && exited.killedForMemory()),
+
     /** The container stopped as it started: its exit code and its last lines say why ({@link #reasonOf}). */
     EXITED("deploy_failed_exited", failure -> failure instanceof DockerClient.ContainerExitedException),
 

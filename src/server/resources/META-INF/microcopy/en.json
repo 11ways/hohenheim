@@ -6847,7 +6847,7 @@
     "scope": "violations"
   },
   "host_capacity_reached": {
-    "text": "Server '{$name}' has no room for this app: it reserves {$needed :bytes} and only {$free :bytes} of its memory budget is free. {$held} Choose a smaller reserved memory, delete or shrink an app that holds memory there, or admit another server.",
+    "text": "Server '{$name}' has too little of its memory budget free for this: it reserves {$needed :bytes} and only {$free :bytes} is free. {$held} Choose a smaller reserved memory, delete or shrink an app or database server that holds memory there, or admit another server.",
     "scope": "violations"
   },
   "memory_reserved_above_maximum": {
@@ -16058,7 +16058,7 @@
     "scope": "certificate_request_error"
   },
   "does_not_point_here": {
-    "text": "{$hostname} does not point here yet, it points to {$addresses}.",
+    "text": "{$hostname} does not point here yet; its nameservers answer {$answers}.",
     "scope": "certificate_request_error"
   },
   "does_not_resolve": {
@@ -20818,11 +20818,11 @@
   "app_thing_static_site": {"text": "a Static site app", "scope": "hohenheim"},
   "mcp_tool_logs": {"text": "Reads a log. An app's code (AP12): the newest lines it printed, every secret value of the app masked; this works on a stopped app too. A build's code (BU60): that build's whole stored log. A deploy's code (RL77): that deploy's whole step log, which names servers and paths and so is for administrators only. app_deploy_list names them. The log is the app's own text, marked untrusted.", "scope": "hohenheim"},
   "mcp_code_logs": {"text": "Whose log to read: an app (AP12), a build (BU60) or a deploy (RL77). A code of any other kind is refused.", "scope": "hohenheim"},
-  "mcp_tool_delete": {"text": "Deletes one record by its code; refused while the record is in use, with the reason. A delete cannot be undone, except an address (S20), which goes to the trash (address_restore brings it back; permanent removes a trashed one for good). Lost for good: a database (DB12) or database server (DE3) with its data, a volume (VO5) or disk device (DV3) with its data, a backup (BK30), snapshot (SN14) or dump (DD41) with its file. An app's volumes stay unless with_data; a server only leaves the panel; a person (U4) goes with every session, a role (RO2) only once it has no members, and one of your own API keys (AK3) is revoked. A notification channel (NC2) goes at once and its alerts stop silently. Answers what was removed.", "scope": "hohenheim"},
+  "mcp_tool_delete": {"text": "Deletes one record by its code; refused while the record is in use, with the reason. A delete cannot be undone, except an address (S20), which goes to the trash (address_restore brings it back; permanent removes a trashed one for good). Lost for good: a database (DB12) or database server (DE3) with its data, a volume (VO5) or disk device (DV3) with its data, a backup (BK30), snapshot (SN14) or dump (DD41) with its file. An app goes to the trash, its volumes staying unless with_data; permanent deletes an app in the trash for good, its folders and their data with it, while its backups stay; a server only leaves the panel; a person (U4) goes with every session, a role (RO2) only once it has no members, and one of your own API keys (AK3) is revoked. A notification channel (NC2) goes at once and its alerts stop silently. Answers what was removed.", "scope": "hohenheim"},
   "mcp_code_delete": {"text": "The record to delete, by the code the tools show for it.", "scope": "hohenheim"},
   "mcp_with_data": {"text": "Also removes the app's volumes and their data from its server, which cannot be undone; without it the server's check lists them as leftovers.", "scope": "hohenheim"},
   "mcp_force": {"text": "Removes the record without verifying its container and volume are gone, for an unreachable server. The server's check lists what survives as leftovers.", "scope": "hohenheim"},
-  "mcp_permanent": {"text": "Removes an address that is in the trash for good; without it an address is moved to the trash.", "scope": "hohenheim"},
+  "mcp_permanent": {"text": "Removes a record that is in the trash for good: an address with its own files, or an app with its snapshots, its folders and the data in them, which cannot be undone; an app's backups stay, each until its own delete. Without it an address or an app is moved to the trash.", "scope": "hohenheim"},
   "mcp_drop": {"text": "Removes the release an app keeps for roll back instead of going back to it: its container, network and memory go. Apps only.", "scope": "hohenheim"},
   "mcp_tool_site_restore": {"text": "Brings an address back. One in the trash comes out of it as it was deleted; refused while another enabled address routes one of its hostnames, or one is in release quarantine, and only administrators bring an address out of the trash. A live address goes back to the saved revision given (history names them); its certificates and app are untouched. To set a trashed address back to an older revision, bring it out of the trash first.", "scope": "hohenheim"},
   "mcp_code_site_restore": {"text": "The address (S20) to bring back.", "scope": "hohenheim"},
@@ -22088,7 +22088,7 @@
   "site_files_storage": {"text": "the storage this site's files are kept in is not available on this server", "scope": "site_fault"},
   "site_files_not_permitted": {"text": "You are not allowed to reach this site's files", "scope": "violations"},
   "files_tree_path_refused": {"text": "That path cannot hold a file here: start it with /, keep its folder existing, and use no part that is . or .. or starts with a dot", "scope": "violations"},
-  "site_files_full": {"text": "This upload of {$incoming :bytes} would take the site's files past their limit of {$bytes :bytes}, of which {$used :bytes} is used; delete files first, or ask an administrator of this server to raise the site's Own files limit", "scope": "violations"},
+  "site_files_full": {"text": "This upload of {$incoming :bytes} would bring the site's files to {$after :bytes}, past their limit of {$bytes :bytes}; delete files first, or ask an administrator of this server to raise the site's Own files limit", "scope": "violations"},
   "site_files_limit_below_use": {"text": "The site's files hold {$used :bytes} now, more than a limit of {$limit :bytes}; delete files first or choose a larger limit", "scope": "violations"},
   "site_files_off": {"text": "This site does not serve files of its own; turn on Serve its own files first", "scope": "violations"},
   "site_files_storage_missing": {"text": "The storage {$storage} this site keeps its files in is not available on this server", "scope": "violations"},
@@ -22577,7 +22577,7 @@
   "read_dev_names": {"text": "{$actor} read their dev names", "scope": "hohenheim", "target": "happened"},
   "move_volumes": {"text": "Move volumes to Hohenheim folders", "scope": "instance"},
   "move_volumes_confirm": {"text": "Move the Docker named volumes of this app onto Hohenheim folders? A running app stops for the copy and starts again; every file keeps its owner and mode, and each named volume goes once its folder holds the same files.", "scope": "instance"},
-  "volumes_moved_toast": {"text": "{$name}: {$volumes} on Hohenheim folders, {$entries :number} entries checked", "scope": "instance"},
+  "volumes_moved_toast": {"text": ".match {$entries :number}\none {{{$name}: {$volumes} on Hohenheim folders, 1 entry checked}}\n* {{{$name}: {$volumes} on Hohenheim folders, {$entries :number} entries checked}}", "scope": "instance"},
   "volumes_moved_no_way_back": {"text": "From this move on, the Hohenheim build before Hohenheim folders can no longer serve this app: its data is in folders that build does not know, so a rollback to it would start this app on new, empty named volumes. The way back is forward.", "scope": "instance"},
   "move_instance_volumes": {"text": "{$actor} moved the volumes of {$subject} to Hohenheim folders", "scope": "hohenheim", "target": "happened"},
   "move_instance_volumes_description": {"text": "Moves a container app's Docker named volumes onto Hohenheim folders (quota, snapshots, live backups): the app stops for the copy, every file keeps its owner and mode, the folders are checked against the named volumes, which then go.", "scope": "hohenheim"},
@@ -22776,7 +22776,7 @@
   "volume_read_on": {"text": "{$read}; {$where}", "scope": "storage_area"},
   "first_area_cell": {"text": "First area", "scope": "storage_area"},
   "area_cell": {"text": "{$name} ({$root})", "scope": "storage_area"},
-  "moved": {"text": "Folder {$name} moved from {$from} to {$to}; {$entries} entries and {$bytes :bytes} checked.", "scope": "storage_area"},
+  "moved": {"text": ".match {$entries :number}\none {{Folder {$name} moved from {$from} to {$to}; 1 entry and {$bytes :bytes} checked.}}\n* {{Folder {$name} moved from {$from} to {$to}; {$entries :number} entries and {$bytes :bytes} checked.}}", "scope": "storage_area"},
   "moved_leftover": {"text": "{$moved} The old folder {$path} could not be removed; it holds nothing the app uses and may be removed by hand.", "scope": "storage_area"},
   "registered": {"text": "{$server} keeps folders on {$area} now: {$read}.", "scope": "storage_area"},
   "renamed": {"text": "That storage area of {$server} is {$area} now.", "scope": "storage_area"},
@@ -22795,7 +22795,7 @@
   "storage_area_unusable": {"text": "{$root} on {$server} cannot be a storage area: it is {$kind} ({$detail}). Mount XFS with prjquota, btrfs or ZFS there and register it again. Nothing was changed.", "scope": "violations"},
   "storage_area_unrecognised": {"text": "{$root} on {$server} cannot be a storage area: Hohenheim keeps no folders with size limits on its filesystem ({$detail}). Mount XFS with prjquota, btrfs or ZFS there and register it again. Nothing was changed.", "scope": "violations"},
   "storage_area_first": {"text": "{$area} is the server's first storage area, its volume root, which stays. Nothing was changed.", "scope": "violations"},
-  "storage_area_in_use": {"text": "{$area} still holds folders of apps on this server ({$count}); move them to another area first. Nothing was changed.", "scope": "violations"},
+  "storage_area_in_use": {"text": ".match {$count :number}\none {{{$area} still holds a folder on this server, of {$owners}; move it to another area first. Nothing was changed.}}\n* {{{$area} still holds {$count :number} folders on this server, of {$owners}; move them to another area first. Nothing was changed.}}", "scope": "violations"},
   "storage_area_helper": {"text": "{$server} cannot keep folders on {$area} yet: {$why}. Run on the controller's machine: {$command}, then register the area again. Nothing was changed.", "scope": "violations"},
   "volume_area_same": {"text": "Folder {$name} lives on {$area} already; nothing was changed.", "scope": "violations"},
   "volume_area_unusable": {"text": "Folder {$name} cannot live on {$area}: it is {$kind}, which keeps no folder with a size limit. Nothing was stopped or changed.", "scope": "violations"},
@@ -22837,7 +22837,7 @@
     {"text": "{$actor} gave up a storage area of {$subject}", "scope": "hohenheim", "target": "happened"}
   ],
   "unregister_storage_area_description": {"text": "Gives up a storage area that holds no folder; its mount point and files stay.", "scope": "hohenheim"},
-  "mcp_tool_host_area_set": {"text": "Adds an existing mount point (root) of a server (SV2) as a storage area for app folders under a name every screen calls it by, its kind detected there (XFS with prjquota: fast synchronous writes, where database servers go; btrfs or ZFS: instant snapshots); with rename gives the area named by area (its name or mount point) the new name; with remove gives up an area that holds no folder. Refused in words for a name another area has, a root that is no mount point, a filesystem that keeps no size limit, or a privileged helper that cannot keep folders there yet (with the command that brings it level). The server's read lists its areas with name, kind, what each offers and free room. Administrators only.", "scope": "hohenheim"},
+  "mcp_tool_host_area_set": {"text": "Adds an existing mount point (root) of a server as a storage area for app folders under a name every screen calls it by, its kind detected there (XFS with prjquota: fast synchronous writes, where database servers go; btrfs or ZFS: instant snapshots); with rename gives the area named by area (its name or mount point) the new name; with remove gives up the area named by area (its name or mount point) once it holds no folder. Refused in words for a name another area has, a root that is no mount point, a filesystem that keeps no size limit, or a privileged helper that cannot keep folders there yet (with the command that brings it level). The server's read lists its areas with name, kind, what each offers and free room. Administrators only.", "scope": "hohenheim"},
   "mcp_remove_area": {"text": "Give the storage area up instead of adding it.", "scope": "hohenheim"},
   "mcp_rename_area": {"text": "Rename the storage area named by area instead of adding one.", "scope": "hohenheim"},
   "finding_helper_without_areas": {"text": "Its privileged helper is version {$installed}, but it was installed without the storage areas at {$areas}, so every folder there is refused until it is installed with them. Bring it level with: {$command}", "scope": "host_check"},
@@ -22851,5 +22851,22 @@
   "folder_move_leftover_body": {"text": "The move of folder {$name} of {$app} held a copy of it at {$path} on {$area} ({$bytes :bytes}) and could not remove it: {$reason}. No folder's size counts it; remove it by hand.", "scope": "alert"},
   "folder_move_leftover_body_unmeasured": {"text": "The move of folder {$name} of {$app} held a copy of it at {$path} on {$area} (its size could not be measured) and could not remove it: {$reason}. No folder's size counts it; remove it by hand.", "scope": "alert"},
   "storage_area_ambiguous": {"text": "{$wanted} names more than one storage area: {$areas}. Name the one you mean by its mount point. Nothing was changed.", "scope": "violations"},
-  "storage_area_moving": {"text": "A folder is being moved to or from {$area}, or a restart has yet to settle such a move; give it up once that move ended. Nothing was changed.", "scope": "violations"}
+  "storage_area_moving": {"text": "A folder is being moved to or from {$area}, or a restart has yet to settle such a move; give it up once that move ended. Nothing was changed.", "scope": "violations"},
+  "power_shared_database": {"text": "{$code} is a shared database on database server {$server} ({$name}): it starts, stops and restarts with that server and every database on it, by power code={$server}. Nothing was changed.", "scope": "database"},
+  "power_no_own_server": {"text": "{$code} has no database server of its own that runs or is stopped now, so there is nothing to power. Nothing was changed.", "scope": "database"},
+  "database_self_stopped": {"text": "It is stopped; it serves again once started", "scope": "attention_detail"},
+  "database_self_error": {"text": "It stopped after an error", "scope": "attention_detail"},
+  "database_self_killed": {"text": "It runs, but its engine was killed for running out of memory", "scope": "attention_detail"},
+  "volumes_moved_answer": {"text": ".match {$entries :number}\none {{moved to Hohenheim folders: {$volumes}; checked 1 entry, {$bytes :bytes}}}\n* {{moved to Hohenheim folders: {$volumes}; checked {$entries :number} entries, {$bytes :bytes}}}", "scope": "instance"},
+  "purged_for_good": {"text": ".match {$count :number}\n0 {{It is deleted for good, its record and its variables; it kept no folders. This cannot be undone.}}\none {{It is deleted for good, with its folder and the data in it: {$folders}. This cannot be undone.}}\n* {{It is deleted for good, with its {$count :number} folders and the data in them: {$folders}. This cannot be undone.}}", "scope": "instance"},
+  "does_not_exist": {"text": "{$hostname} does not exist: the nameservers of {$zone} hold no such name. Add it to its zone, pointing at this server, first.", "scope": "certificate_request_error"},
+  "deploy_failed_killed_for_memory": {"text": "its container was killed for lack of memory as it started (its exit code {$exit}); give it a higher memory limit. Its last lines: {$lines}", "scope": "violations"},
+  "storage_area_root_system": {"text": "/ is the whole filesystem of {$server}, never a storage area of it; name the mount point of a filesystem of its own. Nothing was changed.", "scope": "violations"},
+  "snapshot_taken_stopped_copied": {"text": "It was stopped for {$took :duration style=hours precision=second} while its folders were copied, as their area takes no instant snapshot, then started again.", "scope": "instance_backup"},
+  "volume_command_ended_silently": {"text": "its command was ended before it finished and said nothing (a stop of Hohenheim ends the commands it runs)", "scope": "violations"},
+  "volume_owner_withheld": {"text": "You may not change this folder: its app withholds its {$capability} permission from you.", "scope": "violations"},
+  "volume_sized_by_its_server": {"text": "Folder {$name} is a database server's: it changes only with that server, its size limit with database_server_set size_limit_mb (or database_set for a database with its own server), never with volume_set. Nothing was changed.", "scope": "violations"},
+  "database_size_limit_not_own": {"text": "This database runs on a shared database server, whose folder it does not own: set the size limit on that server with database_server_set. Nothing was changed.", "scope": "violations"},
+  "database_size_limit_no_folder": {"text": "Its database server keeps no data folder of its own yet, so no size limit can be set on one. Nothing was changed.", "scope": "violations"},
+  "memory_below_engine_need": {"text": "its memory limit of {$cap :bytes} is below the {$need :bytes} its engine needs for this work: it may be stopped for lack of memory. Raise memory_limit_mb to at least that.", "scope": "database"}
 }

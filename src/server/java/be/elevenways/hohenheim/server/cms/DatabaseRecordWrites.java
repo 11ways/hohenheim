@@ -8,11 +8,18 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
+import be.elevenways.hohenheim.instance.VolumeOperations;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
@@ -128,8 +135,8 @@ public final class DatabaseRecordWrites {
             InstanceModel.MODEL_ID, true)
         .link(PROJECT.getName(), HohenheimMicrocopy.HELP.of("database_project_code"), PROJECT, ProjectModel.MODEL_ID,
             true)
-        .also(List.of(KindSettingsWrites.entryOf(DatabaseModel.DB_PASSWORD), Plain.of(GENERATE)),
-            DatabaseRecordWrites::passwordChange)
+        .also(List.of(KindSettingsWrites.entryOf(DatabaseModel.DB_PASSWORD), Plain.of(GENERATE),
+            Plain.of(VolumeOperations.QUOTA_MB)), DatabaseRecordWrites::databaseChange)
         // A new password is set inside the engine: a change runs outside the receipt's transaction, as that does.
         .changesAs(CmsCommands.EXTERNAL)
         .build();
@@ -146,6 +153,12 @@ public final class DatabaseRecordWrites {
             HostModel.MODEL_ID, true)
         .link(ONLY_FOR.getName(), HohenheimMicrocopy.HELP.of("database_server_only_for_code"), ONLY_FOR,
             ProjectModel.MODEL_ID, false)
+        // Its data folder's size limit, set here as the folder's own volume_set is not offered for it (R18B D3).
+        .also(List.of(Plain.of(VolumeOperations.QUOTA_MB)),
+            (engine, input, sent, caller) -> sizeLimitChange(DatabaseEngineModel.MODEL_ID,
+                engine.get(DatabaseEngineModel.ID), input, sent))
+        // A new size limit is a quota on the host: a change runs outside the receipt's transaction, as that does.
+        .changesAs(CmsCommands.EXTERNAL)
         .build();
 
     /** An app's attachment of a database: made once, only its variable prefix changing after. */
@@ -161,6 +174,45 @@ public final class DatabaseRecordWrites {
         .build();
 
     private DatabaseRecordWrites() {
+    }
+
+    /** A database's change: its password, then its own data folder's size limit, each judged before either writes. */
+    private static @NonNull Runnable databaseChange(@NonNull Row database, OperationInput.@NonNull Values input,
+                                                    @NonNull Set<String> sent, @NonNull AccessContext caller) {
+        Runnable password = passwordChange(database, input, sent, caller);
+        Runnable sizeLimit = sizeLimitChange(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID), input, sent);
+        return () -> {
+            password.run();
+            sizeLimit.run();
+        };
+    }
+
+    /**
+     * Judges a database server's (or a dedicated database's) data folder size limit, as the folder's own form judges
+     * one, and returns its write: the folder's quota set on its host at once, as volume_set does for an app's.
+     *
+     * @throws Violations naming {@code size_limit_mb} for a limit that is not positive, or for a shared database, whose
+     *                    folder is its server's
+     */
+    private static @NonNull Runnable sizeLimitChange(@NonNull Identifier model, int recordId,
+                                                     OperationInput.@NonNull Values input, @NonNull Set<String> sent) {
+        String name = VolumeOperations.QUOTA_MB.getInputName();
+        if (!sent.contains(name)) return () -> { };
+        Integer megabytes = input.get(name) instanceof Number given ? given.intValue() : null;
+        Long bytes = VolumeOperations.quotaBytes(megabytes);
+        Row engine = OwnedInstances.soleOwnedBy(model, recordId);
+        Row folder = engine == null ? null : InstanceVolumes.declaredFor(engine.get(InstanceModel.ID)).stream()
+            .filter(volume -> DatabaseContainerKind.DATA_FOLDER.equals(volume.get(InstanceVolumeModel.NAME)))
+            .findFirst().orElse(null);
+        if (folder == null) {
+            throw Violations.ofField(name, megabytes, HohenheimMicrocopy.VIOLATIONS.of(engine == null
+                ? "database_size_limit_not_own" : "database_size_limit_no_folder"));
+        }
+        int engineId = engine.get(InstanceModel.ID);
+        return () -> OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, model, recordId,
+            () -> InstanceVolumes.declareOnHost(engineId, DatabaseContainerKind.DATA_FOLDER,
+                folder.get(InstanceVolumeModel.CONTAINER_PATH), bytes,
+                Boolean.TRUE.equals(folder.get(InstanceVolumeModel.EXCLUSIVE)), null));
     }
 
     /**

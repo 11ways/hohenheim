@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.util.PosixPaths;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -219,9 +220,11 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
 
     protected final @NonNull Violations failure(@NonNull String violation, @NonNull String hostPath,
                                                 @NonNull String reason) {
-        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(violation)
+        Microcopy refused = HohenheimMicrocopy.VIOLATIONS.of(violation)
             .withArg("path", hostPath)
-            .withArg("backend", backend().label())
-            .withArg("reason", reason));
+            .withArg("backend", backend().label());
+        return Violations.ofForm(reason.isBlank()
+            ? refused.withArg("reason", HohenheimMicrocopy.VIOLATIONS.of("volume_command_ended_silently"))
+            : refused.withArg("reason", reason));
     }
 }

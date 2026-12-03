@@ -17,6 +17,9 @@ import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.hohenheim.server.quota.OwnerQuota;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.protoblast.common.i18n.wording.Reader;
+import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
@@ -673,8 +676,10 @@ public final class ProjectAllowanceParts {
             said.add(new RecordReadLines.Line("apps at most", apps == null ? "no limit" : String.valueOf(apps)));
             Row override = overrides.get(buckets.get(key));
             Integer ceiling = override == null ? null : override.get(InstanceQuotaModel.MAX_APP_MEMORY_MB);
-            said.add(new RecordReadLines.Line("one app's memory at most",
-                ceiling == null ? "no limit" : ceiling + " MB"));
+            // A size through the framework's one bytes wording, as every other size reads (R17 P8).
+            said.add(new RecordReadLines.Line("one app's memory at most", ceiling == null ? "no limit"
+                : Wording.bytes(Reader.of(access.locales(), access.messageResolver()),
+                    ByteUnit.MEGABYTE.bytes(ceiling), access.messageResolver())));
             lines.put(key, said);
         }
         return lines;

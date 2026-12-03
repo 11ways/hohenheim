@@ -172,6 +172,12 @@ public class InstanceBackupModel extends Model {
     public static final String SUMMARY_STOPPED_MS = "stopped_ms";
 
     /**
+     * The summary key saying the stop held its folders still for a copy, on an area that takes no instant snapshot,
+     * rather than for a snapshot's instant.
+     */
+    public static final String SUMMARY_COPIED = "copied";
+
+    /**
      * The data disks (device names) this backup carries, read off its stored summary: the one read every surface
      * naming them goes through.
      *

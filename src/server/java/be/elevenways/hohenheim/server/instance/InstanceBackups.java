@@ -536,7 +536,7 @@ public final class InstanceBackups {
                         stored(captureWords(owner, captureFailure)));
                 }
             }
-            taken = pause == null && !holds ? null : new SnapshotInstant.Taken(pause,
+            taken = pause == null && !holds ? null : SnapshotInstant.Taken.of(owner, pause, cold,
                 stoppedAt == null ? null : Duration.between(stoppedAt, Now.instant()));
             // The host volumes are read from their snapshots now that the app runs again: in a folder of their own,
             // since a container volume's tar is named by its settings key.
@@ -2028,7 +2028,7 @@ public final class InstanceBackups {
             refused.initCause(failure);
             throw refused;
         }
-        taken[0] = new SnapshotInstant.Taken(pause, stoppedAt == null ? null
+        taken[0] = SnapshotInstant.Taken.of(owner, pause, false, stoppedAt == null ? null
             : Duration.between(stoppedAt, Now.instant()));
         return held;
     }

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.HohenheimCounts;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
@@ -40,6 +41,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
+import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
@@ -585,13 +587,7 @@ public final class DatabaseParts {
             Microcopy move = movable ? ContainerVolumeMoves.toMove(DatabaseEngineModel.MODEL_ID, id) : null;
             if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
                 access.text(move)));
-            InstanceKindHandler handler = InstanceKinds.handlerOf(engine);
-            Row host = Models.get(HostModel.class).findById(HostModel.canonicalHostId(engine.get(
-                InstanceModel.HOST_ID)));
-            for (Row volume : InstanceVolumes.declaredFor(engine.get(InstanceModel.ID))) {
-                said.add(InstanceVolumes.readLine(volume, null, handler != null && handler.volumesOverwrittenInPlace(),
-                    host, access));
-            }
+            said.addAll(engineLines(engine, access));
             lines.put(key, said);
         }
         return lines;
@@ -599,7 +595,8 @@ public final class DatabaseParts {
 
     /**
      * What a read of databases says of each one's status, the one verdict of what it does, and, while its own engine
-     * keeps a named volume, that it moves first and how (to whoever may move it).
+     * keeps a named volume, that it moves first and how (to whoever may move it); a dedicated database's own folders
+     * are said as a server's are (R17 P4: its read had no volume line).
      *
      * @return per database key, its lines
      */
@@ -617,10 +614,44 @@ public final class DatabaseParts {
             Microcopy move = movable ? ContainerVolumeMoves.toMove(DatabaseModel.MODEL_ID, id) : null;
             if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
                 access.text(move)));
+            Row engine = DatabaseModel.isShared(database) ? null
+                : OwnedInstances.soleOwnedBy(DatabaseModel.MODEL_ID, id);
+            if (engine != null) said.addAll(engineLines(engine, access));
             lines.put(String.valueOf(id), said);
         }
         return lines;
     }
+
+    /**
+     * @return an engine's memory warning where its cap is below what its kind books for its shape, then its folders,
+     *         each said as an app's read says it without the folder's code
+     */
+    private static @NonNull List<RecordReadLines.Line> engineLines(@NonNull Row engine,
+                                                                  @NonNull AccessContext access) {
+        InstanceKindHandler handler = InstanceKinds.handlerOf(engine);
+        Row host = Models.get(HostModel.class).findById(HostModel.canonicalHostId(engine.get(InstanceModel.HOST_ID)));
+        List<RecordReadLines.Line> lines = new ArrayList<>();
+        // (R18B N2) The kind's footprint for this shape is its measured startup peak (ManagedDatabase.Engine): a cap
+        // an operator set below it is said, never refused, as a measured peak may prove a cap too small but the
+        // footprint was chosen with headroom (a shared engine's is "headroom, not need").
+        if (handler != null) {
+            long cap = InstanceCapacity.maximumMbOf(engine);
+            int need = handler.defaultFootprintMb(InstanceModel.settingsOf(engine));
+            if (cap > 0 && cap < need) {
+                lines.add(new RecordReadLines.Line(MEMORY_LINE, access.text(HohenheimMicrocopy.DATABASE
+                    .of("memory_below_engine_need").withArg("cap", ByteUnit.MEGABYTE.bytes(cap))
+                    .withArg("need", ByteUnit.MEGABYTE.bytes(need)))));
+            }
+        }
+        for (Row volume : InstanceVolumes.declaredFor(engine.get(InstanceModel.ID))) {
+            lines.add(InstanceVolumes.readLine(volume, null, handler != null && handler.volumesOverwrittenInPlace(),
+                host, access));
+        }
+        return lines;
+    }
+
+    /** The name of a database's or a database server's memory warning line in a read. */
+    public static final String MEMORY_LINE = "memory";
 
     /** @return a read's status line: what the verdict says the record does, and why where it does not serve */
     private static RecordReadLines.@NonNull Line statusLine(@NonNull DatabaseVerdict verdict,

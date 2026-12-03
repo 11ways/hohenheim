@@ -119,8 +119,11 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
             }
             HttpResponse<String> elsewhere = request(elsewhereName);
             assertThat(elsewhere.statusCode()).as("step 2: refused as input").isEqualTo(422);
-            assertThat(elsewhere.body()).as("step 2: naming where its nameservers say the name points")
-                .contains(elsewhereName + " does not point here yet, it points to 198.51.100.7");
+            assertThat(elsewhere.body()).as("step 2: naming each nameserver with where it says the name points")
+                .contains(elsewhereName + " does not point here yet; its nameservers answer ns")
+                .contains("ns1.request-journey.test: 198.51.100.7").contains("ns2.request-journey.test: 198.51.100.7");
+            assertThat(elsewhere.body()).as("step 2: the refusal says what is left of the hour's orders (R17B N1)")
+                .contains("certificate orders of the hour are left; the next is possible now.");
             assertThat(elsewhere.body()).as("step 2: the typed name is redrawn").contains(elsewhereName);
             assertThat(certificateNamed(elsewhereName)).as("step 2: and no order was written").isNull();
 
@@ -172,14 +175,16 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
                 new SimpleResolver(stub.address())));
             HttpResponse<String> walked = request(elsewhereName);
             assertThat(walked.body()).as("step 2f: found by the walk, where it points")
-                .contains(elsewhereName + " does not point here yet, it points to 198.51.100.7");
+                .contains(elsewhereName + " does not point here yet; its nameservers answer ns")
+                .contains("ns1.request-journey.test: 198.51.100.7");
+            // A name its zone's servers all say does not exist is ONE line naming the zone, never a line per server
+            // (rehearsal R17B N3: thirteen "no address" lines for a domain that does not exist).
             String goneName = "gone.request-journey.test";
             HttpResponse<String> gone = request(goneName);
             assertThat(gone.statusCode()).as("step 2f: refused as input").isEqualTo(422);
-            // The servers are named in the order the parent's referral lists them, which the fake parent does not fix.
-            assertThat(gone.body()).as("step 2f: naming each nameserver's answer")
-                .contains(goneName + " does not resolve yet: ns").contains("ns1.request-journey.test: no address")
-                .contains("ns2.request-journey.test: no address");
+            assertThat(gone.body()).as("step 2f: one line naming the zone")
+                .contains(goneName + " does not exist: the nameservers of request-journey.test hold no such name.")
+                .doesNotContain("ns1.request-journey.test: ");
             assertThat(CertificateOrderBudget.spent(operator)).as("step 2f: still nothing spent").isNull();
 
             // 2g. A host whose DNS is blocked (the root servers swallow every question) is answered within the one

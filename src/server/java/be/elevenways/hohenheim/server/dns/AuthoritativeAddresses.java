@@ -9,6 +9,7 @@ import org.xbill.DNS.CNAMERecord;
 import org.xbill.DNS.Flags;
 import org.xbill.DNS.Message;
 import org.xbill.DNS.Name;
+import org.xbill.DNS.Rcode;
 import org.xbill.DNS.Record;
 import org.xbill.DNS.Section;
 import org.xbill.DNS.TextParseException;
@@ -48,13 +49,16 @@ public final class AuthoritativeAddresses {
      * @param addresses the name's addresses as it answers them, sorted (empty: it holds none, or the name is absent),
      *                  null when it gave no authoritative answer
      * @param alias     the name it answers is an alias of, null for none
+     * @param absent    whether it answered that no such name exists (NXDOMAIN), rather than a name holding no address
      */
-    public record Answer(@NonNull String server, @Nullable List<String> addresses, @Nullable String alias) {
+    public record Answer(@NonNull String server, @Nullable List<String> addresses, @Nullable String alias,
+                         boolean absent) {
 
         /** @return the answer in words: the server, then what it answered */
         public @NonNull String line() {
             String said = this.addresses == null ? "no answer"
                 : this.alias != null ? "an alias of " + this.alias
+                : this.absent ? "no such name"
                 : this.addresses.isEmpty() ? "no address" : String.join(", ", this.addresses);
             return this.server + ": " + said;
         }
@@ -85,6 +89,14 @@ public final class AuthoritativeAddresses {
                 }
             }
             return agreed;
+        }
+
+        /**
+         * @return whether every delegated server answered that no such name exists: one fact, said once, never a line
+         *         per server (rehearsal R17B N3: thirteen "no address" lines for a domain that does not exist)
+         */
+        public boolean absent() {
+            return !this.answers.isEmpty() && this.answers.stream().allMatch(Answer::absent);
         }
 
         /** @return every server's answer in one line, what a refusal shows; without a zone, what did not answer */
@@ -176,9 +188,10 @@ public final class AuthoritativeAddresses {
                     }
                 }
             }
-            return new Answer(server, List.copyOf(found), alias);
+            boolean absent = found.isEmpty() && alias == null && v4.getRcode() == Rcode.NXDOMAIN;
+            return new Answer(server, List.copyOf(found), alias, absent);
         }
-        return new Answer(server, null, null);
+        return new Answer(server, null, null, false);
     }
 
     private static boolean authoritative(@NonNull Message response) {

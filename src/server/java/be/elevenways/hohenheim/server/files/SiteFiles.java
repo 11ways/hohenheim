@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
@@ -18,9 +19,11 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.data.DataItem;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.home.ReadThroughStorage;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.server.storage.StorageException;
 import be.elevenways.zenit.server.storage.StoredObject;
@@ -36,6 +39,7 @@ import java.time.Duration;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -301,6 +305,40 @@ public final class SiteFiles {
         }
     }
 
+    /** The name of a site read's line saying its own files' room. */
+    public static final String ROOM_LINE = "own_files_room";
+
+    /**
+     * What a read of sites says of each one serving its own files, to a reader who may manage it: their room, in the
+     * one sentence {@link Room#words} gives the file tools and the Files tab (R17 P7: the read said only
+     * "own_files_limit_mb: not set" where file_read said what they hold and what is left).
+     *
+     * @return per site key it says something of, its line
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext reader) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) ids.add(id);
+        }
+        Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
+        if (ids.isEmpty()) return lines;
+        for (Row site : Models.get(SiteModel.class).find().where(SiteModel.ID.in(ids)).all()) {
+            int siteId = site.get(SiteModel.ID);
+            if (!servesOwnFiles(site) || !HohenheimAccess.canManageSite(reader, siteId)) continue;
+            Microcopy said;
+            try {
+                said = roomOf(siteId).words();
+            } catch (IOException | Violations unreadable) {
+                said = HohenheimMicrocopy.VIOLATIONS.of("site_files_storage_missing").withArg("storage",
+                    storageNameOf(RawValues.map(site.get(SiteModel.SETTINGS))));
+            }
+            lines.put(String.valueOf(siteId), List.of(new RecordReadLines.Line(ROOM_LINE, reader.text(said))));
+        }
+        return lines;
+    }
+
     /**
      * @return the room of the site's own files, counted as an upload counts it
      * @throws Violations {@code site_files_off} or {@code site_files_storage_missing}
@@ -342,7 +380,7 @@ public final class SiteFiles {
      *
      * @param incoming the size of the file written
      * @param replaced the stored object the write replaces, or null
-     * @throws Violations {@code site_files_full}, naming the limit, what is kept and who raises it
+     * @throws Violations {@code site_files_full}, naming the limit, what the files would hold after it and who raises it
      */
     static synchronized void requireRoom(@NonNull StoredFileTree tree, int siteId, long incoming,
                                          @Nullable StoredObject replaced) throws IOException {
@@ -350,8 +388,10 @@ public final class SiteFiles {
         long used = usedBytes(tree, siteId);
         long after = used - (replaced == null ? 0 : replaced.size()) + incoming;
         if (after > limit) {
+            // What the files would hold after it, never what they hold beside the upload: two sizes of nearly one
+            // magnitude read as one size spelled twice (R17 P8: "585.9 KB ... of which 586 KB is used").
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_full").withArg("bytes", limit)
-                .withArg("used", used).withArg("incoming", incoming));
+                .withArg("after", after).withArg("incoming", incoming));
         }
         USAGE.put(siteId, new Usage(after, USAGE.get(siteId).counted()));
     }

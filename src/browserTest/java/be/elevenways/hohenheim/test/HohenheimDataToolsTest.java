@@ -167,7 +167,8 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer full = admin.call("database_dump_restore",
                 Map.of("code", dumpCode, "name", PREFIX + "unplaced-" + tag));
             assertThat(full.error()).as("step 5b: refused " + full.text()).isTrue();
-            assertThat(full.text()).as("step 5b: why, in the booking's words").contains("has no room for this app");
+            assertThat(full.text()).as("step 5b: why, in the booking's words, never calling the engine an app (R18B P6)")
+                .contains("has too little of its memory budget free for this").doesNotContain("for this app");
             assertThat(full.text()).as("step 5b: THE ASSERTION (R10 Q2), a server is called a server; red on eb5e8894")
                 .contains("Server '").doesNotContain("Host '");
             assertThat(RUN_CODE.matcher(full.text()).find()).as("step 5b: no run started").isFalse();

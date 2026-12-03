@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Collection;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.auth.BasicCredentials;
@@ -18,6 +19,7 @@ import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.preview.PreviewDeployments;
 import be.elevenways.hohenheim.server.upstream.UpstreamKindHandler;
 import be.elevenways.hohenheim.server.upstream.UpstreamKindHandlers;
@@ -165,10 +167,21 @@ public final class SiteOperationHandlers {
             .applies(site -> live(site) && SiteKindWrites.DEV_NAMESPACE.holds(site))
             .handle(call -> SiteRegistrationTokens.regenerate(call.subject(),
                 Objects.requireNonNull(call.access(), "a new token has its caller")));
-        RecordReadLines.register(SiteModel.MODEL_ID, SiteRegistrationTokens.class, SiteRegistrationTokens::readLines);
+        RecordReadLines.register(SiteModel.MODEL_ID, SiteOperationHandlers.class, SiteOperationHandlers::readLines);
     }
 
     private SiteOperationHandlers() {
+    }
+
+    /** A read's lines of sites: their own files' room, then a registration token waiting for the reader. */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                             @NonNull AccessContext reader) {
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        for (Map<String, List<RecordReadLines.Line>> part : List.of(SiteFiles.readLines(keys, reader),
+                SiteRegistrationTokens.readLines(keys, reader))) {
+            part.forEach((key, said) -> lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(said));
+        }
+        return lines;
     }
 
     /**

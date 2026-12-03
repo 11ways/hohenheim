@@ -46,7 +46,9 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
+import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.OperationHandlers.Attachment;
 import be.elevenways.zenit.server.operation.PatchBase;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -404,10 +406,13 @@ public final class PanelRecordWrites {
         this.change = change;
         OperationHandlers.attach(create).handle(call -> this.created(Objects.requireNonNull(call.input()),
             Objects.requireNonNull(call.access(), "a create has its caller"), null));
-        OperationHandlers.attach(change)
-            .patchBase(PatchBase.ofValues(change, (record, access) -> this.stored(Objects.requireNonNull(record))))
-            .handle(call -> this.changed(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
-                Objects.requireNonNull(call.access(), "a change has its caller")));
+        Attachment<Row, OperationInput.Values, String> changes = OperationHandlers.attach(change)
+            .patchBase(PatchBase.ofValues(change, (record, access) -> this.stored(Objects.requireNonNull(record))));
+        if (builder.applies != null) {
+            changes = changes.applies(builder.applies).notApplicable(Objects.requireNonNull(builder.notApplicable));
+        }
+        changes.handle(call -> this.changed(call.subject(), Objects.requireNonNull(call.input()), call.patched(),
+            Objects.requireNonNull(call.access(), "a change has its caller")));
     }
 
     /**
@@ -1073,6 +1078,8 @@ public final class PanelRecordWrites {
         private final List<BooleanField> removeOptions = new ArrayList<>();
         private @Nullable Removal removal;
         private @Nullable Changing changing;
+        private @Nullable Applicability<Row> applies;
+        private @Nullable Function<Row, DomainRefusal> notApplicable;
 
         private Builder(@NonNull String word, @NonNull Identifier model, @NonNull SubjectType<Row> subject,
                         @NonNull Field<?, ?> idField, @NonNull String slug) {
@@ -1314,6 +1321,17 @@ public final class PanelRecordWrites {
         /** Runs every change of an existing record through {@code changing}, which reads the arguments it was given. */
         public @NonNull Builder changing(@NonNull Changing changing) {
             this.changing = changing;
+            return this;
+        }
+
+        /**
+         * Declares which records a change applies to, and the refusal in words a change of one it does not apply to
+         * gets; a record left out is offered no change.
+         */
+        public @NonNull Builder changeApplies(@NonNull Applicability<Row> applies,
+                                              @NonNull Function<Row, DomainRefusal> notApplicable) {
+            this.applies = applies;
+            this.notApplicable = notApplicable;
             return this;
         }
 

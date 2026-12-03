@@ -183,7 +183,7 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
                 return ofDatabase(database);
             }
             return of(status, database.get(DatabaseModel.FAILURE_REASON),
-                id == null ? null : serving.instances().get(id), serving);
+                id == null ? null : serving.instances().get(id), serving, !DatabaseModel.isShared(database));
         };
     }
 
@@ -211,7 +211,7 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
                 return ofEngine(engine);
             }
             return of(status, engine.get(DatabaseEngineModel.FAILURE_REASON),
-                id == null ? null : serving.instances().get(id), serving);
+                id == null ? null : serving.instances().get(id), serving, true);
         };
     }
 
@@ -265,10 +265,12 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
      * @param instance the engine instance serving an active record, null when none does or its placement does not
      *                 resolve
      * @param serving  the page's resolution, whose hosts an engine instance's host is read from
+     * @param own      whether the record owns the engine it is judged by (a server, a dedicated database), so a stop is
+     *                 its own, never "its database server" (R17 P4)
      */
     private static @NonNull DatabaseVerdict of(@Nullable String status, @Nullable String failure,
                                                @Nullable Row instance,
-                                               DatabaseInstances.@NonNull Serving serving) {
+                                               DatabaseInstances.@NonNull Serving serving, boolean own) {
         if (DatabaseModel.STATUS_PROVISIONING.equals(status)) {
             return new DatabaseVerdict(State.PROVISIONING, null);
         }
@@ -299,7 +301,7 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
         InstanceStatus stored = InstanceStatus.forToken(instance.get(InstanceModel.STATUS));
         if (stored == null) {
             return new DatabaseVerdict(State.NOT_RUNNING,
-                HohenheimMicrocopy.ATTENTION_DETAIL.of("database_engine_stopped"));
+                HohenheimMicrocopy.ATTENTION_DETAIL.of(own ? "database_self_stopped" : "database_engine_stopped"));
         }
         return switch (stored) {
             // The container runs, but the sweep saw the kernel kill the engine inside it: "runs" is exactly what the
@@ -309,14 +311,14 @@ record DatabaseVerdict(@NonNull State state, @Nullable Microcopy reason) {
                 InstanceStatusReconciler.comingBack(instance)
                     ? new DatabaseVerdict(State.COMING_BACK, HohenheimMicrocopy.APP_HEALTH.of("coming_back_detail"))
                 : instance.get(InstanceModel.WORKLOAD_KILLED_AT) != null
-                    ? new DatabaseVerdict(State.OUT_OF_MEMORY,
-                        HohenheimMicrocopy.ATTENTION_DETAIL.of("database_engine_killed"))
+                    ? new DatabaseVerdict(State.OUT_OF_MEMORY, HohenheimMicrocopy.ATTENTION_DETAIL.of(
+                        own ? "database_self_killed" : "database_engine_killed"))
                     : new DatabaseVerdict(State.RUNNING, null);
             case ERROR -> new DatabaseVerdict(State.STOPPED_AFTER_ERROR,
-                HohenheimMicrocopy.ATTENTION_DETAIL.of("database_engine_error"));
+                HohenheimMicrocopy.ATTENTION_DETAIL.of(own ? "database_self_error" : "database_engine_error"));
             case CREATED,
                 STOPPED, DESTROYING -> new DatabaseVerdict(State.NOT_RUNNING,
-                HohenheimMicrocopy.ATTENTION_DETAIL.of("database_engine_stopped"));
+                HohenheimMicrocopy.ATTENTION_DETAIL.of(own ? "database_self_stopped" : "database_engine_stopped"));
         };
     }
 

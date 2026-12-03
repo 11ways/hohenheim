@@ -195,6 +195,21 @@ public final class CertificateOperationHandlers {
      */
     static int order(CertificateOperations.@NonNull Order order, @NonNull AccessContext access,
                      @Nullable Row reissue, OrderPreCheck.@NonNull Placement placement) {
+        try {
+            return orderChecked(order, access, reissue, placement);
+        } catch (Violations refused) {
+            // A person's refused order says what is left of the hour's orders, as a placed one does (the tool's
+            // description promises it; rehearsal R17B N1): the count standing now, after whatever the refused call
+            // spent asking the CA.
+            if (placement == OrderPreCheck.Placement.ASKED) {
+                refused.addAll(Violations.ofForm(CertificateOrderBudget.standing(access)));
+            }
+            throw refused;
+        }
+    }
+
+    private static int orderChecked(CertificateOperations.@NonNull Order order, @NonNull AccessContext access,
+                                    @Nullable Row reissue, OrderPreCheck.@NonNull Placement placement) {
         refuseSpentBudget(access);
         String email = trimmed(order.email());
         if (!Email.instance().validate(email, ValidationContext.of("email")).isValid()) {

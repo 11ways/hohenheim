@@ -51,6 +51,9 @@ class DockerExecDeadlineTest {
     /** That container's last log line. */
     private static final String EXITED_LINE = "Fatal glibc error: CPU does not support x86-64-v2";
 
+    /** A container the fake daemon reports killed for lack of memory, as R17B's MySQL at 150 MB was. */
+    private static final String KILLED = "db-killed";
+
     /** How the fake daemon answers an exec start. */
     private enum StartAnswer { NORMAL, MUTE, HEAD_THEN_NOTHING }
 
@@ -141,6 +144,18 @@ class DockerExecDeadlineTest {
         assertThat(List.of(DeployFailure.of(exited), reason.key(), reason.args().get("exit"),
                 reason.args().get("lines"))).as("step 4: in the words of an exited container")
             .containsExactly(DeployFailure.EXITED, "deploy_failed_exited", 1, EXITED_LINE);
+
+        // 4b. (R17B N4) A container the kernel killed for lack of memory, its entrypoint exiting 1 on it: the daemon's
+        //     OOMKilled is read, and the deploy vocabulary names the memory kill, never "exit code 1" alone.
+        Throwable killed = catchThrowable(() -> ManagedDatabase.awaitReady(docker, KILLED,
+            ManagedDatabase.Engine.MYSQL, "root", "secret", "mysql", 30_000));
+        assertThat(killed).as("step 4b: the exit carries the daemon's memory kill")
+            .isInstanceOfSatisfying(DockerClient.ContainerExitedException.class, gone ->
+                assertThat(gone.killedForMemory()).isTrue());
+        Microcopy killedReason = DeployFailure.reasonOf(killed);
+        assertThat(List.of(DeployFailure.of(killed), killedReason.key()))
+            .as("step 4b: in the words of a container killed for lack of memory")
+            .containsExactly(DeployFailure.KILLED_FOR_MEMORY, "deploy_failed_killed_for_memory");
     }
 
     private void acceptForever() {
@@ -161,8 +176,8 @@ class DockerExecDeadlineTest {
         try (channel) {
             String head = readRequest(channel);
             String target = head.substring(0, head.indexOf("\r\n"));
-            if (target.contains("/containers/" + EXITED + "/")) {
-                answerExited(channel, target);
+            if (target.contains("/containers/" + EXITED + "/") || target.contains("/containers/" + KILLED + "/")) {
+                answerExited(channel, target, target.contains("/containers/" + KILLED + "/"));
                 return;
             }
             if (target.contains("/start ")) {
@@ -200,8 +215,11 @@ class DockerExecDeadlineTest {
         }
     }
 
-    /** The exited container: an exec refused as the daemon refuses one on a stopped container, its state, its log. */
-    private static void answerExited(SocketChannel channel, String target) throws IOException {
+    /**
+     * The exited container: an exec refused as the daemon refuses one on a stopped container, its state, its log;
+     * {@code oomKilled} as the daemon says it of one the kernel killed for lack of memory.
+     */
+    private static void answerExited(SocketChannel channel, String target, boolean oomKilled) throws IOException {
         if (target.contains("/logs")) {
             byte[] line = (EXITED_LINE + "\n").getBytes(StandardCharsets.UTF_8);
             ByteBuffer frame = ByteBuffer.allocate(8 + line.length);
@@ -214,7 +232,8 @@ class DockerExecDeadlineTest {
         }
         boolean exec = target.contains("/exec ");
         String body = exec ? "{\"message\":\"Container " + EXITED + " is not running\"}"
-            : "{\"State\":{\"Status\":\"exited\",\"Running\":false,\"Restarting\":false,\"ExitCode\":1}}";
+            : "{\"State\":{\"Status\":\"exited\",\"Running\":false,\"Restarting\":false,\"ExitCode\":1,\"OOMKilled\":"
+                + oomKilled + "}}";
         write(channel, ByteBuffer.wrap(("HTTP/1.1 " + (exec ? "409 Conflict" : "200 OK")
             + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length()
             + "\r\nConnection: close\r\n\r\n" + body).getBytes(StandardCharsets.US_ASCII)));

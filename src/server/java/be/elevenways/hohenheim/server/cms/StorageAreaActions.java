@@ -44,8 +44,8 @@ final class StorageAreaActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area_name"))
         .help(HohenheimMicrocopy.HELP.of("storage_area_name")).required().build();
 
-    /** @param root the mount point */
-    record Root(@Nullable String root) {}
+    /** @param area the area, by its name or mount point */
+    record GivenArea(@Nullable String area) {}
 
     /**
      * @param root the mount point
@@ -71,10 +71,10 @@ final class StorageAreaActions {
             values -> new Renamed(values.get(VolumeOperations.AREA), values.get(NAME))))
         .result(Microcopy.class).register();
 
-    /** Gives up a storage area of a server that holds no folder; its mount point and files stay. */
-    static final Operation<Row, Root, Microcopy> UNREGISTER = declared("unregister_storage_area")
-        .input(OperationInput.of(FormSpec.builder().add(ROOT).build(), Root.class,
-            values -> new Root(values.get(ROOT))))
+    /** Gives up a storage area of a server that holds no folder, named by its name or mount point. */
+    static final Operation<Row, GivenArea, Microcopy> UNREGISTER = declared("unregister_storage_area")
+        .input(OperationInput.of(FormSpec.builder().add(VolumeOperations.AREA).build(), GivenArea.class,
+            values -> new GivenArea(values.get(VolumeOperations.AREA))))
         .result(Microcopy.class).register();
 
     static {
@@ -85,7 +85,7 @@ final class StorageAreaActions {
             // The helper's check names the areas from now on in the command that brings it level.
             PrivilegedHelperCheck.askAndStore(server);
             return HohenheimMicrocopy.STORAGE_AREA.of("registered").withArg("area", area.words())
-                .withArg("server", serverName(server)).withArg("read", StorageAreas.areaWords(area, null));
+                .withArg("server", serverName(server)).withArg("read", StorageAreas.areaWords(server, area));
         });
         OperationHandlers.attach(RENAME).handle(call -> {
             Row server = call.subject();
@@ -97,7 +97,7 @@ final class StorageAreaActions {
         OperationHandlers.attach(UNREGISTER).handle(call -> {
             Row server = call.subject();
             StorageAreas.Area area = StorageAreas.unregister(server,
-                Objects.requireNonNull(Objects.requireNonNull(call.input()).root()));
+                Objects.requireNonNull(Objects.requireNonNull(call.input()).area()));
             return HohenheimMicrocopy.STORAGE_AREA.of("unregistered").withArg("area", area.words())
                 .withArg("server", serverName(server));
         });

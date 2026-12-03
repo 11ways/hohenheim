@@ -57,17 +57,28 @@ final class SnapshotInstant {
      *
      * @param pause   how the app was held still, null when it was not running
      * @param stopped how long it stood stopped for it, null when it never stopped
+     * @param copied  whether the stop held folders still for a copy, on an area that takes no instant snapshot
      */
-    record Taken(@Nullable SnapshotPause pause, @Nullable Duration stopped) {
+    record Taken(@Nullable SnapshotPause pause, @Nullable Duration stopped, boolean copied) {
+
+        /** @return how a backup of the owner as it stands now was taken, the area's say decided as it was */
+        static @NonNull Taken of(@NonNull Row owner, @Nullable SnapshotPause pause, boolean cold,
+                                 @Nullable Duration stopped) {
+            return new Taken(pause, stopped, pause == SnapshotPause.STOPPED && !cold && !instantOn(owner));
+        }
 
         /** @return the token its summary stores */
         private @NonNull String token() {
             return this.pause == null ? NOT_RUNNING : this.pause.token();
         }
 
-        /** @return what happened, as a backup's read and answer say it */
+        /**
+         * @return what happened, as a backup's read and answer say it; a stop for a copy is never called one "for the
+         *     snapshot" (rehearsal R18B P6)
+         */
         @NonNull Microcopy words() {
-            Microcopy words = HohenheimMicrocopy.INSTANCE_BACKUP.of("snapshot_taken_" + this.token());
+            Microcopy words = HohenheimMicrocopy.INSTANCE_BACKUP.of("snapshot_taken_" + this.token()
+                + (this.copied ? "_copied" : ""));
             return this.stopped == null ? words : words.withArg("took", this.stopped);
         }
 
@@ -76,6 +87,9 @@ final class SnapshotInstant {
             summary.put(InstanceBackupModel.SUMMARY_SNAPSHOT, this.token());
             if (this.stopped != null) {
                 summary.put(InstanceBackupModel.SUMMARY_STOPPED_MS, this.stopped.toMillis());
+            }
+            if (this.copied) {
+                summary.put(InstanceBackupModel.SUMMARY_COPIED, true);
             }
         }
 
@@ -88,7 +102,7 @@ final class SnapshotInstant {
             }
             Duration stopped = summary.get(InstanceBackupModel.SUMMARY_STOPPED_MS) instanceof Number millis
                 ? Duration.ofMillis(millis.longValue()) : null;
-            return new Taken(pause, stopped);
+            return new Taken(pause, stopped, Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_COPIED)));
         }
     }
 

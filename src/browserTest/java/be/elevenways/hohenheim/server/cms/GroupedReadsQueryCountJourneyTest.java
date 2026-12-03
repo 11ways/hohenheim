@@ -981,7 +981,8 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                                             List<Row> engineless) {
         String notRunning = HohenheimMicrocopy.ATTENTION_TITLE.of("database_not_running").key();
         String appDown = HohenheimMicrocopy.ATTENTION_TITLE.of("app_database_down").key();
-        String engineStopped = HohenheimMicrocopy.ATTENTION_DETAIL.of("database_engine_stopped").key();
+        // A dedicated database's engine is its own: its stop is said of it, never of "its database server" (R17 P4).
+        String engineStopped = HohenheimMicrocopy.ATTENTION_DETAIL.of("database_self_stopped").key();
         String noEngine = HohenheimMicrocopy.ATTENTION_DETAIL.of("database_no_engine").key();
         List<Map.Entry<Row, String>> reasons = new ArrayList<>();
         stopped.forEach(row -> reasons.add(Map.entry(row, engineStopped)));

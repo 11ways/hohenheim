@@ -260,18 +260,22 @@ public final class StorageAreas {
     }
 
     /**
-     * THE placement of a new folder: beside the owner's other folders when it has any (a database server goes whole
-     * onto one area), else the first area offering what the owner's kind asks, in order; when none does, the first
-     * area that keeps folders with a size limit (the first area as before areas existed, whenever it can), which the
-     * folder's read then says.
+     * THE placement of a new folder: beside the owner's other folders when their area offers what the owner's kind
+     * asks, else the first area offering it, in order (so folders declared together, as a database server's are, land
+     * on one area); when none does, beside them, else the first area that keeps folders with a size limit (the first
+     * area as before areas existed, whenever it can), which the folder's read then says.
+     *
+     * AIDEV-NOTE: a sibling on an area that lacks the need never pulls a new folder after it (rehearsal R18B P8: an
+     * app's new folder followed its sibling onto an area without snapshots, then its read advised moving it).
      *
      * @param siblings the areas the owner's other folders live on
      */
     public static @NonNull Placed place(@NonNull Row server, @NonNull StorageNeed need,
                                         @NonNull Collection<Area> siblings) {
-        if (!siblings.isEmpty()) {
-            Area sibling = siblings.iterator().next();
-            return new Placed(sibling, need.satisfiedBy(sibling.kind()));
+        for (Area sibling : siblings) {
+            if (need.satisfiedBy(sibling.kind())) {
+                return new Placed(sibling, true);
+            }
         }
         List<Area> areas = of(server);
         for (Area area : areas) {
@@ -279,7 +283,11 @@ public final class StorageAreas {
                 return new Placed(area, true);
             }
         }
-        // None offers it: the first area that keeps folders (the first area as before areas existed, when it can).
+        // None offers it: beside the owner's other folders, else the first area that keeps folders (the first area as
+        // before areas existed, when it can).
+        if (!siblings.isEmpty()) {
+            return new Placed(siblings.iterator().next(), false);
+        }
         for (Area area : areas) {
             if (area.kind().supportsQuota()) {
                 return new Placed(area, false);
@@ -371,6 +379,11 @@ public final class StorageAreas {
         String named = requireName(server, name, -1);
         String wanted = trimmed(root);
         String serverName = String.valueOf((Object) server.get(HostModel.NAME));
+        if ("/".equals(wanted)) {
+            // The server's own root is a plain path; it is refused for what it is, never called malformed (R18B P6).
+            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_root_system")
+                .withArg("server", serverName));
+        }
         if (!PLAIN_ROOT.matcher(wanted).matches() || wanted.contains("/.")) {
             throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_root_invalid")
                 .withArg("root", root));
@@ -432,7 +445,7 @@ public final class StorageAreas {
     public static @NonNull Area unregister(@NonNull Row server, @NonNull String root) {
         Area area = named(server, root);
         if (area.first()) {
-            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_first")
+            throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_first")
                 .withArg("area", area.words()));
         }
         // A folder whose app moved to another server since names this area no more (ofVolume): its stale id goes, and
@@ -443,24 +456,28 @@ public final class StorageAreas {
         for (Row volume : naming) {
             owners.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
         }
+        List<String> holders = new ArrayList<>();
         List<Integer> here = new ArrayList<>();
         if (!owners.isEmpty()) {
             for (Row owner : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(owners))
                     .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
                 here.add(owner.get(InstanceModel.ID));
+                holders.add(String.valueOf((Object) owner.get(InstanceModel.NAME)));
             }
         }
         long folders = naming.stream().filter(volume -> here.contains(volume.get(InstanceVolumeModel.INSTANCE_ID)))
             .count();
         if (folders > 0) {
-            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_in_use")
-                .withArg("area", area.words()).withArg("count", folders));
+            // The folders are named by whose they are (an app's or a database server's), never all called "folders
+            // of apps" (rehearsal R18B P6).
+            throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_in_use")
+                .withArg("area", area.words()).withArg("count", folders).withArg("owners", String.join(", ", holders)));
         }
         int moving = Models.get(FolderMoveModel.class).find().where(Criteria.or(
             FolderMoveModel.FROM_AREA_ID.eq(area.id()), FolderMoveModel.TO_AREA_ID.eq(area.id()))).all().size();
         if (moving > 0) {
             // A move in flight (or one a restart has yet to settle) copies to or from it.
-            throw Violations.ofField("root", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_moving")
+            throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_moving")
                 .withArg("area", area.words()));
         }
         Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.AREA_ID.eq(area.id()))
@@ -590,17 +607,25 @@ public final class StorageAreas {
         for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
             List<RecordReadLines.Line> said = new ArrayList<>();
             for (Area area : of(server)) {
-                DiskSpace space;
-                try {
-                    space = operations(server, area).space(area.root());
-                } catch (RuntimeException unmeasured) {
-                    space = null;
-                }
-                said.add(new RecordReadLines.Line(READ_LINE + area.root(), access.text(areaWords(area, space))));
+                said.add(new RecordReadLines.Line(READ_LINE + area.root(), access.text(areaWords(server, area))));
             }
             lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
         }
         return lines;
+    }
+
+    /**
+     * @return one area as a read says it, its room measured now: what a read and a register's answer both say, so a
+     *     just-registered area never reads "free room not measured" (rehearsal R18B P6)
+     */
+    public static @NonNull Microcopy areaWords(@NonNull Row server, @NonNull Area area) {
+        DiskSpace space;
+        try {
+            space = operations(server, area).space(area.root());
+        } catch (RuntimeException unmeasured) {
+            space = null;
+        }
+        return areaWords(area, space);
     }
 
     /** @return one area as a read says it: its name, kind, whether it is the first, what it offers and its room */

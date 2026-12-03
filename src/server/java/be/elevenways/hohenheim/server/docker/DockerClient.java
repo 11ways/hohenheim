@@ -108,12 +108,16 @@ public class DockerClient {
 
         private final int exitCode;
         private final @NonNull String lastLines;
+        private final boolean killedForMemory;
 
-        ContainerExitedException(@NonNull String container, int exitCode, @NonNull String lastLines) {
+        ContainerExitedException(@NonNull String container, int exitCode, @NonNull String lastLines,
+                                 boolean killedForMemory) {
             super("Container '" + container + "' exited with code " + exitCode
+                + (killedForMemory ? ", killed for lack of memory" : "")
                 + (lastLines.isEmpty() ? "" : ": " + lastLines));
             this.exitCode = exitCode;
             this.lastLines = lastLines;
+            this.killedForMemory = killedForMemory;
         }
 
         /** @return the exit code the daemon recorded, -1 when it names none */
@@ -124,6 +128,14 @@ public class DockerClient {
         /** @return the container's last log lines, trimmed; empty when it printed none */
         public @NonNull String lastLines() {
             return this.lastLines;
+        }
+
+        /**
+         * @return whether the daemon says the kernel killed it for lack of memory ({@code State.OOMKilled}): its exit
+         *     code then is whatever its entrypoint made of the kill (rehearsal R17B N4 read "exit code 1")
+         */
+        public boolean killedForMemory() {
+            return this.killedForMemory;
         }
     }
 
@@ -145,7 +157,7 @@ public class DockerClient {
             return null;
         }
         return new ContainerExitedException(id, RawValues.intOr(state.get("ExitCode"), -1),
-            containerLogs(id, true, true, tail).strip());
+            containerLogs(id, true, true, tail).strip(), Boolean.TRUE.equals(state.get("OOMKilled")));
     }
 
     /** Default per-request deadline (connect + full read); generous enough for a
