@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.dns;
 
+import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.xbill.DNS.AAAARecord;
@@ -100,16 +101,18 @@ public final class AuthoritativeAddresses {
     }
 
     /**
-     * Asks the name's own nameservers where it points, following an alias every server agrees on.
+     * Asks the name's own nameservers where it points, following an alias every server agrees on, all of it within
+     * {@link DelegationCheck#ASK_BUDGET}: a host whose DNS does not answer hears so in seconds, naming the level.
      *
      * @return the answers; for an alias, the answers about the name it ends at
      */
     public static @NonNull Asked of(@NonNull String hostname) {
         DelegationCheck delegations = new DelegationCheck(DelegationLookup.SEAM.require());
+        Now.Deadline within = Now.deadline(DelegationCheck.ASK_BUDGET);
         Name name = nameOf(hostname);
         Asked asked = new Asked(null, List.of(), List.of());
         for (int hop = 0; name != null && hop <= MAX_ALIASES; hop++) {
-            asked = askAbout(delegations, name);
+            asked = askAbout(delegations, name, within);
             Answer agreed = asked.agreed();
             if (agreed == null || agreed.alias() == null) {
                 return asked;
@@ -124,33 +127,39 @@ public final class AuthoritativeAddresses {
      *
      * AIDEV-NOTE: a level whose parent servers did not answer is passed over like one that delegates nothing: the
      * next level up has other parents. A name no level delegates (its parents silent or answering no such name) holds
-     * no zone, which the pre-check reads as a name that does not resolve.
+     * no zone, which the pre-check reads as a name that does not resolve. Once the question's time is spent no level
+     * above is tried: the unanswered lines say which level ran out.
      */
-    private static @NonNull Asked askAbout(@NonNull DelegationCheck delegations, @NonNull Name name) {
+    private static @NonNull Asked askAbout(@NonNull DelegationCheck delegations, @NonNull Name name,
+                                           Now.@NonNull Deadline within) {
         Name candidate = name;
         List<String> unanswered = new ArrayList<>();
-        while (candidate.labels() > 1) {
-            Map<String, List<InetSocketAddress>> servers = delegations.delegationOf(candidate, unanswered);
+        while (candidate.labels() > 1 && !within.passed()) {
+            Map<String, List<InetSocketAddress>> servers = delegations.delegationOf(candidate, unanswered, within);
             if (servers != null && !servers.isEmpty()) {
                 List<Answer> answers = new ArrayList<>();
                 for (Map.Entry<String, List<InetSocketAddress>> server : servers.entrySet()) {
                     List<InetSocketAddress> addresses = server.getValue().isEmpty()
-                        ? delegations.addressesOf(server.getKey()) : server.getValue();
-                    answers.add(answerOf(server.getKey(), addresses, name));
+                        ? delegations.addressesOf(server.getKey(), within) : server.getValue();
+                    answers.add(answerOf(server.getKey(), addresses, name, within));
                 }
                 return new Asked(plain(candidate), List.copyOf(answers), List.of());
             }
             candidate = new Name(candidate, 1);
+        }
+        if (unanswered.isEmpty() && within.passed()) {
+            unanswered.add(plain(candidate) + ": not asked in time");
         }
         return new Asked(null, List.of(), List.copyOf(unanswered));
     }
 
     /** @return the first authoritative answer one of the server's addresses gives for the name's A and AAAA */
     private static @NonNull Answer answerOf(@NonNull String server, @NonNull List<InetSocketAddress> addresses,
-                                            @NonNull Name name) {
+                                            @NonNull Name name, Now.@NonNull Deadline within) {
         for (InetSocketAddress address : addresses) {
-            Message v4 = DelegationCheck.query(address, name, Type.A);
-            Message v6 = v4 == null || !authoritative(v4) ? null : DelegationCheck.query(address, name, Type.AAAA);
+            Message v4 = DelegationCheck.query(address, name, Type.A, within);
+            Message v6 = v4 == null || !authoritative(v4) ? null
+                : DelegationCheck.query(address, name, Type.AAAA, within);
             if (v6 == null || !authoritative(v6)) {
                 continue;
             }

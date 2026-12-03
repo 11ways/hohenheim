@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.SiteKindWrites;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -35,6 +37,7 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -57,6 +60,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
@@ -421,6 +425,32 @@ class SiteOwnFilesJourneyTest {
                 Files.exists(storage.resolve("sites/" + otherId + "/kept.txt"))))
             .as("step 15: THE ASSERTION, its files gone, folder and all; the other site's kept")
             .containsExactly(false, true);
+
+        // 16. (R17 P6) A site deleted for good whose files cannot be removed after the delete committed leaves no
+        //     file unknown: every administrator's inbox gets an item naming the site, the storage and the folder its
+        //     files still occupy.
+        String otherCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID,
+            String.valueOf(otherId)));
+        Path stuck = storage.resolve("sites/" + otherId);
+        String repeatKey = NotificationEvents.SITE_FILES_LEFTOVER.token() + ":"
+            + Alerts.about(SiteModel.MODEL_ID, otherId);
+        assertThat(admin.call("delete", Map.of("code", otherCode)).error()).as("step 16: trashed").isFalse();
+        Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("r-xr-xr-x"));
+        McpHttpSession.Answer leftover;
+        try {
+            leftover = admin.call("delete", Map.of("code", otherCode, "permanent", true));
+        } finally {
+            Files.setPosixFilePermissions(stuck, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+        assertThat(leftover.error()).as("step 16: deleted for good " + leftover.text()).isFalse();
+        assertThat(storage.resolve("sites/" + otherId + "/kept.txt")).as("step 16: its file is still stored").exists();
+        List<Row> told = Models.get(NotificationInboxModel.class).find().noCache()
+            .where(NotificationInboxModel.REPEAT_KEY.eq(repeatKey)).all();
+        assertThat(told).as("step 16: THE ASSERTION, an inbox item about it").isNotEmpty();
+        assertThat((String) told.getFirst().get(NotificationInboxModel.BODY))
+            .as("step 16: naming the site, the storage and the folder")
+            .contains("The files of site Other downloads could not all be removed after its delete: they still occupy"
+                + " sites/" + otherId + " in storage " + SiteFiles.STORAGE);
     }
 
 

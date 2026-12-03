@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.server.dns;
 
+import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.xbill.DNS.AAAARecord;
 import org.xbill.DNS.ARecord;
+import org.xbill.DNS.ExtendedResolver;
 import org.xbill.DNS.Flags;
 import org.xbill.DNS.Lookup;
 import org.xbill.DNS.Message;
@@ -80,23 +82,26 @@ public final class SystemDelegationLookup implements DelegationLookup {
      * through its glue, or answers for the zone holding the name itself, which makes its servers the parent.
      *
      * @return the servers that hold the delegation of {@code zone}, or the zone holding it when it is no delegation
-     * @throws IOException naming the servers that did not answer, when a step found none that did
+     * @throws IOException naming the level whose servers did not answer, when a step found none that did, in time
      */
     @Override
-    public @NonNull List<InetSocketAddress> parentNameservers(@NonNull Name zone) throws IOException {
+    public @NonNull List<InetSocketAddress> parentNameservers(@NonNull Name zone, Now.@NonNull Deadline within)
+            throws IOException {
         List<InetSocketAddress> servers = this.roots;
         Name cut = Name.root;
         for (int step = 0; step < MAX_STEPS; step++) {
             Message response = null;
             List<String> silent = new ArrayList<>();
             for (InetSocketAddress server : servers.subList(0, Math.min(servers.size(), ASKED_PER_STEP))) {
-                response = DelegationCheck.query(server, zone, Type.NS);
+                if (within.passed()) break;
+                response = DelegationCheck.query(server, zone, Type.NS, within);
                 if (response != null) break;
                 silent.add(server.getAddress().getHostAddress());
             }
             if (response == null) {
-                throw new IOException("the servers for " + plain(cut) + " did not answer (" + String.join(", ", silent)
-                    + ")");
+                throw new IOException("the servers for " + plain(cut) + " did not answer"
+                    + (within.passed() ? " in time" : "") + (silent.isEmpty() ? "" : " (" + String.join(", ", silent)
+                    + ")"));
             }
             Referral referral = referralBelow(response, cut, zone);
             if (referral == null || referral.zone().equals(zone)) {
@@ -107,10 +112,12 @@ public final class SystemDelegationLookup implements DelegationLookup {
             List<InetSocketAddress> below = new ArrayList<>();
             for (Map.Entry<String, List<InetSocketAddress>> nameserver : referral.nameservers().entrySet()) {
                 below.addAll(nameserver.getValue().isEmpty()
-                    ? addressesOf(Name.fromString(nameserver.getKey() + ".")) : nameserver.getValue());
+                    ? addressesOf(Name.fromString(nameserver.getKey() + "."), within) : nameserver.getValue());
             }
             if (below.isEmpty()) {
-                throw new IOException("no server of " + plain(referral.zone()) + " could be found: its nameservers "
+                throw new IOException(within.passed()
+                    ? "the servers for " + plain(referral.zone()) + " could not be found in time"
+                    : "no server of " + plain(referral.zone()) + " could be found: its nameservers "
                     + String.join(", ", referral.nameservers().keySet()) + " have no address");
             }
             servers = below;
@@ -157,12 +164,18 @@ public final class SystemDelegationLookup implements DelegationLookup {
     }
 
     @Override
-    public @NonNull List<InetSocketAddress> addressesOf(@NonNull Name nameserver) throws IOException {
+    public @NonNull List<InetSocketAddress> addressesOf(@NonNull Name nameserver, Now.@NonNull Deadline within)
+            throws IOException {
         List<InetSocketAddress> addresses = new ArrayList<>();
         for (int type : new int[] {Type.A, Type.AAAA}) {
+            if (within.passed()) {
+                break;
+            }
             Lookup lookup = new Lookup(nameserver, type);
+            Resolver asked = this.resolver != null ? this.resolver : new ExtendedResolver();
+            asked.setTimeout(within.callBudget());
+            lookup.setResolver(asked);
             if (this.resolver != null) {
-                lookup.setResolver(this.resolver);
                 lookup.setCache(null);
             }
             Record[] answers = lookup.run();

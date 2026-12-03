@@ -15396,6 +15396,18 @@
     "text": "Database {$name} now lives on shared database server {$engine}, but its old dedicated database server could not be removed and still holds its port, memory and a copy of the data: {$reason}. Remove the old engine container by hand.",
     "scope": "alert"
   },
+  "site_files_leftover_subject": {
+    "text": "Site {$name} was deleted for good, but its files are still stored",
+    "scope": "alert"
+  },
+  "site_files_leftover_body": {
+    "text": "The files of site {$name} could not all be removed after its delete: they still occupy {$folder} in storage {$storage}. Remove that folder by hand. {$reason}",
+    "scope": "alert"
+  },
+  "site_files_leftover": {
+    "text": "A deleted site's files left in its storage",
+    "scope": "notification_event"
+  },
   "control_plane_backup_failed_subject": {
     "text": "Control-plane backup failed",
     "scope": "alert"
@@ -16035,6 +16047,10 @@
   },
   "nameservers_unsettled": {
     "text": "The nameservers of {$hostname} do not give one answer for where it points yet, so no order was placed: {$answers}. Order again once they all answer this server's address.",
+    "scope": "certificate_request_error"
+  },
+  "nameservers_not_asked": {
+    "text": "{$hostname} could not be checked, so no order was placed: {$answers}. Order again once this server can ask the name's nameservers.",
     "scope": "certificate_request_error"
   },
   "does_not_point_here": {
@@ -22382,6 +22398,7 @@
   "start_running": {"text": "It is running already", "scope": "instance"},
   "power_not_running": {"text": "It is not running", "scope": "instance"},
   "container_made_again": {"text": "Its container was made again from the image it ran, on the host ports it holds.", "scope": "instance"},
+  "power_could_not_check": {"text": "Its server could not be asked whether it runs, so its stored state was taken: nothing was done.", "scope": "instance"},
   "play_page": [{"text": "Play page", "scope": "hohenheim_field"}, {"text": "Opens the app on its Play page: its console, the address players type and its live gauges. A game template declares it.", "scope": "help"}],
   "save_instance_startup": {"text": "{$actor} changed how {$subject} starts", "scope": "hohenheim", "target": "happened"},
   "power_start_description": {"text": "Starts the stopped database server, or a dedicated database's own server, as its deploy starts it, and answers once it serves. Its data is kept. One that runs already stays as it is.", "scope": "hohenheim"},

@@ -68,7 +68,9 @@ public enum NotificationEvents {
     /** LinkedServers raises this when a linked server that stopped answering answers again. */
     LINKED_SERVER_RECOVERED("linked_server_recovered"),
     /** ClusterRecords raises this ONCE per link, when a managed server's database was restored to an earlier state. */
-    LINKED_SERVER_RESTORED("linked_server_restored");
+    LINKED_SERVER_RESTORED("linked_server_restored"),
+    /** SiteFiles raises this when a site deleted for good could not have all its files removed from its storage. */
+    SITE_FILES_LEFTOVER("site_files_leftover");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

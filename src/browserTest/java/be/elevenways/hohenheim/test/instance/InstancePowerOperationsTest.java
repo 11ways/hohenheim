@@ -321,6 +321,27 @@ class InstancePowerOperationsTest {
                 .isEqualTo(new PowerResult(InstanceModel.STATUS_RUNNING, null, true));
             assertThat(activity(instanceId, HohenheimActivityAction.DEPLOYED))
                 .as("step 4: THE ASSERTION, and deployed nothing").isEqualTo(deploysBeforeStart);
+            // 4b. (R17 P1) "Already" is the daemon's word: a record still stored running whose container died is
+            //     started for real, and only a daemon that cannot be asked leaves the stored status to decide, told so.
+            FakeNativeDaemons.daemonOf(fixture.hostId).get(FakeNativeDaemons.handleOf(instanceId)).running = false;
+            assertThat(api(InstanceOperations.START, tenant, instanceId).value())
+                .as("step 4b: THE ASSERTION, a start of a dead container stored running starts it")
+                .isEqualTo(new PowerResult(InstanceModel.STATUS_RUNNING, DeployTrigger.API.word(), false));
+            assertThat(activity(instanceId, HohenheimActivityAction.DEPLOYED))
+                .as("step 4b: and deployed it once").isEqualTo(deploysBeforeStart + 1);
+            FakeNativeDaemons.UNREACHABLE_HANDLES.add(FakeNativeDaemons.handleOf(instanceId));
+            OperationResult<PowerResult> unasked;
+            try {
+                unasked = api(InstanceOperations.START, tenant, instanceId);
+            } finally {
+                FakeNativeDaemons.UNREACHABLE_HANDLES.remove(FakeNativeDaemons.handleOf(instanceId));
+            }
+            assertThat(unasked.value()).as("step 4b: an unreachable daemon leaves the stored running to decide")
+                .isEqualTo(new PowerResult(InstanceModel.STATUS_RUNNING, null, true));
+            assertThat(unasked.told()).as("step 4b: THE ASSERTION, and the caller is told it could not check")
+                .extracting(Microcopy::key).containsExactly("power_could_not_check");
+            assertThat(activity(instanceId, HohenheimActivityAction.DEPLOYED))
+                .as("step 4b: nothing deployed then").isEqualTo(deploysBeforeStart + 1);
             PowerResult stopped = api(InstanceOperations.STOP, tenant, instanceId).value();
             assertThat(stopped).as("step 4: the API stop stopped it")
                 .isEqualTo(new PowerResult(InstanceModel.STATUS_STOPPED, null, false));

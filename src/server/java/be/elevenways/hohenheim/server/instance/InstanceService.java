@@ -781,10 +781,13 @@ public final class InstanceService {
     /**
      * THE one answer of a power start or stop asked of a record already in that state, an app's and a database
      * engine's alike: nothing runs (no container is made again, nothing restarts) and the caller says it already was.
+     * "Already" is the daemon's word: the workload runs (a start) or does not (a stop) AND the record says so; where
+     * the two disagree (a stored running whose container died) the verb runs and brings both to the asked state. Only
+     * when the daemon cannot be asked does the stored status decide alone, and the caller is told it could not check.
      *
      * AIDEV-NOTE: judged under the record's operation lock, never before it: a restart keeps the stored running while
      * it holds the record (halt-then-deploy), so a start asked meanwhile must meet the in-progress refusal, not be told
-     * the app runs.
+     * the app runs. The daemon is asked under the lock too, as the status reconciler asks it (R17 P1 follow-up).
      *
      * @param asked the status token the verb brings the record to: running for a start, stopped for a stop
      * @param verb  the start or stop, run under the same hold when the record is not {@code asked}
@@ -793,12 +796,31 @@ public final class InstanceService {
      */
     public boolean unlessAlready(int instanceId, @NonNull String asked, @NonNull Runnable verb) {
         return operation(instanceId, () -> {
-            if (asked.equals(poweredStatus(instanceId))) {
+            if (alreadyIs(instanceId, asked)) {
                 return false;
             }
             verb.run();
             return true;
         });
+    }
+
+    /** {@link #unlessAlready}'s judgement: the daemon's live state with the stored one, the stored alone as fallback. */
+    private boolean alreadyIs(int instanceId, @NonNull String asked) {
+        boolean stored = asked.equals(poweredStatus(instanceId));
+        ContainerState live;
+        try {
+            live = liveStatus(instanceId).state();
+        } catch (RuntimeException couldNotAsk) {
+            live = ContainerState.UNREACHABLE;
+        }
+        if (live == ContainerState.UNREACHABLE) {
+            if (stored) {
+                OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("power_could_not_check"));
+            }
+            return stored;
+        }
+        boolean running = live == ContainerState.RUNNING;
+        return stored && running == InstanceModel.STATUS_RUNNING.equals(asked);
     }
 
     /**

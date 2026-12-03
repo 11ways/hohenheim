@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.protoblast.common.Blast;
@@ -402,14 +404,16 @@ public final class SiteFiles {
      * AIDEV-NOTE: two steps, so a purge never loses files while the site survives: before the row goes, each storage is
      * listed, and one that cannot be read refuses the purge in words with nothing removed (R17 P6: never "deleted for
      * good" with files left on disk); the files are removed only once the purge commits, as storage deletes cannot roll
-     * back with it. A removal failing after the commit is logged with the storage and the folder. A storage this host
-     * no longer knows by name is skipped: nothing kept there is reachable from here.
+     * back with it. A removal failing after the commit reaches every administrator's inbox naming the site, the storage
+     * and the folder its files still occupy, so nothing is left on disk unknown. A storage this host no longer knows by
+     * name is skipped: nothing kept there is reachable from here.
      *
      * @throws Violations {@code site_files_remove_failed}
      */
     private static void removeAllOf(@NonNull Row site) {
         int siteId = site.get(SiteModel.ID);
-        Map<StorageAdapter, List<String>> doomed = new LinkedHashMap<>();
+        String siteName = String.valueOf((Object) site.get(SiteModel.NAME));
+        Map<String, Doomed> doomed = new LinkedHashMap<>();
         for (String name : readStorageNamesOf(RawValues.map(site.get(SiteModel.SETTINGS)))) {
             StorageAdapter storage;
             try {
@@ -418,7 +422,7 @@ public final class SiteFiles {
                 continue;
             }
             try {
-                doomed.put(storage, List.copyOf(storage.list(keysOf(siteId))));
+                doomed.put(name, new Doomed(storage, List.copyOf(storage.list(keysOf(siteId)))));
             } catch (StorageException failed) {
                 Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_remove_failed")
                     .withArg("storage", name));
@@ -427,16 +431,26 @@ public final class SiteFiles {
             }
         }
         Models.get(SiteModel.class).getResolvedDatasource().afterCommit(() -> {
-            doomed.forEach((storage, keys) -> {
+            doomed.forEach((name, files) -> {
                 try {
-                    for (String key : keys) storage.deleteIfExists(key);
-                    storage.deleteFolder(prefixOf(siteId));
-                } catch (StorageException failed) {
+                    for (String key : files.keys()) files.storage().deleteIfExists(key);
+                    files.storage().deleteFolder(prefixOf(siteId));
+                } catch (RuntimeException failed) {
                     Blast.log("SITE FILES: the files of purged site", siteId, "could not all be removed from",
-                        prefixOf(siteId) + ":", failed.getMessage());
+                        name, prefixOf(siteId) + ":", failed.getMessage());
+                    Alerts.trySend(NotificationEvents.SITE_FILES_LEFTOVER, Alerts.about(SiteModel.MODEL_ID, siteId),
+                        HohenheimMicrocopy.ALERT.of("site_files_leftover_subject").withArg("name", siteName),
+                        HohenheimMicrocopy.ALERT.of("site_files_leftover_body").withArg("name", siteName)
+                            .withArg("storage", name).withArg("folder", prefixOf(siteId))
+                            .withArg("reason", Objects.requireNonNullElse(failed.getMessage(),
+                                failed.getClass().getSimpleName())));
                 }
             });
             forget(siteId);
         });
+    }
+
+    /** The files a purged site keeps in one storage, listed before its row went. */
+    private record Doomed(@NonNull StorageAdapter storage, @NonNull List<String> keys) {
     }
 }

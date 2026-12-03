@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.dns;
 
 import be.elevenways.hohenheim.dns.DelegationVerdict;
+import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.xbill.DNS.AAAARecord;
@@ -35,6 +36,15 @@ import java.util.TreeSet;
 public final class DelegationCheck {
 
     private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(5);
+
+    /**
+     * The time one question about a name has in all (the walk from the root servers, every level tried and every
+     * nameserver asked): a host whose DNS is blocked answers within it, naming the level that did not answer.
+     */
+    public static final Duration ASK_BUDGET = Duration.ofSeconds(6);
+
+    /** The time one zone's health check has in all: long enough that each of its servers is asked once. */
+    private static final Duration CHECK_BUDGET = Duration.ofSeconds(60);
 
     private final DelegationLookup lookup;
 
@@ -104,8 +114,9 @@ public final class DelegationCheck {
      */
     public @NonNull Report check(@NonNull Name origin, @NonNull List<String> ourNs, long ourSerial) {
         List<Finding> findings = new ArrayList<>();
+        Now.Deadline within = Now.deadline(CHECK_BUDGET);
 
-        Map<String, List<InetSocketAddress>> delegated = delegationOf(origin);
+        Map<String, List<InetSocketAddress>> delegated = delegationOf(origin, new ArrayList<>(), within);
         if (delegated == null) {
             return report(findings, new Finding(DelegationVerdict.PARENT_UNREACHABLE, plain(origin)));
         }
@@ -133,11 +144,11 @@ public final class DelegationCheck {
                 if (inBailiwick) {
                     findings.add(new Finding(DelegationVerdict.MISSING_GLUE, name));
                 }
-                addresses = addressesOf(name);
+                addresses = addressesOf(name, within);
             }
             Long served = null;
             for (InetSocketAddress address : addresses) {
-                served = authoritativeSerial(address, origin);
+                served = authoritativeSerial(address, origin, within);
                 if (served != null) {
                     break;
                 }
@@ -168,22 +179,16 @@ public final class DelegationCheck {
      * The zone's delegation as its PARENT's servers hand it out, recursion off: each delegated nameserver by its name,
      * with the glue addresses the referral carried (empty for a name that came without glue).
      *
+     * @param unanswered receives a line naming what did not answer, when nothing did
+     * @param within     the time the whole question has left; no server is asked once it is spent
      * @return the delegated servers, empty when the parent delegates nothing at that name, or null when no parent
      *         server answered
      */
-    @Nullable Map<String, List<InetSocketAddress>> delegationOf(@NonNull Name origin) {
-        return delegationOf(origin, new ArrayList<>());
-    }
-
-    /**
-     * {@link #delegationOf(Name)}, saying why when no parent server answered.
-     *
-     * @param unanswered receives a line naming what did not answer, when nothing did
-     */
-    @Nullable Map<String, List<InetSocketAddress>> delegationOf(@NonNull Name origin, @NonNull List<String> unanswered) {
+    @Nullable Map<String, List<InetSocketAddress>> delegationOf(@NonNull Name origin, @NonNull List<String> unanswered,
+                                                                Now.@NonNull Deadline within) {
         List<InetSocketAddress> parents;
         try {
-            parents = this.lookup.parentNameservers(origin);
+            parents = this.lookup.parentNameservers(origin, within);
         }
         catch (Exception e) {
             unanswered.add(plain(origin) + ": "
@@ -193,7 +198,10 @@ public final class DelegationCheck {
         Message referral = null;
         List<String> silent = new ArrayList<>();
         for (InetSocketAddress parent : parents) {
-            referral = query(parent, origin, Type.NS);
+            if (within.passed()) {
+                break;
+            }
+            referral = query(parent, origin, Type.NS, within);
             if (referral != null) {
                 break;
             }
@@ -201,7 +209,8 @@ public final class DelegationCheck {
         }
         if (referral == null) {
             unanswered.add(plain(origin) + ": " + (parents.isEmpty() ? "no server above it was found"
-                : "the servers above it did not answer (" + String.join(", ", silent) + ")"));
+                : "the servers above it did not answer" + (within.passed() ? " in time" : "")
+                    + (silent.isEmpty() ? "" : " (" + String.join(", ", silent) + ")")));
             return null;
         }
         // The parent answers a delegation as a referral (AUTHORITY) or, when it also hosts
@@ -230,9 +239,12 @@ public final class DelegationCheck {
     }
 
     /** @return the addresses a delegated nameserver without glue resolves to, empty when it resolves to none */
-    @NonNull List<InetSocketAddress> addressesOf(@NonNull String nameserver) {
+    @NonNull List<InetSocketAddress> addressesOf(@NonNull String nameserver, Now.@NonNull Deadline within) {
+        if (within.passed()) {
+            return List.of();
+        }
         try {
-            return this.lookup.addressesOf(Name.fromString(nameserver + "."));
+            return this.lookup.addressesOf(Name.fromString(nameserver + "."), within);
         }
         catch (Exception e) {
             return List.of();
@@ -240,9 +252,9 @@ public final class DelegationCheck {
     }
 
     /** @return the SOA serial the server answers AUTHORITATIVELY, or null for anything else */
-    private static @Nullable Long authoritativeSerial(@NonNull InetSocketAddress server,
-                                                      @NonNull Name origin) {
-        Message response = query(server, origin, Type.SOA);
+    private static @Nullable Long authoritativeSerial(@NonNull InetSocketAddress server, @NonNull Name origin,
+                                                      Now.@NonNull Deadline within) {
+        Message response = query(server, origin, Type.SOA, within);
         if (response == null || !response.getHeader().getFlag(Flags.AA)) {
             return null;
         }
@@ -254,11 +266,20 @@ public final class DelegationCheck {
         return null;
     }
 
-    /** A non-recursive query; null on transport failure or a server error rcode. */
-    static @Nullable Message query(@NonNull InetSocketAddress server, @NonNull Name name, int type) {
+    /**
+     * A non-recursive query, waiting at most what the question has left.
+     *
+     * @return the response; null on transport failure, a server error rcode, or a question whose time is spent
+     */
+    static @Nullable Message query(@NonNull InetSocketAddress server, @NonNull Name name, int type,
+                                   Now.@NonNull Deadline within) {
+        if (within.passed()) {
+            return null;
+        }
         try {
             SimpleResolver resolver = new SimpleResolver(server);
-            resolver.setTimeout(QUERY_TIMEOUT);
+            Duration left = within.callBudget();
+            resolver.setTimeout(left.compareTo(QUERY_TIMEOUT) < 0 ? left : QUERY_TIMEOUT);
             Message query = Message.newQuery(Record.newRecord(name, type, DClass.IN));
             query.getHeader().unsetFlag(Flags.RD);
             Message response = resolver.send(query);

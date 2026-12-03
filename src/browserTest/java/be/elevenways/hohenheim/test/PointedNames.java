@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.dns.DelegationLookup;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.zenit.common.orm.model.Models;
 
 import java.util.HashMap;
@@ -16,7 +17,7 @@ import java.util.Objects;
  *
  * AIDEV-NOTE: an order Hohenheim places by itself needs the name's nameservers to answer this host's address
  * (OrderPreCheck), so a journey whose new address gets its certificate declares an address and points its names at it
- * here. The previous lookup and public addresses come back on close.
+ * here. The previous lookup and public addresses come back on close, and when the constructor fails half-way.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -25,11 +26,11 @@ public final class PointedNames implements AutoCloseable {
 
     private final String zone;
     private final String declared;
-    private final FakeNameserver nameserver;
-    private final FakeNameserver parent;
     private final DelegationLookup lookupWas;
     private final String ipv4Was;
     private final String ipv6Was;
+    private @Nullable FakeNameserver nameserver;
+    private @Nullable FakeNameserver parent;
     private long serial = 1;
 
     /**
@@ -42,33 +43,50 @@ public final class PointedNames implements AutoCloseable {
         Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
         this.ipv4Was = local.get(HostModel.PUBLIC_IPV4);
         this.ipv6Was = local.get(HostModel.PUBLIC_IPV6);
-        local.set(HostModel.PUBLIC_IPV4, declared);
-        local.set(HostModel.PUBLIC_IPV6, null);
-        Models.get(HostModel.class).save(local);
-        this.nameserver = FakeNameserver.started();
-        this.parent = FakeNameserver.parent(zone.substring(zone.lastIndexOf('.') + 1), zone,
-            Map.of("ns1." + zone, "127.0.0.1"));
-        FakeDelegationLookup lookup = new FakeDelegationLookup(this.nameserver.port());
-        lookup.parents = List.of(this.parent.address());
         this.lookupWas = DelegationLookup.SEAM.installed();
-        DelegationLookup.SEAM.install(lookup);
+        try {
+            declare(declared, null);
+            this.nameserver = FakeNameserver.started();
+            this.parent = FakeNameserver.parent(zone.substring(zone.lastIndexOf('.') + 1), zone,
+                Map.of("ns1." + zone, "127.0.0.1"));
+            FakeDelegationLookup lookup = new FakeDelegationLookup(this.nameserver.port());
+            lookup.parents = List.of(this.parent.address());
+            DelegationLookup.SEAM.install(lookup);
+        } catch (Exception | Error failed) {
+            close();
+            throw failed;
+        }
     }
 
     /** Serves the zone with these names pointing at this host's declared address and the others where given. */
     public void point(List<String> here, Map<String, String> elsewhere) throws Exception {
         Map<String, String> addresses = new HashMap<>(elsewhere);
         for (String name : here) addresses.put(name, this.declared);
-        this.nameserver.serveAddresses(this.zone, ++this.serial, addresses);
+        Objects.requireNonNull(this.nameserver, "started").serveAddresses(this.zone, ++this.serial, addresses);
     }
 
+    /** Puts the lookup back, stops the nameservers and gives the host its addresses back, whatever the others did. */
     @Override
     public void close() {
-        DelegationLookup.SEAM.restoreInstalled(this.lookupWas);
-        this.nameserver.stop();
-        this.parent.stop();
+        try {
+            DelegationLookup.SEAM.restoreInstalled(this.lookupWas);
+        } finally {
+            try {
+                if (this.nameserver != null) this.nameserver.stop();
+            } finally {
+                try {
+                    if (this.parent != null) this.parent.stop();
+                } finally {
+                    declare(this.ipv4Was, this.ipv6Was);
+                }
+            }
+        }
+    }
+
+    private static void declare(@Nullable String ipv4, @Nullable String ipv6) {
         Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
-        local.set(HostModel.PUBLIC_IPV4, this.ipv4Was);
-        local.set(HostModel.PUBLIC_IPV6, this.ipv6Was);
+        local.set(HostModel.PUBLIC_IPV4, ipv4);
+        local.set(HostModel.PUBLIC_IPV6, ipv6);
         Models.get(HostModel.class).save(local);
     }
 }

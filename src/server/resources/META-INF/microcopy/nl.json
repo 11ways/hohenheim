@@ -15396,6 +15396,18 @@
     "text": "Database {$name} staat nu op gedeelde databaseserver {$engine}, maar de oude eigen databaseserver kon niet worden verwijderd en houdt nog een poort, geheugen en een kopie van de data vast: {$reason}. Verwijder de oude databaseserver-container met de hand.",
     "scope": "alert"
   },
+  "site_files_leftover_subject": {
+    "text": "Site {$name} werd definitief verwijderd, maar zijn bestanden zijn nog opgeslagen",
+    "scope": "alert"
+  },
+  "site_files_leftover_body": {
+    "text": "De bestanden van site {$name} konden na het verwijderen niet allemaal weggehaald worden: ze nemen nog {$folder} in in opslag {$storage}. Verwijder die map met de hand. {$reason}",
+    "scope": "alert"
+  },
+  "site_files_leftover": {
+    "text": "Bestanden van een verwijderde site achtergebleven in zijn opslag",
+    "scope": "notification_event"
+  },
   "control_plane_backup_failed_subject": {
     "text": "Back-up van het controlevlak mislukt",
     "scope": "alert"
@@ -16035,6 +16047,10 @@
   },
   "nameservers_unsettled": {
     "text": "De naamservers van {$hostname} geven nog geen eensluidend antwoord over waar het naartoe wijst, dus werd niets besteld: {$answers}. Bestel opnieuw zodra ze allemaal het adres van deze server antwoorden.",
+    "scope": "certificate_request_error"
+  },
+  "nameservers_not_asked": {
+    "text": "{$hostname} kon niet gecontroleerd worden, dus werd niets besteld: {$answers}. Bestel opnieuw zodra deze server de naamservers van de naam kan vragen.",
     "scope": "certificate_request_error"
   },
   "does_not_point_here": {
@@ -22382,6 +22398,7 @@
   "start_running": {"text": "Het draait al", "scope": "instance"},
   "power_not_running": {"text": "Het draait niet", "scope": "instance"},
   "container_made_again": {"text": "Zijn container is opnieuw gemaakt van de image die hij draaide, op de hostpoorten die hij heeft.", "scope": "instance"},
+  "power_could_not_check": {"text": "Zijn server kon niet gevraagd worden of het draait, dus gold de opgeslagen toestand: er is niets gedaan.", "scope": "instance"},
   "play_page": [{"text": "Speelpagina", "scope": "hohenheim_field"}, {"text": "Opent de app op zijn speelpagina: zijn console, het adres dat spelers typen en zijn live meters. Een spelsjabloon zet dit aan.", "scope": "help"}],
   "save_instance_startup": {"text": "{$actor} wijzigde hoe {$subject} start", "scope": "hohenheim", "target": "happened"},
   "power_start_description": {"text": "Start de gestopte databaseserver, of de eigen server van een database, zoals haar deploy haar start, en antwoordt zodra ze dient. Haar gegevens blijven. Een die al draait, blijft zoals ze is.", "scope": "hohenheim"},

@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
+import be.elevenways.hohenheim.server.dns.DelegationCheck;
 import be.elevenways.hohenheim.server.dns.DelegationLookup;
 import be.elevenways.hohenheim.server.dns.SystemDelegationLookup;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.server.tls.AcmeProblem;
 import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
 import be.elevenways.hohenheim.server.tls.HostnameReach;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
@@ -30,7 +32,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.xbill.DNS.SimpleResolver;
 
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -170,10 +176,30 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
             String goneName = "gone.request-journey.test";
             HttpResponse<String> gone = request(goneName);
             assertThat(gone.statusCode()).as("step 2f: refused as input").isEqualTo(422);
+            // The servers are named in the order the parent's referral lists them, which the fake parent does not fix.
             assertThat(gone.body()).as("step 2f: naming each nameserver's answer")
-                .contains(goneName + " does not resolve yet: ns1.request-journey.test: no address;"
-                    + " ns2.request-journey.test: no address.");
+                .contains(goneName + " does not resolve yet: ns").contains("ns1.request-journey.test: no address")
+                .contains("ns2.request-journey.test: no address");
             assertThat(CertificateOrderBudget.spent(operator)).as("step 2f: still nothing spent").isNull();
+
+            // 2g. A host whose DNS is blocked (the root servers swallow every question) is answered within the one
+            //     time limit of the whole question, not a wait per server and level: refused, naming the level that
+            //     did not answer, and still nothing spent.
+            try (DatagramSocket swallowing = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
+                DelegationLookup.SEAM.install(new SystemDelegationLookup(List.of(
+                    (InetSocketAddress) swallowing.getLocalSocketAddress()), ns1.port(),
+                    new SimpleResolver(stub.address())));
+                Now.Stopwatch asking = Now.stopwatch();
+                HttpResponse<String> blocked = request(goneName);
+                assertThat(Duration.ofNanos(asking.elapsedNanos()))
+                    .as("step 2g: THE ASSERTION, answered within the question's limit")
+                    .isLessThan(DelegationCheck.ASK_BUDGET.plusSeconds(3));
+                assertThat(blocked.statusCode()).as("step 2g: refused as input").isEqualTo(422);
+                assertThat(blocked.body()).as("step 2g: naming the level that did not answer")
+                    .contains(goneName + " could not be checked, so no order was placed")
+                    .contains("the servers for the root did not answer");
+            }
+            assertThat(CertificateOrderBudget.spent(operator)).as("step 2g: still nothing spent").isNull();
 
             // 3. A certificate with no manual DNS-01 order waiting offers no "Verify DNS", and says so.
             Row issued = Models.get(CertificateModel.class).createEmptyRow();

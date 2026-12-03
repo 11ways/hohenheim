@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.tls;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.dns.AuthoritativeAddresses;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -65,9 +66,11 @@ public final class OrderPreCheck {
         HostnameReach.Reach reach = source.reach();
         boolean strict = placement.needsPointsHere();
         if (reach == null) {
-            return strict || source.declared() ? copy("nameservers_unsettled").withArg("hostname", hostname)
-                .withArg("answers", Objects.requireNonNull(source.asked(), "an unsettled answer was asked").said())
-                : null;
+            if (!strict && !source.declared()) return null;
+            AuthoritativeAddresses.Asked asked = Objects.requireNonNull(source.asked(), "an unsettled answer was asked");
+            // No zone found with levels unanswered: nobody could be asked in time, which says nothing of the name.
+            return copy(asked.zone() == null ? "nameservers_not_asked" : "nameservers_unsettled")
+                .withArg("hostname", hostname).withArg("answers", asked.said());
         }
         return switch (reach.verdict()) {
             case POINTS_HERE -> null;

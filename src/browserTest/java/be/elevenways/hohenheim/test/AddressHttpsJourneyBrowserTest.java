@@ -7,6 +7,8 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.dns.DelegationLookup;
+import be.elevenways.hohenheim.server.dns.SystemDelegationLookup;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.tls.AcmeService;
@@ -31,6 +33,9 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
 
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpResponse;
@@ -200,6 +205,27 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
             assertThat(Models.get(CertificateModel.class).find()
                 .where(CertificateModel.DOMAIN_NAMES_TEXT.eq(typo)).first()).as("step 5: no certificate row").isNull();
             assertThat(ca.requests()).as("step 5: the CA was not asked").hasSize(asked);
+
+            // 5b. On a host whose DNS is blocked (the root servers swallow every question) the hostname is still made
+            //     within the question's time limit, and its answer says no certificate was ordered as it could not be
+            //     checked, naming the level that did not answer.
+            String unchecked = "unchecked." + zone;
+            hostnames.add(unchecked);
+            DelegationLookup pointed = DelegationLookup.SEAM.installed();
+            McpHttpSession.Answer uncheckedAnswer;
+            try (DatagramSocket swallowing = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
+                DelegationLookup.SEAM.install(new SystemDelegationLookup(List.of(
+                    (InetSocketAddress) swallowing.getLocalSocketAddress()), 53, null));
+                uncheckedAnswer = admin.call("hostname_set", Map.of("address", siteCode, "hostname", unchecked));
+            } finally {
+                DelegationLookup.SEAM.restoreInstalled(pointed);
+            }
+            assertThat(uncheckedAnswer.error()).as("step 5b: the address is made " + uncheckedAnswer.text()).isFalse();
+            assertThat(uncheckedAnswer.text()).as("step 5b: THE ASSERTION, none ordered as it could not be checked")
+                .contains("It has no certificate yet, as none was ordered: " + unchecked
+                    + " could not be checked, so no order was placed")
+                .contains("the servers for the root did not answer");
+            assertThat(ca.requests()).as("step 5b: the CA was not asked").hasSize(asked);
 
             // 6. A name that points here but that the CA refuses by its policy is ordered once: its certificate stops
             //    trying by itself and its read says no retry changes it, so the renewal sweep never takes it again.

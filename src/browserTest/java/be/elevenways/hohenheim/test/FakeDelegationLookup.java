@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.server.dns.DelegationLookup;
+import be.elevenways.protoblast.common.time.Now;
 import org.xbill.DNS.Name;
 
 import java.net.InetSocketAddress;
@@ -31,12 +32,12 @@ public final class FakeDelegationLookup implements DelegationLookup {
     }
 
     @Override
-    public List<InetSocketAddress> parentNameservers(Name zone) {
+    public List<InetSocketAddress> parentNameservers(Name zone, Now.Deadline within) {
         return this.parents;
     }
 
     @Override
-    public List<InetSocketAddress> addressesOf(Name nameserver) {
+    public List<InetSocketAddress> addressesOf(Name nameserver, Now.Deadline within) {
         return this.addresses.getOrDefault(nameserver.toString(true), List.of());
     }
 
