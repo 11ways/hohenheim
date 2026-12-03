@@ -69,7 +69,8 @@ class AddressHttpsToolJourneyTest extends HohenheimHttpTestBase {
             assertThat(address).as("step 1: a refused order never undoes the address").isNotNull();
             made.push(address);
             assertThat(automatic.text()).as("step 1: why there is no certificate, and the retry")
-                .contains("It has no certificate yet. Let's Encrypt is switched off in Settings.")
+                .contains("It has no certificate yet, as none was ordered: Let's Encrypt is switched off in"
+                    + " Settings.")
                 .contains("certificate_order hostname=" + code);
 
             // 2. A name a working certificate already covers, created with https later: HTTPS works, by that

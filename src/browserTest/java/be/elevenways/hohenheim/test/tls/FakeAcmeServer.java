@@ -90,6 +90,7 @@ public final class FakeAcmeServer implements AutoCloseable {
     private volatile @Nullable Validator dnsValidator;
     private volatile boolean refuseValidation;
     private volatile boolean refuseFinalize;
+    private volatile boolean refuseOrdersByPolicy;
     private volatile int certificateDays = 90;
     private volatile @Nullable String pollRetryAfter;
     // Written by the test thread, read and decremented by the server's HTTP thread.
@@ -162,6 +163,11 @@ public final class FakeAcmeServer implements AutoCloseable {
     /** Reject the order at finalize, after its authorizations passed. */
     public void refuseFinalize(boolean refuse) {
         this.refuseFinalize = refuse;
+    }
+
+    /** Refuse every new order the way Let's Encrypt refuses a name its policy forbids (example.org). */
+    public void refuseOrdersByPolicy(boolean refuse) {
+        this.refuseOrdersByPolicy = refuse;
     }
 
     /** Issue certificates that expire in {@code days}; the renewal window's input. */
@@ -266,6 +272,12 @@ public final class FakeAcmeServer implements AutoCloseable {
     @SuppressWarnings("unchecked")
     private void newOrder(HttpExchange exchange) throws Exception {
         Map<String, Object> payload = payloadOf(exchange);
+        if (this.refuseOrdersByPolicy) {
+            problem(exchange, 400, "urn:ietf:params:acme:error:rejectedIdentifier", "Error creating new order :: "
+                + "Cannot issue for this name: The ACME server refuses to issue a certificate for this domain name,"
+                + " because it is forbidden by policy");
+            return;
+        }
         Order order = new Order();
         String orderId = "o" + this.counter.incrementAndGet();
         List<String> authzUrls = new ArrayList<>();

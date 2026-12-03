@@ -544,10 +544,10 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
     /**
      * A database server is started, stopped and restarted by tool and on its page as an app is, through the engine it
      * owns: a stop says which databases and apps lose it, a stopped server reads not running and the apps using it
-     * say their database is down, a call that would do nothing is refused in words, a restart that could not start
-     * the server again is refused before it stops, and a dedicated database's own server powers the same way. No
-     * container Hohenheim removes (a restart, a move, an app's delete) leaves an anonymous volume behind, and a named
-     * one survives a removal (R14 item 4 and P6).
+     * say their database is down, a start or stop that would do nothing answers ok saying so, a restart that could
+     * not start the server again is refused before it stops, and a dedicated database's own server powers the same
+     * way. No container Hohenheim removes (a restart, a move, an app's delete) leaves an anonymous volume behind, and
+     * a named one survives a removal (R14 item 4 and P6).
      */
     @Test
     void aDatabaseServerIsStartedStoppedAndRestartedLikeAnApp() throws Exception {
@@ -616,11 +616,13 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 2: THE ASSERTION, the app's read says its database is down")
                 .contains("database " + shopCode + ": Not running: Its database server is not running");
 
-            // 3. A stop of a stopped server is refused in words, and nothing is asked of the daemon.
+            // 3. (R17 P1) A stop of a stopped server changes nothing and says so in an ok answer, in the words an app's
+            //    answer has; nothing is asked of the daemon.
             int stops = daemon.callCount("stop:" + handle);
             McpHttpSession.Answer again = admin.call("power", Map.of("code", serverCode, "action", "stop"));
-            assertThat(again.error()).as("step 3: " + again.text()).isTrue();
-            assertThat(again.text()).as("step 3: refused in words").contains("It is not running");
+            assertThat(again.error()).as("step 3: " + again.text()).isFalse();
+            assertThat(again.text()).as("step 3: THE ASSERTION, already stopped")
+                .contains("status: already " + InstanceModel.STATUS_STOPPED).doesNotContain("Not reachable");
             assertThat(daemon.callCount("stop:" + handle)).as("step 3: nothing stopped").isEqualTo(stops);
 
             // 4. Started on its page (the panel's own action): it runs and serves, and the app's read says nothing of
@@ -648,6 +650,21 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(daemon.callCount("start:" + handle)).as("step 5: started anew").isGreaterThan(starts);
             assertThat(daemon.anonymousVolumes()).as("step 5: THE ASSERTION, no anonymous volume left behind")
                 .isEqualTo(daemon.anonymousVolumesOf(handle)).hasSize(1);
+            // 5b. (R17 P1) A start of the running server changes nothing: no container is made or started, and the
+            //     ok answer says it runs already, as an app's does. Its page's Start stays dead saying so.
+            int made = daemon.callCount("create:" + handle);
+            int startedBefore = daemon.callCount("start:" + handle);
+            McpHttpSession.Answer runningAlready = admin.call("power", Map.of("code", serverCode, "action", "start"));
+            assertThat(runningAlready.error()).as("step 5b: " + runningAlready.text()).isFalse();
+            assertThat(runningAlready.text()).as("step 5b: THE ASSERTION, already running")
+                .contains("status: already " + InstanceModel.STATUS_RUNNING);
+            assertThat(List.of(daemon.callCount("create:" + handle), daemon.callCount("start:" + handle)))
+                .as("step 5b: THE ASSERTION, nothing made again or started").containsExactly(made, startedBefore);
+            PanelAction<Row> pageStart = DatabaseParts.engines().actions().stream()
+                .filter(action -> action.id().equals(DatabasePower.START_SERVER.id())).findFirst().orElseThrow();
+            assertThat(say(pageStart.disabledFor(Models.get(DatabaseEngineModel.class)
+                    .findById(serverId), TenantConduits.operator())))
+                .as("step 5b: its page's Start is dead in words").isEqualTo("It is running already");
 
             // 6. A dedicated database's own server is stopped and started by its code the same way; nothing uses it.
             Row own = row(cleanup, Models.get(DatabaseModel.class), Map.of(DatabaseModel.NAME.getName(),

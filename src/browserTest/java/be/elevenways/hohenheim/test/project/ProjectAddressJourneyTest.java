@@ -58,6 +58,7 @@ import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.HohenheimMcpTest;
+import be.elevenways.hohenheim.test.PointedNames;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
@@ -275,18 +276,15 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         ProxyServer previousProxy = ServerMain.getProxyServer();
         Boolean letsEncryptWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED);
         String directoryWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL);
-        Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
-        String ipv4 = local.get(HostModel.PUBLIC_IPV4);
-        String ipv6 = local.get(HostModel.PUBLIC_IPV6);
         ServerMain.adoptProxyServer(ordering);
-        try (FakeAcmeServer ca = new FakeAcmeServer()) {
+        try (FakeAcmeServer ca = new FakeAcmeServer(); PointedNames names = new PointedNames("door.test",
+                "203.0.113.31")) {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, true);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, ca.directoryUrl());
             RateLimitMiddleware.limiter().clear();
-            // The local host declares no public address, so the name is not refused for where it points.
-            local.set(HostModel.PUBLIC_IPV4, null);
-            local.set(HostModel.PUBLIC_IPV6, null);
-            Models.get(HostModel.class).save(local);
+            // The name's nameserver answers the address the local host declares: an order Hohenheim places by
+            // itself needs it.
+            names.point(List.of(DOOR), Map.of());
             OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD, ZenitPlacementSurface.HTTP_API)
                 .caller(TenantConduits.operator())
                 .subjects(List.of(feeny))
@@ -308,10 +306,6 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, letsEncryptWas);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, directoryWas);
-            Row stored = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
-            stored.set(HostModel.PUBLIC_IPV4, ipv4);
-            stored.set(HostModel.PUBLIC_IPV6, ipv6);
-            Models.get(HostModel.class).save(stored);
             ServerMain.adoptProxyServer(previousProxy);
             ordering.stop();
         }

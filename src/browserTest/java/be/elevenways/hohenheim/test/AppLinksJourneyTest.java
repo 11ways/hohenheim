@@ -159,6 +159,30 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
             assertThat(admin.call("app_link", Map.of("code", thirdCode, "reaches", resolverCode, "remove", true))
                 .error()).as("step 3b: the second link removed").isFalse();
 
+            // 3c. (R17 P9) An app that declares no port takes a link on any port, since what it listens on is not
+            //     known; the answer names the sides not deployed yet, the verb agreeing with one or two of them.
+            int quiet = app(cleanUp, "quiet-" + tag);
+            int silent = app(cleanUp, "silent-" + tag);
+            Map<String, Object> undeclared = FakeApps.settingsFor("v1");
+            undeclared.remove("container_port");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(silent))
+                .assign(InstanceModel.SETTINGS, undeclared).updateAll();
+            String quietCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, quiet, operator);
+            String silentCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, silent, operator);
+            McpHttpSession.Answer bothWait = admin.call("app_link", Map.of("code", quietCode, "reaches", silentCode,
+                "ports", "80/tcp"));
+            assertThat(bothWait.error()).as("step 3c: " + bothWait.text()).isFalse();
+            assertThat(bothWait.text()).as("step 3c: THE ASSERTION, accepted, both named, the verb plural")
+                .contains("on 80/tcp").contains("takes effect when " + quietCode + ", " + silentCode + " are deployed");
+            McpHttpSession.Answer oneWaits = admin.call("app_link", Map.of("code", mailCode, "reaches", silentCode,
+                "ports", "80/tcp"));
+            assertThat(oneWaits.text()).as("step 3c: THE ASSERTION, one side waiting, the verb singular")
+                .contains("takes effect when " + silentCode + " is deployed");
+            for (String from : List.of(quietCode, mailCode)) {
+                assertThat(admin.call("app_link", Map.of("code", from, "reaches", silentCode, "remove", true))
+                    .error()).as("step 3c: the link of " + from + " removed").isFalse();
+            }
+
             // 4. A redeploy of either app keeps the reach: each new container joins before it starts, the resolver's
             //    under the same name; the resolver's command before its deploy runs in a one-shot that joins the link
             //    as its release does, under no name; the isolation sweep expects the network.

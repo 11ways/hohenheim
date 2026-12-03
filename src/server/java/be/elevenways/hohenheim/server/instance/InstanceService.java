@@ -53,6 +53,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -738,7 +739,9 @@ public final class InstanceService {
      *
      * AIDEV-NOTE: the one re-create an unmoved app gets outside its move (R16 B1): its container's configuration asks
      * the daemon for a host port other than its claim, so started as it is it would serve where neither the proxy nor
-     * the firewall look. The move's own hand-back makes it over its named volumes the same way.
+     * the firewall look. The move's own hand-back makes it over its named volumes the same way. Every start that
+     * reaches it, a person's power start or restart, says so to its caller (R17 item 5); a crash's automatic restart
+     * has no caller and logs it.
      *
      * @return the new container's handle
      * @throws IOException when the daemon no longer has its image, or refused the create
@@ -754,7 +757,9 @@ public final class InstanceService {
         }
         Blast.log("INSTANCE: the container of instance", instanceId,
             "publishes elsewhere than its claimed host ports; made again on them from the image it runs");
-        return createPrepared(resolved, instanceId, spec);
+        String handle = createPrepared(resolved, instanceId, spec);
+        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("container_made_again"));
+        return handle;
     }
 
     /**
@@ -771,6 +776,43 @@ public final class InstanceService {
             stopNow(instanceId);
             return null;
         });
+    }
+
+    /**
+     * THE one answer of a power start or stop asked of a record already in that state, an app's and a database
+     * engine's alike: nothing runs (no container is made again, nothing restarts) and the caller says it already was.
+     *
+     * AIDEV-NOTE: judged under the record's operation lock, never before it: a restart keeps the stored running while
+     * it holds the record (halt-then-deploy), so a start asked meanwhile must meet the in-progress refusal, not be told
+     * the app runs.
+     *
+     * @param asked the status token the verb brings the record to: running for a start, stopped for a stop
+     * @param verb  the start or stop, run under the same hold when the record is not {@code asked}
+     * @return false when the record already was {@code asked} and {@code verb} did not run
+     * @throws Violations {@code instance_operation_in_progress} when another operation holds the record
+     */
+    public boolean unlessAlready(int instanceId, @NonNull String asked, @NonNull Runnable verb) {
+        return operation(instanceId, () -> {
+            if (asked.equals(poweredStatus(instanceId))) {
+                return false;
+            }
+            verb.run();
+            return true;
+        });
+    }
+
+    /**
+     * The status a power verb brings a record to and answers with: an app deploying through releases has none of its
+     * own (its record is never stamped), so its serving release's is read; every other record's is its own stored one.
+     *
+     * @return the status token, empty for a record that is gone or an app that serves no release
+     */
+    public static @NonNull String poweredStatus(int instanceId) {
+        if (!releaseManaged(instanceId)) {
+            return InstanceOperationHandlers.storedStatus(instanceId);
+        }
+        Row serving = ApplicationReleases.ownedServing(instanceId);
+        return serving == null ? "" : String.valueOf((Object) serving.get(InstanceModel.STATUS));
     }
 
     /** {@link #stop}'s body; the operation lock is the wrapper's job. */

@@ -31,6 +31,7 @@ import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
+import be.elevenways.hohenheim.server.tls.OrderPreCheck;
 import be.elevenways.hohenheim.server.tls.UploadedCertificates;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
@@ -1021,10 +1022,12 @@ final class PutOnlineHandlers {
         try {
             switch (choice) {
                 case AUTOMATIC -> CertificateOperationHandlers.order(new CertificateOperations.Order(
-                    List.of(hostname), null, null, CertificateModel.CHALLENGE_HTTP, null), access, null);
+                    List.of(hostname), null, null, CertificateModel.CHALLENGE_HTTP, null), access, null,
+                    OrderPreCheck.Placement.AUTOMATIC);
                 case WILDCARD -> CertificateOperationHandlers.order(new CertificateOperations.Order(
                     List.of(Objects.requireNonNull(wildcardOf(hostname), "admitted with a parent domain")), null, null,
-                    CertificateModel.CHALLENGE_DNS, CertificateModel.DNS_PUBLISHER_INTERNAL), access, null);
+                    CertificateModel.CHALLENGE_DNS, CertificateModel.DNS_PUBLISHER_INTERNAL), access, null,
+                    OrderPreCheck.Placement.AUTOMATIC);
                 case EXISTING -> {
                     if (usableCovering(hostname) == null) {
                         return message("https_refused_note").withArg("address", hostname);

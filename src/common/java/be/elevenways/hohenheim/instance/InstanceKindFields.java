@@ -81,8 +81,9 @@ public final class InstanceKindFields {
      * The seconds a workload is given to exit on its stop signal before SIGKILL, by every stop and by the halt of a
      * restart, where neither the app nor its template says otherwise.
      *
-     * AIDEV-NOTE: the one home of the default: the stop lane reads it through WorkloadStop and the "Image from app"
-     * help names it as an argument, so the help can never promise another grace than the stop gives. Thirty seconds,
+     * AIDEV-NOTE: the one home of the default: the stop lane reads it through WorkloadStop, and the grace's own help
+     * ({@link #stopGraceHelp}) and the "Image from app" help name it as an argument, so no words can promise another
+     * grace than the stop gives. Thirty seconds,
      * since a game server killed after ten lost its unsaved world (exit 137, a real server's finding 2026-11-28).
      */
     public static final int STOP_GRACE_SECONDS = 30;
@@ -175,7 +176,12 @@ public final class InstanceKindFields {
     public static @NonNull IntegerField stopGrace() {
         return IntegerField.builder().name(STOP_GRACE).suffix("s")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("stop_grace_seconds"))
-            .help(HohenheimMicrocopy.HELP.of("stop_grace_seconds")).build();
+            .help(stopGraceHelp()).build();
+    }
+
+    /** @return the grace's help, an app's and a template's alike, naming the default it falls back to */
+    public static @NonNull Microcopy stopGraceHelp() {
+        return HohenheimMicrocopy.HELP.of("stop_grace_seconds").withArg("seconds", STOP_GRACE_SECONDS);
     }
 
     /** @return whether these settings declare the Play page ({@link #PLAY_PAGE}) */

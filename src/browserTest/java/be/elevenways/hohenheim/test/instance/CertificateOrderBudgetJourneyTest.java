@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.tls.CertificateAuthority;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -169,7 +170,7 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
                 .where(SiteDomainModel.HOSTNAME.eq(byTool)).first();
             assertThat(toolAddress).as("step 3: the address is made").isNotNull();
             assertThat(made.text()).as("step 3: why it has no certificate")
-                .contains("It has no certificate yet. " + SPENT);
+                .contains("It has no certificate yet, as none was ordered: " + SPENT);
             assertThat(CertificateCoverage.coveringCertificate(byTool)).as("step 3: no certificate").isNull();
 
             // 4. The address row's order for that address is refused as well.
@@ -192,7 +193,8 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             FlashNotice toast = popFlash(added);
             assertThat(toast).as("step 5: a toast").isNotNull();
             assertThat(toastText(toast, "en")).as("step 5: in English")
-                .startsWith("Address " + byPanel + " is added. It has no certificate yet. " + SPENT)
+                .startsWith("Address " + byPanel + " is added. It has no certificate yet, as none was ordered: "
+                    + SPENT)
                 .endsWith(". Once that is solved, use Get a certificate on its row.");
             assertThat(toastText(toast, "nl")).as("step 5: in Dutch")
                 .contains("U hebt zoveel certificaatbestellingen geplaatst als u voorlopig mag; de volgende kan over ");
@@ -225,6 +227,25 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             // 7. THE ASSERTION: once the hour was spent, no path reached the certificate authority.
             assertThat(ca.requestCount("/new-order")).as("step 7: the CA was asked for no order after the hour's")
                 .isEqualTo(ordered);
+
+            // 8. A background retry of the administrator's own certificate still reaches the CA with the hour spent:
+            //    a retry is unattended work and spends nobody's orders.
+            String retried = "retry." + zone;
+            hostnames.add(retried);
+            ProxyTestSupport.addDomain(site, retried, "exact", null, false);
+            Row failed = Models.get(CertificateModel.class).createEmptyRow();
+            failed.set(CertificateModel.NICE_NAME, retried);
+            failed.set(CertificateModel.PROVIDER, CertificateModel.PROVIDER_LETSENCRYPT);
+            failed.set(CertificateModel.STATUS, CertificateModel.STATUS_ERROR);
+            failed.set(CertificateModel.DOMAIN_NAMES_TEXT, retried);
+            failed.set(CertificateModel.CHALLENGE_TYPE, CertificateModel.CHALLENGE_HTTP);
+            failed.set(CertificateModel.AUTO_RENEW, true);
+            CertificateModel.setRequester(failed, CertificateAuthority.Requester.of(operator).subject());
+            Models.get(CertificateModel.class).save(failed);
+            assertThat(CertificateOrderBudget.spent(operator)).as("step 8: the hour is spent").isNotNull();
+            proxy.getAcmeService().renewCertificate(failed, Models.get(CertificateModel.class));
+            assertThat(ca.requestCount("/new-order")).as("step 8: the retry reached the CA all the same")
+                .isEqualTo(ordered + 1);
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, letsEncrypt);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, directory);

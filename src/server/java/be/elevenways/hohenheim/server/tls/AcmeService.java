@@ -39,6 +39,7 @@ import org.shredzone.acme4j.*;
 import org.shredzone.acme4j.challenge.Challenge;
 import org.shredzone.acme4j.challenge.Dns01Challenge;
 import org.shredzone.acme4j.challenge.Http01Challenge;
+import org.shredzone.acme4j.exception.AcmeServerException;
 import org.shredzone.acme4j.util.CSRBuilder;
 import org.shredzone.acme4j.util.KeyPairUtils;
 
@@ -883,12 +884,21 @@ public class AcmeService {
         markRenewalSuccess(certRow);
     }
 
-    /** Preserves nested transport diagnostics that generic ACME exceptions hide. */
+    /**
+     * Preserves nested transport diagnostics that generic ACME exceptions hide.
+     *
+     * AIDEV-NOTE: an order the CA refuses outright (a name its policy forbids) throws an AcmeServerException whose
+     * message lacks the problem type, so AcmeProblem could not tell "forbidden by policy" from any other failure; its
+     * structured problem is kept beside the message.
+     */
     static String failureReason(Throwable failure) {
         StringJoiner reason = new StringJoiner(": ");
         AsyncFailures.forEachCause(failure, link -> {
             String message = link.getMessage();
             reason.add(message != null && !message.isBlank() ? message : link.getClass().getSimpleName());
+            if (link instanceof AcmeServerException server) {
+                reason.add(formatProblem(server.getProblem()));
+            }
         });
         return reason.toString();
     }
@@ -1248,7 +1258,7 @@ public class AcmeService {
                 if (JobRunner.currentThreadStopping()) {
                     break;
                 }
-                renewCertificate(cert, certModel);
+                if (!deferredByPreCheck(cert, certModel)) renewCertificate(cert, certModel);
             }
         } catch (Exception e) {
             Blast.log("ACME: renewal check failed:", failureReason(e));
@@ -1417,8 +1427,13 @@ public class AcmeService {
     }
 
     /**
-     * Record a failed issuance/renewal: escalate the error count, schedule the retry, stamp the moment
-     * {@link RenewalFailure} reads, and note the failure in the certificate's activity.
+     * Record a failed issuance/renewal: escalate the error count, schedule the retry as the failure's kind allows
+     * ({@link AcmeProblem#retriedByItself}), stamp the moment {@link RenewalFailure} reads, and note the failure in the
+     * certificate's activity.
+     *
+     * AIDEV-NOTE: a certificate that never issued and failed a way no retry changes (a name Let's Encrypt's policy
+     * forbids) stops trying by itself: its auto-renew goes off and no attempt is scheduled, so a mistyped name never
+     * keeps reaching the CA (rehearsal R17). One that issued keeps its auto-renew, as a renewal refusal always did.
      */
     public static void recordRenewalFailure(Row certRow, String message) {
         Integer previous = certRow.get(CertificateModel.ERROR_COUNT);
@@ -1428,13 +1443,47 @@ public class AcmeService {
         certRow.set(CertificateModel.RENEWAL_ERROR, message);
         certRow.set(CertificateModel.ERROR_COUNT, errorCount);
         Instant now = Now.instant();
-        certRow.set(CertificateModel.NEXT_ATTEMPT_AT, computeNextAttempt(errorCount, now));
+        boolean retried = AcmeProblem.of(message).retriedByItself() || certRow.get(CertificateModel.EXPIRES_ON) != null;
+        if (!retried) {
+            certRow.set(CertificateModel.AUTO_RENEW, false);
+        }
+        certRow.set(CertificateModel.NEXT_ATTEMPT_AT, retried ? computeNextAttempt(errorCount, now) : null);
         certRow.set(CertificateModel.RENEWAL_FAILED_AT, now);
         Object id = certRow.get(CertificateModel.ID);
         if (id != null) {
             History.event(Models.get(CertificateModel.class), id, Change.fact(HohenheimActivityAction.RENEWAL_FAILED,
                 Map.of(HohenheimActivityAction.REASON_KEY, String.valueOf(message))));
         }
+    }
+
+    /**
+     * Whether the sweep's next attempt at a failed HTTP-01 certificate that never issued waits instead of reaching the
+     * CA, moving its next attempt on as a failure would: its names do not pass the pre-check of an order Hohenheim
+     * places by itself ({@link OrderPreCheck.Placement#AUTOMATIC}).
+     *
+     * AIDEV-NOTE: only a FAILED certificate that never issued: the renewal of a working certificate never meets the
+     * pre-check, since a name behind a CDN or a floating address renews fine where the pre-check could not tell, and a
+     * stale pending row keeps its own recovery (findRenewalCandidates reads no next attempt for it). A retry is
+     * unattended work, so it spends nobody's order budget either way (CertificateAuthority.Requester#spendOrder).
+     *
+     * @return true when the attempt was put off
+     */
+    public static boolean deferredByPreCheck(@NonNull Row certRow, @NonNull CertificateModel certModel) {
+        String challenge = certRow.get(CertificateModel.CHALLENGE_TYPE);
+        String names = certRow.get(CertificateModel.DOMAIN_NAMES_TEXT);
+        if (!CertificateModel.STATUS_ERROR.equals(certRow.get(CertificateModel.STATUS))
+                || certRow.get(CertificateModel.EXPIRES_ON) != null || names == null || names.isBlank()
+                || CertificateModel.CHALLENGE_DNS.equals(challenge)
+                || OrderPreCheck.refusal(Arrays.asList(names.split(",")), OrderPreCheck.Placement.AUTOMATIC) == null) {
+            return false;
+        }
+        Integer previous = certRow.get(CertificateModel.ERROR_COUNT);
+        int errorCount = (previous != null ? previous : 0) + 1;
+        certRow.set(CertificateModel.ERROR_COUNT, errorCount);
+        certRow.set(CertificateModel.NEXT_ATTEMPT_AT, computeNextAttempt(errorCount, Now.instant()));
+        certModel.save(certRow);
+        Blast.log("ACME: certificate", certRow.get(CertificateModel.ID), "waits: its names do not point here yet");
+        return true;
     }
 
     /**

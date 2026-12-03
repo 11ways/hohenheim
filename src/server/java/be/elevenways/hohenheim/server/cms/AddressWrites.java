@@ -6,10 +6,11 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
-import be.elevenways.hohenheim.server.tls.HostnameReach;
+import be.elevenways.hohenheim.server.tls.OrderPreCheck;
 import be.elevenways.hohenheim.server.tls.RenewalFailure;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.resource.RowWriteCall;
@@ -220,7 +221,9 @@ public final class AddressWrites {
         };
         Microcopy why = state == Https.NONE && reader != HttpsReader.DELEGATED
             ? whyNone(hostname, cert, access) : null;
-        Microcopy said = said(key(reader, state, why != null));
+        // No certificate row means nothing was ordered: the reason says why none was.
+        Microcopy said = said(key(reader, state, why == null ? Because.NONE
+            : cert == null ? Because.NOT_ORDERED : Because.FAILED));
         if (why != null) said = said.withArg("reason", why);
         return switch (reader) {
             case ASSISTANT -> said.withArg("address", Objects.requireNonNullElse(code, hostname))
@@ -233,8 +236,11 @@ public final class AddressWrites {
         };
     }
 
+    /** Why an address has no certificate, as far as its words go. */
+    private enum Because { NONE, NOT_ORDERED, FAILED }
+
     /** @return the key of the sentence saying the state to the reader; a neutral sentence is shared */
-    private static @NonNull String key(@NonNull HttpsReader reader, @NonNull Https state, boolean because) {
+    private static @NonNull String key(@NonNull HttpsReader reader, @NonNull Https state, @NonNull Because because) {
         return switch (state) {
             case PASSTHROUGH -> "mcp_address_https_passthrough";
             case WORKS -> switch (reader) {
@@ -260,8 +266,16 @@ public final class AddressWrites {
                 case DELEGATED -> "address_https_delegated_excluded";
             };
             case NONE -> switch (reader) {
-                case ASSISTANT -> because ? "mcp_address_https_none_because" : "mcp_address_https_none";
-                case OPERATOR -> because ? "address_https_none_because" : "address_https_none";
+                case ASSISTANT -> switch (because) {
+                    case NONE -> "mcp_address_https_none";
+                    case NOT_ORDERED -> "mcp_address_https_not_ordered";
+                    case FAILED -> "mcp_address_https_none_because";
+                };
+                case OPERATOR -> switch (because) {
+                    case NONE -> "address_https_none";
+                    case NOT_ORDERED -> "address_https_not_ordered";
+                    case FAILED -> "address_https_none_because";
+                };
                 case DELEGATED -> "address_https_delegated_none";
             };
         };
@@ -273,9 +287,16 @@ public final class AddressWrites {
     }
 
     /**
-     * @return why an address without a working certificate has none: Let's Encrypt off, its order refused (the
-     *     certificate's stored failure), the name not pointing here by the order's own pre-check, or the reader's
-     *     orders of the hour spent; null for none of these (later was chosen)
+     * Why an address without a working certificate has none, in the order a new address's own order meets the reasons
+     * (CertificateOperationHandlers.order).
+     *
+     * AIDEV-NOTE: the answer to hostname_set names why its automatic order was not placed by reading things back as
+     * they stand, never carried from the create: the pre-check is asked as for an order Hohenheim places by itself
+     * (OrderPreCheck). It asks the name's nameservers, so this is said for one address (an answer, a toast), never per
+     * row of a list. Without a proxy no order runs at all (proxy_unavailable comes first), so nothing is asked.
+     *
+     * @return Let's Encrypt off, its order refused (the certificate's stored failure), the reader's orders of the hour
+     *     spent, or the pre-check's refusal; null for none of these (later was chosen and the name points here)
      */
     private static @Nullable Microcopy whyNone(@NonNull String hostname, @Nullable Row cert,
                                                @NonNull AccessContext access) {
@@ -284,8 +305,10 @@ public final class AddressWrites {
         if (cert != null && CertificateModel.STATUS_ERROR.equals(cert.get(CertificateModel.STATUS))) {
             return RenewalFailure.sentenceFor(cert.get(CertificateModel.RENEWAL_ERROR));
         }
-        Microcopy unreachable = CertificateOperationHandlers.unreachable(hostname, HostnameReach.recent(hostname));
-        return unreachable != null ? unreachable : CertificateOperationHandlers.orderBudgetSpent(access);
+        Microcopy spent = CertificateOperationHandlers.orderBudgetSpent(access);
+        if (spent != null) return spent;
+        return ServerMain.getProxyServer() == null ? null
+            : OrderPreCheck.refusal(List.of(hostname), OrderPreCheck.Placement.AUTOMATIC);
     }
 
     private static @NonNull Microcopy said(@NonNull String key) {

@@ -407,6 +407,20 @@ class SiteOwnFilesJourneyTest {
         }
         assertThat(names).as("step 14: named from the folder down").contains("docs/", "docs/index.html",
             "docs/a/b.txt");
+
+        // 15. (R17 P6) Trashed, the site keeps its files for a restore; deleted for good, its files go with it from
+        //     the storage, through the storage itself, and the other site's files stay.
+        verbs.uploadFrom(FileRoot.site(otherId), "/kept.txt", zipOf(Map.of("x", "y")), false, 1L << 30);
+        McpHttpSession.Answer trashed = admin.call("delete", Map.of("code", siteCode));
+        assertThat(trashed.error()).as("step 15: " + trashed.text()).isFalse();
+        assertThat(storage.resolve("sites/" + siteId + "/docs/a/b.txt")).as("step 15: kept in the trash").exists();
+        McpHttpSession.Answer purged = admin.call("delete", Map.of("code", siteCode, "permanent", true));
+        assertThat(purged.error()).as("step 15: " + purged.text()).isFalse();
+        assertThat(purged.text()).as("step 15: deleted for good").contains("deleted");
+        assertThat(List.of(Files.exists(storage.resolve("sites/" + siteId)),
+                Files.exists(storage.resolve("sites/" + otherId + "/kept.txt"))))
+            .as("step 15: THE ASSERTION, its files gone, folder and all; the other site's kept")
+            .containsExactly(false, true);
     }
 
 

@@ -679,36 +679,43 @@ public final class InstanceOperationHandlers {
     }
 
     /**
+     * A running instance's start runs nothing and answers success, as a stopped one's stop does
+     * ({@link InstanceService#unlessAlready}).
+     *
      * @throws DomainRefusal {@link HohenheimRefusalReason#DATABASE_NOT_READY}, retriable, while an attached database
      *                       is not active
      */
     private static @NonNull PowerResult start(@NonNull OperationCall<Row, Void> call) {
         int instanceId = instanceId(call);
-        Microcopy notReady = InstanceDatabaseLinks.notReadyReason(instanceId);
-        if (notReady != null) {
-            throw new DomainRefusal(HohenheimRefusalReason.DATABASE_NOT_READY,
-                "instance " + instanceId + " uses a database that is not active", notReady);
-        }
         DeployTrigger trigger = triggerOf(call.surface());
-        new InstanceService().start(instanceId, trigger);
-        return new PowerResult(storedStatus(instanceId), trigger.word(), false);
+        InstanceService service = new InstanceService();
+        boolean ran = service.unlessAlready(instanceId, InstanceModel.STATUS_RUNNING, () -> {
+            Microcopy notReady = InstanceDatabaseLinks.notReadyReason(instanceId);
+            if (notReady != null) {
+                throw new DomainRefusal(HohenheimRefusalReason.DATABASE_NOT_READY,
+                    "instance " + instanceId + " uses a database that is not active", notReady);
+            }
+            service.start(instanceId, trigger);
+        });
+        return ran ? new PowerResult(InstanceService.poweredStatus(instanceId), trigger.word(), false)
+            : PowerResult.already(InstanceModel.STATUS_RUNNING);
     }
 
     /** A stopped instance's stop runs nothing and answers success: stop is idempotent on every surface. */
     private static @NonNull PowerResult stop(@NonNull OperationCall<Row, Void> call) {
         int instanceId = instanceId(call);
-        if (InstanceModel.STATUS_STOPPED.equals(storedStatus(instanceId))) {
-            return new PowerResult(InstanceModel.STATUS_STOPPED, null, true);
-        }
-        new InstanceService().stop(instanceId);
-        return new PowerResult(storedStatus(instanceId), null, false);
+        InstanceService service = new InstanceService();
+        boolean ran = service.unlessAlready(instanceId, InstanceModel.STATUS_STOPPED,
+            () -> service.stop(instanceId));
+        return ran ? new PowerResult(InstanceService.poweredStatus(instanceId), null, false)
+            : PowerResult.already(InstanceModel.STATUS_STOPPED);
     }
 
     private static @NonNull PowerResult restart(@NonNull OperationCall<Row, Void> call) {
         int instanceId = instanceId(call);
         DeployTrigger trigger = triggerOf(call.surface());
         new InstanceService().restart(instanceId, trigger);
-        return new PowerResult(storedStatus(instanceId), trigger.word(), false);
+        return new PowerResult(InstanceService.poweredStatus(instanceId), trigger.word(), false);
     }
 
     private static @NonNull Integer backup(@NonNull OperationCall<Row, Void> call) {

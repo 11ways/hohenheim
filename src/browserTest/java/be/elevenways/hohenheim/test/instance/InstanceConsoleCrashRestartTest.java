@@ -4,6 +4,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -184,6 +186,14 @@ class InstanceConsoleCrashRestartTest {
             new InstanceService().stop(plain);
             assertThat(FakeNativeDaemons.STOP_GRACES.get(FakeNativeDaemons.handleOf(plain)))
                 .as("step 1: the stop gave it the default grace").isEqualTo(InstanceKindFields.STOP_GRACE_SECONDS);
+            // 1b. (R17 P5) The words name the grace a stop gives where it is set: the setting's help states that very
+            //     default, and the container tool names the setting, never a number of its own.
+            assertThat(MicrocopyText.say(InstanceKindFields.stopGraceHelp()))
+                .as("step 1b: THE ASSERTION, the setting's help names the default the stop gave")
+                .contains(InstanceKindFields.STOP_GRACE_SECONDS + " seconds when neither the app nor its template");
+            assertThat(MicrocopyText.say(HohenheimMicrocopy.HOHENHEIM.of("mcp_tool_app_docker_container_set")))
+                .as("step 1b: THE ASSERTION, the tool names the setting")
+                .contains("power stop and restart give it stop_grace_seconds").doesNotContain("10 s");
 
             // 2. An app with its own stop command and grace, restarted on a crash: a Stop sends the command, the
             //    workload exits on it, and the daemon's stop carries its grace.

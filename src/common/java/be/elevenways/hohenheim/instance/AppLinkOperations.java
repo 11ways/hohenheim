@@ -21,6 +21,8 @@ import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.List;
+
 /**
  * An app's links to other apps: one app may reach another app of its server on named ports of it, declared and removed
  * by tool (app_link).
@@ -73,9 +75,14 @@ public final class AppLinkOperations {
     public record UnlinkInput(@Nullable Integer reaches) {
     }
 
-    /** What a link answers: the name the app is reached by, its ports, and in effect now or waiting for a deploy. */
+    /**
+     * What a link answers: the name the app is reached by, its ports, and in effect now or waiting for a deploy.
+     *
+     * @param waitsFor the codes of the sides not deployed yet, empty when it is in effect
+     */
     @HawkeyeClass
-    public record Linked(@NonNull String name, @NonNull String ports, boolean inEffect, @NonNull String waitsFor) {
+    public record Linked(@NonNull String name, @NonNull String ports, boolean inEffect,
+                         @NonNull List<String> waitsFor) {
 
         /** @return the name and ports, as a run records an outcome */
         @Override

@@ -743,16 +743,26 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(session.call("delete", Map.of("code", appCode, "with_data", true)).error())
                 .as("step 4: an operator's delete with data is refused him").isTrue();
 
-            // 5. He starts his app, then restarts it: both deploy under the API trigger, said and stored.
+            // 5. He starts his app, then restarts it: both deploy under the API trigger, which is stored and never
+            //    said in the answer, a word of Hohenheim's own (R17 P2).
             for (String action : List.of("start", "restart")) {
                 McpHttpSession.Answer powered = session.call("power", Map.of("code", appCode, "action", action));
                 assertThat(powered.error()).as("step 5: " + powered.text()).isFalse();
-                assertThat(powered.text()).as("step 5: power " + action + " answers the trigger")
-                    .contains("(" + DeployTrigger.API.word() + ")");
+                assertThat(powered.text()).as("step 5: power " + action + " answers its status alone")
+                    .contains("status: " + InstanceModel.STATUS_RUNNING)
+                    .doesNotContain("(" + DeployTrigger.API.word() + ")");
                 assertThat(newestRelease(appId).get(ReleaseOperationModel.TRIGGER))
                     .as("step 5: power " + action + " recorded the API trigger")
                     .isEqualTo(DeployTrigger.API.word());
             }
+            // 5b. (R17 P1) A start of his running app changes nothing: no release is deployed, and the answer says it
+            //     already runs, as a stop of a stopped one says it already is stopped.
+            Object servingBefore = newestRelease(appId).get(ReleaseOperationModel.ID);
+            McpHttpSession.Answer again = session.call("power", Map.of("code", appCode, "action", "start"));
+            assertThat(again.text()).as("step 5b: THE ASSERTION, said to run already")
+                .contains("status: already " + InstanceModel.STATUS_RUNNING);
+            assertThat(newestRelease(appId).get(ReleaseOperationModel.ID)).as("step 5b: THE ASSERTION, no new deploy")
+                .isEqualTo(servingBefore);
 
             // 6. His app's log, the secret it printed masked.
             Row serving = Objects.requireNonNull(ApplicationReleases.ownedServing(appId), "step 6: a release serves");

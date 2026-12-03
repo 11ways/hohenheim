@@ -312,8 +312,15 @@ class InstancePowerOperationsTest {
                     + "still "
                     + "running; try again when it has finished\"}]}");
 
-            // 4. Stop is idempotent on every surface: the API stops a running instance, a second stop answers
-            //    "already stopped" without touching it, and a scheduled stop of a stopped instance succeeds.
+            // 4. Start and stop are idempotent on every surface (R17 P1): a start of the running instance answers
+            //    "already running" and deploys nothing; the API stops it, a second stop answers "already stopped"
+            //    without touching it, and a scheduled stop of a stopped instance succeeds.
+            int deploysBeforeStart = activity(instanceId, HohenheimActivityAction.DEPLOYED);
+            assertThat(api(InstanceOperations.START, tenant, instanceId).value())
+                .as("step 4: THE ASSERTION, a start of a running instance answers already running")
+                .isEqualTo(new PowerResult(InstanceModel.STATUS_RUNNING, null, true));
+            assertThat(activity(instanceId, HohenheimActivityAction.DEPLOYED))
+                .as("step 4: THE ASSERTION, and deployed nothing").isEqualTo(deploysBeforeStart);
             PowerResult stopped = api(InstanceOperations.STOP, tenant, instanceId).value();
             assertThat(stopped).as("step 4: the API stop stopped it")
                 .isEqualTo(new PowerResult(InstanceModel.STATUS_STOPPED, null, false));

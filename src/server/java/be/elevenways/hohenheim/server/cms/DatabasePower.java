@@ -99,9 +99,9 @@ public final class DatabasePower {
     public static final Operation<Row, Void, PowerResult> RESTART_DATABASE = RESTART.database();
 
     static {
-        attach(START, true, (host, call, server) -> DatabaseInstances.start(host, trigger(call)));
+        attach(START, false, (host, call, server) -> DatabaseInstances.start(host, trigger(call)));
         attach(STOP, false, (host, call, server) -> stopped(call, server, DatabaseInstances.stop(host)));
-        attach(RESTART, false, (host, call, server) -> DatabaseInstances.restart(host, trigger(call)));
+        attach(RESTART, true, (host, call, server) -> DatabaseInstances.restart(host, trigger(call)));
     }
 
     private DatabasePower() {
@@ -142,19 +142,21 @@ public final class DatabasePower {
     }
 
     /** Attaches the verb on both records it is offered on. */
-    private static void attach(@NonNull Verb verb, boolean starts, @NonNull Powering powering) {
-        attach(verb.server(), true, starts, powering);
-        attach(verb.database(), false, starts, powering);
+    private static void attach(@NonNull Verb verb, boolean restarts, @NonNull Powering powering) {
+        attach(verb.server(), true, restarts, powering);
+        attach(verb.database(), false, restarts, powering);
     }
 
     /**
-     * Offered on a server or a dedicated database that owns an engine instance not being destroyed; refused, in the
-     * words an app's button reads, where it would do nothing: a start of one that runs, a stop or restart of one that
-     * does not.
+     * Offered on a server or a dedicated database that owns an engine instance not being destroyed. A start of one
+     * that runs and a stop of one that does not answer success, changing nothing, as an app's do; only a restart of
+     * one that does not run is refused, in the words an app's button reads.
+     *
+     * @param restarts whether this is the restart, the one verb refused where it would do nothing
      */
-    private static void attach(@NonNull Operation<Row, Void, PowerResult> operation, boolean server, boolean starts,
+    private static void attach(@NonNull Operation<Row, Void, PowerResult> operation, boolean server, boolean restarts,
                                @NonNull Powering powering) {
-        OperationHandlers.attach(operation)
+        OperationHandlers.Attachment<Row, Void, PowerResult> attached = OperationHandlers.attach(operation)
             .applies(Applicability.batch((rows, access, source) -> {
                 Map<Integer, Row> engines = enginesOf(rows, server);
                 List<Boolean> verdicts = new ArrayList<>(rows.size());
@@ -163,21 +165,16 @@ public final class DatabasePower {
                     verdicts.add(engine != null && !InstanceModel.isTerminating(engine));
                 }
                 return verdicts;
-            }))
-            .availability(Availability.batch((rows, access) -> {
-                Map<Integer, Row> engines = enginesOf(rows, server);
+            }));
+        if (restarts) {
+            attached = attached.availability(Availability.batch((rows, access) -> {
+                Function<Row, @Nullable Microcopy> idle = idle(rows, server, false);
                 List<@Nullable Microcopy> reasons = new ArrayList<>(rows.size());
-                for (Row row : rows) {
-                    Row engine = engines.get(idOf(row, server));
-                    InstanceStatus status = engine == null ? null
-                        : InstanceStatus.forToken(engine.get(InstanceModel.STATUS));
-                    // As an app's buttons judge it: a failed one may start, only a running one stops.
-                    boolean offered = status != null && (starts ? status.startable() : status.stoppable());
-                    reasons.add(offered ? null : HohenheimMicrocopy.INSTANCE.of(starts ? "start_running"
-                        : "power_not_running"));
-                }
+                for (Row row : rows) reasons.add(idle.apply(row));
                 return reasons;
-            }))
+            }));
+        }
+        attached
             .handle(call -> {
                 EngineHost host = server ? EngineHost.ofEngine(call.subject()) : EngineHost.dedicated(call.subject());
                 try {
@@ -196,6 +193,23 @@ public final class DatabasePower {
                     throw new IllegalStateException(unexpected);
                 }
             });
+    }
+
+    /**
+     * As an app's buttons judge it: a failed one may start, only a running one stops or restarts.
+     *
+     * @param starts whether the verb is a start (idle while it runs) or a stop or restart (idle while it does not)
+     * @return per row, the words the verb reads where it would do nothing, else null
+     */
+    private static @NonNull Function<Row, @Nullable Microcopy> idle(@NonNull List<? extends Row> rows, boolean server,
+                                                                    boolean starts) {
+        Map<Integer, Row> engines = enginesOf(rows, server);
+        return row -> {
+            Row engine = engines.get(idOf(row, server));
+            InstanceStatus status = engine == null ? null : InstanceStatus.forToken(engine.get(InstanceModel.STATUS));
+            boolean offered = status != null && (starts ? status.startable() : status.stoppable());
+            return offered ? null : HohenheimMicrocopy.INSTANCE.of(starts ? "start_running" : "power_not_running");
+        };
     }
 
     /** @return per subject id, the engine instance serving it: a server's own, a dedicated database's own */
@@ -290,7 +304,8 @@ public final class DatabasePower {
 
     /**
      * In the record's More menu, as an app's Stop and Restart are; Stop confirmed as a destructive act naming what
-     * loses the server, Restart confirmed as a routine one.
+     * loses the server, Restart confirmed as a routine one. Start and Stop are dead where they would do nothing, as an
+     * app's buttons are: presentation, read once per page, since their call answers success there.
      */
     private static @NonNull List<PanelAction<Row>> actions(@NonNull Operation<Row, Void, PowerResult> start,
                                                           @NonNull Operation<Row, Void, PowerResult> stop,
@@ -307,11 +322,13 @@ public final class DatabasePower {
                     CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE_ENGINE.of("power_started")
                         .withArg("name", named.apply(request.subject()))))
                 .inlineInRow(false)
+                .disabledWhenAmong((rows, access) -> idle(rows, server, true))
                 .build(),
             PanelAction.<Row, PowerResult>places(stop, ActionPlacement.ROW, (request, result) ->
                     CmsActionResult.refreshWithToast(HohenheimMicrocopy.DATABASE_ENGINE.of("power_stopped")
                         .withArg("name", named.apply(request.subject()))))
                 .inlineInRow(false)
+                .disabledWhenAmong((rows, access) -> idle(rows, server, false))
                 .inDestructiveTail(false)
                 .confirmation(stopping)
                 .dynamicConfirmation(row -> stopping.withBody(losing(row, server).confirm(scope, named.apply(row))))

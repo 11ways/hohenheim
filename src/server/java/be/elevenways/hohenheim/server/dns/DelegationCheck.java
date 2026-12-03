@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeSet;
 
 /**
@@ -171,21 +172,36 @@ public final class DelegationCheck {
      *         server answered
      */
     @Nullable Map<String, List<InetSocketAddress>> delegationOf(@NonNull Name origin) {
+        return delegationOf(origin, new ArrayList<>());
+    }
+
+    /**
+     * {@link #delegationOf(Name)}, saying why when no parent server answered.
+     *
+     * @param unanswered receives a line naming what did not answer, when nothing did
+     */
+    @Nullable Map<String, List<InetSocketAddress>> delegationOf(@NonNull Name origin, @NonNull List<String> unanswered) {
         List<InetSocketAddress> parents;
         try {
             parents = this.lookup.parentNameservers(origin);
         }
         catch (Exception e) {
-            parents = List.of();
+            unanswered.add(plain(origin) + ": "
+                + Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName()));
+            return null;
         }
         Message referral = null;
+        List<String> silent = new ArrayList<>();
         for (InetSocketAddress parent : parents) {
             referral = query(parent, origin, Type.NS);
             if (referral != null) {
                 break;
             }
+            silent.add(parent.getAddress().getHostAddress());
         }
         if (referral == null) {
+            unanswered.add(plain(origin) + ": " + (parents.isEmpty() ? "no server above it was found"
+                : "the servers above it did not answer (" + String.join(", ", silent) + ")"));
             return null;
         }
         // The parent answers a delegation as a referral (AUTHORITY) or, when it also hosts

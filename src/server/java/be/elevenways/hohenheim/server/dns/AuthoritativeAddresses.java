@@ -28,9 +28,9 @@ import java.util.TreeSet;
  *
  * AIDEV-NOTE: never a cache. A recursive resolver keeps an old record for its TTL (the Feeny move of 2026-12-02: two
  * minutes after both nameservers answered the new address, the host's resolver still held the old one for 7200 s), so
- * a decision about where a name points NOW asks the servers that make that answer. Only the discovery of the parent's
- * servers rides the system resolver, as the delegation check's does. A CNAME is followed to its target, at most
- * {@link #MAX_ALIASES} times.
+ * a decision about where a name points NOW asks the servers that make that answer. The parent's servers are found by
+ * walking down from the root servers (SystemDelegationLookup), never through the host's resolver. A CNAME is followed
+ * to its target, at most {@link #MAX_ALIASES} times.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -62,10 +62,11 @@ public final class AuthoritativeAddresses {
     /**
      * What the name's nameservers answered.
      *
-     * @param zone    the zone holding the name, null when no delegation for it was found
-     * @param answers every delegated server's answer, in the parent's order
+     * @param zone       the zone holding the name, null when no delegation for it was found
+     * @param answers    every delegated server's answer, in the parent's order
+     * @param unanswered when no zone was found, what did not answer on the way, one line per level
      */
-    public record Asked(@Nullable String zone, @NonNull List<Answer> answers) {
+    public record Asked(@Nullable String zone, @NonNull List<Answer> answers, @NonNull List<String> unanswered) {
 
         /**
          * @return the one answer every delegated server gave, null when they differ or any of them gave none: what a
@@ -85,11 +86,13 @@ public final class AuthoritativeAddresses {
             return agreed;
         }
 
-        /** @return every server's answer in one line, what a refusal shows */
+        /** @return every server's answer in one line, what a refusal shows; without a zone, what did not answer */
         public @NonNull String said() {
             List<String> lines = new ArrayList<>();
             for (Answer answer : this.answers) lines.add(answer.line());
-            return lines.isEmpty() ? "no nameserver is delegated for it" : String.join("; ", lines);
+            if (!lines.isEmpty()) return String.join("; ", lines);
+            return this.unanswered.isEmpty() ? "no zone holding it is delegated from the root servers"
+                : "no nameserver of it could be asked: " + String.join("; ", this.unanswered);
         }
     }
 
@@ -104,7 +107,7 @@ public final class AuthoritativeAddresses {
     public static @NonNull Asked of(@NonNull String hostname) {
         DelegationCheck delegations = new DelegationCheck(DelegationLookup.SEAM.require());
         Name name = nameOf(hostname);
-        Asked asked = new Asked(null, List.of());
+        Asked asked = new Asked(null, List.of(), List.of());
         for (int hop = 0; name != null && hop <= MAX_ALIASES; hop++) {
             asked = askAbout(delegations, name);
             Answer agreed = asked.agreed();
@@ -125,8 +128,9 @@ public final class AuthoritativeAddresses {
      */
     private static @NonNull Asked askAbout(@NonNull DelegationCheck delegations, @NonNull Name name) {
         Name candidate = name;
+        List<String> unanswered = new ArrayList<>();
         while (candidate.labels() > 1) {
-            Map<String, List<InetSocketAddress>> servers = delegations.delegationOf(candidate);
+            Map<String, List<InetSocketAddress>> servers = delegations.delegationOf(candidate, unanswered);
             if (servers != null && !servers.isEmpty()) {
                 List<Answer> answers = new ArrayList<>();
                 for (Map.Entry<String, List<InetSocketAddress>> server : servers.entrySet()) {
@@ -134,11 +138,11 @@ public final class AuthoritativeAddresses {
                         ? delegations.addressesOf(server.getKey()) : server.getValue();
                     answers.add(answerOf(server.getKey(), addresses, name));
                 }
-                return new Asked(plain(candidate), List.copyOf(answers));
+                return new Asked(plain(candidate), List.copyOf(answers), List.of());
             }
             candidate = new Name(candidate, 1);
         }
-        return new Asked(null, List.of());
+        return new Asked(null, List.of(), List.copyOf(unanswered));
     }
 
     /** @return the first authoritative answer one of the server's addresses gives for the name's A and AAAA */

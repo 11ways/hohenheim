@@ -558,7 +558,8 @@ public final class DatabaseInstances {
 
     /**
      * Starts the engine instance a host record owns through the instance funnel, as its owner, and answers once the
-     * engine serves: a container that merely runs is no started database server.
+     * engine serves: a container that merely runs is no started database server. A running one stays as it is and
+     * answers success, as an app's start does ({@link InstanceService#unlessAlready}).
      *
      * @return the engine instance's stored status afterwards, and the trigger it started on
      * @throws Exception the funnel's refusal in its words, before anything changed; an engine that never served
@@ -566,8 +567,13 @@ public final class DatabaseInstances {
     public static InstanceOperations.@NonNull PowerResult start(@NonNull EngineHost host,
                                                                  @NonNull DeployTrigger trigger) throws Exception {
         int instanceId = poweredInstance(host);
-        OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(),
-            () -> new InstanceService().start(instanceId, trigger));
+        InstanceService service = new InstanceService();
+        boolean ran = OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(),
+            () -> service.unlessAlready(instanceId, InstanceModel.STATUS_RUNNING,
+                () -> service.start(instanceId, trigger)));
+        if (!ran) {
+            return InstanceOperations.PowerResult.already(InstanceModel.STATUS_RUNNING);
+        }
         awaitServing(host, instanceId);
         return new InstanceOperations.PowerResult(InstanceOperationHandlers.storedStatus(instanceId), trigger.word(),
             false);
@@ -575,20 +581,17 @@ public final class DatabaseInstances {
 
     /**
      * Stops the engine instance a host record owns through the instance funnel, as its owner; a stopped one stays as
-     * it is and answers success.
+     * it is and answers success, as an app's stop does ({@link InstanceService#unlessAlready}).
      *
      * @return the engine instance's stored status afterwards
      */
     public static InstanceOperations.@NonNull PowerResult stop(@NonNull EngineHost host) throws Exception {
         int instanceId = poweredInstance(host);
-        if (InstanceModel.STATUS_STOPPED.equals(InstanceOperationHandlers.storedStatus(instanceId))) {
-            return new InstanceOperations.PowerResult(InstanceModel.STATUS_STOPPED, null, true);
-        }
-        OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(), () -> {
-            new InstanceService().stop(instanceId);
-            return null;
-        });
-        return new InstanceOperations.PowerResult(InstanceOperationHandlers.storedStatus(instanceId), null, false);
+        InstanceService service = new InstanceService();
+        boolean ran = OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(),
+            () -> service.unlessAlready(instanceId, InstanceModel.STATUS_STOPPED, () -> service.stop(instanceId)));
+        return ran ? new InstanceOperations.PowerResult(InstanceOperationHandlers.storedStatus(instanceId), null, false)
+            : InstanceOperations.PowerResult.already(InstanceModel.STATUS_STOPPED);
     }
 
     /**

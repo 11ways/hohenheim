@@ -208,33 +208,39 @@ public final class HostnameReach {
     /**
      * Where the name's own nameservers say it points.
      *
-     * @param reach     the agreed answer judged as {@link #of} judges one, or null when it is not settled
+     * @param reach     the agreed answer judged as {@link #of} judges one, or null when it is not settled: the servers
+     *                  differ, one is silent, or none could be asked
      * @param asked     what each nameserver answered, null when nothing was asked
+     * @param declared  whether this host declares a public address ({@link Reach#declared})
      */
-    public record AtSource(@Nullable Reach reach, AuthoritativeAddresses.@Nullable Asked asked) {
+    public record AtSource(@Nullable Reach reach, AuthoritativeAddresses.@Nullable Asked asked, boolean declared) {
     }
 
     /**
      * Where {@code hostname} points NOW, by its own nameservers ({@link AuthoritativeAddresses}): the answer a decision
-     * acts on. A host that declares no public address refuses nothing on reach, so nothing is asked for it.
+     * acts on ({@link OrderPreCheck}). A host with no public address declared or held has nothing to compare an
+     * answer with, so nothing is asked for it: the name reads UNKNOWN.
      *
      * @return the agreed answer judged against this host's addresses; unsettled (no reach) when the servers that
-     *     answered disagree or none answered
+     *     answered disagree, one of them is silent, or no server of the name could be asked
      */
     public static @NonNull AtSource atSource(@NonNull String hostname) {
         Own own = ownAddresses();
-        if (!own.declared()) {
-            return new AtSource(new Reach(Verdict.UNKNOWN, List.of(), false), null);
+        if (!own.comparable()) {
+            return new AtSource(new Reach(Verdict.UNKNOWN, List.of(), own.declared()), null, own.declared());
         }
         AuthoritativeAddresses.Asked asked = AuthoritativeAddresses.of(hostname);
         if (asked.zone() == null) {
-            return new AtSource(new Reach(Verdict.UNRESOLVED, List.of(), true), asked);
+            // The root servers delegate no zone holding it: it does not exist. Silent servers on the way settle
+            // nothing.
+            return new AtSource(asked.unanswered().isEmpty()
+                ? new Reach(Verdict.UNRESOLVED, List.of(), own.declared()) : null, asked, own.declared());
         }
         AuthoritativeAddresses.Answer agreed = asked.agreed();
         if (agreed == null || agreed.addresses() == null || agreed.alias() != null) {
-            return new AtSource(null, asked);
+            return new AtSource(null, asked, own.declared());
         }
-        return new AtSource(judged(agreed.addresses(), own), asked);
+        return new AtSource(judged(agreed.addresses(), own), asked, own.declared());
     }
 
     /** @return the verdict for a name resolving to these addresses, against this host's own */

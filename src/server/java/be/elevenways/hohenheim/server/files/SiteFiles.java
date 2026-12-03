@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.BlastThread;
@@ -19,6 +20,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.home.ReadThroughStorage;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import be.elevenways.zenit.server.storage.StorageAdapter;
+import be.elevenways.zenit.server.storage.StorageException;
 import be.elevenways.zenit.server.storage.StoredObject;
 import be.elevenways.zenit.server.storage.StorageReadings;
 import be.elevenways.zenit.server.storage.StorageRoom;
@@ -33,6 +35,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -80,6 +83,7 @@ public final class SiteFiles {
 
     static {
         SiteModel.SCHEMA.addBeforeValidateHook(SiteFiles::refuseLimitBelowUse);
+        SiteModel.SCHEMA.addBeforeRemoveHook(context -> context.eachDoomedRow(SiteFiles::removeAllOf));
     }
 
     private SiteFiles() {
@@ -389,5 +393,50 @@ public final class SiteFiles {
     /** Forgets the counted usage of a site whose files changed. */
     static void forget(int siteId) {
         USAGE.remove(siteId);
+    }
+
+    /**
+     * Removes every file a site keeps, from each storage it reads them from, once its row is removed for good; a trashed
+     * site keeps them, so its restore brings them back.
+     *
+     * AIDEV-NOTE: two steps, so a purge never loses files while the site survives: before the row goes, each storage is
+     * listed, and one that cannot be read refuses the purge in words with nothing removed (R17 P6: never "deleted for
+     * good" with files left on disk); the files are removed only once the purge commits, as storage deletes cannot roll
+     * back with it. A removal failing after the commit is logged with the storage and the folder. A storage this host
+     * no longer knows by name is skipped: nothing kept there is reachable from here.
+     *
+     * @throws Violations {@code site_files_remove_failed}
+     */
+    private static void removeAllOf(@NonNull Row site) {
+        int siteId = site.get(SiteModel.ID);
+        Map<StorageAdapter, List<String>> doomed = new LinkedHashMap<>();
+        for (String name : readStorageNamesOf(RawValues.map(site.get(SiteModel.SETTINGS)))) {
+            StorageAdapter storage;
+            try {
+                storage = storageNamed(name);
+            } catch (Violations unknown) {
+                continue;
+            }
+            try {
+                doomed.put(storage, List.copyOf(storage.list(keysOf(siteId))));
+            } catch (StorageException failed) {
+                Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_remove_failed")
+                    .withArg("storage", name));
+                refused.initCause(failed);
+                throw refused;
+            }
+        }
+        Models.get(SiteModel.class).getResolvedDatasource().afterCommit(() -> {
+            doomed.forEach((storage, keys) -> {
+                try {
+                    for (String key : keys) storage.deleteIfExists(key);
+                    storage.deleteFolder(prefixOf(siteId));
+                } catch (StorageException failed) {
+                    Blast.log("SITE FILES: the files of purged site", siteId, "could not all be removed from",
+                        prefixOf(siteId) + ":", failed.getMessage());
+                }
+            });
+            forget(siteId);
+        });
     }
 }

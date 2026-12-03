@@ -17,7 +17,7 @@ import be.elevenways.hohenheim.server.tls.CertificateAuthority;
 import be.elevenways.hohenheim.server.tls.CommandDnsTxtPublisher;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
-import be.elevenways.hohenheim.server.tls.HostnameReach;
+import be.elevenways.hohenheim.server.tls.OrderPreCheck;
 import be.elevenways.hohenheim.server.tls.SigningRequest;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -62,19 +62,20 @@ public final class CertificateOperationHandlers {
     static {
         OperationHandlers.attach(CertificateOperations.REQUEST).authorize(admin())
             .availability((none, access) -> letsEncryptUnavailable())
-            .handle(call -> order(require(call.input()), call.subjectAccess(), null));
+            .handle(call -> order(require(call.input()), call.subjectAccess(), null, OrderPreCheck.Placement.ASKED));
         OperationHandlers.attach(CertificateOperations.REQUEST_FOR_DOMAIN).authorize(admin())
             .applies(Applicability.batch((domains, access, source) -> certifiable(domains)))
             .availability((domain, access) -> letsEncryptUnavailable())
             .patchBase((domain, access) -> CertificateOperations.prefilledOrder(Objects.requireNonNull(domain)))
-            .handle(call -> order(require(call.input()), call.subjectAccess(), null));
+            .handle(call -> order(require(call.input()), call.subjectAccess(), null, OrderPreCheck.Placement.ASKED));
         OperationHandlers.attach(CertificateOperations.REISSUE).authorize(admin())
             // A requester-held certificate re-orders only from a new signing request of its requester's.
             .applies(cert -> CertificateModel.PROVIDER_LETSENCRYPT.equals(cert.get(CertificateModel.PROVIDER))
                 && CertificateModel.keyHeldHere(cert))
             .availability((cert, access) -> letsEncryptUnavailable())
             .patchBase((cert, access) -> CertificateOperations.reorderOf(Objects.requireNonNull(cert)))
-            .handle(call -> order(require(call.input()), call.subjectAccess(), call.subject()));
+            .handle(call -> order(require(call.input()), call.subjectAccess(), call.subject(),
+                OrderPreCheck.Placement.ASKED));
         OperationHandlers.attach(CertificateOperations.CONTINUE_DNS).authorize(admin())
             .applies(cert -> {
                 ProxyServer proxy = ServerMain.getProxyServer();
@@ -187,12 +188,13 @@ public final class CertificateOperationHandlers {
      * {@link #finishManual}), and so do the signing-request orders and their HTTP API routes, whose route limit
      * (hh_certificate_order) only bounds how often they are asked.
      *
+     * @param placement who places it: a person's order, or Hohenheim's own for a new address ({@link OrderPreCheck})
      * @return the certificate row the order wrote
      * @throws Violations a refusal the input form shows, the typed values kept
      * @throws DomainRefusal {@link ZenitRefusalReason#RATE_LIMITED} when the caller's orders of the hour are spent
      */
     static int order(CertificateOperations.@NonNull Order order, @NonNull AccessContext access,
-                     @Nullable Row reissue) {
+                     @Nullable Row reissue, OrderPreCheck.@NonNull Placement placement) {
         refuseSpentBudget(access);
         String email = trimmed(order.email());
         if (!Email.instance().validate(email, ValidationContext.of("email")).isValid()) {
@@ -234,7 +236,7 @@ public final class CertificateOperationHandlers {
             throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("proxy_unavailable"));
         }
         if (!dns) {
-            refuseUnreachable(hostnames);
+            refuseUnreachable(hostnames, placement);
         }
 
         var requester = CertificateAuthority.Requester.of(access);
@@ -432,7 +434,7 @@ public final class CertificateOperationHandlers {
             throw Violations.ofField(SIGNING_REQUEST_FIELD, null, refusal.sentence());
         }
         if (!dns) {
-            refuseUnreachable(hostnames);
+            refuseUnreachable(hostnames, OrderPreCheck.Placement.ASKED);
         }
         return new Prepared(request, challenge, proxy.getAcmeService());
     }
@@ -516,44 +518,19 @@ public final class CertificateOperationHandlers {
     }
 
     /**
-     * HTTP-01 needs each name to reach this proxy: refuse before an order a name its own nameservers say points
-     * elsewhere, or about which they do not agree. Nothing is spent: the order budget is spent only once the CA is
-     * asked.
+     * HTTP-01 needs each name to reach this proxy: refuse before an order a name the pre-check ({@link OrderPreCheck})
+     * does not let through. Nothing is spent: the order budget is spent only once the CA is asked.
      *
      * AIDEV-NOTE: the name's OWN nameservers are asked (HostnameReach.atSource), never the host's caching resolver:
      * on Feeny (2026-12-02) a name both nameservers already answered with Feeny's address was refused for the old one
      * its resolver kept for the record's TTL.
      */
-    private static void refuseUnreachable(@NonNull List<String> hostnames) {
-        for (String hostname : hostnames) {
-            HostnameReach.AtSource source = HostnameReach.atSource(hostname);
-            Microcopy unreachable = source.reach() != null ? unreachable(hostname, source.reach())
-                : HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("nameservers_unsettled")
-                    .withArg("hostname", hostname)
-                    .withArg("answers", Objects.requireNonNull(source.asked(), "an unsettled answer was asked").said());
-            if (unreachable != null) {
-                throw refused(unreachable);
-            }
+    private static void refuseUnreachable(@NonNull List<String> hostnames,
+                                          OrderPreCheck.@NonNull Placement placement) {
+        Microcopy unreachable = OrderPreCheck.refusal(hostnames, placement);
+        if (unreachable != null) {
+            throw refused(unreachable);
         }
-    }
-
-    /**
-     * THE rule of the HTTP-01 pre-check: why an order for the name is refused from where it points, null when it is
-     * not.
-     */
-    static @Nullable Microcopy unreachable(@NonNull String hostname, HostnameReach.@NonNull Reach reach) {
-        return switch (reach.verdict()) {
-            // Refused only where a public address is DECLARED, the basis this pre-check always had: a held one may
-            // sit behind a CDN or a floating address that still forwards the challenge (Reach#declared).
-            case POINTS_ELSEWHERE -> reach.declared() ? HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR
-                .of("does_not_point_here").withArg("hostname", hostname)
-                .withArg("addresses", String.join(", ", reach.addresses())) : null;
-            case UNRESOLVED -> reach.declared() ? HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR
-                .of("does_not_resolve").withArg("hostname", hostname) : null;
-            // of() waits for the resolver, so CHECKING and NOT_CHECKED never come from it; nobody is refused on
-            // them either way.
-            case POINTS_HERE, UNKNOWN, CHECKING, NOT_CHECKED -> null;
-        };
     }
 
     private static CertificateOperations.@NonNull Order require(CertificateOperations.@Nullable Order order) {

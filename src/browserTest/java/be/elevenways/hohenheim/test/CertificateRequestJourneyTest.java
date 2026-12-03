@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.cms.CertificateOperations;
 import be.elevenways.hohenheim.server.dns.DelegationLookup;
+import be.elevenways.hohenheim.server.dns.SystemDelegationLookup;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.tls.AcmeProblem;
 import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
@@ -27,6 +28,7 @@ import be.elevenways.zenit.test.support.OutboundFixture;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.xbill.DNS.SimpleResolver;
 
 import java.net.http.HttpResponse;
 import java.util.Arrays;
@@ -75,6 +77,7 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
         FakeNameserver ns1 = null;
         FakeNameserver ns2 = null;
         FakeNameserver parent = null;
+        FakeNameserver stub = null;
         try {
             // 1. Let's Encrypt is switched off: the certificate list offers the request dead, with the reason, and a
             //    submit is refused before anything is written.
@@ -150,6 +153,28 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
             // 2e. THE ASSERTION of the budget: none of these refusals spent an order, so the last one is still there.
             assertThat(CertificateOrderBudget.spent(operator)).as("step 2e: an order is still left").isNull();
 
+            // 2f. B1: the production lookup walks the delegation down from the servers it starts at, recursion off,
+            //     beside a resolver that answers no name at all, single-label ones included (systemd-resolved's stub
+            //     answers "no such name" for "org."): the zone and its nameservers are still found, and a name they hold
+            //     no address for is refused naming each server's answer.
+            ns2 = FakeNameserver.startedOn("127.0.0.2", ns1.port());
+            for (FakeNameserver ns : List.of(ns1, ns2)) {
+                ns.serveAddresses("request-journey.test", 4, Map.of(elsewhereName, "198.51.100.7"));
+            }
+            stub = FakeNameserver.started();
+            DelegationLookup.SEAM.install(new SystemDelegationLookup(List.of(parent.address()), ns1.port(),
+                new SimpleResolver(stub.address())));
+            HttpResponse<String> walked = request(elsewhereName);
+            assertThat(walked.body()).as("step 2f: found by the walk, where it points")
+                .contains(elsewhereName + " does not point here yet, it points to 198.51.100.7");
+            String goneName = "gone.request-journey.test";
+            HttpResponse<String> gone = request(goneName);
+            assertThat(gone.statusCode()).as("step 2f: refused as input").isEqualTo(422);
+            assertThat(gone.body()).as("step 2f: naming each nameserver's answer")
+                .contains(goneName + " does not resolve yet: ns1.request-journey.test: no address;"
+                    + " ns2.request-journey.test: no address.");
+            assertThat(CertificateOrderBudget.spent(operator)).as("step 2f: still nothing spent").isNull();
+
             // 3. A certificate with no manual DNS-01 order waiting offers no "Verify DNS", and says so.
             Row issued = Models.get(CertificateModel.class).createEmptyRow();
             issued.set(CertificateModel.NICE_NAME, "request-journey-issued");
@@ -180,7 +205,7 @@ class CertificateRequestJourneyTest extends HohenheimTestBase {
             servers.save(local);
             DelegationLookup.SEAM.restoreInstalled(lookupWas);
             RateLimitMiddleware.limiter().clear();
-            for (FakeNameserver ns : Arrays.asList(ns1, ns2, parent)) {
+            for (FakeNameserver ns : Arrays.asList(ns1, ns2, parent, stub)) {
                 if (ns != null) ns.stop();
             }
         }

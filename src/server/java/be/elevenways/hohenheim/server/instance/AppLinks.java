@@ -223,7 +223,7 @@ public final class AppLinks {
                 .withArg("reason", HohenheimViolations.reasonOf(failed)));
         }
         return new AppLinkOperations.Linked(nameOf(reachedId), String.join(" ", ports), waiting.isEmpty(),
-            String.join(", ", waiting));
+            List.copyOf(waiting));
     }
 
     /**

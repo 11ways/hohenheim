@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.server.tls.AcmeProblem;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.tls.CertificatePem;
 import be.elevenways.hohenheim.server.tls.CertificateStore;
@@ -580,11 +581,14 @@ public final class CertificateParts {
             : CmsSupport.resolvedTextOrDefault(failure));
         Integer errors = row.get(CertificateModel.ERROR_COUNT);
         values.put(CertificateModel.ERROR_COUNT.getName(), errors != null ? errors : 0);
-        // "Not scheduled" beside an enabled auto-renew read like a fault; the absence
-        // sentence says what the schedule will DO, which depends on the switch.
+        // "Not scheduled" beside an enabled auto-renew read like a fault; the absence sentence says what the schedule
+        // will DO, which depends on the switch, and on a failure no retry changes.
+        boolean renews = Boolean.TRUE.equals(row.get(CertificateModel.AUTO_RENEW));
+        RenewalFailure lastFailure = RenewalFailure.of(row);
         values.put(NEXT_ATTEMPT_DISPLAY.getName(), instantText(row.get(CertificateModel.NEXT_ATTEMPT_AT),
-            copy(Boolean.TRUE.equals(row.get(CertificateModel.AUTO_RENEW)) ? "next_attempt_auto"
-                    : "next_attempt_manual")));
+            copy(renews ? "next_attempt_auto" : lastFailure != null
+                && !AcmeProblem.of(lastFailure.reason()).retriedByItself() ? "next_attempt_not_retried"
+                : "next_attempt_manual")));
         return values;
     }
 

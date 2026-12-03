@@ -46,6 +46,18 @@ public enum AcmeProblem {
         return OTHER;
     }
 
+    /**
+     * Whether a certificate that failed this way tries again by itself: one Let's Encrypt refuses by its policy never
+     * does, since no retry changes a policy; every other failure retries on the renewal backoff, which waits at least
+     * half an hour, within the CA's own limit of 5 failed validations of a name an hour.
+     */
+    public boolean retriedByItself() {
+        return switch (this) {
+            case UNAUTHORIZED, CONNECTION, DNS, RATE_LIMITED, CAA, INCORRECT_RESPONSE, OTHER -> true;
+            case REJECTED_IDENTIFIER -> false;
+        };
+    }
+
     /** @return the admin's sentence for the failure, never its raw text */
     public static @NonNull Microcopy sentenceFor(@Nullable String failure) {
         String key = switch (of(failure)) {

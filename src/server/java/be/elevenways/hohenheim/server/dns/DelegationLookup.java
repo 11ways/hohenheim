@@ -8,10 +8,9 @@ import java.net.InetSocketAddress;
 import java.util.List;
 
 /**
- * How a delegation check finds the servers it must ask: the parent zone's nameservers and
- * the addresses behind a delegated NS name that came without glue. Production resolves
- * through the system resolver ({@link SystemDelegationLookup}); a test points both at
- * loopback listeners.
+ * How a delegation check finds the servers it must ask: the parent zone's nameservers and the addresses behind a
+ * delegated NS name that came without glue. Production walks down from the root servers
+ * ({@link SystemDelegationLookup}); a test points both at loopback listeners.
  */
 public interface DelegationLookup {
 
@@ -20,8 +19,9 @@ public interface DelegationLookup {
         SystemDelegationLookup.INSTANCE);
 
     /**
-     * @return the parent zone's authoritative nameservers for {@code zone}, empty when the
-     *         parent could not be found
+     * @return the parent zone's authoritative nameservers for {@code zone}, or the servers of the zone holding it when
+     *         it is no delegation; empty when the parent could not be found
+     * @throws Exception naming what did not answer, when the walk to the parent found nothing that did
      */
     @NonNull List<InetSocketAddress> parentNameservers(@NonNull Name zone) throws Exception;
 

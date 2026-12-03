@@ -57,9 +57,12 @@ final class HohenheimAppNetworkTools {
             .line("linked: reached as " + linked.name() + " on " + linked.ports() + "; the name stays the same over"
                 + " every deploy of either app, so a setting may keep it")
             .line(context.access().text(HohenheimMicrocopy.INSTANCE.of("app_link_open_said")));
+        // The sides not deployed yet are one app or two: the verb agrees with them (R17 P9).
+        List<String> waits = linked.waitsFor();
         return linked.inEffect()
             ? response.line("in effect now: both apps joined the link, no deploy needed")
-            : response.line("takes effect when " + linked.waitsFor() + " is deployed; nothing else to redeploy");
+            : response.line("takes effect when " + String.join(", ", waits) + (waits.size() == 1 ? " is" : " are")
+                + " deployed; nothing else to redeploy");
     }
 
     /** What a removal says: the reach is closed. */

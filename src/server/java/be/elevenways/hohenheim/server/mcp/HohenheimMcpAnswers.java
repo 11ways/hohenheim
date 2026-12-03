@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.AddressWrites;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.CertificateParts;
@@ -17,6 +18,7 @@ import be.elevenways.hohenheim.server.cms.SitePortMoves;
 import be.elevenways.hohenheim.server.cms.SiteRegistrationTokens;
 import be.elevenways.hohenheim.server.game.GameAsk;
 import be.elevenways.hohenheim.server.game.GameAsks;
+import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
 import be.elevenways.hohenheim.site.SitePortsMoved;
 import be.elevenways.hohenheim.source.GitProviderOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -52,10 +54,14 @@ final class HohenheimMcpAnswers {
     private HohenheimMcpAnswers() {
     }
 
-    /** The app's stored status after a start, stop or restart, and whether it already was so. */
+    /**
+     * The app's stored status after a start, stop or restart, or that it already was so; never the trigger the
+     * schedule step records, a word of Hohenheim's own (R17 P2).
+     */
     static @NonNull McpResponse power(@NonNull McpToolContext context,
                                       InstanceOperations.@Nullable PowerResult result) {
-        return McpResponse.create().line("status: " + (result == null ? "unknown" : result.toString()));
+        if (result == null) return McpResponse.create().line("status: unknown");
+        return McpResponse.create().line("status: " + (result.unchanged() ? "already " : "") + result.status());
     }
 
     /**
@@ -224,8 +230,11 @@ final class HohenheimMcpAnswers {
         Row address = key == null ? null : Models.get(SiteDomainModel.class).findById(key);
         if (address == null) return response;
         String code = RecordCodes.code(SiteDomainModel.MODEL_ID, String.valueOf(key), context.access());
-        return response.line(context.text().words(AddressWrites.httpsSaid(address,
+        response.line(context.text().words(AddressWrites.httpsSaid(address,
             Objects.requireNonNullElse(code, String.valueOf(key)), context.access())));
+        // An administrator's hostname_set places the address's order: what is left of the hour is said after it.
+        return HohenheimAccess.isAdmin(context.access())
+            ? response.line(context.text().words(CertificateOrderBudget.standing(context.access()))) : response;
     }
 
     /**
@@ -269,8 +278,8 @@ final class HohenheimMcpAnswers {
     }
 
     /**
-     * The certificate an order wrote, by its code, and the TXT records a manual DNS order waits for: published with
-     * dns_record_set, certificate_renew then finishes it.
+     * The certificate an order wrote, by its code, the caller's orders of the hour as they stand after it, and the TXT
+     * records a manual DNS order waits for: published with dns_record_set, certificate_renew then finishes it.
      */
     static @NonNull McpResponse ordered(@NonNull McpToolContext context, @Nullable Integer certificateId) {
         McpResponse response = McpResponse.create();
@@ -278,6 +287,7 @@ final class HohenheimMcpAnswers {
         String key = String.valueOf(certificateId);
         String code = RecordCodes.codes(CertificateModel.MODEL_ID, List.of(key), context.access()).get(key);
         response.line(code == null ? key : code);
+        response.line(context.text().words(CertificateOrderBudget.standing(context.access())));
         List<String> waiting = CertificateParts.waitingDnsRecords(certificateId);
         if (waiting.isEmpty()) return response;
         response.untrusted("txt_records", String.join("\n", waiting));

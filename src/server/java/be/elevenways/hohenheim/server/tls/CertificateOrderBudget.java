@@ -68,6 +68,17 @@ public final class CertificateOrderBudget {
         return wait == null ? null : spentWords(wait);
     }
 
+    /**
+     * @return the caller's orders as they stand, in one line: how many of the hour are left and that the next is
+     *     possible now, or, with none left, when it is
+     */
+    public static @NonNull Microcopy standing(@NonNull AccessContext access) {
+        CallerBudgets.Standing standing = CallerBudgets.standing(of(access), access);
+        return standing.left() == 0 ? spentWords(standing.nextIn())
+            : HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("order_budget_left").withArg("left", standing.left())
+                .withArg("of", standing.of());
+    }
+
     private static @NonNull Microcopy spentWords(@NonNull Duration wait) {
         return HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("order_budget_spent")
             .withArg("wait", wait.isZero() ? Duration.ofSeconds(1) : wait);

@@ -741,11 +741,16 @@ public final class InstanceOperations {
      *
      * @param status    the instance's stored status afterwards
      * @param trigger   the deploy trigger's recorded word, null when nothing was deployed
-     * @param unchanged true when the instance already was in the asked state and nothing ran (a stopped instance's
-     *                  stop)
+     * @param unchanged true when the instance already was in the asked state and nothing ran (a running one's start, a
+     *                  stopped one's stop)
      */
     @HawkeyeClass
     public record PowerResult(@NonNull String status, @Nullable String trigger, boolean unchanged) {
+
+        /** @return the answer of a verb asked of an instance already {@code status}, for which nothing ran */
+        public static @NonNull PowerResult already(@NonNull String status) {
+            return new PowerResult(status, null, true);
+        }
 
         /** @return the schedule step's recorded outcome: the status, how it was reached, or that it already was */
         @Override

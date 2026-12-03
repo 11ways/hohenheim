@@ -4,15 +4,16 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.CertificateModel;
-import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.tls.AcmeService;
 import be.elevenways.hohenheim.server.tls.CertificateAuthority;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -35,6 +36,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -48,11 +50,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A new address gets its certificate as the "Put online" wizard gives one, by hostname_set and by the panel's own
  * "Add address" form alike, through the wizard's orderer against the fake CA: ordered by default and then HTTPS works,
  * none for "Not now", each said in the toast or the answer; a person who manages the site but is no administrator
- * gets the address and no certificate, as the wizard gives him no address at all.
+ * gets the address and no certificate, as the wizard gives him no address at all; a name that does not point here, or
+ * one the CA refuses by its policy, never keeps reaching the CA.
  *
  * AIDEV-NOTE: the proxy runs for real with HTTPS on a free port, so "works" is the handshake's own answer
  * (CertificateCoverage.handshakeNames); a first certificate is ordered before step 1 so HTTPS terminates from then
- * on. The local host declares no public address while this runs, so the order's reach pre-check refuses nothing.
+ * on. The zone's own nameserver points the names at the address the local host declares (PointedNames): an order
+ * Hohenheim places by itself needs that (OrderPreCheck).
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -68,23 +72,20 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
         Boolean letsEncrypt = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED);
         String directory = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL);
         String email = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_EMAIL);
-        Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
-        String ipv4 = local.get(HostModel.PUBLIC_IPV4);
-        String ipv6 = local.get(HostModel.PUBLIC_IPV6);
         List<String> hostnames = new ArrayList<>();
         Row site = null;
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTPS_PORT, 0);
         ProxyServer proxy = ProxyTestSupport.startProxy();
         ServerMain.adoptProxyServer(proxy);
-        try (FakeAcmeServer ca = new FakeAcmeServer()) {
+        try (FakeAcmeServer ca = new FakeAcmeServer(); PointedNames names = new PointedNames(zone, "203.0.113.30")) {
             ca.validateHttpWith((token, identifier) ->
                 proxy.getAcmeService().getChallengeResponse(token, identifier) != null);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, true);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, ca.directoryUrl());
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_EMAIL, "acme-test@example.com");
-            local.set(HostModel.PUBLIC_IPV4, null);
-            local.set(HostModel.PUBLIC_IPV6, null);
-            Models.get(HostModel.class).save(local);
+            String typo = "typo." + zone;
+            names.point(List.of("tool." + zone, "panel." + zone, "later." + zone, "his." + zone, "policy." + zone),
+                Map.of(typo, "198.51.100.9"));
             RateLimitMiddleware.limiter().clear();
             site = ProxyTestSupport.setupSite("hohenheim:static", "Address HTTPS " + tag, "address-https-" + tag,
                 Map.<String, Object>of("root_path", "/tmp"));
@@ -183,14 +184,72 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
                 "D")));
             assertThat(order.error()).as("step 4: no order of his own " + order.text()).isTrue();
             assertThat(ca.requests()).as("step 4: still nothing asked").hasSize(asked);
+
+            // 5. B2: a hostname whose nameservers point elsewhere is made, but no order is placed: the CA is not
+            //    asked, no certificate is written, and the answer says in words that none was ordered, why, how to
+            //    order one later and what is left of the hour's orders.
+            hostnames.add(typo);
+            asked = ca.requests().size();
+            McpHttpSession.Answer typed = admin.call("hostname_set", Map.of("address", siteCode, "hostname", typo));
+            assertThat(typed.error()).as("step 5: the address is made " + typed.text()).isFalse();
+            assertThat(typed.text()).as("step 5: none ordered, why and how")
+                .contains("It has no certificate yet, as none was ordered: " + typo
+                    + " does not point here yet, it points to 198.51.100.9. Once that is solved, order one with"
+                    + " certificate_order hostname=D")
+                .contains("certificate orders of the hour are left; the next is possible now.");
+            assertThat(Models.get(CertificateModel.class).find()
+                .where(CertificateModel.DOMAIN_NAMES_TEXT.eq(typo)).first()).as("step 5: no certificate row").isNull();
+            assertThat(ca.requests()).as("step 5: the CA was not asked").hasSize(asked);
+
+            // 6. A name that points here but that the CA refuses by its policy is ordered once: its certificate stops
+            //    trying by itself and its read says no retry changes it, so the renewal sweep never takes it again.
+            String policy = "policy." + zone;
+            hostnames.add(policy);
+            ca.refuseOrdersByPolicy(true);
+            McpHttpSession.Answer refused = admin.call("hostname_set", Map.of("address", siteCode, "hostname",
+                policy));
+            ca.refuseOrdersByPolicy(false);
+            assertThat(refused.text()).as("step 6: the CA's refusal in words")
+                .contains("Let's Encrypt does not issue certificates for one of these names.");
+            Row stopped = Objects.requireNonNull(Models.get(CertificateModel.class).find()
+                .where(CertificateModel.DOMAIN_NAMES_TEXT.eq(policy)).first(), "step 6: the refused order's row");
+            assertThat(List.of(String.valueOf((Object) stopped.get(CertificateModel.AUTO_RENEW)),
+                    String.valueOf((Object) stopped.get(CertificateModel.NEXT_ATTEMPT_AT))))
+                .as("step 6: no retry by itself, none scheduled").containsExactly("false", "null");
+            assertThat(AcmeService.findRenewalCandidates(Models.get(CertificateModel.class), Now.instant().plusSeconds(
+                    86_400 * 3)).stream().map(row -> String.valueOf((Object) row.get(CertificateModel.ID))).toList())
+                .as("step 6: the sweep never takes it")
+                .doesNotContain(String.valueOf((Object) stopped.get(CertificateModel.ID)));
+            String stoppedCode = Objects.requireNonNull(RecordCodes.codeUnjudged(CertificateModel.MODEL_ID,
+                String.valueOf((Object) stopped.get(CertificateModel.ID))));
+            assertThat(admin.call("read", Map.of("codes", List.of(stoppedCode))).text())
+                .as("step 6: its read says no retry changes it").contains("None: Let's Encrypt refuses these names");
+
+            // 7. A certificate that never issued and failed for a name that now points elsewhere waits instead of
+            //    reaching the CA on the sweep's next attempt, its next attempt moved on.
+            Row waiting = Models.get(CertificateModel.class).createEmptyRow();
+            waiting.set(CertificateModel.NICE_NAME, typo);
+            waiting.set(CertificateModel.PROVIDER, CertificateModel.PROVIDER_LETSENCRYPT);
+            waiting.set(CertificateModel.STATUS, CertificateModel.STATUS_ERROR);
+            waiting.set(CertificateModel.DOMAIN_NAMES_TEXT, typo);
+            waiting.set(CertificateModel.CHALLENGE_TYPE, CertificateModel.CHALLENGE_HTTP);
+            waiting.set(CertificateModel.AUTO_RENEW, true);
+            waiting.set(CertificateModel.ERROR_COUNT, 1);
+            waiting.set(CertificateModel.RENEWAL_ERROR, "urn:ietf:params:acme:error:unauthorized");
+            Models.get(CertificateModel.class).save(waiting);
+            asked = ca.requests().size();
+            assertThat(AcmeService.deferredByPreCheck(waiting, Models.get(CertificateModel.class)))
+                .as("step 7: the attempt waits").isTrue();
+            Row moved = Models.get(CertificateModel.class).findById(waiting.get(CertificateModel.ID));
+            assertThat((Instant) moved.get(CertificateModel.NEXT_ATTEMPT_AT)).as("step 7: its next attempt moved on")
+                .isAfter(Now.instant());
+            assertThat(ca.requests()).as("step 7: the CA was not asked").hasSize(asked);
+            HardDeletes.byId(Models.get(CertificateModel.class), waiting.get(CertificateModel.ID));
+            HardDeletes.byId(Models.get(CertificateModel.class), stopped.get(CertificateModel.ID));
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED, letsEncrypt);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.ACME_DIRECTORY_URL, directory);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Ssl.LETSENCRYPT_EMAIL, email);
-            Row restored = Models.get(HostModel.class).findById(HostModel.localHostId());
-            restored.set(HostModel.PUBLIC_IPV4, ipv4);
-            restored.set(HostModel.PUBLIC_IPV6, ipv6);
-            Models.get(HostModel.class).save(restored);
             for (String hostname : hostnames) {
                 Row cert = CertificateCoverage.coveringCertificate(hostname);
                 if (cert != null) HardDeletes.byId(Models.get(CertificateModel.class), cert.get(CertificateModel.ID));

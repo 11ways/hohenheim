@@ -3158,6 +3158,10 @@
     "text": "Never; automatic renewal is switched off for this certificate",
     "scope": "certificate"
   },
+  "next_attempt_not_retried": {
+    "text": "None: Let's Encrypt refuses these names, which no retry changes; order again once that is solved",
+    "scope": "certificate"
+  },
   "test_failed": [
     {
       "text": "Test delivery failed: {$reason}",
@@ -8882,7 +8886,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Runs the image of the version this app serves, instead of an image of its own. After every deploy or rollback of the app this container is stopped and started again on that version, unless you stopped it yourself. Until the switch it keeps running the old version, also while a command before the deploy changes the database. A failed deploy leaves it on the old version; a rollback puts it on the older version and undoes no database change. Stopping the app does not stop this container. It is given {$seconds} seconds to stop. The app must be on the same host and have the same owner. Leave Container image and Image tag empty; the container keeps its own command, variables, limits and volumes.",
+      "text": "Runs the image of the version this app serves, instead of an image of its own. After every deploy or rollback of the app this container is stopped and started again on that version, unless you stopped it yourself. Until the switch it keeps running the old version, also while a command before the deploy changes the database. A failed deploy leaves it on the old version; a rollback puts it on the older version and undoes no database change. Stopping the app does not stop this container. It is given its stop grace period to stop ({$seconds} seconds unless it or its template sets one). The app must be on the same host and have the same owner. Leave Container image and Image tag empty; the container keeps its own command, variables, limits and volumes.",
       "scope": "help"
     },
     {
@@ -12830,7 +12834,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "How long a graceful stop may take before the app is killed.",
+      "text": "How long a graceful stop may take before the app is killed; {$seconds} seconds when neither the app nor its template sets one.",
       "scope": "help"
     }
   ],
@@ -16025,6 +16029,10 @@
     "text": "You have placed as many certificate orders as you may for now; the next is possible in {$wait :duration style=hours precision=second}.",
     "scope": "certificate_request_error"
   },
+  "order_budget_left": {
+    "text": "{$left} of your {$of} certificate orders of the hour are left; the next is possible now.",
+    "scope": "certificate_request_error"
+  },
   "nameservers_unsettled": {
     "text": "The nameservers of {$hostname} do not give one answer for where it points yet, so no order was placed: {$answers}. Order again once they all answer this server's address.",
     "scope": "certificate_request_error"
@@ -16034,7 +16042,11 @@
     "scope": "certificate_request_error"
   },
   "does_not_resolve": {
-    "text": "{$hostname} does not resolve yet. Point it at this server first.",
+    "text": "{$hostname} does not resolve yet: {$answers}. Point it at this server first.",
+    "scope": "certificate_request_error"
+  },
+  "cannot_tell_reach": {
+    "text": "This server cannot tell whether {$hostname} points here: it declares no public address and holds none, so it orders no certificate for it by itself.",
     "scope": "certificate_request_error"
   },
   "acme_unauthorized": {
@@ -20706,7 +20718,7 @@
   "settings.hohenheim.cluster.help": "What this Hohenheim is called on the servers it is linked to",
   "settings.hohenheim.cluster.name.label": "This server's name",
   "settings.hohenheim.cluster.name.help": "What this Hohenheim is called in the Servers list and on the servers it is linked to, such as Robbedoes. Empty, it is named after its machine's host name.",
-  "start_instance_description": {"text": "Starts the stopped app the way a deploy starts it, without changing its settings or its data. Refused while a database the app uses is not ready.", "scope": "hohenheim"},
+  "start_instance_description": {"text": "Starts the stopped app the way a deploy starts it, without changing its settings or its data. An app that runs already stays as it is. Refused while a database the app uses is not ready.", "scope": "hohenheim"},
   "stop_instance_description": {"text": "Stops the app. Its data, volumes and ports are kept, so start brings it back; an app that is already stopped stays as it is.", "scope": "hohenheim"},
   "restart_instance_description": {"text": "Stops the app and starts it again with its current settings; its data is kept. An app whose releases Hohenheim manages starts again as a fresh deploy.", "scope": "hohenheim"},
   "deploy_instance_description": {"text": "Puts the app's newest version online, in the background. An app or static site is built, its pre-deploy command runs, the new version starts beside the old one, is checked over HTTP and takes over; a failed step leaves the old version serving. A workspace builds from its repository and restarts; other kinds start their app again.", "scope": "hohenheim"},
@@ -20800,7 +20812,7 @@
   "mcp_code_roll_back": {"text": "The app, stack or address to roll back.", "scope": "hohenheim"},
   "mcp_tool_power": {"text": "Starts, stops or restarts an app (AP12), or stops a stack (ST2). An app's start brings it up as a deploy does; stop keeps its data, volumes and ports. An application's restart (or start) runs the release it serves again, without rebuilding or its pre-deploy command, unless its source or settings changed since: then it becomes a new release that runs the command. A stack only stops, dependents first, volumes kept; deploy starts it. A database server (DE3) or a dedicated database (DB4) of this Hohenheim is started, stopped or restarted as an app is: a start or restart answers once it serves, a restart of one that still keeps its data as a Docker named volume is refused before anything stops, and a stop says which databases and apps cannot reach it until it starts again. It runs while the call waits, with no run to follow. Answers the state afterwards.", "scope": "hohenheim"},
   "mcp_code_power": {"text": "The app, stack, database server or dedicated database to start, stop or restart.", "scope": "hohenheim"},
-  "mcp_action": {"text": "Whether to start, stop or restart; an app already in the asked state is left as it is.", "scope": "hohenheim"},
+  "mcp_action": {"text": "Whether to start, stop or restart; an app, database server or database already in the asked state is left as it is (nothing restarts or is made again), and the answer says it already is so.", "scope": "hohenheim"},
   "mcp_tool_back_up": {"text": "Takes a backup now. An app (AP12) has its volumes copied in the background, as a run, its folders read from one snapshot instant at which the app is held still as its kind or game package says (its saving paused, or stopped for that instant only), to the backup target chosen in its settings; refused without one, or for an app built from a repository. A database (DB12, administrators only) is dumped in the background to this Hohenheim's database backup target, as a run. How many are kept is one Backups setting for every app. Answers at once with the code of its run (RUN12), which run_read follows until it says the backup or dump it made.", "scope": "hohenheim"},
   "mcp_code_back_up": {"text": "The app or database to back up.", "scope": "hohenheim"},
   "mcp_tool_app_exec": {"text": "Runs one command inside the running app, beside its main process; the command can read and change the app's data. With console the line goes to the app's main process instead, as if typed in its console (a game's); a line equal to the template's stop command counts as a deliberate stop, so the app is not restarted as crashed. A command that runs longer than two minutes is answered as failed, yet it may keep running inside the app. Answers the exit code and the last 16 KiB of output, or with console only that the line was sent.", "scope": "hohenheim"},
@@ -20818,7 +20830,7 @@
   "mcp_template_kind_settings": {"text": "A template of this kind (TP3) to set these settings on instead of an app; apps made from it later get them.", "scope": "hohenheim"},
   "mcp_code_set": {"text": "The app's code; leave out to create one.", "scope": "hohenheim"},
   "mcp_tool_app_application_set": {"text": "Creates or changes an Application: a git repository built with a Dockerfile or Nixpacks, or a prebuilt image, released behind a health check; roll_back returns to the release before. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not deploy: call deploy. Changes, limits too, reach it at its next deploy. A deploy starts the new release beside the old, which serves until the drain ends; an exclusive volume stops the old first. Its variables are variable_set. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's). Answers the new app's code, or what changed.", "scope": "hohenheim"},
-  "mcp_tool_app_docker_container_set": {"text": "Creates or changes a Docker container app: one image run as it is; no build, health check or releases, so roll_back refuses it. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: call deploy. image_app runs another app's image instead of its own. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. A deploy kills the running container before the new one starts; power stop and restart give it 10 s. Its variables are variable_set. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's). Answers the new app's code, or what changed.", "scope": "hohenheim"},
+  "mcp_tool_app_docker_container_set": {"text": "Creates or changes a Docker container app: one image run as it is; no build, health check or releases, so roll_back refuses it. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not start it: call deploy. image_app runs another app's image instead of its own. Changes reach it at its next deploy; memory_limit_mb and cpu_limit redeploy a running one at once. A deploy kills the running container before the new one starts; power stop and restart give it stop_grace_seconds to exit before it is killed. Its variables are variable_set. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's). Answers the new app's code, or what changed.", "scope": "hohenheim"},
   "mcp_tool_app_static_site_set": {"text": "Creates or changes a Static site app: a repository built by build_command, served as files. Only an administrator creates one; anyone else uses app_create_from_template and changes only name and crash_policy. Creating does not deploy: call deploy; changes reach it at its next deploy. A code of an app of another kind is refused, naming that kind's tool; change_kind: true turns it into this kind. template=TP3 sets these settings on a template of this kind instead of an app (an administrator's). Answers the new app's code, or what changed.", "scope": "hohenheim"},
   "create_system_container_app": {"text": "Create a System container", "scope": "hohenheim"},
   "create_system_container_app_description": {"text": "Creates a System container app from its settings through the panel's own create; nothing is started.", "scope": "hohenheim"},
@@ -21007,9 +21019,9 @@
   "mcp_tool_site_proxy_set": {"text": "Creates or changes an address forwarding requests to a host and port or a unix socket, not to Hohenheim's apps; without forward_host or socket every request answers 502. Managed by a non-administrator it reaches only public IP addresses unless trusted_upstream is on. With hostname the first hostname is made in the same call. Non-administrators change only name, enabled, description and what the address shares (readable_by_websites, reading_websites, browser_keep). An address of another kind given as code is refused unless change_kind is true. Answers the address's code, or on a change the settings written.", "scope": "hohenheim"},
   "mcp_tool_site_redirect_set": {"text": "Creates or changes an address that answers every request with a redirect to target_url. With hostname the first hostname is made in the same call, so visitors who type https:// are redirected once its certificate is ordered. Non-administrators change only name, enabled and description. An address of another kind given as code is refused unless change_kind is true. Answers the address's code, or on a change the settings written.", "scope": "hohenheim"},
   "address_none_named": {"text": "No hostname has that name: a hostname is made first, on an address (hostname_set address=<the address's code> hostname=<the name>, or an address's own *_set with hostname=<the name>).", "scope": "hohenheim"},
-  "mcp_tool_address_set": {"text": "Adds a hostname (such as shop.example.com) to an address, or changes one. A name another live address routes, or one in release quarantine, is refused. Make its DNS record yourself with dns_record_set. An administrator's new hostname orders its Let's Encrypt certificate at once unless https is later; the answer says whether HTTPS works or why not. Otherwise a held certificate covering the name serves it, unless certificate pins one. A TLS passthrough address's hostname takes no path, headers, HSTS, forced HTTPS or certificate. Headers merge by name; remove: true takes one away.", "scope": "hohenheim"},
+  "mcp_tool_address_set": {"text": "Adds a hostname (such as shop.example.com) to an address, or changes one. A name another live address routes, or one in release quarantine, is refused. Make its DNS record yourself with dns_record_set. An administrator's new hostname orders its Let's Encrypt certificate at once unless https is later, but only when its own nameservers say it points to this server; otherwise none is ordered and the answer says why and how to order one later, and what is left of the hour's orders. Otherwise a held certificate covering the name serves it, unless certificate pins one. A TLS passthrough address's hostname takes no path, headers, HSTS, forced HTTPS or certificate. Headers merge by name; remove: true takes one away.", "scope": "hohenheim"},
   "mcp_code_address": {"text": "The hostname's code; leave out to create one.", "scope": "hohenheim"},
-  "mcp_tool_certificate_order": {"text": "Orders a Let's Encrypt production certificate, counted against its rate limits: for the names in hostnames, for one hostname (hostname=D4: its name and its address's name filled in), or again for an existing certificate (code=C8: its names and challenge filled in; send what changes). Needs Let's Encrypt switched on; at most 5 orders and renewals an hour reach it, and a call refused before that counts none. Challenge http needs each name pointing here already; wildcards need dns. A manual dns order waits for its TXT records as long as Let's Encrypt keeps the order (days; a restart of Hohenheim ends it), shown on the certificate's page in the panel: publish them, then call certificate_renew. Answers the certificate's code.", "scope": "hohenheim"},
+  "mcp_tool_certificate_order": {"text": "Orders a Let's Encrypt production certificate, counted against its rate limits: for the names in hostnames, for one hostname (hostname=D4: its name and its address's name filled in), or again for an existing certificate (code=C8: its names and challenge filled in; send what changes). Needs Let's Encrypt switched on; your orders of the hour are limited (an administrator's carry a server move, anyone else's are few), a call refused before the CA counts none, renewals by Hohenheim itself count none, and the answer says how many are left and when the next is possible. Challenge http needs each name pointing here already; wildcards need dns. A manual dns order waits for its TXT records as long as Let's Encrypt keeps the order (days; a restart of Hohenheim ends it), shown on the certificate's page in the panel: publish them, then call certificate_renew. Answers the certificate's code.", "scope": "hohenheim"},
   "mcp_code_certificate_order": {"text": "The certificate (C8) to order again; leave out to order a new one.", "scope": "hohenheim"},
   "mcp_address_certificate_order": {"text": "The hostname (D4) to order a certificate for: an exact name, not excluded from Let's Encrypt, of an address that is no TLS passthrough.", "scope": "hohenheim"},
   "address_https_order": {"text": "Whether the new address's Let's Encrypt certificate is ordered as soon as it is added, or none yet.", "scope": "help"},
@@ -21025,6 +21037,8 @@
   "address_https_excluded": {"text": "It has no certificate: it is excluded from Let's Encrypt, so pick one Hohenheim holds under Certificate.", "scope": "hohenheim"},
   "address_https_none": {"text": "It has no certificate yet: use {$action} on its row.", "scope": "hohenheim"},
   "address_https_none_because": {"text": "It has no certificate yet. {$reason} Once that is solved, use {$action} on its row.", "scope": "hohenheim"},
+  "mcp_address_https_not_ordered": {"text": "It has no certificate yet, as none was ordered: {$reason} Once that is solved, order one with certificate_order hostname={$address}.", "scope": "hohenheim"},
+  "address_https_not_ordered": {"text": "It has no certificate yet, as none was ordered: {$reason} Once that is solved, use {$action} on its row.", "scope": "hohenheim"},
   "address_https_delegated_works": {"text": "HTTPS works: a certificate covers it.", "scope": "hohenheim"},
   "address_https_delegated_waiting": {"text": "A certificate covering it is still being issued.", "scope": "hohenheim"},
   "address_https_delegated_unserved": {"text": "A certificate covers it, but HTTPS is not served here right now.", "scope": "hohenheim"},
@@ -22058,6 +22072,7 @@
   "site_files_limit_below_use": {"text": "The site's files hold {$used :bytes} now, more than a limit of {$limit :bytes}; delete files first or choose a larger limit", "scope": "violations"},
   "site_files_off": {"text": "This site does not serve files of its own; turn on Serve its own files first", "scope": "violations"},
   "site_files_storage_missing": {"text": "The storage {$storage} this site keeps its files in is not available on this server", "scope": "violations"},
+  "site_files_remove_failed": {"text": "This site's own files could not be removed from the storage {$storage}, so it stays in the trash with them; try again once that storage answers", "scope": "violations"},
   "sharing": {"text": "Sharing and downloads", "scope": "form_section"},
   "sharing_description": {"text": "Hohenheim tells browsers itself, and only on answers that succeeded.", "scope": "form_section"},
   "readable_by_websites": [
@@ -22366,10 +22381,11 @@
   "startup_stop_grace": {"text": "{$how}, killed after {$grace :duration style=hours precision=second}", "scope": "instance_startup"},
   "start_running": {"text": "It is running already", "scope": "instance"},
   "power_not_running": {"text": "It is not running", "scope": "instance"},
+  "container_made_again": {"text": "Its container was made again from the image it ran, on the host ports it holds.", "scope": "instance"},
   "play_page": [{"text": "Play page", "scope": "hohenheim_field"}, {"text": "Opens the app on its Play page: its console, the address players type and its live gauges. A game template declares it.", "scope": "help"}],
   "save_instance_startup": {"text": "{$actor} changed how {$subject} starts", "scope": "hohenheim", "target": "happened"},
-  "power_start_description": {"text": "Starts the stopped database server, or a dedicated database's own server, as its deploy starts it, and answers once it serves. Its data is kept.", "scope": "hohenheim"},
-  "power_stop_description": {"text": "Stops the database server, or a dedicated database's own server. Its data is kept, so start brings it back; until then its databases, and the apps that use them, cannot reach it.", "scope": "hohenheim"},
+  "power_start_description": {"text": "Starts the stopped database server, or a dedicated database's own server, as its deploy starts it, and answers once it serves. Its data is kept. One that runs already stays as it is.", "scope": "hohenheim"},
+  "power_stop_description": {"text": "Stops the database server, or a dedicated database's own server; one that is stopped already stays as it is. Its data is kept, so start brings it back; until then its databases, and the apps that use them, cannot reach it.", "scope": "hohenheim"},
   "power_restart_description": {"text": "Stops the database server, or a dedicated database's own server, and starts it again, answering once it serves. One that still keeps its data as a Docker named volume is refused before it is stopped.", "scope": "hohenheim"},
   "power_stop_confirm": [{"text": "Stop database server {$name}? {$databases} cannot be reached until it starts again, nor by the apps that use them: {$apps}.", "scope": "database_engine"}, {"text": "Stop the server of database {$name}? It cannot be reached until it starts again, nor by the apps that use it: {$apps}.", "scope": "database"}],
   "power_stop_confirm_unattached": [{"text": "Stop database server {$name}? {$databases} cannot be reached until it starts again; no app uses them.", "scope": "database_engine"}, {"text": "Stop the server of database {$name}? It cannot be reached until it starts again; no app uses it.", "scope": "database"}],
@@ -22694,7 +22710,7 @@
   "unlink_app": {"text": "{$actor} removed a link of {$subject} to another app", "scope": "hohenheim", "target": "happened"},
   "link_app_description": {"text": "Lets the app reach another app of its server on named ports of it, by a name that stays the same over every deploy of either app.", "scope": "hohenheim"},
   "unlink_app_description": {"text": "Removes the app's link to another app: the two no longer reach each other, at once.", "scope": "hohenheim"},
-  "mcp_tool_app_link": {"text": "Lets one app reach another app of its server (reaches=AP7) on named ports of it (ports=\"53/tcp 53/udp\", tcp when no protocol is given), or with remove takes that link away. The answer names the stable name the app reaches the other by (ap7.internal), which stays the same over every deploy of either app, and whether the link is in effect now or when a side not deployed yet is. What it opens: the two apps share a private link network and over it each reaches the other on every port, both ways; no other app, the server itself or the metadata address is reachable through it. The same call again changes the ports. Refused, saying why: an app to itself, apps on two servers, an app whose driver has no link networks, a port the other app does not declare it listens on, or apps of two projects unless you are an administrator. An administrator, or someone of the project holding both apps, may link them.", "scope": "hohenheim"},
+  "mcp_tool_app_link": {"text": "Lets one app reach another app of its server (reaches=AP7) on named ports of it (ports=\"53/tcp 53/udp\", tcp when no protocol is given), or with remove takes that link away. The answer names the stable name the app reaches the other by (ap7.internal), which stays the same over every deploy of either app, and whether the link is in effect now or when a side not deployed yet is. What it opens: the two apps share a private link network and over it each reaches the other on every port, both ways; no other app, the server itself or the metadata address is reachable through it. The same call again changes the ports. Refused, saying why: an app to itself, apps on two servers, an app whose driver has no link networks, a port the other app does not declare it listens on when it declares any (one that declares none is accepted with any port, since what it listens on is not known), or apps of two projects unless you are an administrator. An administrator, or someone of the project holding both apps, may link them.", "scope": "hohenheim"},
   "mcp_code_app_link": {"text": "The app (AP12) that reaches the other.", "scope": "hohenheim"},
   "mcp_app_link_remove": {"text": "Removes the link to the app reaches names instead of making or changing it: the reach closes at once.", "scope": "hohenheim"},
   "app_link": {"text": "Link to an app", "scope": "instance"},

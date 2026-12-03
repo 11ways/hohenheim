@@ -110,6 +110,7 @@ import be.elevenways.zenit.common.edit.SummaryLine;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.http.ReturnTarget;
@@ -607,6 +608,24 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                         start.getKey())
                     .containsExactly(true, InstanceModel.STATUS_RUNNING, gamePort, true, 1, ranImage, "seed=42", true);
             }
+            // 2f. (R17 item 5) A start that makes its container again says so to its caller, a restart and a stop then
+            //     a start alike: the told line every surface's answer carries.
+            String madeAgain = MicrocopyText.say(HohenheimMicrocopy.INSTANCE.of("container_made_again"));
+            daemon.leaveHostPortToDaemon(handle);
+            List<Microcopy> restartTold = OperationTold.around(() -> {
+                new InstanceService().restart(appId, DeployTrigger.MANUAL);
+                return null;
+            }).told();
+            daemon.leaveHostPortToDaemon(handle);
+            new InstanceService().stop(appId);
+            List<Microcopy> startTold = OperationTold.around(
+                () -> new InstanceService().start(appId, DeployTrigger.MANUAL)).told();
+            assertThat(List.of(restartTold.stream().map(MicrocopyText::say).toList(),
+                    startTold.stream().map(MicrocopyText::say).toList()))
+                .as("step 2f: THE ASSERTION, each says its container was made again from the image it ran")
+                .containsExactly(List.of(madeAgain), List.of(madeAgain));
+            assertThat(madeAgain).as("step 2f: in those words")
+                .isEqualTo("Its container was made again from the image it ran, on the host ports it holds.");
             // 2e. (R16 B1) Its image gone, its crash's automatic restart cannot make it again: it is left in error, its
             //     record and the inbox saying why in words, never "does not recognise the reason". Started once the
             //     image can be had again (the daemon refused it once), it runs on its port again. An administrator is

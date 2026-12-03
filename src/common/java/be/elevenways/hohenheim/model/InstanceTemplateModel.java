@@ -218,7 +218,7 @@ public class InstanceTemplateModel extends Model {
         IntegerField.builder().name("stop_grace_seconds").defaultValue(InstanceKindFields.STOP_GRACE_SECONDS)
             .suffix("s")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("stop_grace_seconds"))
-            .help(HohenheimMicrocopy.HELP.of("stop_grace_seconds"))
+            .help(InstanceKindFields.stopGraceHelp())
             .build());
 
     // AIDEV-NOTE: there is deliberately NO console_kind column any more. The console
