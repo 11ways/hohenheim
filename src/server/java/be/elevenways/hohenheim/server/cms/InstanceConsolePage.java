@@ -1,19 +1,20 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.instance.ConsoleEpisodes;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSlugs;
-import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.InstanceOperations;
-import be.elevenways.hohenheim.model.InstanceLogModel;
 import be.elevenways.hohenheim.instance.LiveConsoleView;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.server.instance.WorkloadStop;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -24,6 +25,7 @@ import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.MalformedQuery;
@@ -31,6 +33,8 @@ import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.http.ReturnTarget;
+import be.elevenways.zenit.server.peer.CarriedReads;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -38,12 +42,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
- * Console tab on an instance, and its live-console mode: the output terminal (fed by the instance-console WebSocket)
+ * Console tab on an instance, and its live-console mode: the output terminal (fed by the instance-console channel)
  * and the command form. It is the one tab of the console's modes ({@link ConsoleModes}) in the record strip. The admin
  * CSP (zenit's STRICT_ADMIN) carries ghostty's wasm concessions panel-wide, so this tab is reached by soft navigation
- * like every other.
+ * like every other. A linked server's app opens it on its master too: its console is that server's channel relayed
+ * here, its line the console operation carried there, its kept episodes that server's read (ConsoleEpisodes).
  */
 public final class InstanceConsolePage implements ConsoleModes.Mode {
 
@@ -85,6 +91,12 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
         return this.modes.anyOffered(record, accessContext);
     }
 
+    /** A linked server's app opens it too, where the console operation is offered as that server tells. */
+    @Override
+    public boolean servesHeld() {
+        return true;
+    }
+
     @Override
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row instance) {
         if (!this.offers(instance, request.access())) {
@@ -96,11 +108,8 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
             }
             return other.render(request, instance);
         }
-        Integer instanceId = instance.get(InstanceModel.ID);
-        // An application runs nothing itself: its stored episodes are its serving release's.
-        Row runtime = ApplicationReleases.runtimeRowOf(instance);
         Map<String, Object> vars = this.modes.vars(request, instance, this);
-        this.addStoredLogs(request.conduit(), request.panelSlug(), vars, instanceId, runtime.get(InstanceModel.ID));
+        this.addStoredLogs(request, vars, instance);
         vars.put("console", liveConsole(request, instance));
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_CONSOLE, vars);
     }
@@ -114,35 +123,37 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
      * nothing runs it shows the last lines its newest kept episode ended with.
      *
      * AIDEV-NOTE: no gate of its own: a page draws it only where {@link #offers} holds, the console operation's own
-     * offer, which its socket and its command form's POST demand again.
+     * offer, which its channel and its command form's POST demand again.
      */
     static @NonNull LiveConsoleView liveConsole(@NonNull PanelRequest request, @NonNull Row instance) {
         Conduit conduit = request.conduit();
-        Integer instanceId = instance.get(InstanceModel.ID);
+        // A linked server's app is its kept record: its status as that server keeps it, its template the one this
+        // server keeps of that server's, its console that server's (the channel opens it by the app's key here).
+        KeptRow held = instance instanceof KeptRow kept ? kept : null;
         // An application runs nothing itself: its console and status are its serving release's.
-        Row runtime = ApplicationReleases.runtimeRowOf(instance);
+        Row runtime = held != null ? instance : ApplicationReleases.runtimeRowOf(instance);
         String status = runtime.get(InstanceModel.STATUS);
         boolean running = InstanceModel.STATUS_RUNNING.equals(status) || InstanceModel.STATUS_STARTING.equals(status);
-        String stopCommand = WorkloadStop.of(instance).command();
+        String stopCommand = (held == null ? WorkloadStop.of(instance)
+            : WorkloadStop.of(instance, keptTemplate(held))).command();
         // The console's shape is the kind setting's fact (ConsoleKind, one home): an
-        // interactive terminal takes keystrokes on the socket and has no command form.
+        // interactive terminal takes keystrokes on the channel and has no command form.
         // An unknown token renders the plain shape; the deploy already refused it.
         Object settings = instance.get(InstanceModel.SETTINGS);
         ConsoleKind consoleKind = settings instanceof Map<?, ?> map
             ? ConsoleKind.declaredIn(RawValues.map(map)) : ConsoleKind.PLAIN;
+        String subject = held != null ? held.listKey() : String.valueOf((Object) instance.get(InstanceModel.ID));
         return new LiveConsoleView(
             running,
             consoleKind != null && consoleKind.interactive(),
             stopCommand == null ? "" : stopCommand,
-            running ? "" : lastLines(runtime.get(InstanceModel.ID)),
-            // AIDEV-NOTE: WebSocketEndpoint is not a RouteTarget and has no with(...), and
-            // pl-terminal takes a wsUrl STRING anyway, so the socket route is RENDERED from
-            // its own declaration here -- endpoint-derived, never concatenated.
-            HohenheimEndpoints.INSTANCE_CONSOLE.toUrl(Map.of(HohenheimEndpoints.INSTANCE_ID, instanceId)),
+            running ? "" : lastLines(request, instance),
+            HohenheimChannels.INSTANCE_CONSOLE.getId().toString(),
+            subject,
             // The command form is the placed console operation's own invoke, its line asked here instead of in the
             // action's dialog: the form posts the confirmation proof the dialog would, and lands back on this page.
             CmsRoutes.invoke(request.panelSlug(), HohenheimSlugs.INSTANCES, InstanceOperations.CONSOLE_COMMAND.id())
-                .with(CmsEndpoints.SUBJECT_PARAM, String.valueOf(instanceId)),
+                .with(CmsEndpoints.SUBJECT_PARAM, subject),
             CmsConfirmation.FIELD,
             CmsConfirmation.PLAIN_PROOF,
             // AIDEV-NOTE: the hidden field NAME comes from the framework constant --
@@ -151,16 +162,21 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
             ReturnTarget.capture(conduit));
     }
 
+    /** @return the template a linked server keeps of the one its app was made from, null for none */
+    private static @Nullable Row keptTemplate(@NonNull KeptRow app) {
+        Object templateId = app.get(InstanceModel.TEMPLATE_ID);
+        return templateId == null ? null : ClusterLists.byKey(Models.get(InstanceTemplateModel.class),
+            InstanceTemplateModel.MODEL_ID).get(ClusterLists.sibling(app, templateId));
+    }
+
     /**
-     * @param runtimeId the record whose workload printed its console
-     * @return the last lines of its newest kept console episode (redacted at ingest), empty when it kept none
+     * @return the last lines of the app's newest kept console episode (redacted at ingest), read where the app lives;
+     *         empty when it kept none
      */
-    private static @NonNull String lastLines(@Nullable Integer runtimeId) {
-        if (runtimeId == null) {
-            return "";
-        }
-        List<Row> newest = Models.get(InstanceLogModel.class).findByInstanceId(runtimeId, 1);
-        String text = newest.isEmpty() ? null : newest.getFirst().get(InstanceLogModel.LOG_TEXT);
+    private static @NonNull String lastLines(@NonNull PanelRequest request, @NonNull Row instance) {
+        List<Map<String, Object>> newest = episodes(request, instance, Map.of(ConsoleEpisodes.SELECTED,
+            ConsoleEpisodes.NEWEST), 1);
+        String text = newest == null || newest.isEmpty() ? null : (String) newest.getFirst().get(ConsoleEpisodes.TEXT);
         if (text == null || text.isBlank()) {
             return "";
         }
@@ -169,45 +185,60 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
     }
 
     /**
-     * The persisted console episodes of the instance's runtime, and the one {@code ?log=<id>}
-     * selects. Retention without a reader would be storage for nobody, so the history the
-     * sweeper prunes is the history this tab renders.
+     * The app's kept console episodes as {@link ConsoleEpisodes} serves them where the app lives.
      *
-     * @param instanceId the record this tab shows, which the episode links lead back to
-     * @param runtimeId  the record whose workload printed them (ApplicationReleases.runtimeRows)
+     * AIDEV-NOTE: a refused read (the server holding a linked app does not answer now) leaves the live console standing:
+     * the tab says the episodes could not be read instead of failing whole.
+     *
+     * @return null when the read was refused
      */
-    private void addStoredLogs(@NonNull Conduit conduit, @NonNull String panel,
-                               @NonNull Map<String, Object> vars,
-                               @Nullable Integer instanceId, @Nullable Integer runtimeId) {
+    private static @Nullable List<Map<String, Object>> episodes(@NonNull PanelRequest request, @NonNull Row instance,
+                                                                @NonNull Map<String, String> asked, int limit) {
+        try {
+            return CarriedReads.page(ConsoleEpisodes.READ, instance, asked, null, limit, request.access()).rows();
+        } catch (DomainRefusal refused) {
+            return null;
+        }
+    }
+
+    /**
+     * The kept console episodes of the instance's runtime, and the one {@code ?log=<id>} selects, read where the app
+     * lives (ConsoleEpisodes). Retention without a reader would be storage for nobody, so the history the sweeper
+     * prunes is the history this tab renders.
+     */
+    private void addStoredLogs(@NonNull PanelRequest request, @NonNull Map<String, Object> vars,
+                               @NonNull Row instance) {
+        Object instanceId = instance.get(InstanceModel.ID);
+        String panel = request.panelSlug();
+        // A linked server's app's episode links lead back to its page here, under its key among every server's.
+        Object pageKey = instance instanceof KeptRow held ? held.listKey() : instanceId;
         List<Map<String, Object>> logs = new ArrayList<>();
-        InstanceLogModel model = Models.get(InstanceLogModel.class);
-        if (instanceId != null && runtimeId != null) {
-            for (Row log : model.findByInstanceId(runtimeId, 50)) {
-                Map<String, Object> entry = new HashMap<>();
-                entry.put("id", log.get(InstanceLogModel.ID));
-                entry.put("target", logTarget(panel, instanceId, log.get(InstanceLogModel.ID)));
-                entry.put("handle", String.valueOf((Object) log.get(InstanceLogModel.HANDLE)));
-                entry.put("lineCount", log.get(InstanceLogModel.LINE_COUNT));
-                // The ISO instant; the template words it in the viewer's zone (pl-relative-time, Dates.absoluteText).
-                entry.put("createdAtIso", String.valueOf((Object) log.get(InstanceLogModel.CREATED_AT)));
-                logs.add(entry);
-            }
+        List<Map<String, Object>> episodes = episodes(request, instance, Map.of(), ConsoleEpisodes.LISTED);
+        vars.put("storedLogsUnreadable", episodes == null);
+        for (Map<String, Object> episode : episodes == null ? List.<Map<String, Object>>of() : episodes) {
+            Map<String, Object> entry = new HashMap<>();
+            entry.put("id", episode.get(ConsoleEpisodes.ID));
+            entry.put("target", logTarget(panel, pageKey, String.valueOf(episode.get(ConsoleEpisodes.ID))));
+            entry.put("handle", episode.get(ConsoleEpisodes.HANDLE));
+            entry.put("lineCount", episode.get(ConsoleEpisodes.LINE_COUNT));
+            // The ISO instant; the template words it in the viewer's zone (pl-relative-time, Dates.absoluteText).
+            entry.put("createdAtIso", episode.get(ConsoleEpisodes.CREATED_AT));
+            logs.add(entry);
         }
         vars.put("storedLogs", logs);
 
         // A malformed id reads as null: the page renders with no selection.
-        Integer selected = CmsSupport.prefill(conduit, MalformedQuery.ABSENT, HohenheimParams.SELECTED_LOG);
+        Integer selected = CmsSupport.prefill(request.conduit(), MalformedQuery.ABSENT, HohenheimParams.SELECTED_LOG);
         String text = "";
         String atIso = "";
-        if (selected != null && runtimeId != null) {
-            Row log = model.findById(selected);
-            // Ownership guard: a log id belonging to another instance must not render.
-            if (log != null && runtimeId.equals(log.get(InstanceLogModel.INSTANCE_ID))) {
+        if (selected != null && episodes != null) {
+            List<Map<String, Object>> chosen = episodes(request, instance,
+                Map.of(ConsoleEpisodes.SELECTED, String.valueOf(selected)), 1);
+            if (chosen != null && !chosen.isEmpty()) {
                 // Already redacted at ingest, and still the workload's stdout VERBATIM:
                 // it leaves here as TEXT and the template renders it as a text node.
-                String stored = log.get(InstanceLogModel.LOG_TEXT);
-                text = stored != null ? stored : "";
-                atIso = String.valueOf((Object) log.get(InstanceLogModel.CREATED_AT));
+                text = String.valueOf(chosen.getFirst().get(ConsoleEpisodes.TEXT));
+                atIso = String.valueOf(chosen.getFirst().get(ConsoleEpisodes.CREATED_AT));
             }
         }
         vars.put("selectedLogText", text);
@@ -215,11 +246,11 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
     }
 
     /** This tab, with one stored episode selected. */
-    private static @NonNull RouteTarget logTarget(@NonNull String panel,
-                                                  @NonNull Integer instanceId,
-                                                  @NonNull Integer logId) {
-        return CmsRoutes.subpage(panel, HohenheimSlugs.INSTANCES, instanceId, HohenheimSlugs.Tab.CONSOLE)
-            .with(HohenheimParams.SELECTED_LOG, logId);
+    private static @NonNull RouteTarget logTarget(@NonNull String panel, @NonNull Object pageKey,
+                                                  @NonNull String logId) {
+        return CmsRoutes.subpage(panel, HohenheimSlugs.INSTANCES, pageKey, HohenheimSlugs.Tab.CONSOLE)
+            .with(HohenheimParams.SELECTED_LOG, Objects.requireNonNull(RawValues.parsedInt(logId),
+                "an episode's id"));
     }
 
 }

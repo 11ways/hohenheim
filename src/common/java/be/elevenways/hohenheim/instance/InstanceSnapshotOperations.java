@@ -35,13 +35,15 @@ public final class InstanceSnapshotOperations {
         .description(HohenheimMicrocopy.HOHENHEIM.of("restore_snapshot_description"))
         .icon(Icon.of("clock-rotate-left")).one(SNAPSHOT).verb(HohenheimVerbs.RESTORE_IN_PLACE)
         .gate(OperationGate.open())
-        .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE).command(COMMAND).register();
+        .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(COMMAND).register();
     public static final Operation<Row, Void, Integer> DELETE = Operation.declare(HohenheimIds.id("delete_snapshot"))
         .happened(OperationSentences.of("delete_snapshot"))
         .label(CmsMicrocopy.of("delete")).icon(Icon.TRASH)
         .description(HohenheimMicrocopy.HOHENHEIM.of("delete_snapshot_description"))
         .one(SNAPSHOT).verb(OperationVerb.DELETE).gate(OperationGate.open()).result(Integer.class)
-        .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE).command(COMMAND).register();
+        .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE,
+            OperationFact.RUNS_WHERE_SUBJECT_LIVES).command(COMMAND).register();
 
     /** @param note the words kept with the snapshot, null or blank for none */
     public record NoteInput(@Nullable String note) {}

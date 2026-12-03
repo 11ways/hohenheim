@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.migration.M014_ContainerVolumesOnHostFolders;
 import be.elevenways.hohenheim.migration.M015_FolderFirstFill;
 import be.elevenways.hohenheim.migration.M016_SpamServiceAtAnAddress;
 import be.elevenways.hohenheim.migration.M017_AppLinks;
+import be.elevenways.hohenheim.migration.M018_StorageAreas;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -46,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * touches it. It is history, never regenerated; an appended migration changes neither side. The baseline runs with
  * no other Hohenheim stream; core's baseline runs beside it because the published M006 depends on it, and zenit-auth's
  * because the published M009 reads its grants; their tables are left out of the compare (read from a database those
- * two baselines built alone). The published M002 to M017 run with it (a runner admits no chain short of its published
+ * two baselines built alone). The published M002 to M018 run with it (a runner admits no chain short of its published
  * migration) and are rolled back through their own down() before the compare; M011's and M013's only clear core's
  * kept model states, so they leave the compared schema as it was.
  *
@@ -76,8 +77,10 @@ class HohenheimBaselineSnapshotTest {
             M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
             M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
-            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new);
+            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new);
         new MigrationRunner(datasource, migrations).migrate().requireSuccess();
+        new MigrationRunner(datasource, migrations)
+            .rollback(MigrationKey.of(new M018_StorageAreas())).requireSuccess();
         new MigrationRunner(datasource, migrations)
             .rollback(MigrationKey.of(new M017_AppLinks())).requireSuccess();
         new MigrationRunner(datasource, migrations)

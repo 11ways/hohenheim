@@ -373,18 +373,18 @@ class LinkedServersJourneyTest {
             assertThat(titled(masterList(HohenheimSlugs.SITES, OWN_SITE), OWN_SITE))
                 .as("step 2: the master's own site beside it").isNotNull();
             //    That page, the page a website of the master's opens, is drawn from what Kuifje told: Kuifje's app
-            //    under its name, its server named, never the master's own app of that number; the site's tabs that
-            //    show what runs on Kuifje say they wait and are not offered (its Addresses tab is: step 2b, and so are
-            //    the redirects Kuifje keeps of it), and its switch is offered, as it runs where the site lives (2b).
+            //    under its name, its server named, never the master's own app of that number; its band names, from the
+            //    site's own tabs, those that show what runs on Kuifje and are not offered yet, and no other (its
+            //    Addresses tab is offered: step 2b, and so are the redirects Kuifje keeps of it); its switch is offered,
+            //    as it runs where the site lives (2b).
             HttpResponse<String> typed = asAdministrator(heldPage);
             assertThat(typed.statusCode()).as("step 2: the master's page of Kuifje's app").isEqualTo(200);
             assertThat(typed.body()).as("step 2: Kuifje's app, by Kuifje's facts").contains("later-site")
                 .contains("Kuifje").doesNotContain(OWN_SITE)
-                .contains("Files, protection, traffic, access log and history wait");
+                .contains("Protection, Traffic, Access log, Revisions, History and Access wait");
             assertThat(pagesLinked(typed.body(), "/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made))
-                .as("step 2: the overview and the Addresses tab, besides only the kept redirects")
-                .contains(RecordOverview.SLUG, SiteParts.DOMAINS_TAB)
-                .isSubsetOf(RecordOverview.SLUG, SiteParts.DOMAINS_TAB, HohenheimSlugs.REDIRECTS);
+                .as("step 2: the overview, the Addresses tab and the kept redirects, no other")
+                .containsExactlyInAnyOrder(RecordOverview.SLUG, SiteParts.DOMAINS_TAB, HohenheimSlugs.REDIRECTS);
             assertThat(asAdministrator("/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made).statusCode())
                 .as("step 2: the master serves no form of Kuifje's site").isEqualTo(404);
             //    Its state settles: with nothing changed on Kuifje, two reads answer the same generations, so a
@@ -1013,8 +1013,9 @@ class LinkedServersJourneyTest {
 
             // 8. The master's list opens Kuifje's app on the SAME page a workload of the master opens (its Instances
             //    page, the key it keeps it by), drawn from what Kuifje told alone: its name, its host there and its
-            //    server, never the master's own app of that number. The tabs that show what runs on Kuifje say they
-            //    wait and are not offered, and the page offers the record's own Restart and Stop, as Kuifje tells it
+            //    server, never the master's own app of that number. Its band names, from the app's own tabs, those that
+            //    show what runs on Kuifje and are not offered yet, and the page offers the record's own Restart and
+            //    Stop, as Kuifje tells it
             //    offers them; Roll back, which Kuifje tells does not apply to an app of a kind that keeps no release,
             //    is not offered, as a local page of that kind offers none; nor is App update, which Kuifje tells does
             //    not apply to an app whose template declares no update script.
@@ -1027,14 +1028,14 @@ class LinkedServersJourneyTest {
             assertThat(shown.statusCode()).as("step 8: the master's page of Kuifje's app").isEqualTo(200);
             assertThat(shown.body()).as("step 8: by Kuifje's facts").contains("carried-app")
                 .contains(ForkedHohenheim.FAKE_HOST).contains("Kuifje")
-                .contains("Console, logs, files, deploys and history wait")
+                .contains("History and Access wait").doesNotContain("Console, logs, files")
                 .contains("restart_instance").contains("stop_instance").doesNotContain("rollback_instance")
                 .doesNotContain(InstanceOperations.APP_UPDATE.id().getPath());
             assertThat(pagesLinked(shown.body(), appBase))
                 .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps")
                 .contains(HohenheimSlugs.Tab.STATS).isSubsetOf(RecordOverview.SLUG, HohenheimSlugs.Tab.STATS,
                     HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES, HohenheimSlugs.Tab.BACKUPS,
-                    HohenheimSlugs.Tab.PROVISIONING);
+                    HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.CONSOLE);
             assertThat(asAdministrator(appBase + "/page/deployments").statusCode())
                 .as("step 8: a tab that shows what runs on Kuifje is not served").isEqualTo(404);
             assertThat(asAdministrator(appBase).statusCode()).as("step 8: nor is a form of it").isEqualTo(404);
@@ -1211,6 +1212,13 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("snapshots " + appKey)).as("step 11e: taken on Kuifje with the note")
                 .isEqualTo("snapshots 1 before-the-carried-change");
             settle(kuifje);
+            //      The snapshot is Kuifje's app's data, so the master keeps it: its Backups tab lists it in its
+            //      snapshots section, by the note Kuifje keeps, and offers its restore, which runs on Kuifje.
+            awaitSyncs();
+            HttpResponse<String> heldBackups = asAdministrator(appBase + "/page/" + HohenheimSlugs.Tab.BACKUPS);
+            assertThat(heldBackups.statusCode()).as("step 11e: the master serves the app's Backups tab").isEqualTo(200);
+            assertThat(heldBackups.body()).as("step 11e: Kuifje's snapshot, kept by the master")
+                .contains("before-the-carried-change").contains("restore_snapshot");
 
             // 11f. A console command asked with no line is refused BY KUIFJE on the dialog's line field, in the words
             //      a call about the master's own app is refused in, and nothing is sent to its workload.
@@ -1627,6 +1635,44 @@ class LinkedServersJourneyTest {
             assertThat(strangerGauges.getMessage()).as("step 11r: refused in words").isEqualTo("Only an"
                 + " administrator of this server can act on Kuifje from here for now; nothing was changed.");
             assertThat(relay.accepted()).as("step 11r: nothing sent for it").isEqualTo(beforeStranger);
+            //      Its console is served on the master too, the one console Kuifje's own page shows: the Console tab
+            //      opens the console channel by the app's key, and a link of it opens Kuifje's own console there with
+            //      one prompt call, as the person; what the app prints there arrives on the master's link as text,
+            //      the plain console's newlines made terminal line ends. Its kept episodes are Kuifje's, read there.
+            HttpResponse<String> console = asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + gaugedList
+                + "/page/" + HohenheimSlugs.Tab.CONSOLE);
+            assertThat(console.statusCode()).as("step 11r: the master serves Kuifje's app's Console tab")
+                .isEqualTo(200);
+            assertThat(console.body()).as("step 11r: its terminal follows Kuifje's app's console by its key")
+                .contains("<pl-terminal").contains(HohenheimChannels.INSTANCE_CONSOLE.getId().toString())
+                .contains(gaugedList).contains("console_command_instance");
+            int beforeConsole = relay.accepted();
+            FakeChannelLink<Object, Object> terminal = new FakeChannelLink<>(HohenheimChannels.INSTANCE_CONSOLE,
+                "held-console").principal(TenantConduits.operator().principal());
+            ChannelHandler<Object, Object> terminalLink = RelayedChannels.handler(terminal);
+            terminalLink.onOpen(gaugedList);
+            assertThat(relay.accepted()).as("step 11r: one call opened the console on Kuifje")
+                .isEqualTo(beforeConsole + 1);
+            assertThat(kuifje.ask("push-console " + gaugedKey + " Server started"))
+                .as("step 11r: the app prints on Kuifje").isEqualTo("pushed true");
+            assertThat(terminal.awaitSubmitted(frame -> String.valueOf(frame).contains("Server started"), 1,
+                Duration.ofSeconds(10))).as("step 11r: what it printed, as the terminal writes it")
+                .anySatisfy(frame -> assertThat(frame).isEqualTo("Server started\r\n"));
+            terminal.close();
+            terminalLink.onClose();
+            assertThat(RelayedChannels.relaying()).as("step 11r: the console is no longer relayed here").isZero();
+            //      Kuifje not answering for a moment, the tab still opens: its terminal stands and the episodes'
+            //      card says in words that Kuifje's kept episodes could not be read, never "none kept".
+            relay.retarget(closedPort());
+            HttpResponse<String> unread = asAdministrator("/admin/" + HohenheimSlugs.INSTANCES + "/" + gaugedList
+                + "/page/" + HohenheimSlugs.Tab.CONSOLE);
+            relay.retarget(kuifje.port());
+            assertThat(unread.statusCode()).as("step 11r: the Console tab opens while its episodes are unread")
+                .isEqualTo(200);
+            assertThat(unread.body()).as("step 11r: the live console stands, the episodes said unread")
+                .contains("<pl-terminal").contains("data-console-episodes-unreadable")
+                .contains("The stored console output could not be read now.")
+                .doesNotContain("No stored console output yet.");
 
             // 11s. Create database on the master asks the server first (board FO136 New-Database): this server, then
             //      Kuifje; drawn for Kuifje, its host choice is Kuifje's own hosts by Kuifje's ids, none of the

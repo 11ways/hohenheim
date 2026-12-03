@@ -363,3 +363,8 @@ table migration:be.elevenways.hohenheim@2026_12_02_000004
   op drop_column:servers:volume_backend_detail
   op drop_column:servers:volume_probed_at
   op drop_column:servers:volume_root
+table migration:be.elevenways.hohenheim@2026_12_03_000001
+  checksum 557bf66e7a4ea5b2ad7bcd78879376306e61a0eae8d01ed935e76c46780d9fc7
+  class be.elevenways.hohenheim.migration.M019_SharedSnapshots
+  name shared_snapshots
+  op data:birth hohenheim:instance_snapshot generation@1

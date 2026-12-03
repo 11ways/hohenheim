@@ -146,10 +146,10 @@ proxy backends, Git connections, apps (instances) with their attached databases,
 quotas, variables and volumes, app templates with their databases, files, variables and volumes, notification
 channels, projects, protected paths,
 runtime images, hosts with their storage areas, site sign-in providers, sites with their addresses and redirects,
-stacks with their files and services, and the backups and database dumps (which say what exists off the server). Not
-shared: what the system
-produces (artifact and build operations, artifact sources, blocked addresses, certificates, install media fetches,
-app logs and snapshots, port allocations, preview deployments, reconcile findings, release operations, released
+stacks with their files and services, and the backups, snapshots and database dumps (which say what exists of an
+app's data). Not shared: what the system produces (artifact and build operations, artifact sources, blocked
+addresses, certificates, install media fetches, app logs, port allocations, preview deployments, reconcile findings,
+release operations, released
 addresses, site outages and sessions, stack deployments, webhook deliveries) and what belongs to the install itself
 (its controller identity, its Spamservice installation, its system users, its people's dev handles under its own dev
 base domain, its linked servers and join codes). A kind
@@ -187,7 +187,7 @@ stamps `status` and `status_observed_at`; the disk observation writes
 `disk_used_bytes` and `disk_observed_at` every ten minutes), app volumes (`used_bytes`, `observed_at`, measured),
 DNS zones (a secondary's refresh stamps `last_checked_at`, `last_transfer_at` and `serial`), DNS zone secondaries
 (every transfer and notify stamps `last_axfr_*` and `last_notify_*`), build hooks (`last_triggered_at` at every call)
-and backups and database dumps (a scheduled run adds rows and moves their status).
+and backups, snapshots and database dumps (a scheduled run adds rows and moves their status).
 
 ## What the master is told of how things are doing
 

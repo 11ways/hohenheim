@@ -38,6 +38,19 @@ public final class HohenheimChannels {
         .build();
 
     /**
+     * One app's live console, the one console every page showing it draws (its Console tab, a game server's Play tab,
+     * and a linked server's app's page on its master, which this server relays): openData is the app's key, its id
+     * here; frames down are its output text, frames up the viewer's keystrokes and {@code {"type":"resize",...}}
+     * frames of an interactive console (a plain console's input is the console operation). The handler admits a link
+     * whose principal is offered that operation on the app, at open and at every revalidation.
+     */
+    public static final Channel<Object, Object> INSTANCE_CONSOLE = Channel.builder()
+        .identifier(HohenheimIds.id("instance_console"))
+        .requiresLogin()
+        .servedAtDoors()
+        .build();
+
+    /**
      * The small live figures ("8 of 20 players online") of the instances one page shows, over ONE link however many
      * rows show one: a keyed channel ({@link #INSTANCE_FIGURE_KEYS}), so openData and every later message are the list
      * of instance ids the page shows now, of which core's key guard hands the server handler those it may view.

@@ -1597,30 +1597,7 @@ public class HohenheimEndpoints {
     /** How often a live terminal session's per-record manage grant is re-checked (revoked = 1008). */
     public static final long TERMINAL_REVALIDATION_INTERVAL_MS = 15_000;
 
-    // --- Instance console: live output over a WebSocket; commands are the placed console operation ---
-
-    /**
-     * Live console of one instance for pl-terminal. A PLAIN console is read-only here --
-     * commands go through the console operation's invoke (InstanceOperations.CONSOLE_COMMAND), never raw keystrokes: a
-     * non-TTY container echoes nothing, so keystroke input would be invisible typing.
-     * An INTERACTIVE console ({@code console_kind=tty}: the workload's primary process
-     * sits behind a pseudo-terminal) carries keystrokes up and the
-     * {@code {"type":"resize",...}} control frame, exactly like {@link #INSTANCE_SHELL};
-     * which of the two applies is the session's fact, never a client choice.
-     * Authorization is the handshake's requiresLogin plus the handler's per-record
-     * CONSOLE check ({@code InstanceConsoles}), revalidated mid-session. Not manage:
-     * console is its own enforced verb since the capability split, and manage merely
-     * implies it.
-     */
-    public static final WebSocketEndpoint INSTANCE_CONSOLE = WebSocketEndpoint.builder()
-        .identifier(HohenheimIds.id("instance_console"))
-        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
-            .addStatic("ws").addDelimiter().addStatic("instance-console")
-            .addDelimiter().addParameter(INSTANCE_ID).build())
-        .requiresLogin()
-        .revalidateEvery(TERMINAL_REVALIDATION_INTERVAL_MS)
-        .handler(session -> null) // Placeholder: set in HohenheimHandlers.init(), at the MODULES stage
-        .build();
+    // --- Instance console: a channel (HohenheimChannels.INSTANCE_CONSOLE); commands are the placed console operation ---
 
     /**
      * ONE interactive shell session inside an instance's workload: keystrokes up, terminal
@@ -1628,9 +1605,9 @@ public class HohenheimEndpoints {
      *
      * Authorization is the handshake's requiresLogin plus the handler's per-record
      * {@code shell} check, revalidated mid-session (revoked = 1008). Deliberately its own
-     * endpoint rather than a mode of {@link #INSTANCE_CONSOLE}: the console attaches to
-     * the workload's OWN primary process and answers to {@code console}, this starts a new
-     * program and answers to a different, elevated verb -- one socket serving both would
+     * door rather than a mode of the console channel ({@code HohenheimChannels.INSTANCE_CONSOLE}): the console
+     * attaches to the workload's OWN primary process and answers to {@code console}, this starts a new
+     * program and answers to a different, elevated verb -- one door serving both would
      * make the wider door indistinguishable from the narrower one at the handshake.
      */
     public static final WebSocketEndpoint INSTANCE_SHELL = WebSocketEndpoint.builder()

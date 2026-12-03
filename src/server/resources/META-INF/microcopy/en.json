@@ -1909,6 +1909,10 @@
     "text": "No stored console output yet.",
     "scope": "instance_console"
   },
+  "logs_unreadable": {
+    "text": "The stored console output could not be read now.",
+    "scope": "instance_console"
+  },
   "none": [
     {"text": "No install step", "scope": "install_state"},
     {"text": "None", "scope": "crash_policy"},
@@ -22163,6 +22167,8 @@
   "list_attached_database_count": {"text": ".match {$count :integer}\none {{1 attached database}}\n* {{{$count :integer} attached databases}}", "scope": "app_list"},
   "held_band_backups": {"text": ".match {$day :string}\ntoday {{{$server} does not answer since {$since :time}. Its backups are shown as it had them when it last answered.}}\n* {{{$server} does not answer since {$since :datetime}. Its backups are shown as it had them when it last answered.}}", "scope": "app_list"},
   "list_backup_count": {"text": ".match {$count :integer}\none {{1 backup}}\n* {{{$count :integer} backups}}", "scope": "app_list"},
+  "held_band_snapshots": {"text": ".match {$day :string}\ntoday {{{$server} does not answer since {$since :time}. Its snapshots are shown as it had them when it last answered.}}\n* {{{$server} does not answer since {$since :datetime}. Its snapshots are shown as it had them when it last answered.}}", "scope": "app_list"},
+  "list_snapshot_count": {"text": ".match {$count :integer}\none {{1 snapshot}}\n* {{{$count :integer} snapshots}}", "scope": "app_list"},
   "held_band_variables": {"text": ".match {$day :string}\ntoday {{{$server} does not answer since {$since :time}. Its variables are shown as it had them when it last answered.}}\n* {{{$server} does not answer since {$since :datetime}. Its variables are shown as it had them when it last answered.}}", "scope": "app_list"},
   "list_variable_count": {"text": ".match {$count :integer}\none {{1 variable}}\n* {{{$count :integer} variables}}", "scope": "app_list"},
   "held_band_redirects": {"text": ".match {$day :string}\ntoday {{{$server} does not answer since {$since :time}. Its redirects are shown as it had them when it last answered.}}\n* {{{$server} does not answer since {$since :datetime}. Its redirects are shown as it had them when it last answered.}}", "scope": "app_list"},
@@ -22255,9 +22261,7 @@
   "held_app_silent_never": {"text": "{$server} never answered.", "scope": "held_app"},
   "held_app_silent_since": {"text": ".match {$day :string}\ntoday {{{$server} does not answer since {$since :time}.}}\n* {{{$server} does not answer since {$since :datetime}.}}", "scope": "held_app"},
   "held_app_silent_body": {"text": "This is what {$master} remembers of this app. Nothing can be changed until {$server} answers.", "scope": "held_app"},
-  "held_app_waiting_tabs_title": {"text": "Console, logs, files, deploys and history wait", "scope": "held_app"},
-  "held_site_waiting_tabs_title": {"text": "Files, protection, traffic, access log and history wait", "scope": "held_app"},
-  "held_stack_waiting_tabs_title": {"text": "Services, deploys and history wait", "scope": "held_app"},
+  "held_waiting_tabs_title": {"text": ".match {$count :integer}\none {{{$tabs} waits}}\n* {{{$tabs} wait}}", "scope": "held_app"},
   "held_app_waiting_tabs": {"text": "They show what runs on {$server} and are not brought to this server yet. Open them on {$server} meanwhile.", "scope": "held_app"},
   "held_app_remembers": {"text": "What {$master} remembers", "scope": "held_app"},
   "held_read_remembered": {"text": "{$since} This is what {$master} remembers of it, as it was when it last answered; nothing was read from it now.", "scope": "held_app"},

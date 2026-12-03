@@ -1,5 +1,6 @@
 {#- An app's live console, the one drawing of it every page that shows it renders (the Console tab, a game server's
-    Play tab): the output terminal (instance-console WebSocket) and, for a PLAIN console, the command form (the console
+    Play tab, a linked server's app's page on its master): the output terminal (the instance-console channel) and, for
+    a PLAIN console, the command form (the console
     operation's invoke POST; a non-TTY container echoes nothing, so input never rides raw terminal keystrokes). An
     INTERACTIVE console (console_kind=tty, the Janeway shape) is a real pseudo-terminal: keystrokes and resize ride
     the socket and there is no form. While it does not run, the last lines it printed stand quiet where its output
@@ -30,7 +31,8 @@
             rows={% 24{:} %}
             cols={% 100{:} %}
             readOnly={% !console.interactive %}
-            wsUrl={% console.wsUrl %}>
+            channel={% console.channel %}
+            openData={% console.subject %}>
         </pl-terminal>
         {% else %}
         <pre class="hh-console-last" data-console-last>{{ console.lastLines }}</pre>

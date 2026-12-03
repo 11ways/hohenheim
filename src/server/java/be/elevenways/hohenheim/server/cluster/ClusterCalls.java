@@ -31,6 +31,7 @@ import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.RecordCodeOperations;
+import be.elevenways.zenit.server.peer.CarriedReads;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.RelayedChannels;
@@ -96,6 +97,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
         PlacedCreateWrites.serve();
         McpCarriedCalls.serve();
         RelayedChannels.serveCarried();
+        CarriedReads.serveCarried();
     }
 
     /**

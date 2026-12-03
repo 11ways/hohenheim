@@ -5,6 +5,7 @@
 {% declare instanceId: Integer %}
 {% declare console: LiveConsoleView %}
 {% declare storedLogs: List %}
+{% declare storedLogsUnreadable: Boolean = false %}
 {% declare selectedLogText: String = "" %}
 {% declare selectedLogAtIso: String = "" %}
 {% declare head: RecordHeadState = null %}
@@ -25,7 +26,9 @@
                 <pl-card-description>{{ t("stored_logs_description", scope: "instance_console") }}</pl-card-description>
             </pl-card-header>
             <pl-card-content>
-                {% if storedLogs %}
+                {% if storedLogsUnreadable %}
+                <p data-console-episodes-unreadable>{{ t("logs_unreadable", scope: "instance_console") }}</p>
+                {% elseif storedLogs %}
                 <pl-table>
                     <pl-table-header><pl-table-row>
                         <pl-table-head>{{ t("captured", scope: "instance_console") }}</pl-table-head>

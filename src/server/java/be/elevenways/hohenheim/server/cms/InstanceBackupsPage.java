@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
+import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.ui.Icon;
@@ -68,7 +69,7 @@ import java.util.function.Function;
 public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
 
     /** The artifact sections' stored-failure column, drawn only in this tab. */
-    private static final String FAILURE_COLUMN = "failure";
+    static final String FAILURE_COLUMN = "failure";
 
     /**
      * The Databases list's last-backup column.
@@ -102,9 +103,10 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
             .column(HohenheimSlugs.INSTANCE_SNAPSHOTS, SubjectType.record(InstanceSnapshotModel.REF),
                 failureColumn(), (snapshot, request) -> WithheldFailure.of(request.conduit())
                     .shown(snapshot.get(InstanceSnapshotModel.ERROR)))
-            // A linked server's workload opens it too: its backups section lists the backups that server keeps of
-            // it (InstanceBackupParts' held records), each restoring in place there. Its snapshots and schedules are
-            // no kinds a master keeps (SharedKindsDriftTest), so those sections are not drawn for it.
+            // A linked server's workload opens it too: its backups and snapshots sections list the ones that server
+            // keeps of it (InstanceBackupParts' and InstanceSnapshotParts' held records), each restoring in place
+            // there. Its schedules are core's record schedules, no kind a master keeps (SharedKindsDriftTest), so that
+            // section is not drawn for it.
             .servingHeld();
         this.sections = operator ? tab.headerLink(HohenheimSlugs.INSTANCE_BACKUPS, backupTargetLink()) : tab;
     }
@@ -208,5 +210,17 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
         return ColumnSpec.virtual(FAILURE_COLUMN, HohenheimMicrocopy.INSTANCE_ARTIFACTS.of("failure"))
             .absent(HohenheimMicrocopy.INSTANCE_ARTIFACTS.of("failure_none"))
             .build();
+    }
+
+    /**
+     * A linked server's artifact's stored failure as this panel may show it: that server's own words, as its own
+     * Backups tab shows them, never "No error" for one that failed.
+     *
+     * @return null for an artifact that stored none, or off a page render
+     */
+    static @Nullable String heldFailure(@Nullable String error) {
+        Conduit conduit = RouteScope.currentConduit();
+        String shown = conduit == null ? "" : WithheldFailure.of(conduit).shown(error);
+        return shown.isEmpty() ? null : shown;
     }
 }

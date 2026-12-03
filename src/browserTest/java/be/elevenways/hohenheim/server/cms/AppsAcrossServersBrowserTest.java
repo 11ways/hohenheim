@@ -210,14 +210,15 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
 
             // 6. A linked server's workload opens the SAME page a workload of this server opens, under the key the
             //    master keeps it by, drawn from what its server told and what the master keeps of it: its name, kind,
-            //    host and server, the tabs that still wait said in words, its power verbs (they run where it lives).
+            //    host and server, the tabs that still wait named from its own tabs, its power verbs (they run where it
+            //    lives).
             String heldWorkloadPage = "/admin/" + HohenheimSlugs.INSTANCES + "/" + peerOf(kuifje) + "-103";
             navigateToApp(heldWorkloadPage + "/page/" + RecordOverview.SLUG);
             waitForHydration();
             String held = page.locator("body").textContent();
             assertThat(held).as("step 6: Kuifje's workload by its told facts").contains("kuifje-api")
                 .contains("Kuifje").contains("kuifje").contains("Restart")
-                .contains("Console, logs, files, deploys and history wait");
+                .contains("History and Access wait").doesNotContain("Console, logs, files");
             //    Who reaches it, as board FO119 draws it: the path its site protects by the list Kuifje keeps (its one
             //    network rule, as Kuifje keeps it), and everything else open to anyone; no door to this server's pages.
             String main = page.locator("main").innerText();
@@ -346,8 +347,8 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             navigateToApp("/admin/" + HohenheimSlugs.SITES + "/" + peerOf(kuifje) + "-101/page/"
                 + RecordOverview.SLUG);
             waitForHydration();
-            assertThat(page.locator("main").innerText()).as("step 6: the site's waiting tabs, by name")
-                .contains("Files, protection, traffic, access log and history wait")
+            assertThat(page.locator("main").innerText()).as("step 6: the site's waiting tabs, named from its tabs")
+                .contains("Protection, Traffic, Access log, Revisions, History and Access wait")
                 .doesNotContain("Console");
             //    A linked server's stack opens the page this server's stacks open, on its Overview: what Kuifje told,
             //    and the Deploy Kuifje tells it offers.

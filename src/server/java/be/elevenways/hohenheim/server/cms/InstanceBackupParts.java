@@ -89,7 +89,7 @@ public final class InstanceBackupParts {
      * The backups of every server this one manages, as each keeps them: each drawn from its kept values alone, its
      * instance a relation the framework titles from the workloads kept of that server; its restore in place runs on
      * that server (it runs where its subject lives), as that server tells each offers it. Why one failed is that
-     * server's daemon's own text and stays there (the Backups tab's failure column reads none for it).
+     * server's own text, kept with it and read on the Backups tab as that server's own tab reads it.
      */
     private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("instance_backup"),
             access -> List.copyOf(ClusterLists.rows(Models.get(InstanceBackupModel.class),
@@ -104,6 +104,8 @@ public final class InstanceBackupParts {
         return switch (column.name()) {
             case DATA_DISKS_COLUMN -> dataDisksText(backup);
             case HOST_VOLUMES_COLUMN -> hostVolumesText(backup);
+            case InstanceBackupsPage.FAILURE_COLUMN -> InstanceBackupsPage.heldFailure(
+                backup.get(InstanceBackupModel.ERROR));
             default -> column.source() == null ? null : backup.get(column.source().getName());
         };
     }

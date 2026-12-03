@@ -17,6 +17,7 @@ import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceAuthority;
@@ -33,6 +34,7 @@ import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -47,14 +49,37 @@ import java.util.List;
 public final class InstanceSnapshotParts {
     private InstanceSnapshotParts() {}
     public static @NonNull PanelResource<Row> admin() {
-        return entry(HohenheimIds.id("instance_snapshot"))
+        return entry(HohenheimIds.id("instance_snapshot"), HELD)
             .tabs(ResourceTabs.<Row>none().withHistory().withContributions()).build();
     }
     public static @NonNull PanelResource<Row> manage() {
-        return ManageTwin.reached(entry(ManageTwin.id("instance_snapshot")), TenantScopes.INSTANCE_SNAPSHOTS,
+        return ManageTwin.reached(entry(ManageTwin.id("instance_snapshot"), null), TenantScopes.INSTANCE_SNAPSHOTS,
             ResourceTabs.<Row>none().withContributions()).build();
     }
-    private static PanelResource.@NonNull Builder<Row> entry(@NonNull Identifier id) {
+
+    /**
+     * The snapshots of every server this one manages, as each keeps them: each drawn from its kept values alone, its
+     * instance a relation the framework titles from the workloads kept of that server; its restore and delete run on
+     * that server (they run where their subject lives), as that server tells each offers them. Why one failed is that
+     * server's own text, read on the Backups tab as it is stored there.
+     */
+    private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("instance_snapshot"),
+            access -> List.copyOf(ClusterLists.rows(Models.get(InstanceSnapshotModel.class),
+                InstanceSnapshotModel.MODEL_ID)),
+            "held_band_snapshots", "list_snapshot_count")
+        .cells(InstanceSnapshotParts::heldCell)
+        .actsOnHeld()
+        .build();
+
+    /** @return a held snapshot's cell: its stored failure on the Backups tab, else its own value */
+    private static @Nullable Object heldCell(@NonNull Row snapshot, @NonNull ColumnSpec column) {
+        return InstanceBackupsPage.FAILURE_COLUMN.equals(column.name())
+            ? InstanceBackupsPage.heldFailure(snapshot.get(InstanceSnapshotModel.ERROR))
+            : column.source() == null ? null : snapshot.get(column.source().getName());
+    }
+
+    private static PanelResource.@NonNull Builder<Row> entry(@NonNull Identifier id,
+                                                            @Nullable HeldRecords<Row> held) {
         InstanceSnapshotOperationHandlers.init();
         return PanelResource.builder(id, HohenheimSlugs.INSTANCE_SNAPSHOTS, InstanceSnapshotOperations.SNAPSHOT)
             .label(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("plural"))
@@ -66,7 +91,8 @@ public final class InstanceSnapshotParts {
                 .tab(HohenheimSlugs.Tab.BACKUPS))
             .form(ResourceForm.<Row>of(FormSpec.builder().add(InstanceSnapshotModel.NOTE).build())
                 .inlineEditable(InstanceSnapshotModel.NOTE).build())
-            .list(ResourceList.rows(tableSpec()).chrome(ListChrome.MINIMAL).search(InstanceSnapshotModel.NOTE).build())
+            .list(ClusterLists.listing(ResourceList.rows(tableSpec()).chrome(ListChrome.MINIMAL)
+                .search(InstanceSnapshotModel.NOTE), held).build())
             .reads(ResourceReads.rows().title(snapshot -> Microcopy.literalOrNull(title(snapshot))))
             // The note's save is the operation the assistants' snapshot_set runs too; a snapshot carries no version.
             .writes(ResourceMutations.rows().update(InstanceSnapshotOperations.CHANGE_NOTE, row -> 0L)
@@ -105,9 +131,13 @@ public final class InstanceSnapshotParts {
                 .of("restore_confirm").withArg("name", instanceName(row)))
                 .withTypedConfirmation(instanceName(row))).build();
     }
+    /** @return the name of the snapshot's app: a linked server's snapshot's is the app that server keeps of it */
     private static String instanceName(Row row) {
-        Row owner = StoredRows.byId(Models.get(InstanceModel.class), row.get(InstanceSnapshotModel.INSTANCE_ID));
-        return String.valueOf((Object) (owner == null ? row.get(InstanceSnapshotModel.INSTANCE_ID)
-                : owner.get(InstanceModel.NAME)));
+        Object instanceId = row.get(InstanceSnapshotModel.INSTANCE_ID);
+        Row owner = row instanceof KeptRow kept
+            ? ClusterLists.byKey(Models.get(InstanceModel.class), InstanceModel.MODEL_ID)
+                .get(ClusterLists.sibling(kept, instanceId))
+            : StoredRows.byId(Models.get(InstanceModel.class), instanceId);
+        return String.valueOf((Object) (owner == null ? instanceId : owner.get(InstanceModel.NAME)));
     }
 }

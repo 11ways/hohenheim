@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server;
 
 import be.elevenways.hohenheim.server.instance.AppLinkOperationHandlers;
+import be.elevenways.hohenheim.server.instance.ConsoleEpisodes;
 import be.elevenways.hohenheim.server.instance.InstanceAttachmentOperationHandlers;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimPaths;
@@ -20,6 +21,7 @@ import be.elevenways.hohenheim.server.game.GameDomainOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceApi;
 import be.elevenways.hohenheim.server.instance.InstanceBackupOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceChildDeletes;
+import be.elevenways.hohenheim.server.instance.InstanceConsoleHandler;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceFigureHandler;
 import be.elevenways.hohenheim.server.instance.InstanceStatsHandler;
@@ -106,6 +108,8 @@ public final class HohenheimHandlers {
         DnsZoneApi.init();
         InstanceFileEndpoints.init();
         InstanceStatsHandler.init();
+        InstanceConsoleHandler.init();
+        ConsoleEpisodes.init();
         InstanceFigureHandler.init();
         DeployLogHandler.init();
         TrafficActivityHandler.init();

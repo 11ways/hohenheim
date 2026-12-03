@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server;
 
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.server.devtunnel.DevTunnelServerHandler;
-import be.elevenways.hohenheim.server.instance.InstanceConsoleHandler;
 import be.elevenways.hohenheim.server.instance.InstanceShellHandler;
 import be.elevenways.hohenheim.server.instance.VmScreens;
 
@@ -18,13 +17,8 @@ final class SiteControlHandlers {
     }
 
     static void initInstanceConsole() {
-        HohenheimEndpoints.INSTANCE_CONSOLE.setHandlerFactory(session ->
-            new InstanceConsoleHandler(session,
-                session.getParameter(HohenheimEndpoints.INSTANCE_ID)));
-
-        // The interactive shell rides the SAME transport as the console and is a SEPARATE
-        // endpoint on purpose: it answers to `shell`, not `console` (see the endpoint's
-        // own note). Registered here so nothing new has to be added to HohenheimHandlers.
+        // The console is a channel served where its app lives (InstanceConsoleHandler.init). The interactive shell is
+        // a SEPARATE socket on purpose: it answers to `shell`, not `console` (see the endpoint's own note).
         HohenheimEndpoints.INSTANCE_SHELL.setHandlerFactory(session ->
             new InstanceShellHandler(session,
                 session.getParameter(HohenheimEndpoints.INSTANCE_ID)));

@@ -28,6 +28,7 @@ import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.ActivitySources;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.common.resource.ResourceVerb;
 import be.elevenways.zenit.cms.server.panel.PartsForms;
 import be.elevenways.zenit.cms.server.panel.ResourceVerbs;
@@ -618,7 +619,7 @@ final class AppOverview {
             ClusterLists.grouped(Models.get(InstanceVolumeModel.class), InstanceVolumeModel.MODEL_ID,
                 InstanceVolumeModel.INSTANCE_ID.getName()).getOrDefault(ClusterLists.sibling(row, row.key()),
                 List.of()), locales, resolver))) : List.of();
-        return heldWidgets(app, waitingTitle(source), domains,
+        return heldWidgets(app, RecordTab.withheldTabs(access.conduit()), domains,
             heldProtection(row.peer(), keptSites(row, source), access),
             workload ? InstanceOverview.heldDetailFacts(row, locales, resolver) : List.of(),
             facts == null ? null : facts.open(),
@@ -740,15 +741,16 @@ final class AppOverview {
     }
 
     /**
-     * The words heading the band of a linked server's app's page: the tabs of its kind that still wait (show only
-     * what runs on its server and are not brought here yet), by name.
+     * @return the band naming the tabs of a linked server's app's page that still wait (they show only what runs on
+     *         its server and are not brought here yet), from the tabs the page does not open (RecordTab.withheldTabs);
+     *         null when none waits
      */
-    private static @NonNull Microcopy waitingTitle(@NonNull Source source) {
-        return HohenheimMicrocopy.HELD_APP.of(switch (source) {
-            case WORKLOAD -> "held_app_waiting_tabs_title";
-            case WEBSITE -> "held_site_waiting_tabs_title";
-            case STACK -> "held_stack_waiting_tabs_title";
-        });
+    private static @Nullable WidgetInstance waitingBand(@NonNull List<Microcopy> waiting, @NonNull String server,
+                                                        @NonNull AccessContext access) {
+        return waiting.isEmpty() ? null : notice(AlertVariant.INFO,
+            access.text(HohenheimMicrocopy.HELD_APP.of("held_waiting_tabs_title").withArg("tabs", waiting)
+                .withArg("count", waiting.size())),
+            access.text(HohenheimMicrocopy.HELD_APP.of("held_app_waiting_tabs").withArg("server", server)));
     }
 
     /**
@@ -758,7 +760,7 @@ final class AppOverview {
      * an app not online yet) draws no Addresses card: its empty card here could only ask for an address this server
      * cannot add. Its Details then take the wide column, as a local stack's do, unless its live Resources card does.
      *
-     * @param waiting    the band's heading, naming the tabs of its kind that still wait ({@link #waitingTitle})
+     * @param waiting    the names of the tabs its page does not open yet ({@link #waitingBand}), in strip order
      * @param protection its Protection card (who reaches it), from the paths and lists that server keeps; null for an
      *                   app none of whose sites serves HTTP
      * @param open       where its Open site goes, as its server told it; null for none
@@ -767,7 +769,7 @@ final class AppOverview {
      *                   and volumes it measured, none else
      * @param more       the Details lines its kind adds after the facts every app page leads with
      */
-    private static @NonNull WidgetTree heldWidgets(@NonNull HeldApp app, @NonNull Microcopy waiting,
+    private static @NonNull WidgetTree heldWidgets(@NonNull HeldApp app, @NonNull List<Microcopy> waiting,
                                                    @NonNull List<KeptRow> domains,
                                                    @Nullable WidgetInstance protection,
                                                    @NonNull List<WidgetFact> more, @Nullable String open,
@@ -776,8 +778,7 @@ final class AppOverview {
         Cells cells = app.cells();
         String server = app.held().name();
         List<WidgetInstance> top = new ArrayList<>();
-        top.add(notice(AlertVariant.INFO, access.text(waiting),
-            access.text(HohenheimMicrocopy.HELD_APP.of("held_app_waiting_tabs").withArg("server", server))));
+        addIfPresent(top, waitingBand(waiting, server, access));
         List<WidgetFact> facts = new ArrayList<>(identity(cells, null, server, access));
         facts.addAll(more);
         WidgetInstance details = details(facts);

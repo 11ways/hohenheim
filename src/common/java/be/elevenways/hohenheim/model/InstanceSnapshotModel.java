@@ -17,6 +17,7 @@ import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.ui.ColorHue;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -38,6 +39,13 @@ public class InstanceSnapshotModel extends Model {
     public static final ModelRef<InstanceSnapshotModel> REF = ModelRef.of(InstanceSnapshotModel.class, MODEL_ID);
 
     public static final Schema SCHEMA = new Schema();
+
+    /**
+     * A linked master keeps a stored record of these rows: they are data of their app and hold no secret, so its page
+     * there lists them (docs/cluster.md says which kinds and why).
+     */
+    public static final SharedWithPeersBehaviour KEPT_BY_MASTER =
+        SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID));
 
     /** THE short code a snapshot is named by in an assistant's tools: "SN12". */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(

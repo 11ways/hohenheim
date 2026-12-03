@@ -159,6 +159,21 @@ public final class FakeNativeDaemons {
         return stream != null && !stream.isClosed();
     }
 
+    /**
+     * Prints text on the console the hub attached to for an instance, for a test in another package or process (a
+     * linked server's journey).
+     *
+     * @return false when the hub holds no console of it
+     */
+    public static boolean pushConsole(int instanceId, @NonNull String text) {
+        ScriptedStream stream = CONSOLE_STREAMS.get(handleOf(instanceId));
+        if (stream == null) {
+            return false;
+        }
+        stream.push(text);
+        return true;
+    }
+
     /** The volume store of a host record, created on first use. */
     static Map<String, FakeVolume> volumesOf(int serverId) {
         return VOLUME_STORES.computeIfAbsent(HostModel.nameOf(serverId),

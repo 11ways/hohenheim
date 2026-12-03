@@ -641,6 +641,13 @@ final class ForkedHohenheim implements AutoCloseable {
                     waited(() -> InstanceStats.viewers(id) == count);
                     yield "viewers " + InstanceStats.viewers(id);
                 }
+                // "push-console ID WORDS": "pushed true" once the hub attached to the app's console (a viewer opened
+                // its channel) and WORDS were printed on it, or "pushed false" after the wait.
+                case "push-console" -> {
+                    int id = Integer.parseInt(words[1]);
+                    String text = String.join(" ", List.of(words).subList(2, words.length)) + "\n";
+                    yield "pushed " + waited(() -> FakeNativeDaemons.pushConsole(id, text));
+                }
                 // "snapshots ID": "snapshots <count> <notes>" of the app's snapshot records here, oldest first.
                 case "snapshots" -> {
                     List<String> notes = new ArrayList<>();
