@@ -10816,6 +10816,18 @@
     "text": "Enter a command to run",
     "scope": "violations"
   },
+  "command_unbalanced_quote": {
+    "text": "This command opens a {$quote} quote it never closes; close it so each argument ends where you mean",
+    "scope": "violations"
+  },
+  "cert_auto_renew_upload": {
+    "text": "An uploaded certificate cannot renew itself; upload its successor before it expires",
+    "scope": "violations"
+  },
+  "cert_auto_renew_manual_dns": {
+    "text": "This certificate's DNS records are published by hand, so it cannot renew itself; order it again before it expires",
+    "scope": "violations"
+  },
   "exec_unsupported": {
     "text": "The runtime of app {$name} cannot run commands",
     "scope": "violations"
@@ -10823,6 +10835,10 @@
   "exec_failed": {
     "text": "Could not run the command inside {$name}: {$reason}",
     "scope": "violations"
+  },
+  "kept_run_output": {
+    "text": "{$name} has no container now; the newest output kept from an earlier run:",
+    "scope": "instance_console"
   },
   "stored_logs_description": {
     "text": "The output of each earlier console session, newest first. Opening the console starts a session, so a visit adds one.",

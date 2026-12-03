@@ -3,7 +3,9 @@ package be.elevenways.hohenheim.server.docker;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.util.CommandWords;
 import be.elevenways.hohenheim.server.util.EnvVars;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -32,15 +34,19 @@ public final class ContainerSettings {
         return tag.isEmpty() || image.contains(":") ? image : image + ":" + tag;
     }
 
-    /** The command split on whitespace, or null when none is set (the image's own command runs). */
+    /** The command as the words it runs, or null when none is set (the image's own command runs). */
     public static @Nullable List<String> commandLine(@NonNull Map<String, Object> settings) {
         return commandLine(settings, "command");
     }
 
-    /** The command stored under {@code key} split on whitespace, no shell; null when none is set. */
+    /**
+     * The command stored under {@code key} as its words (CommandWords), no shell; null when none is set.
+     *
+     * @throws Violations naming {@code key} for a quote a command stored before its refusal never closes
+     */
     public static @Nullable List<String> commandLine(@NonNull Map<String, Object> settings, @NonNull String key) {
-        String command = trimmed(settings.get(key));
-        return command.isEmpty() ? null : List.of(command.split("\\s+"));
+        List<String> words = CommandWords.split(trimmed(settings.get(key)), key);
+        return words.isEmpty() ? null : List.copyOf(words);
     }
 
     /**

@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
+import be.elevenways.hohenheim.server.util.CommandWords;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.field.BooleanField;
@@ -84,7 +85,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
 
     public static final StringField COMMAND = SETTINGS_SCHEMA.addField(
         StringField.builder().name("command").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("container_command"))
-            .help(HohenheimMicrocopy.HELP.of("container_command")).build());
+            .help(HohenheimMicrocopy.HELP.of("container_command")).validator(CommandWords::refuseUnbalanced).build());
 
     // The port requirement lives HERE, in the kind settings (and therefore in every
     // template's settings baseline): container_port names the port, the two enums below

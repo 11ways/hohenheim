@@ -660,11 +660,27 @@ public final class CertificateParts {
             describe(values, leaf);
         }
         keepChainOnly(values);
-        if (CertificateModel.DNS_PUBLISHER_MANUAL.equals(existing.get(CertificateModel.DNS_PUBLISHER))) {
-            values.put(CertificateModel.AUTO_RENEW.getName(), false);
-        }
+        refuseUnrenewable(existing, values);
         values.forEach(existing::set);
         Models.get(CertificateModel.class).save(existing);
+    }
+
+    /**
+     * A renewal switch turned on where nothing would renew is refused, never stored as off while the call answers it
+     * changed (F52): an upload has no order to repeat, a hand-published DNS-01 order needs its operator each time.
+     *
+     * @throws Violations {@code cert_auto_renew_upload} or {@code cert_auto_renew_manual_dns} naming auto_renew
+     */
+    private static void refuseUnrenewable(@NonNull Row existing, @NonNull Map<String, Object> values) {
+        if (!Boolean.TRUE.equals(values.get(CertificateModel.AUTO_RENEW.getName()))) return;
+        String refusal = !CertificateModel.PROVIDER_LETSENCRYPT.equals(existing.get(CertificateModel.PROVIDER))
+            ? "cert_auto_renew_upload"
+            : CertificateModel.DNS_PUBLISHER_MANUAL.equals(existing.get(CertificateModel.DNS_PUBLISHER))
+            ? "cert_auto_renew_manual_dns" : null;
+        if (refusal != null) {
+            throw Violations.ofField(CertificateModel.AUTO_RENEW.getName(), true,
+                HohenheimMicrocopy.VIOLATIONS.of(refusal));
+        }
     }
 
     /** Drops the custody columns from a write: only CertificateModel's keepKey and keepSigningRequest set them. */

@@ -61,6 +61,15 @@ public final class ConsoleEpisodes {
         CarriedReads.declare(READ, InstanceModel.class, ConsoleEpisodes::read);
     }
 
+    /** @return the last {@code lines} lines of an episode's text; null when it holds none */
+    public static @Nullable String lastLines(@Nullable String text, int lines) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        List<String> all = text.strip().lines().toList();
+        return String.join("\n", all.subList(Math.max(0, all.size() - lines), all.size()));
+    }
+
     /**
      * @throws DomainRefusal {@code PERMISSION_DENIED} when the console operation is not offered to the reader on the app
      */

@@ -7,7 +7,6 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.ports.PortLedger;
-import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -87,24 +86,6 @@ final class InstanceOperationGuard {
         }
         throw Violations.ofForm(HohenheimViolations.instanceRefusalText("install_incomplete", row, null)
             .withArg("state", state));
-    }
-
-    /**
-     * Refuse deploy while an attached managed database is not {@code active}: injection
-     * fail-softs, so the workload would boot with its credential family silently missing
-     * and look healthy. Stop and destroy stay ungated.
-     *
-     * AIDEV-NOTE: the reason comes from {@code InstanceDatabaseLinks.notReadyReason},
-     * which is also what the Deploy row action renders itself dead with -- one resolver,
-     * so the dead button is never the gate and the POST refuses with the same sentence.
-     *
-     * @throws Violations {@code database_not_ready}
-     */
-    static void requireDatabasesReady(int instanceId) {
-        Microcopy reason = InstanceDatabaseLinks.notReadyReason(instanceId);
-        if (reason != null) {
-            throw Violations.ofForm(reason);
-        }
     }
 
     /**

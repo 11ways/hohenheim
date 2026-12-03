@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.cms.DatabasePower;
+import be.elevenways.hohenheim.server.cms.WorkloadErrors;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFileOperations;
@@ -345,12 +346,10 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             List<Row> apps = KeyedRows.byText(Models.get(InstanceModel.class).find(), InstanceModel.ID, keys).values()
                 .stream().flatMap(List::stream).toList();
+            boolean admin = HohenheimAccess.isAdmin(access);
             for (Row app : apps) {
                 lines.computeIfAbsent(String.valueOf((Object) app.get(InstanceModel.ID)), nothing -> new ArrayList<>())
-                    .add(0, new RecordReadLines.Line(InstanceModel.STATUS.getName(),
-                        InstanceStatusReconciler.comingBack(app)
-                            ? access.text(HohenheimMicrocopy.APP_HEALTH.of("read_coming_back"))
-                            : String.valueOf((Object) app.get(InstanceModel.STATUS))));
+                    .add(0, new RecordReadLines.Line(InstanceModel.STATUS.getName(), statusSaid(app, access, admin)));
             }
             stopLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
@@ -630,6 +629,23 @@ public final class InstanceOperationHandlers {
      */
     public static boolean authored(@NonNull Row instance) {
         return instance.get(InstanceModel.GENERATED_BY) == null;
+    }
+
+    /**
+     * An app's status as its read says it: coming back while this controller has not judged it yet, and an error with
+     * the cause stamped beside it (WorkloadErrors), never the bare word (F52: a deploy read "error" and nothing else).
+     *
+     * @param admin whether the reader may see the failure's own technical message, as the dashboard shows it
+     */
+    private static @NonNull String statusSaid(@NonNull Row app, @NonNull AccessContext access, boolean admin) {
+        if (InstanceStatusReconciler.comingBack(app)) {
+            return access.text(HohenheimMicrocopy.APP_HEALTH.of("read_coming_back"));
+        }
+        String status = String.valueOf((Object) app.get(InstanceModel.STATUS));
+        if (!InstanceModel.STATUS_ERROR.equals(status)) return status;
+        WorkloadErrors.Reading reading = WorkloadErrors.readingOf(app, admin);
+        return status + ": " + access.text(reading.worded())
+            + (reading.technical() == null ? "" : " " + access.text(reading.technical()));
     }
 
     /** @return per asked instance that cannot deploy right now, why: a database not ready, else a deploy under way */

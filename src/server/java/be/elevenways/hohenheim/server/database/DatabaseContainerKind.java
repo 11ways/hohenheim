@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
+import be.elevenways.hohenheim.server.util.CommandWords;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
@@ -96,7 +97,8 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
 
     public static final StringField COMMAND = SETTINGS_SCHEMA.addField(
         StringField.builder().name("command")
-            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("container_command")).build());
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("container_command"))
+            .validator(CommandWords::refuseUnbalanced).build());
 
     // secret(): redacted on derived surfaces (revisions, activity), like every env map.
     // The engine's environment never lives here -- passwords, root user and init database

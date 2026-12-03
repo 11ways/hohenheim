@@ -349,6 +349,33 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             assertThat(relabelled.error()).as("step 6: " + relabelled.text()).isFalse();
             assertThat((String) row(CertificateModel.MODEL_ID, certificateId).get(CertificateModel.NICE_NAME))
                 .as("step 6: renamed").isEqualTo(PREFIX + "renamed-" + tag);
+            // 6a. Its renewal switch turned on is refused in words, and so is a hand-published DNS-01 order's: neither
+            //     renews, so neither is stored on while the call answers changed (F52).
+            McpHttpSession.Answer uploadRenews = admin.call("certificate_set", Map.of("code", certificate,
+                "auto_renew", true));
+            assertThat(uploadRenews.error()).as("step 6a: " + uploadRenews.text()).isTrue();
+            assertThat(uploadRenews.text()).as("step 6a: in words").contains("auto_renew")
+                .contains("cannot renew itself");
+            assertThat((Boolean) row(CertificateModel.MODEL_ID, certificateId).get(CertificateModel.AUTO_RENEW))
+                .as("step 6a: still off").isFalse();
+            Row ordered = Models.get(CertificateModel.class).createEmptyRow();
+            ordered.set(CertificateModel.NICE_NAME, PREFIX + "ordered-" + tag);
+            ordered.set(CertificateModel.PROVIDER, CertificateModel.PROVIDER_LETSENCRYPT);
+            ordered.set(CertificateModel.STATUS, CertificateModel.STATUS_ACTIVE);
+            ordered.set(CertificateModel.CHALLENGE_TYPE, CertificateModel.CHALLENGE_DNS);
+            ordered.set(CertificateModel.DNS_PUBLISHER, CertificateModel.DNS_PUBLISHER_MANUAL);
+            ordered.set(CertificateModel.AUTO_RENEW, false);
+            ordered.set(CertificateModel.CERTIFICATE_PEM, chain);
+            CertificateModel.keepKey(ordered, key);
+            Models.get(CertificateModel.class).save(ordered);
+            int orderedId = ordered.get(CertificateModel.ID);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(CertificateModel.class), orderedId));
+            McpHttpSession.Answer manualRenews = admin.call("certificate_set", Map.of("code", Objects.requireNonNull(
+                RecordCodes.codeUnjudged(CertificateModel.MODEL_ID, String.valueOf(orderedId))), "auto_renew", true));
+            assertThat(manualRenews.error()).as("step 6a: " + manualRenews.text()).isTrue();
+            assertThat(manualRenews.text()).as("step 6a: in words").contains("published by hand");
+            assertThat((Boolean) row(CertificateModel.MODEL_ID, orderedId).get(CertificateModel.AUTO_RENEW))
+                .as("step 6a: still off").isFalse();
             McpHttpSession.Answer foreign = admin.call("certificate_set", Map.of("code", certificate,
                 "private_key_pem", TlsCertificateTest.keyToPem(TlsCertificateTest.generateKeyPair())));
             assertThat(foreign.error()).as("step 6: another certificate's key: " + foreign.text()).isTrue();

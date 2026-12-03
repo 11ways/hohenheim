@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.util.CommandWords;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -109,7 +110,7 @@ public final class ApplicationKind implements InstanceKindHandler {
     public static final StringField COMMAND = SETTINGS_SCHEMA.addField(
         StringField.builder().name("command")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("container_command"))
-            .help(HohenheimMicrocopy.HELP.of("container_command")).build());
+            .help(HohenheimMicrocopy.HELP.of("container_command")).validator(CommandWords::refuseUnbalanced).build());
 
     public static final StringField WORKDIR = SETTINGS_SCHEMA.addField(
         PathField.builder().name("workdir")
@@ -165,7 +166,7 @@ public final class ApplicationKind implements InstanceKindHandler {
     public static final StringField PRE_DEPLOY_COMMAND = SETTINGS_SCHEMA.addField(
         StringField.builder().name(InstanceKindFields.PRE_DEPLOY_COMMAND)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("pre_deploy_command"))
-            .help(HohenheimMicrocopy.HELP.of("pre_deploy_command")).build());
+            .help(HohenheimMicrocopy.HELP.of("pre_deploy_command")).validator(CommandWords::refuseUnbalanced).build());
 
     public static final IntegerField PRE_DEPLOY_TIMEOUT = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name(InstanceKindFields.PRE_DEPLOY_TIMEOUT).suffix("s")

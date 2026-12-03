@@ -21,6 +21,7 @@ import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -102,6 +103,9 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
             assertThat(history.error()).as("step 2: " + history.text()).isFalse();
             assertThat(history.text()).as("step 2: its history records the failed deploy, never the policy's text")
                 .contains("to Error").doesNotContain("REFUSED to create").doesNotContain("Privileged");
+            McpHttpSession.Answer read = admin.call("read", Map.of("codes", List.of(appCode)));
+            assertThat(read.text()).as("step 2: its read says why it is in error, never the bare word (F52)")
+                .contains("status: " + InstanceModel.STATUS_ERROR + ": It never got to run.");
 
             // 3. The daemon will not pull the image: the run says the image cannot be had, not what the daemon said.
             daemon.refusePull("does-not-exist:nope", "pull access denied for does-not-exist, repository does not"
@@ -121,6 +125,26 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
             assertThat(HohenheimMcpTest.followed(admin, unknownRun, "step 4").text()).as("step 4: the run says why")
                 .contains("does not recognise the reason").contains("under " + unknownRun)
                 .doesNotContain(BARE_FAILURE).doesNotContain("hunter2");
+
+            // 5. A run that printed why it failed keeps that output past its redeploy (F52): with no container left,
+            //    the logs answer the replaced run's last lines in words instead of only refusing.
+            int crashingId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+                row.set(InstanceModel.NAME, PREFIX + "crashing-" + HohenheimMcpTest.letters());
+                row.set(InstanceModel.KIND, "hohenheim:docker_container");
+                row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")));
+                row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+                row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+            });
+            String crashingCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, crashingId, TenantConduits.operator());
+            String handle = FakeDockerDaemon.handleOf(crashingId);
+            HohenheimMcpTest.followed(admin, deployRun(admin, crashingCode, "step 5"), "step 5");
+            daemon.print(handle, "booting\nfatal: MONGO_URL is not set\n");
+            HohenheimMcpTest.followed(admin, deployRun(admin, crashingCode, "step 5"), "step 5");
+            daemon.removeOutside(handle);
+            McpHttpSession.Answer kept = admin.call("logs", Map.of("code", crashingCode));
+            assertThat(kept.error()).as("step 5: " + kept.text()).isFalse();
+            assertThat(kept.text()).as("step 5: the replaced run's output, said as such")
+                .contains("the newest output kept from an earlier run").contains("fatal: MONGO_URL is not set");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();

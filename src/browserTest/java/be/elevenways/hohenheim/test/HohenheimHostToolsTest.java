@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostPins;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.stack.StackSpec;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -258,6 +259,26 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
                 .as("step 13: a new image").isFalse();
             assertThat((String) Models.get(StackServiceModel.class).findById(serviceId)
                 .get(StackServiceModel.IMAGE)).as("step 13: stored").isEqualTo("nginx:1.27.4");
+            // 13b. A volume mount, a published port and a dependency reach the service by tool, as the JSON array of
+            //      row objects its schema declares (F52), and the spec the deploy reads carries each.
+            String database = made(admin, "stack_service_set", Map.of("stack", stack, "name", "db",
+                "image", "postgres:17"), "SS", "step 13b");
+            int databaseId = idOf(StackServiceModel.MODEL_ID, database);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(StackServiceModel.class), databaseId));
+            McpHttpSession.Answer rows = admin.call("stack_service_set", Map.of("code", service,
+                "mounts", List.of(Map.of("type", "volume", "name", "data", "container_path", "/srv/data")),
+                "ports", List.of(Map.of("container_port", 80, "host_port", 48123)),
+                "depends_on", List.of(Map.of("service", "db", "condition", "started"))));
+            assertThat(rows.error()).as("step 13b: " + rows.text()).isFalse();
+            StackSpec.ServiceSpec deployed = StackSpec.fromRecords(Models.get(StackModel.class).findById(stackId))
+                .services().stream().filter(each -> each.name().equals("web")).findFirst().orElseThrow();
+            assertThat(deployed.mounts()).as("step 13b: the mount")
+                .containsExactly(new StackSpec.MountSpec("volume", "data", "/srv/data", null));
+            assertThat(deployed.ports()).as("step 13b: the port")
+                .containsExactly(new StackSpec.PortSpec(80, 48123, "tcp", ""));
+            assertThat(deployed.dependsOn()).as("step 13b: the dependency")
+                .containsExactly(new StackSpec.DependsSpec("db", "started"));
+
             assertThat(admin.call("stack_set", Map.of("code", stack, "description", "web front")).error())
                 .as("step 13: described").isFalse();
 

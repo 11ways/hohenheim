@@ -132,7 +132,7 @@ public final class InstanceDatabaseLinks {
      *
      * AIDEV-NOTE: THE one resolver behind both halves of the dead-button-plus-refusal
      * shape -- {@code InstanceActions.deployAction}'s unavailableWhen and
-     * {@code InstanceOperationGuard.requireDatabasesReady} -- so the button and the POST
+     * {@link #requireReady} -- so the button and the POST
      * can never disagree. It exists because {@link DatabaseEnvInjection} FAIL-SOFTS: a
      * database that is still provisioning contributes NO variables, the workload boots
      * without its credentials and looks healthy, and the only trace is an attention item
@@ -147,6 +147,19 @@ public final class InstanceDatabaseLinks {
      */
     public static @Nullable Microcopy notReadyReason(int instanceId) {
         return notReadyReasons(List.of(instanceId)).get(instanceId);
+    }
+
+    /**
+     * Refuses a deploy while an attached managed database is not {@code active}, in {@link #notReadyReason}'s words;
+     * every deploy lane asks it of the record its environment derives from (an application's, never its release's).
+     *
+     * @throws Violations {@code database_not_ready}
+     */
+    public static void requireReady(int instanceId) {
+        Microcopy reason = notReadyReason(instanceId);
+        if (reason != null) {
+            throw Violations.ofForm(reason);
+        }
     }
 
     /**

@@ -2,8 +2,11 @@ package be.elevenways.hohenheim.test.application;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
@@ -16,6 +19,7 @@ import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.server.application.ApplicationDeploys;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.model.DeployTrigger;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.server.application.InstanceUpstreamHandler;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
@@ -39,6 +43,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.Accountability;
 import be.elevenways.zenit.common.security.AccountabilityOrigin;
 import be.elevenways.zenit.common.security.PrincipalRef;
+import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -52,6 +57,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The application tier end to end, over {@link FakeDockerDaemon}: an operator authors ONE
@@ -110,6 +116,34 @@ class ApplicationReleaseTest {
                 assertThat(ApplicationReleases.ownedServing(applicationId))
                     .as("step 1: an authored application has no release until it deploys")
                     .isNull();
+                // 1a. A database the application uses that is still provisioning refuses its deploy in the
+                //     database's words before anything is made (F52: the release started with its credential family
+                //     empty, as the release itself has no link); with the link gone the deploy below runs.
+                Row database = Models.get(DatabaseModel.class).createEmptyRow();
+                database.set(DatabaseModel.NAME, "shop-waiting-db");
+                database.set(DatabaseModel.ENGINE, "postgres");
+                database.set(DatabaseModel.DB_NAME, "shop");
+                database.set(DatabaseModel.DB_USER, "shop");
+                database.set(DatabaseModel.DB_PASSWORD, "s3cr3t-shop-pw");
+                database.set(DatabaseModel.HOST_ID, HostModel.localHostId());
+                database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_PROVISIONING);
+                Models.get(DatabaseModel.class).save(database);
+                Row link = Models.get(InstanceDatabaseModel.class).createEmptyRow();
+                link.set(InstanceDatabaseModel.INSTANCE_ID, applicationId);
+                link.set(InstanceDatabaseModel.DATABASE_ID, database.get(DatabaseModel.ID));
+                link.set(InstanceDatabaseModel.ENV_PREFIX, "APP_DB");
+                Models.get(InstanceDatabaseModel.class).save(link);
+                assertThatThrownBy(() -> ApplicationReleases.converge(applicationId, Map.of()))
+                    .as("step 1a: refused in words").isInstanceOfSatisfying(Violations.class, refused ->
+                        assertThat(MicrocopyText.say(refused.all().getFirst().message())).contains("shop-waiting-db")
+                            .contains("not ready yet"));
+                assertThat(ApplicationReleases.ownedServing(applicationId)).as("step 1a: no release").isNull();
+                assertThat(Models.get(InstanceModel.class).find()
+                        .where(InstanceModel.GENERATED_FOR_ID.eq(applicationId)).count())
+                    .as("step 1a: nothing made").isZero();
+                HardDeletes.row(Models.get(InstanceDatabaseModel.class), link);
+                HardDeletes.row(Models.get(DatabaseModel.class), database);
+
                 ApplicationReleases.Release first =
                     ApplicationReleases.converge(applicationId, Map.of());
                 Row serving = ApplicationReleases.ownedServing(applicationId);

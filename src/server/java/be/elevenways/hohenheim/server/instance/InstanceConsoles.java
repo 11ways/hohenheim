@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.ReadinessKind;
+import be.elevenways.hohenheim.model.InstanceLogModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -472,7 +473,8 @@ public final class InstanceConsoles {
      * them. Redaction below is not a substitute for the gate; it only keeps stored
      * secrets out of output the caller is already entitled to.
      *
-     * @param reader who asks, whose read of the app's newest deploy run names it when that deploy left no container
+     * @param reader who asks, whose read of the app's newest deploy run names it when that deploy left no container;
+     *               an app with no container now answers its replaced run's kept output (F52) instead, when it has one
      * @throws Violations {@code instance_not_permitted}, {@code app_not_serving},
      *         {@code console_unsupported}, {@code logs_no_container}, {@code logs_no_container_failed},
      *         {@code logs_unavailable}
@@ -492,10 +494,52 @@ public final class InstanceConsoles {
         } catch (IOException e) {
             if (resolved.liveStatus().state() == ContainerState.ABSENT) {
                 Row app = Models.get(InstanceModel.class).findById(instanceId);
+                String kept = keptOutput(workloadId, lines);
+                if (kept != null) {
+                    return reader.text(HohenheimMicrocopy.INSTANCE_CONSOLE.of("kept_run_output")
+                        .withArg("name", String.valueOf((Object) (app != null ? app : resolved.row())
+                            .get(InstanceModel.NAME)))) + "\n" + kept;
+                }
                 throw noContainer(app != null ? app : resolved.row(), reader);
             }
             throw HohenheimViolations.instanceRefusal("logs_unavailable", resolved.row(), null);
         }
+    }
+
+    /**
+     * Keeps the output of the container a re-create is about to replace as one console episode, its newest
+     * {@link #MOST_TAIL_LINES} lines redacted, so a crashed run's log outlives its redeploy (F52) in the history the
+     * Console tab lists and the sweeper bounds; a run a console session already wrote down is not written twice.
+     *
+     * AIDEV-NOTE: best effort by design: a container that is not there (a first deploy) or a daemon that cannot answer
+     * keeps nothing and never fails the deploy that replaces it.
+     */
+    static void keepReplacedOutput(InstanceService.@NonNull Resolved resolved, int workloadId) {
+        if (!(resolved.runtime() instanceof ConsoleStreamSupport support)) return;
+        String handle = resolved.spec().handle();
+        String output;
+        try {
+            output = support.consoleTail(handle, MOST_TAIL_LINES);
+        } catch (IOException | RuntimeException none) {
+            return;
+        }
+        String kept = ConsoleRedaction.redactWhole(output, workloadId).strip();
+        if (kept.isEmpty()) return;
+        List<Row> newest = Models.get(InstanceLogModel.class).findByInstanceId(workloadId, 1);
+        String written = newest.isEmpty() ? null : newest.getFirst().get(InstanceLogModel.LOG_TEXT);
+        if (written != null && written.strip().endsWith(kept)) return;
+        InstanceConsoleLogs.sinkFor(workloadId, handle, Db.currentOrDefault()).flush(kept);
+    }
+
+    /**
+     * The newest console episode the workload kept, whichever run or session wrote it.
+     *
+     * @return its last {@code lines} lines; null when it kept none
+     */
+    private static @Nullable String keptOutput(int workloadId, int lines) {
+        List<Row> newest = Models.get(InstanceLogModel.class).findByInstanceId(workloadId, 1);
+        return ConsoleEpisodes.lastLines(newest.isEmpty() ? null : newest.getFirst().get(InstanceLogModel.LOG_TEXT),
+            lines);
     }
 
     /**

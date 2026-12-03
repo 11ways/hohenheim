@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.build.BuildQuota;
 import be.elevenways.hohenheim.server.build.BuildRequest;
 import be.elevenways.hohenheim.server.build.SandboxedBuilds;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
+import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.*;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
@@ -236,7 +237,10 @@ public final class ApplicationReleases {
     /** {@link #converge}'s body; callers hold the application's operation lock. */
     private static @NonNull Release convergeLocked(int applicationId, @NonNull Map<String, Object> overrides,
                                                    boolean liftRollbackPin) {
-
+        // An application's databases are attached to it, not to the release that runs it: the release's own deploy
+        // finds none, so the converge refuses here, in the words of the database that is not ready, before anything
+        // is built or started (F52: a release started with its credential family empty).
+        InstanceDatabaseLinks.requireReady(applicationId);
         Row application = requireApplication(applicationId);
         Map<String, Object> settings = resolvedSettings(application, overrides);
         String applicationName = application.get(InstanceModel.NAME);

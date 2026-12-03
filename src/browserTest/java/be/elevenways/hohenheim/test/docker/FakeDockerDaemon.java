@@ -317,6 +317,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             throw new IllegalStateException("no workload " + handle);
         }
         unbind(workload);
+        // Its log goes with it, as a removed container's does at a real daemon.
+        this.consoleLogs.remove(handle);
         leaveLinkNetworks(handle);
         this.calls.add("removed-outside:" + handle);
     }

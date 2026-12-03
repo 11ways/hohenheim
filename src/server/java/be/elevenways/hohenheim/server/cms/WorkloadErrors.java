@@ -26,7 +26,7 @@ import java.time.Instant;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-final class WorkloadErrors {
+public final class WorkloadErrors {
 
     private WorkloadErrors() {
     }
@@ -47,7 +47,7 @@ final class WorkloadErrors {
      * @param withDetail whether the cause's stored detail (a failure's own message) may be shown; a delegated reader
      *                   gets the cause's sentence only, since a daemon's message can name the host's internals
      */
-    static @NonNull Reading readingOf(@NonNull Row instance, boolean withDetail) {
+    public static @NonNull Reading readingOf(@NonNull Row instance, boolean withDetail) {
         HohenheimActivityAction cause = InstanceModel.stoppageCauseOf(instance);
         String name = instance.get(InstanceModel.NAME);
         if (cause == null) {
@@ -116,7 +116,7 @@ final class WorkloadErrors {
      * @param worded    what happened, in words
      * @param technical the failure's own message as a "Technically: ..." line, null when there is none to show
      */
-    record Reading(@NonNull Microcopy worded, @Nullable Microcopy technical) {
+    public record Reading(@NonNull Microcopy worded, @Nullable Microcopy technical) {
     }
 
     /**

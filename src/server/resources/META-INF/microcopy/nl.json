@@ -10816,6 +10816,18 @@
     "text": "Geef een uit te voeren opdracht op",
     "scope": "violations"
   },
+  "command_unbalanced_quote": {
+    "text": "Deze opdracht opent een {$quote}-aanhalingsteken dat nergens sluit; sluit het zodat elk argument eindigt waar u bedoelt",
+    "scope": "violations"
+  },
+  "cert_auto_renew_upload": {
+    "text": "Een geüpload certificaat kan zichzelf niet vernieuwen; upload de opvolger voordat het verloopt",
+    "scope": "violations"
+  },
+  "cert_auto_renew_manual_dns": {
+    "text": "De DNS-records van dit certificaat worden met de hand gepubliceerd, dus het kan zichzelf niet vernieuwen; vraag het opnieuw aan voordat het verloopt",
+    "scope": "violations"
+  },
   "exec_unsupported": {
     "text": "De runtime van app {$name} kan geen opdrachten uitvoeren",
     "scope": "violations"
@@ -10823,6 +10835,10 @@
   "exec_failed": {
     "text": "Kon de opdracht in {$name} niet uitvoeren: {$reason}",
     "scope": "violations"
+  },
+  "kept_run_output": {
+    "text": "{$name} heeft nu geen container; de nieuwste bewaarde uitvoer van een eerdere run:",
+    "scope": "instance_console"
   },
   "stored_logs_description": {
     "text": "De uitvoer van elke eerdere consolesessie, nieuwste eerst. De console openen start een sessie, dus een bezoek voegt er een toe.",

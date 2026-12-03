@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
+import be.elevenways.hohenheim.server.util.CommandWords;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -18,7 +19,6 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.util.Locale;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -83,18 +83,19 @@ public final class InstanceExec {
     }
 
     /**
-     * Run {@code command} (a shell-style line, split on whitespace outside quotes) inside
+     * Run {@code command} (its words as CommandWords reads them) inside
      * the instance's running workload.
      *
      * @throws Violations {@code instance_not_permitted} when the caller lacks {@code exec},
-     *         {@code exec_command_required}, {@code app_not_serving}, {@code exec_unsupported}, {@code exec_failed}
+     *         {@code exec_command_required}, {@code command_unbalanced_quote}, {@code app_not_serving},
+     *         {@code exec_unsupported}, {@code exec_failed}
      */
     public @NonNull Run run(int instanceId, @NonNull String command) {
         // The gate, FIRST and on the funnel: nothing about the instance is resolved for a
         // caller who may not exec, so this is not an existence oracle either.
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.EXEC);
 
-        List<String> argv = splitCommand(command);
+        List<String> argv = CommandWords.split(command, "command");
         if (argv.isEmpty()) {
             throw Violations.ofField("command", command,
                 HohenheimMicrocopy.VIOLATIONS.of("exec_command_required"));
@@ -144,43 +145,5 @@ public final class InstanceExec {
 
     private static void record(int instanceId, @NonNull Change change) {
         History.event(Models.get(InstanceModel.class), instanceId, change);
-    }
-
-    /**
-     * Split a command line into argv on whitespace, honouring single and double quotes.
-     * Deliberately NOT a shell: no expansion, no pipes, no redirection -- an operator who
-     * wants a shell asks for one explicitly ({@code /bin/sh -c "..."}).
-     */
-    static @NonNull List<String> splitCommand(@NonNull String command) {
-        List<String> argv = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
-        char quote = 0;
-        boolean started = false;
-        for (int i = 0; i < command.length(); i++) {
-            char c = command.charAt(i);
-            if (quote != 0) {
-                if (c == quote) {
-                    quote = 0;
-                } else {
-                    current.append(c);
-                }
-            } else if (c == '\'' || c == '"') {
-                quote = c;
-                started = true;
-            } else if (Character.isWhitespace(c)) {
-                if (started) {
-                    argv.add(current.toString());
-                    current.setLength(0);
-                    started = false;
-                }
-            } else {
-                current.append(c);
-                started = true;
-            }
-        }
-        if (started) {
-            argv.add(current.toString());
-        }
-        return argv;
     }
 }

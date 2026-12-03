@@ -177,11 +177,7 @@ public final class InstanceConsolePage implements ConsoleModes.Mode {
         List<Map<String, Object>> newest = episodes(request, instance, Map.of(ConsoleEpisodes.SELECTED,
             ConsoleEpisodes.NEWEST), 1);
         String text = newest == null || newest.isEmpty() ? null : (String) newest.getFirst().get(ConsoleEpisodes.TEXT);
-        if (text == null || text.isBlank()) {
-            return "";
-        }
-        List<String> lines = text.strip().lines().toList();
-        return String.join("\n", lines.subList(Math.max(0, lines.size() - LAST_LINES), lines.size()));
+        return Objects.requireNonNullElse(ConsoleEpisodes.lastLines(text, LAST_LINES), "");
     }
 
     /**

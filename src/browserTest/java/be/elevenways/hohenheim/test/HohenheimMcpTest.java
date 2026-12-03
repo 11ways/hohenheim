@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
@@ -1029,6 +1030,25 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(described.text()).as("step 2: describe names the change tool of its own kind only")
                 .contains("app_docker_container_set code=" + code).doesNotContain("app_static_site_set")
                 .doesNotContain("app_application_set");
+
+            // 2a. A command keeps a quoted argument whole, as Docker runs it (F52: it was split on every space); a
+            //     quote it never closes is refused in words and the stored command stays. The app's own command
+            //     is set back after.
+            String quoted = "sh -c 'echo ready && worker --queue mail'";
+            McpHttpSession.Answer commanded = admin.call("app_docker_container_set", Map.of("code", code,
+                "command", quoted));
+            assertThat(commanded.error()).as("step 2a: " + commanded.text()).isFalse();
+            assertThat(ContainerSettings.commandLine(RawValues.map(Models.get(InstanceModel.class).findById(appId)
+                .get(InstanceModel.SETTINGS)))).as("step 2a: the words it runs")
+                .containsExactly("sh", "-c", "echo ready && worker --queue mail");
+            McpHttpSession.Answer unbalanced = admin.call("app_docker_container_set", Map.of("code", code,
+                "command", "sh -c 'echo ready"));
+            assertThat(unbalanced.error()).as("step 2a: " + unbalanced.text()).isTrue();
+            assertThat(unbalanced.text()).as("step 2a: in words").contains("never closes");
+            assertThat(RawValues.map(Models.get(InstanceModel.class).findById(appId).get(InstanceModel.SETTINGS))
+                .get("command")).as("step 2a: the stored command stays").isEqualTo(quoted);
+            assertThat(admin.call("app_docker_container_set", Map.of("code", code, "command", "worker --queue mail"))
+                .error()).as("step 2a: set back").isFalse();
 
             // 2b. An app from a template, its host named by code as every creating tool names it: the answer names the
             //     new app and its host, and the same request again answers the first result, creating nothing. The

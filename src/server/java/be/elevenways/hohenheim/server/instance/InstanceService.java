@@ -303,7 +303,7 @@ public final class InstanceService {
         // fail-softs: a database that is still provisioning (or failed) would drop its
         // whole variable family and the workload would boot without credentials looking
         // healthy.
-        InstanceOperationGuard.requireDatabasesReady(instanceId);
+        InstanceDatabaseLinks.requireReady(instanceId);
     }
 
     /** {@link #deploy(int, DeployTrigger)}'s body, bringing it up as {@code bring} says; the caller holds the lock. */
@@ -552,7 +552,7 @@ public final class InstanceService {
         InstanceOperationGuard.requireInstalled(resolved.row());
         // Asked again on the workload half, for the same reason the power gate is: an
         // in-package caller (restart, a source build's bring-up) must not be a wider door.
-        InstanceOperationGuard.requireDatabasesReady(instanceId);
+        InstanceDatabaseLinks.requireReady(instanceId);
         this.leases.requireFence(resolved.serverId());
         // The predicate (and the reasoning behind it) lives on OwnedInstances.isPlacementGated,
         // so the instance overview can explain this refusal by asking the SAME question.
@@ -706,6 +706,9 @@ public final class InstanceService {
      */
     @NonNull String createPrepared(@NonNull Resolved resolved, int instanceId, @NonNull InstanceSpec spec)
             throws IOException {
+        // The run this create replaces keeps its last output where the Console tab and a log read of a missing
+        // container find it: a crashed run's log is never lost to its redeploy (F52).
+        InstanceConsoles.keepReplacedOutput(resolved, instanceId);
         String handle = resolved.runtime().create(spec);
         // Pin honesty, recorded from DAEMON truth right after create: the resolved image identity behind the mutable
         // alias is what the record answers with, and what an absent-workload recreate resolves from.
