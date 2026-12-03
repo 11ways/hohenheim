@@ -65,10 +65,10 @@ class DnsZoneSoaPartialWriteTest extends HohenheimHttpTestBase {
 
         // 1. A one-entry immutable write (the inline cell lane's shape, and what a form
         //    that did not render the SOA entries submits) changes that column only.
-        Map<String, Object> before = InlineCellIsolationTest.storedValues(zones, zoneId);
+        Map<String, Object> before = FixtureRows.storedValues(zones, zoneId);
         PartsWrites.updateRow(resource, zones.findById(zoneId),
             Map.of(DnsZoneModel.DEFAULT_TTL.getName(), 7200), admin);
-        Map<String, Object> after = InlineCellIsolationTest.storedValues(zones, zoneId);
+        Map<String, Object> after = FixtureRows.storedValues(zones, zoneId);
         assertThat(after.get(DnsZoneModel.DEFAULT_TTL.getName()))
             .as("step 1: the submitted column was written").isEqualTo(7200);
         for (Map.Entry<String, Object> column : before.entrySet()) {

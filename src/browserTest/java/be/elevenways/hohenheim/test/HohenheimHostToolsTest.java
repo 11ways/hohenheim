@@ -66,15 +66,15 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         AccessContext operator = TenantConduits.operator();
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource())) {
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             UUID customerId = ApiSupport.user(PREFIX + tag + "@surface.test", "Mcp Host Customer");
-            McpHttpSession customer = HohenheimMcpTest.presetSession(server, endpoint, customerId,
+            McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId,
                 "Mcp Host Customer");
 
             // 1. A host is added by name; a create without one is refused in the spec's words.
@@ -87,7 +87,7 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             Row gammaRow = Objects.requireNonNull(Models.get(HostModel.class).findByName(gammaName));
             int gammaId = gammaRow.get(HostModel.ID);
             cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), gammaId));
-            String gamma = HohenheimMcpTest.code(HostModel.MODEL_ID, gammaId, operator);
+            String gamma = McpCalls.code(HostModel.MODEL_ID, gammaId, operator);
             assertThat(added.text()).as("step 1: the answer names the code").contains(gamma);
 
             // 2. A change writes what it sends; a hostname where an address belongs is refused by its argument.
@@ -175,7 +175,7 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
                 "url", "https://example.org/debian.iso")).error()).as("step 9: media on a Docker host").isTrue();
             int incusId = HostFixtures.admittedIncusHost(PREFIX + "incus-" + tag);
             cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), incusId));
-            String incus = HohenheimMcpTest.code(HostModel.MODEL_ID, incusId, operator);
+            String incus = McpCalls.code(HostModel.MODEL_ID, incusId, operator);
             McpHttpSession.Answer privateUrl = admin.call("server_media_set", Map.of("host", incus, "name", "debian",
                 "url", "http://10.1.2.3/debian.iso"));
             assertThat(privateUrl.error()).as("step 9: " + privateUrl.text()).isTrue();
@@ -189,7 +189,7 @@ class HohenheimHostToolsTest extends HohenheimHttpTestBase {
             //     paused with its apps moved off in one call, then admitted again.
             int betaId = HostFixtures.admittedDockerHost(PREFIX + "beta-" + tag, 16L * 1024);
             cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), betaId));
-            String beta = HohenheimMcpTest.code(HostModel.MODEL_ID, betaId, operator);
+            String beta = McpCalls.code(HostModel.MODEL_ID, betaId, operator);
             McpHttpSession.Answer mixed = admin.call("server_admission_set",
                 Map.of("code", beta, "state", "admitted", "move_apps_off", true));
             assertThat(mixed.error()).as("step 10: " + mixed.text()).isTrue();

@@ -31,12 +31,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+import static be.elevenways.hohenheim.test.TrafficFixtures.pointNames;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -60,15 +60,15 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
     void aSiteManagerReadsHisSitesTrafficByPeriod() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         Instant began = Now.instant();
-        try (SiteAccessLogJourneyTest.Fixture fixture = SiteAccessLogJourneyTest.Fixture.start("traffic-tab")) {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "tab-" + fixture.tag);
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-tab")) {
+            TrafficFixtures.countUnder(cleanUp, "tab-" + fixture.tag);
             fixture.request(fixture.siteA, "/ok", "User-Agent: " + FIREFOX, "Referer: https://from.example/page");
             fixture.request(fixture.siteA, "/missing");
             fixture.request(fixture.siteA, "/items/12345/view", "User-Agent: Proteus-Client/3");
             fixture.request(fixture.siteA, "/ok", "User-Agent: Mozilla/5.0 (compatible; Googlebot/2.1;"
                 + " +http://www.google.com/bot.html)");
             fixture.request(fixture.siteB, "/other-site");
-            TrafficCountingJourneyTest.counted(HohenheimTraffic.sourceOf(fixture.siteA), 4, began);
+            TrafficFixtures.counted(HohenheimTraffic.sourceOf(fixture.siteA), 4, began);
 
             // 1. The tab draws the site's day: its figures, the requests per hour by status, each hour named apart
             //    (the day's first hour and the same hour a day later too), what it sent visitors as sizes and its
@@ -152,7 +152,7 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
             // 4. The tab's cost does not grow with the rows it lists: one query set and the same files read for a
             //    site of few requests and one of many paths and addresses.
             for (int i = 0; i < 30; i++) fixture.request(fixture.siteB, "/many-" + i);
-            TrafficCountingJourneyTest.counted(HohenheimTraffic.sourceOf(fixture.siteB), 31, began);
+            TrafficFixtures.counted(HohenheimTraffic.sourceOf(fixture.siteB), 31, began);
             DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
             probe.requireFlat(() -> adminFetched(tab(HohenheimSlugs.ADMIN, fixture.siteA, "")),
                 () -> adminFetched(tab(HohenheimSlugs.ADMIN, fixture.siteB, "")),
@@ -169,8 +169,8 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
     void anAdministratorReadsEverySitesTrafficOnTheReport() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         Instant began = Now.instant();
-        try (SiteAccessLogJourneyTest.Fixture fixture = SiteAccessLogJourneyTest.Fixture.start("traffic-report")) {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "report-" + fixture.tag);
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-report")) {
+            TrafficFixtures.countUnder(cleanUp, "report-" + fixture.tag);
             String unknownHosts = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.UNKNOWN_HOSTS);
             cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.UNKNOWN_HOSTS, unknownHosts));
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.UNKNOWN_HOSTS,
@@ -180,8 +180,8 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
             fixture.request(fixture.siteB, "/b-page");
             String nobody = "nobody-" + fixture.tag + ".traffic.test";
             ProxyTestSupport.rawRequest(ProxyTestSupport.httpPort(fixture.proxy), nobody, "/");
-            TrafficCountingJourneyTest.counted(HohenheimTraffic.UNSERVED, 1, began);
-            TrafficCountingJourneyTest.counted(HohenheimTraffic.sourceOf(fixture.siteA), 2, began);
+            TrafficFixtures.counted(HohenheimTraffic.UNSERVED, 1, began);
+            TrafficFixtures.counted(HohenheimTraffic.sourceOf(fixture.siteA), 2, began);
             String report = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.TRAFFIC).toUrl();
 
             // 1. The report: every site ranked by its name, the top pages across sites with their site, the names
@@ -232,7 +232,7 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
             for (String letter : List.of("c", "d", "e")) {
                 int grown = fixture.site(letter);
                 fixture.request(grown, "/grown");
-                TrafficCountingJourneyTest.counted(HohenheimTraffic.sourceOf(grown), 1, began);
+                TrafficFixtures.counted(HohenheimTraffic.sourceOf(grown), 1, began);
             }
             assertThat(probe.warmedRoundTrips(() -> adminFetched(report))).as("step 2: more sites, one query set")
                 .isEqualTo(quiet);
@@ -250,9 +250,9 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
     void anAdministratorReadsAZonesQuestionsOnItsQueriesTab() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         Instant began = Now.instant();
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         try {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "queries-" + tag);
+            TrafficFixtures.countUnder(cleanUp, "queries-" + tag);
             String origin = "queries-" + tag + ".example";
             cleanUp.push(DnsZoneStore.INSTANCE::reload);
             int zone = DnsFixtures.createZone(origin);
@@ -266,7 +266,7 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
             DnsFixtures.udpQuery(dns.getUdpPort(), "www." + origin, Type.A, false, false);
             DnsFixtures.udpQuery(dns.getUdpPort(), "www." + origin, Type.A, false, false);
             DnsFixtures.udpQuery(dns.getUdpPort(), "nope." + origin, Type.A, false, false);
-            Poll.value("the zone's three questions", WAIT, () -> TrafficCountingJourneyTest.totalsOf(
+            Poll.value("the zone's three questions", WAIT, () -> TrafficFixtures.totalsOf(
                 HohenheimTraffic.Counted.DNS, HohenheimTraffic.zoneSource(zone), began).requests() >= 3 ? 3 : null);
             String queries = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES, zone,
                 HohenheimSlugs.Tab.QUERIES).toUrl();
@@ -310,20 +310,6 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
     /** @return a site's Traffic tab on a panel, with this query */
     private static String tab(String panel, int siteId, String query) {
         return CmsRoutes.subpage(panel, HohenheimSlugs.SITES, siteId, HohenheimSlugs.Tab.TRAFFIC).toUrl() + query;
-    }
-
-    /** @return the names of the points of the series a chart lists first, as its screen reader table lists them */
-    static List<String> pointNames(Page page, String chart) {
-        List<String> rows = page.locator(chart + " pl-chart .sr-table th").allTextContents();
-        assertThat(rows).as("the chart lists its points").isNotEmpty();
-        String first = rows.getFirst().trim();
-        String series = first.substring(0, first.indexOf(" - ") + 3);
-        List<String> names = new ArrayList<>();
-        for (String row : rows) {
-            String trimmed = row.trim();
-            if (trimmed.startsWith(series)) names.add(trimmed.substring(series.length()));
-        }
-        return names;
     }
 
     /** @return the files the web store opened while the work ran */

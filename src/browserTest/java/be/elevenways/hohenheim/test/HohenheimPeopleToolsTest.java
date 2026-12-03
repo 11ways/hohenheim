@@ -47,18 +47,18 @@ class HohenheimPeopleToolsTest extends HohenheimHttpTestBase {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         AccessContext operator = TenantConduits.operator();
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         // An invitation's link is built on the installation's main URL.
         String mainUrl = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
         ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, "https://people.example.test");
         cleanUp.push(() -> ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, mainUrl));
         try {
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             UUID customerId = ApiSupport.user(PREFIX + tag + "@surface.test", "Mcp People Customer");
             cleanUp.push(() -> HardDeletes.byId(Models.get(UserModel.class), customerId));
-            McpHttpSession customer = HohenheimMcpTest.presetSession(server, endpoint, customerId,
+            McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId,
                 "Mcp People Customer");
 
             // 1. A create naming neither an address nor a name is refused in the spec's words; an invitation makes
@@ -151,9 +151,9 @@ class HohenheimPeopleToolsTest extends HohenheimHttpTestBase {
 
             // 8. A site shared with the person, read with its levels, the share taken away; access with remove is
             //    refused by its argument.
-            int siteId = HohenheimMcpTest.site(PREFIX + "site-" + tag);
+            int siteId = FixtureRows.site(PREFIX + "site-" + tag);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), siteId));
-            String site = HohenheimMcpTest.code(SiteModel.MODEL_ID, siteId, operator);
+            String site = McpCalls.code(SiteModel.MODEL_ID, siteId, operator);
             McpHttpSession.Answer shared = admin.call("share_set", Map.of("record", site, "to", hana,
                 "access", "manage"));
             assertThat(shared.error()).as("step 8: " + shared.text()).isFalse();

@@ -79,8 +79,8 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
     @PristineBrowserContext
     void aTvLinkOpensTheLivePictureSignedOutUntilItIsEnded() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
-        try (SiteAccessLogJourneyTest.Fixture fixture = SiteAccessLogJourneyTest.Fixture.start("traffic-tv")) {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "tv-" + fixture.tag);
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-tv")) {
+            TrafficFixtures.countUnder(cleanUp, "tv-" + fixture.tag);
             String activity = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.TRAFFIC_ACTIVITY).toUrl();
 
             // 1. The Activity tab's TV page card: the administrator makes a link of every site; its address is shown
@@ -240,8 +240,8 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
     @Test
     void aTvLinksFramesCarryNoAddressAndEndWithTheLink() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
-        try (SiteAccessLogJourneyTest.Fixture fixture = SiteAccessLogJourneyTest.Fixture.start("traffic-tv-live")) {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "tv-live-" + fixture.tag);
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-tv-live")) {
+            TrafficFixtures.countUnder(cleanUp, "tv-live-" + fixture.tag);
             AccessContext operator = TenantConduits.operator();
             String source = HohenheimTraffic.sourceOf(fixture.siteA);
             ShareLinks.Minted minted = ShareLinks.create(operator, TrafficTvLinkLevel.LEVEL,
@@ -291,12 +291,12 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
     @Test
     void anAssistantMakesAndEndsTvLinksAndACustomerIsRefused() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
-        try (SiteAccessLogJourneyTest.Fixture fixture = SiteAccessLogJourneyTest.Fixture.start("traffic-tv-tool")) {
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-tv-tool")) {
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
             UUID adminId = TenantConduits.operatorUser().get(UserModel.ID);
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
-            String siteCode = HohenheimMcpTest.code(SiteModel.MODEL_ID, fixture.siteA, TenantConduits.operator());
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint, adminId, "Test Admin");
+            String siteCode = McpCalls.code(SiteModel.MODEL_ID, fixture.siteA, TenantConduits.operator());
             String activity = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.TRAFFIC_ACTIVITY).toUrl();
 
             // 1. A link of one site: answered by its code and where its address waits, never the address.
@@ -305,7 +305,7 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
             assertThat(made.error()).as("step 1: " + made.text()).isFalse();
             assertThat(made.text()).as("step 1: where the address waits").contains("Activity tab")
                 .doesNotContain("znsl_").doesNotContain("/tv/");
-            String code = HohenheimAppPartToolsTest.codeIn(made.text(), "SL");
+            String code = McpCalls.codeIn(made.text(), "SL");
             UUID linkId = UUID.fromString(Objects.requireNonNull(RecordCodes.keyOfCode(ShareLinkModel.MODEL_ID, code)));
             cleanUp.push(() -> ShareLinks.revokeAt(TenantConduits.operator(), TrafficTvLinkLevel.LEVEL,
                 ControllerIdentity.recordId(), each -> each.id().equals(linkId)));
@@ -367,7 +367,7 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
             cleanUp.push(() -> Models.get(UserModel.class).delete(customer));
             RecordGrants.grant(GrantSubjectType.USER, customer, SiteModel.MODEL_ID, fixture.siteA,
                 HohenheimCapabilities.MANAGE, true);
-            McpHttpSession his = HohenheimMcpTest.presetSession(server, endpoint, customer, "Tv customer");
+            McpHttpSession his = McpCalls.presetSession(server, endpoint, customer, "Tv customer");
             assertThat(his.call("tv_link_set", Map.of("site", siteCode)).error()).as("step 4: no link of his").isTrue();
             assertThat(his.call("tv_link_end", Map.of("code", code)).error()).as("step 4: nor an end").isTrue();
             assertThat(ShareLinks.bearer(linkId)).as("step 4: the link stays open").isNotNull();

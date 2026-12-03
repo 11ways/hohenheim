@@ -6,6 +6,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
 import be.elevenways.hohenheim.server.game.GameAsk;
 import be.elevenways.hohenheim.server.game.GameAsks;
@@ -25,7 +26,6 @@ import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.test.ApiSupport;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.PlacedActionClicks;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -277,9 +277,9 @@ class PlacedConsoleCommandTest {
             //    and sends nothing.
             URI endpoint = URI.create("http://127.0.0.1:" + APP.port() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession tools = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession tools = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-            String code = HohenheimMcpTest.code(InstanceModel.MODEL_ID, instanceId, TenantConduits.operator());
+            String code = McpCalls.code(InstanceModel.MODEL_ID, instanceId, TenantConduits.operator());
             int beforeTool = stream.stdinWrites().size();
             int rowsBeforeTool = consoleRows(instanceId);
             FakeNativeDaemons.answerOnConsole(instanceId, "changelevel ctf_2fort", "Changing map to ctf_2fort\n");

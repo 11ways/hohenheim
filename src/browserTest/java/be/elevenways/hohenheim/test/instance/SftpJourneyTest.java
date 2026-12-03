@@ -36,6 +36,7 @@ import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.SftpTestClient;
 import be.elevenways.hohenheim.test.SftpTestClient.Connection;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -396,7 +397,7 @@ class SftpJourneyTest {
             writeBytes(keyed.sftp(), "/data/world2.tar.gz", world);
         }
         long started = System.nanoTime();
-        OperationRun unpacked = PutOnlineJourneyTest.ended(extract(app, manager, "/data/world2.tar.gz", "/data"),
+        OperationRun unpacked = RunWaits.ended(extract(app, manager, "/data/world2.tar.gz", "/data"),
             holder(manager), "step 4b");
         long took = System.nanoTime() - started;
         System.out.println("Archive import: " + (folders * perFolder + 2) + " files and " + (folders + 1)
@@ -426,7 +427,7 @@ class SftpJourneyTest {
             try (Connection keyed = client.signIn(port, InstanceSftpRealm.username(email, code), laptop)) {
                 writeBytes(keyed.sftp(), "/data/hostile" + i + ".tar.gz", gzipTar(hostile.get(i)));
             }
-            OperationRun refused = PutOnlineJourneyTest.ended(extract(app, manager, "/data/hostile" + i
+            OperationRun refused = RunWaits.ended(extract(app, manager, "/data/hostile" + i
                 + ".tar.gz", "/data/world2"), holder(manager), "step 4c");
             // A refusal inside a background run ends it in the refusal's own words (core's FAILED for a Violations).
             assertThat(refused.status()).as("step 4c: hostile archive " + i + " is not unpacked")

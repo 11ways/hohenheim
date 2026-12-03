@@ -26,14 +26,14 @@ class AppDestinationsCardTest extends HohenheimTestBase {
 
     @Test
     void theNetworkTabDrawsWhereTheAppSendsDataAsTheBoardDoes() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "destinations-card-" + tag);
-            int app = AppNetworkJourneyTest.application(cleanUp, "card-sender-" + tag);
-            int neighbour = AppNetworkJourneyTest.application(cleanUp, "card-neighbour-" + tag);
-            int quiet = AppNetworkJourneyTest.application(cleanUp, "card-quiet-" + tag);
-            AppDestinationsJourneyTest.counted(cleanUp, app, neighbour);
+            TrafficFixtures.countUnder(cleanUp, "destinations-card-" + tag);
+            int app = FixtureRows.application(cleanUp, "card-sender-" + tag);
+            int neighbour = FixtureRows.application(cleanUp, "card-neighbour-" + tag);
+            int quiet = FixtureRows.application(cleanUp, "card-quiet-" + tag);
+            DestinationKernel.counted(cleanUp, app, neighbour);
 
             // 1. THE ASSERTION: the card lists each destination as the board draws it; the database link is an
             //    internal line that says so.
@@ -46,14 +46,14 @@ class AppDestinationsCardTest extends HohenheimTestBase {
                 .isEqualTo(4);
             assertThat(row("internet||93.184.216.34|tcp|443")).as("step 1: the internet by address")
                 .contains("93.184.216.34").contains("443/tcp").contains("by address");
-            String database = "database|" + AppDestinationsJourneyTest.DATABASE + "|172.31.9.3|tcp|5432";
+            String database = "database|" + DestinationKernel.DATABASE + "|172.31.9.3|tcp|5432";
             assertThat(row(database)).as("step 1: the database link").contains("Its database")
                 .contains("database link, internal").contains("5432/tcp");
             assertThat(page.locator(selector(database)).getAttribute("data-hh-internal")).as("step 1: internal")
                 .isEqualTo("true");
             assertThat(page.locator(selector("internet||93.184.216.34|tcp|443")).getAttribute("data-hh-internal"))
                 .as("step 1: the internet is not").isNull();
-            assertThat(row("app|" + neighbour + "|" + AppDestinationsJourneyTest.NEIGHBOUR_ADDRESS + "|tcp|8080"))
+            assertThat(row("app|" + neighbour + "|" + DestinationKernel.NEIGHBOUR_ADDRESS + "|tcp|8080"))
                 .as("step 1: the other app by name").contains("card-neighbour-" + tag).contains("app on this server");
             assertThat(row("proxy||203.0.113.10|tcp|443")).as("step 1: the proxy").contains("Hohenheim's proxy");
             page.locator("[data-hh-app-network-destinations]").screenshot(new Locator.ScreenshotOptions()

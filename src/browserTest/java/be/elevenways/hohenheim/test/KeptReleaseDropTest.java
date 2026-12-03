@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -14,18 +13,17 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
-import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
-import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static be.elevenways.hohenheim.test.McpCalls.deployed;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -56,10 +54,10 @@ class KeptReleaseDropTest extends HohenheimHttpTestBase {
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource())) {
             FakeDockerDaemon daemon = apps.daemon();
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-            int appId = FakeApps.application(PREFIX + HohenheimMcpTest.letters(), "v1");
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
+            int appId = FakeApps.application(PREFIX + McpCalls.letters(), "v1");
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
 
             // 1. Two deploys: the first release is kept for roll back, and the panel offers to drop it.
             deployed(admin, appCode, "step 1");
@@ -100,17 +98,5 @@ class KeptReleaseDropTest extends HohenheimHttpTestBase {
         } finally {
             local.restore();
         }
-    }
-
-    /** Deploys the app by its tool and follows the run to a good end, then lets its drain settle. */
-    static void deployed(McpHttpSession admin, String appCode, String step) {
-        McpHttpSession.Answer started = admin.call("deploy", Map.of("code", appCode));
-        assertThat(started.error()).as(step + ": " + started.text()).isFalse();
-        String run = HohenheimAppPartToolsTest.codeIn(started.text(), "RUN");
-        assertThat(HohenheimMcpTest.followed(admin, run, step).text()).as(step + ": the deploy ends well")
-            .contains("status: " + OperationRunStatus.SUCCEEDED.storageKey());
-        assertThat(ReleaseEngine.awaitDrainsIdle(Duration.ofSeconds(20))).as(step + ": the drains settled").isTrue();
-        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20))).as(step + ": the background settled")
-            .isTrue();
     }
 }

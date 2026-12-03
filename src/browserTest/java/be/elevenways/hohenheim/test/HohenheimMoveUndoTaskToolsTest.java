@@ -52,17 +52,17 @@ class HohenheimMoveUndoTaskToolsTest extends HohenheimHttpTestBase {
     void anAdministratorMovesRulesUndoesHisChangeAndAsksTaskRunsByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
             // 1. A list with three rules, each after the one added before it.
             McpHttpSession.Answer list = admin.call("access_list_set", Map.of("name", PREFIX + "list-" + tag));
             assertThat(list.error()).as("step 1: " + list.text()).isFalse();
-            String listCode = HohenheimAppPartToolsTest.codeIn(list.text(), "AL");
-            int listId = HohenheimAppPartToolsTest.keyOf(AccessListModel.MODEL_ID, listCode);
+            String listCode = McpCalls.codeIn(list.text(), "AL");
+            int listId = McpCalls.keyOf(AccessListModel.MODEL_ID, listCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(AccessListModel.class), listId));
             List<String> codes = new ArrayList<>();
             List<Integer> ids = new ArrayList<>();
@@ -70,8 +70,8 @@ class HohenheimMoveUndoTaskToolsTest extends HohenheimHttpTestBase {
                 McpHttpSession.Answer rule = admin.call("access_rule_set", Map.of("access_list", listCode,
                     "kind", "ip_allow", "network", network));
                 assertThat(rule.error()).as("step 1: " + rule.text()).isFalse();
-                codes.add(HohenheimAppPartToolsTest.codeIn(rule.text(), "RU"));
-                ids.add(HohenheimAppPartToolsTest.keyOf(AccessRuleModel.MODEL_ID, codes.getLast()));
+                codes.add(McpCalls.codeIn(rule.text(), "RU"));
+                ids.add(McpCalls.keyOf(AccessRuleModel.MODEL_ID, codes.getLast()));
             }
             assertThat(order(ids)).as("step 1: in the order they were added").containsExactly(0, 1, 2);
 
@@ -122,8 +122,8 @@ class HohenheimMoveUndoTaskToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer made = admin.call("address_dev_namespace_set", Map.of("name", PREFIX + "dev-" + tag,
                 "registration_token", "zdev_" + tag));
             assertThat(made.error()).as("step 5b: " + made.text()).isFalse();
-            String siteCode = HohenheimAppPartToolsTest.codeIn(made.text(), "S");
-            int siteId = HohenheimAppPartToolsTest.keyOf(SiteModel.MODEL_ID, siteCode);
+            String siteCode = McpCalls.codeIn(made.text(), "S");
+            int siteId = McpCalls.keyOf(SiteModel.MODEL_ID, siteCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), siteId));
             String request = UUID.randomUUID().toString();
             McpHttpSession.Answer renamed = admin.call("address_dev_namespace_set", Map.of("code", siteCode,
@@ -131,7 +131,7 @@ class HohenheimMoveUndoTaskToolsTest extends HohenheimHttpTestBase {
             assertThat(renamed.error()).as("step 5b: " + renamed.text()).isFalse();
             assertThat(siteName(siteId)).as("step 5b: renamed").isEqualTo(PREFIX + "dev2-" + tag);
             UUID strangerId = user(PREFIX + UUID.randomUUID() + "@surface.test", "Mcp Stranger");
-            McpHttpSession stranger = HohenheimMcpTest.presetSession(server, endpoint, strangerId, "Mcp Stranger");
+            McpHttpSession stranger = McpCalls.presetSession(server, endpoint, strangerId, "Mcp Stranger");
             McpHttpSession.Answer notHis = stranger.call("undo", Map.of("change", request));
             assertThat(notHis.error()).as("step 5b: " + notHis.text()).isTrue();
             assertThat(notHis.text()).as("step 5b: not his").contains("Only the person who made this change");
@@ -201,17 +201,17 @@ class HohenheimMoveUndoTaskToolsTest extends HohenheimHttpTestBase {
     /** @return each rule's index in the order given, as the list orders them now */
     private static List<Integer> order(List<Integer> ids) {
         List<Integer> sorted = new ArrayList<>(ids);
-        sorted.sort((left, right) -> Integer.compare(HohenheimSiteAccessToolsTest.sortOf(left),
-            HohenheimSiteAccessToolsTest.sortOf(right)));
+        sorted.sort((left, right) -> Integer.compare(FixtureRows.sortOf(left),
+            FixtureRows.sortOf(right)));
         return sorted.stream().map(ids::indexOf).toList();
     }
 
     private static String satisfy(int listId) {
-        return HohenheimAppPartToolsTest.row(AccessListModel.MODEL_ID, listId).get(AccessListModel.SATISFY);
+        return FixtureRows.row(AccessListModel.MODEL_ID, listId).get(AccessListModel.SATISFY);
     }
 
     private static String siteName(int siteId) {
-        return HohenheimAppPartToolsTest.row(SiteModel.MODEL_ID, siteId).get(SiteModel.NAME);
+        return FixtureRows.row(SiteModel.MODEL_ID, siteId).get(SiteModel.NAME);
     }
 
     /** @return the code of a run of a task that cannot pause, as the scheduler stores one, saying the message */

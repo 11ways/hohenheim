@@ -28,7 +28,6 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
-import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import org.junit.jupiter.api.Test;
@@ -43,10 +42,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static be.elevenways.hohenheim.test.FixtureRows.record;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -68,7 +67,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         AccessContext operator = TenantConduits.operator();
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
@@ -79,7 +78,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             HostFixtures.giveLocalVolumeQuota();
             FakeHostVolumes.install();
             cleanUp.push(FakeHostVolumes::uninstall);
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
             // 1. An app on the local host using a database there, and a second admitted host.
@@ -106,8 +105,8 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             });
             int betaId = HostFixtures.admittedDockerHost(PREFIX + "beta-" + tag, 16L * 1024);
             cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), betaId));
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, appId, operator);
-            String betaCode = HohenheimMcpTest.code(HostModel.MODEL_ID, betaId, operator);
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, appId, operator);
+            String betaCode = McpCalls.code(HostModel.MODEL_ID, betaId, operator);
 
             // 2. The move is refused by name while the app uses a database on its old host, and nothing moved.
             McpHttpSession.Answer refused = admin.call("app_move", Map.of("code", appCode, "host", betaCode));
@@ -118,14 +117,14 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .as("step 2: the app stayed").isEqualTo(HostModel.localHostId());
 
             // 3. Detached (delete DL), that reason is gone.
-            String linkCode = HohenheimMcpTest.code(InstanceDatabaseModel.MODEL_ID, linkId, operator);
+            String linkCode = McpCalls.code(InstanceDatabaseModel.MODEL_ID, linkId, operator);
             McpHttpSession.Answer detached = admin.call("delete", Map.of("code", linkCode));
             assertThat(detached.error()).as("step 3: " + detached.text()).isFalse();
             assertThat(admin.call("app_move", Map.of("code", appCode, "host", betaCode)).text())
                 .as("step 3: no database holds the app back").doesNotContain("Detach the database first");
 
             // 4. A database's move routes by cleanup_only: no earlier move left an engine to remove.
-            String databaseCode = HohenheimMcpTest.code(DatabaseModel.MODEL_ID, databaseId, operator);
+            String databaseCode = McpCalls.code(DatabaseModel.MODEL_ID, databaseId, operator);
             McpHttpSession.Answer cleanup = admin.call("database_move_to_shared",
                 Map.of("code", databaseCode, "cleanup_only", true));
             assertThat(cleanup.error()).as("step 4: nothing to clean up: " + cleanup.text()).isTrue();
@@ -141,7 +140,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 // A restorable dump names the committed key of its file (DatabaseDumpModel.isRestorable).
                 row.set(DatabaseDumpModel.REMOTE_KEY, PREFIX + "dump-" + tag + ".sql.gz");
             });
-            String dumpCode = HohenheimMcpTest.code(DatabaseDumpModel.MODEL_ID, dumpId, operator);
+            String dumpCode = McpCalls.code(DatabaseDumpModel.MODEL_ID, dumpId, operator);
             assertThat(admin.call("describe", Map.of("code", dumpCode)).text()).as("step 5: describe names the restore")
                 .contains("database_dump_restore code=" + dumpCode);
             assertThat(admin.call("database_dump_restore", Map.of("code", dumpCode)).error())
@@ -156,7 +155,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             Matcher run = RUN_CODE.matcher(restored.text());
             assertThat(run.find()).as("step 5: a run: " + restored.text()).isTrue();
             // No engine answers in this lane: the run ends (as it may), and only then is its database cleared.
-            HohenheimMcpTest.followed(admin, run.group(), "step 5");
+            McpCalls.followed(admin, run.group(), "step 5");
             cleanUp.push(() -> Models.get(DatabaseModel.class).find()
                 .where(DatabaseModel.NAME.eq(PREFIX + "restored-" + tag)).all()
                 .forEach(row -> HardDeletes.row(Models.get(DatabaseModel.class), row)));
@@ -216,7 +215,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .isTrue();
             assertThat(backedUp.text()).as("step 5e: started on the database")
                 .contains(databaseCode + ": " + backUpRun.group());
-            String followedRun = HohenheimMcpTest.followed(admin, backUpRun.group(), "step 5e").text();
+            String followedRun = McpCalls.followed(admin, backUpRun.group(), "step 5e").text();
             assertThat(followedRun).as("step 5e: the run dumped it to its storage")
                 .contains("status: " + OperationRunStatus.SUCCEEDED.storageKey()).contains("to its backup target");
             List<Row> madeDumps = Models.get(DatabaseDumpModel.class).find()
@@ -224,7 +223,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .and(DatabaseDumpModel.TARGET_ID.eq(dumps.targetId())).all();
             assertThat(madeDumps).as("step 5e: its dump lies on that storage").hasSize(1);
             assertThat(followedRun).as("step 5e: and the run names that dump by its code")
-                .contains(" as " + HohenheimMcpTest.code(DatabaseDumpModel.MODEL_ID,
+                .contains(" as " + McpCalls.code(DatabaseDumpModel.MODEL_ID,
                     madeDumps.getFirst().get(DatabaseDumpModel.ID), operator));
 
             // 5f. That storage is now this installation's default (settings_backups_set backup_target): the app of
@@ -237,7 +236,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 .isNull();
             assertThat(InstanceBackups.targetOf(followingApp)).as("step 5f: its backups go to the default")
                 .isEqualTo(new InstanceBackups.Target(dumps.targetId(), dumps.name(), true));
-            String storageCode = HohenheimMcpTest.code(BackupTargetModel.MODEL_ID, dumps.targetId(), operator);
+            String storageCode = McpCalls.code(BackupTargetModel.MODEL_ID, dumps.targetId(), operator);
             assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
                 .as("step 5f: the read names that storage as the installation's default")
                 .contains("backups go to: " + storageCode + " " + dumps.name() + ", this installation's default");
@@ -251,7 +250,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(appRun.find()).as("step 5g: THE ASSERTION, the answer names its run: " + appBackup.text())
                 .isTrue();
             assertThat(appBackup.text()).as("step 5g: started on the app").contains(appCode + ": " + appRun.group());
-            assertThat(HohenheimMcpTest.followed(admin, appRun.group(), "step 5g").text())
+            assertThat(McpCalls.followed(admin, appRun.group(), "step 5g").text())
                 .as("step 5g: its read says it ended").doesNotContain("status: " + OperationRunStatus.RUNNING
                     .storageKey());
 
@@ -264,7 +263,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 row.set(BackupTargetModel.SETTINGS, Map.of("path", folder.toString()));
             });
             McpHttpSession.Answer tested = admin.call("test",
-                Map.of("code", HohenheimMcpTest.code(BackupTargetModel.MODEL_ID, targetId, operator)));
+                Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID, targetId, operator)));
             assertThat(tested.error()).as("step 6: " + tested.text()).isFalse();
             assertThat(tested.text()).as("step 6: it can be reached").contains("test: passed");
 
@@ -274,7 +273,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 row.set(InstanceSnapshotModel.INSTANCE_ID, appId);
                 row.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_FAILED);
             });
-            String snapshotCode = HohenheimMcpTest.code(InstanceSnapshotModel.MODEL_ID, snapshotId, operator);
+            String snapshotCode = McpCalls.code(InstanceSnapshotModel.MODEL_ID, snapshotId, operator);
             McpHttpSession.Answer noted = admin.call("snapshot_set",
                 Map.of("code", snapshotCode, "note", "before upgrade " + tag));
             assertThat(noted.error()).as("step 7: " + noted.text()).isFalse();
@@ -367,22 +366,12 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
 
             // 9. The backup target is deleted by its code.
             McpHttpSession.Answer targetGone = admin.call("delete",
-                Map.of("code", HohenheimMcpTest.code(BackupTargetModel.MODEL_ID, targetId, operator)));
+                Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID, targetId, operator)));
             assertThat(targetGone.error()).as("step 9: " + targetGone.text()).isFalse();
             assertThat(Models.get(BackupTargetModel.class).findById(targetId)).as("step 9: it is gone").isNull();
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();
         }
-    }
-
-    /** @return the id of a row saved with these values, deleted again at the end */
-    static int record(Class<? extends Model> model, Deque<Runnable> cleanUp, Consumer<Row> fill) {
-        Row row = Models.get(model).createEmptyRow();
-        fill.accept(row);
-        Models.get(model).save(row);
-        int id = (Integer) Objects.requireNonNull(Models.get(model).getPrimaryKeyValue(row));
-        cleanUp.push(() -> HardDeletes.byId(Models.get(model), id));
-        return id;
     }
 }

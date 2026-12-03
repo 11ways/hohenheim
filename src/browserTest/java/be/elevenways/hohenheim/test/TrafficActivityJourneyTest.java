@@ -61,8 +61,8 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
     @PristineBrowserContext
     void anAdministratorWatchesEverySitesRequestsLive() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
-        try (SiteAccessLogJourneyTest.Fixture fixture = SiteAccessLogJourneyTest.Fixture.start("traffic-activity")) {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "activity-" + fixture.tag);
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-activity")) {
+            TrafficFixtures.countUnder(cleanUp, "activity-" + fixture.tag);
             String activity = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.TRAFFIC_ACTIVITY).toUrl();
 
             // 1. The tab under the page's own clock: Report, Activity, Settings, no trail over the title; the legend
@@ -226,8 +226,8 @@ class TrafficActivityJourneyTest extends HohenheimTestBase {
     @Test
     void aSiteManagerHearsHisOwnSiteOnlyAndIsRefusedTheRest() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
-        try (SiteAccessLogJourneyTest.Fixture fixture = SiteAccessLogJourneyTest.Fixture.start("traffic-live")) {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "live-" + fixture.tag);
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("traffic-live")) {
+            TrafficFixtures.countUnder(cleanUp, "live-" + fixture.tag);
             UUID customer = ApiSupport.user("traffic-live-" + fixture.tag + "@hohenheim.local", "Live customer");
             cleanUp.push(() -> Models.get(UserModel.class).delete(customer));
             RecordGrants.grant(GrantSubjectType.USER, customer, SiteModel.MODEL_ID, fixture.siteA,

@@ -40,7 +40,7 @@ class SignedLinkTabBrowserTest extends HohenheimTestBase {
 
     @Test
     void theOwnerReplacesTheSecretAndMakesALinkOnTheTab() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Row site = ProxyTestSupport.setupSite("hohenheim:static", "Tadoma downloads " + tag, "tadoma-" + tag,
             new LinkedHashMap<String, Object>(Map.of("own_files", true)));
         int siteId = site.get(SiteModel.ID);
@@ -57,7 +57,7 @@ class SignedLinkTabBrowserTest extends HohenheimTestBase {
                 String.valueOf((Object) path.get(ProtectedPathModel.ID)));
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             assertThat(admin.call("protected_path_set", Map.of("code", code, "signed_link_secret", "replace"))
                 .error()).as("step 1: replaced").isFalse();
@@ -97,7 +97,7 @@ class SignedLinkTabBrowserTest extends HohenheimTestBase {
                 .isZero();
             assertThat(page.content()).as("step 4: nowhere in the page").doesNotContain(secret).doesNotContain(link);
         } finally {
-            if (path != null) SignedLinkJourneyTest.forget(path);
+            if (path != null) FixtureRows.forget(path);
             HardDeletes.byId(Models.get(SiteModel.class), siteId);
         }
     }

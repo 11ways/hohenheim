@@ -61,17 +61,17 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
             daemon.installContainerKind();
             daemon.keepConsoleLogs();
             HostFixtures.makeLocalPlaceable(16L * 1024);
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-            int appId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
-                row.set(InstanceModel.NAME, PREFIX + HohenheimMcpTest.letters());
+            int appId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
+                row.set(InstanceModel.NAME, PREFIX + McpCalls.letters());
                 row.set(InstanceModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "does-not-exist", "tag",
                     "nope")));
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
                 row.set(InstanceModel.HOST_ID, HostModel.localHostId());
             });
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
 
             // 1. Never deployed: its logs say it has no container yet, not that they cannot be read.
             McpHttpSession.Answer none = admin.call("logs", Map.of("code", appCode));
@@ -89,7 +89,7 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
                 .isInstanceOf(ContainerHardening.Refused.class);
             daemon.failNextCreate((Exception) hardening);
             String refusedRun = deployRun(admin, appCode, "step 2");
-            String refused = HohenheimMcpTest.followed(admin, refusedRun, "step 2").text();
+            String refused = McpCalls.followed(admin, refusedRun, "step 2").text();
             assertThat(refused).as("step 2: the run says why")
                 .contains("status: " + OperationRunStatus.REFUSED.storageKey())
                 .contains("container safety rules").doesNotContain(BARE_FAILURE).doesNotContain("REFUSED to create")
@@ -115,31 +115,31 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
                 .isInstanceOf(DockerClient.ImageUnavailableException.class);
             daemon.failNextCreate((Exception) pull);
             String pullRun = deployRun(admin, appCode, "step 3");
-            assertThat(HohenheimMcpTest.followed(admin, pullRun, "step 3").text()).as("step 3: the run says why")
+            assertThat(McpCalls.followed(admin, pullRun, "step 3").text()).as("step 3: the run says why")
                 .contains("could not be found or pulled").doesNotContain(BARE_FAILURE)
                 .doesNotContain("pull access denied").doesNotContain("HTTP 404");
 
             // 4. A failure nobody planned for: the run says it is unknown and names itself as where the log has it.
             daemon.failNextCreate(new IllegalStateException("token=hunter2 nobody planned for this"));
             String unknownRun = deployRun(admin, appCode, "step 4");
-            assertThat(HohenheimMcpTest.followed(admin, unknownRun, "step 4").text()).as("step 4: the run says why")
+            assertThat(McpCalls.followed(admin, unknownRun, "step 4").text()).as("step 4: the run says why")
                 .contains("does not recognise the reason").contains("under " + unknownRun)
                 .doesNotContain(BARE_FAILURE).doesNotContain("hunter2");
 
             // 5. A run that printed why it failed keeps that output past its redeploy (F52): with no container left,
             //    the logs answer the replaced run's last lines in words instead of only refusing.
-            int crashingId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
-                row.set(InstanceModel.NAME, PREFIX + "crashing-" + HohenheimMcpTest.letters());
+            int crashingId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
+                row.set(InstanceModel.NAME, PREFIX + "crashing-" + McpCalls.letters());
                 row.set(InstanceModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1")));
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
                 row.set(InstanceModel.HOST_ID, HostModel.localHostId());
             });
-            String crashingCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, crashingId, TenantConduits.operator());
+            String crashingCode = McpCalls.code(InstanceModel.MODEL_ID, crashingId, TenantConduits.operator());
             String handle = FakeDockerDaemon.handleOf(crashingId);
-            HohenheimMcpTest.followed(admin, deployRun(admin, crashingCode, "step 5"), "step 5");
+            McpCalls.followed(admin, deployRun(admin, crashingCode, "step 5"), "step 5");
             daemon.print(handle, "booting\nfatal: MONGO_URL is not set\n");
-            HohenheimMcpTest.followed(admin, deployRun(admin, crashingCode, "step 5"), "step 5");
+            McpCalls.followed(admin, deployRun(admin, crashingCode, "step 5"), "step 5");
             daemon.removeOutside(handle);
             McpHttpSession.Answer kept = admin.call("logs", Map.of("code", crashingCode));
             assertThat(kept.error()).as("step 5: " + kept.text()).isFalse();
@@ -155,6 +155,6 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
     private static String deployRun(McpHttpSession admin, String appCode, String step) {
         McpHttpSession.Answer started = admin.call("deploy", Map.of("code", appCode));
         assertThat(started.error()).as(step + ": " + started.text()).isFalse();
-        return HohenheimAppPartToolsTest.codeIn(started.text(), "RUN");
+        return McpCalls.codeIn(started.text(), "RUN");
     }
 }

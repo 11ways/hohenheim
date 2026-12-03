@@ -66,13 +66,13 @@ class AppsSendingJourneyTest extends HohenheimTestBase {
     @PristineBrowserContext
     void anAdministratorWatchesWhereTheAppsSendBesideTheRequests() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
-        try (SiteAccessLogJourneyTest.Fixture fixture = SiteAccessLogJourneyTest.Fixture.start("apps-sending")) {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "apps-sending-" + fixture.tag);
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("apps-sending")) {
+            TrafficFixtures.countUnder(cleanUp, "apps-sending-" + fixture.tag);
             String sender = "sender-" + fixture.tag;
             String neighbour = "neighbour-" + fixture.tag;
-            int app = AppNetworkJourneyTest.application(cleanUp, sender);
-            int other = AppNetworkJourneyTest.application(cleanUp, neighbour);
-            DestinationKernel kernel = AppDestinationsJourneyTest.counted(cleanUp, app, other);
+            int app = FixtureRows.application(cleanUp, sender);
+            int other = FixtureRows.application(cleanUp, neighbour);
+            DestinationKernel kernel = DestinationKernel.counted(cleanUp, app, other);
             String own = WorkloadNetworkPolicy.chainKey("hohenheim-journey-" + app + "-net");
             String activity = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.TRAFFIC_ACTIVITY).toUrl();
 
@@ -211,13 +211,13 @@ class AppsSendingJourneyTest extends HohenheimTestBase {
     void aCustomerReadsHisOwnAppsAndTrafficReadNamesTheDestinations() throws Exception {
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
-            String tag = HohenheimMcpTest.letters();
-            TrafficCountingJourneyTest.countUnder(cleanUp, "apps-sending-read-" + tag);
+            String tag = McpCalls.letters();
+            TrafficFixtures.countUnder(cleanUp, "apps-sending-read-" + tag);
             String sender = "sender-" + tag;
             String neighbour = "neighbour-" + tag;
-            int app = AppNetworkJourneyTest.application(cleanUp, sender);
-            int other = AppNetworkJourneyTest.application(cleanUp, neighbour);
-            AppDestinationsJourneyTest.counted(cleanUp, app, other);
+            int app = FixtureRows.application(cleanUp, sender);
+            int other = FixtureRows.application(cleanUp, neighbour);
+            DestinationKernel.counted(cleanUp, app, other);
 
             // 1. An administrator: the app first, every place it sent to; the other app by name.
             AppsSendingView all = Objects.requireNonNull(AppsSendingReads.at(TenantConduits.operator(),
@@ -251,7 +251,7 @@ class AppsSendingJourneyTest extends HohenheimTestBase {
             //    refused by its argument.
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             McpHttpSession.Answer read = admin.call("traffic_read", Map.of("top", "apps_sending"));
             assertThat(read.error()).as("step 4: " + read.text()).isFalse();
@@ -260,7 +260,7 @@ class AppsSendingJourneyTest extends HohenheimTestBase {
                 .contains(sender + " " + neighbour + " 172.31.2.2:8080/tcp")
                 .contains(sender + " Hohenheim's proxy 203.0.113.10:443/tcp");
             McpHttpSession.Answer network = admin.call("app_network_read", Map.of("code",
-                HohenheimMcpTest.code(InstanceModel.MODEL_ID, app, TenantConduits.operator()), "top", "destinations"));
+                McpCalls.code(InstanceModel.MODEL_ID, app, TenantConduits.operator()), "top", "destinations"));
             assertThat(network.text()).as("step 4: the same name").contains("app " + neighbour + " 172.31.2.2");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();

@@ -56,8 +56,8 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
     void anAdministratorReadsAndChangesTheSettingsByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters().toLowerCase();
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+        String tag = McpCalls.letters().toLowerCase();
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         String dumpTarget = DatabaseBackups.configuredTargetName();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
@@ -125,7 +125,7 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
             assertThat(stale.text()).as("step 6: the refusal names the revision").contains("revision");
 
             // 7. A person without the administrator right reads and changes nothing.
-            McpHttpSession person = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession person = McpCalls.presetSession(server, endpoint,
                 user("mcp-settings-" + tag + "@surface.test", "Mcp Settings"), "Mcp Settings");
             assertThat(person.call("settings_read", Map.of("section", "general")).error())
                 .as("step 7: no read for a non-administrator").isTrue();
@@ -139,12 +139,12 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
             Path folder = Files.createTempDirectory("hh-settings-dumps");
             cleanUp.push(() -> folder.toFile().delete());
             String storage = "mcp-settings-dumps-" + tag;
-            int storageId = HohenheimDataToolsTest.record(BackupTargetModel.class, cleanUp, row -> {
+            int storageId = FixtureRows.record(BackupTargetModel.class, cleanUp, row -> {
                 row.set(BackupTargetModel.NAME, storage);
                 row.set(BackupTargetModel.KIND, "hohenheim:filesystem");
                 row.set(BackupTargetModel.SETTINGS, Map.of("path", folder.toString()));
             });
-            String storageCode = HohenheimMcpTest.code(BackupTargetModel.MODEL_ID, storageId,
+            String storageCode = McpCalls.code(BackupTargetModel.MODEL_ID, storageId,
                 TenantConduits.operator());
             McpHttpSession.Answer byCode = admin.call("settings_backups_set", Map.of("backup_target", storageCode));
             assertThat(byCode.error()).as("step 8: by its code (R3: BT105 refused): " + byCode.text()).isFalse();
@@ -181,7 +181,7 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
     void everySettingASectionShowsIsOneArgumentOfItsTool() {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         Map<String, TreeSet<String>> schemas = new LinkedHashMap<>();
         for (Map<String, Object> tool : admin.tools()) {

@@ -11,11 +11,7 @@ import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.tls.CertificateAuthority;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
-import be.elevenways.hohenheim.test.HardDeletes;
-import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
-import be.elevenways.hohenheim.test.ProxyTestSupport;
-import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.*;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
@@ -39,7 +35,6 @@ import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.CallerBudgets;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.auth.model.UserPrincipal;
-import be.elevenways.hohenheim.test.ApiSupport;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -108,7 +103,7 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
                 String.valueOf(siteId)));
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
             // 1. Orders Hohenheim refuses itself spend nothing: more than a person's whole budget is refused for its
@@ -213,7 +208,7 @@ class CertificateOrderBudgetJourneyTest extends HohenheimHttpTestBase {
             form.put(SiteModel.SETTINGS.getName(), Map.of("target_url", "https://target.example/", "http_status",
                 "301"));
             form.put(PutOnline.HTTPS.getName(), "automatic");
-            OperationRun run = PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+            OperationRun run = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                 OperationRequest.of(PutOnline.PUT_ADDRESS_ONLINE, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
                     .form(form))), operator, "step 6");
             Row wizardSite = Models.get(SiteModel.class).find().where(SiteModel.NAME.eq("budget-" + tag)).first();

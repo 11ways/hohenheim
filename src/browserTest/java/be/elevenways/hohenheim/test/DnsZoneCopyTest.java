@@ -44,7 +44,7 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
 
     @Test
     void aPrimaryZoneListingAHohenheimPeerMakesItsCopyThere() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Row admin = TenantConduits.operatorUser();
         String peerKey = ApiKeyService.create(admin.get(UserModel.ID), "dns-copy-" + tag, List.of("hohenheim.*"),
             null).plaintext();
@@ -62,8 +62,8 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
             // Where the copy transfers from: the receiver refuses a copy it could never fill.
             peer.set(DnsPeerModel.TRANSFER_HOST, "127.0.0.1");
             Models.get(DnsPeerModel.class).save(peer);
-            String peerCode = HohenheimMcpTest.code(DnsPeerModel.MODEL_ID, peerId, TenantConduits.operator());
-            McpHttpSession operator = HohenheimMcpTest.presetSession(server, endpoint, admin.get(UserModel.ID),
+            String peerCode = McpCalls.code(DnsPeerModel.MODEL_ID, peerId, TenantConduits.operator());
+            McpHttpSession operator = McpCalls.presetSession(server, endpoint, admin.get(UserModel.ID),
                 "Test Admin");
 
             // 1. A new primary zone listing the peer: the peer is asked whether it can, the zone and its link are
@@ -141,7 +141,7 @@ class DnsZoneCopyTest extends HohenheimHttpTestBase {
         String check = Objects.requireNonNull(form.get("check"));
         String signature = DnsPeerMirrors.addSignature(KEY_SECRET, keyName, Long.parseLong(signedAt), origin,
             Boolean.parseBoolean(check));
-        return DnsRecordForwardingTest.relayed(requestTo(ADD_PATH)
+        return DnsFixtures.relayed(requestTo(ADD_PATH)
             .header("Authorization", "Bearer " + peerKey)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .POST(HttpRequest.BodyPublishers.ofString(ApiSupport.form("key_name", keyName, "signed_at", signedAt,

@@ -198,7 +198,7 @@ public abstract class HohenheimTestBase extends ZenitBrowserTestBase {
     // custom header) builds on requestTo + sendRequest, never on its own HttpClient.
 
     /** An authenticated session plus its CSRF token, for driving requests as one user. */
-    protected record TestSession(String token, String csrf) {
+    public record TestSession(String token, String csrf) {
     }
 
     /** Mint an authenticated session (with CSRF token) for an existing user id. */

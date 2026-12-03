@@ -44,7 +44,7 @@ import java.util.zip.ZipOutputStream;
 public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
     /** What every fake host reports free on its volume storage. */
-    static volatile long availableBytes = Long.MAX_VALUE / 4;
+    public static volatile long availableBytes = Long.MAX_VALUE / 4;
 
     /** What one storage area reports free instead, by its root: a path under it reads its figure. */
     static final Map<String, Long> FREE_UNDER = new ConcurrentHashMap<>();
@@ -107,7 +107,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     }
 
     /** Where one host keeps one volume path; a snapshot's copy in a tree of their own, never beside its volume. */
-    @NonNull Path directoryOf(@NonNull String serverName, @NonNull String hostPath) {
+    public @NonNull Path directoryOf(@NonNull String serverName, @NonNull String hostPath) {
         Path host = this.root.resolve(serverName);
         return hostPath.contains("@") ? host.resolve(".snapshots").resolve(hostPath.replace('/', '_'))
             : host.resolve(hostPath.replaceFirst("^/+", ""));

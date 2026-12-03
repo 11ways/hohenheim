@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -30,9 +29,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 import static be.elevenways.hohenheim.test.ApiSupport.user;
-import static be.elevenways.hohenheim.test.DnsFixtures.apiPeer;
-import static be.elevenways.hohenheim.test.DnsFixtures.createZone;
-import static be.elevenways.hohenheim.test.DnsFixtures.record;
+import static be.elevenways.hohenheim.test.DnsFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -48,7 +45,7 @@ class DnsRecordForwardingTest extends HohenheimHttpTestBase {
 
     @Test
     void recordsOfACopyAreSetOnTheServerKeepingThemByAnAdministratorAndAManagingCustomer() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         String ownerOrigin = "owner-" + tag + ".forward.test";
         String copyOrigin = "copy-" + tag + ".forward.test";
         int ownerZone = createZone(ownerOrigin, DnsZoneModel.ROLE_PRIMARY, null);
@@ -71,7 +68,7 @@ class DnsRecordForwardingTest extends HohenheimHttpTestBase {
             String peerName = "forward-owner-" + tag;
             int peerId = apiPeer(peerName, relay.url(""));
             int copyZone = createZone(copyOrigin, DnsZoneModel.ROLE_SECONDARY, peerId);
-            McpHttpSession operator = HohenheimMcpTest.presetSession(server, endpoint, admin.get(UserModel.ID),
+            McpHttpSession operator = McpCalls.presetSession(server, endpoint, admin.get(UserModel.ID),
                 "Test Admin");
 
             // 1. An administrator sets two names on the copy: applied on the owner, its history naming this server
@@ -127,15 +124,15 @@ class DnsRecordForwardingTest extends HohenheimHttpTestBase {
             // 6. A customer managing the site of shop sets shop, and only shop: www and an MX record are refused
             //    here before anything is sent, and his read shows his name alone.
             UUID customerId = user("dns-forward-" + tag + "@forward.test", "Forward Customer");
-            int siteId = DnsRecordApiTenantKeyTest.site("Forward shop " + tag, "forward-shop-" + tag,
+            int siteId = FixtureRows.site("Forward shop " + tag, "forward-shop-" + tag,
                 "shop." + copyOrigin);
             RecordGrants.grant(GrantSubjectType.USER, customerId, SiteModel.MODEL_ID, siteId,
                 HohenheimCapabilities.MANAGE, true);
-            McpHttpSession customer = HohenheimMcpTest.presetSession(server, endpoint, customerId,
+            McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId,
                 "Forward Customer");
             // He names the zone by its origin for the set and by its code for the read: a copy holds no record rows,
             // so he reaches it only by the hostname of his site lying inside it (TenantScopes.reachesZone).
-            String copyCode = HohenheimMcpTest.code(DnsZoneModel.MODEL_ID, copyZone, TenantConduits.operator());
+            String copyCode = McpCalls.code(DnsZoneModel.MODEL_ID, copyZone, TenantConduits.operator());
             McpHttpSession.Answer his = customer.call("dns_record_set", Map.of("dns_zone", copyOrigin, "records",
                 List.of(Map.of("name", "shop", "type", "A", "values", List.of(Map.of("value", "203.0.113.60"))))));
             assertThat(his.error()).as("step 6: his name " + his.text()).isFalse();
@@ -193,18 +190,6 @@ class DnsRecordForwardingTest extends HohenheimHttpTestBase {
             assertThat(values(ownerZone, "shop", "A")).as("step 8: the owner as it was")
                 .containsExactly("203.0.113.60");
         }
-    }
-
-    /** @return the relay's answer: the owner's status, type and body as it gave them to the copy's call */
-    static StubHost.Answer relayed(HttpRequest.Builder toOwner) {
-        HttpResponse<String> owner;
-        try {
-            owner = sendRequest(toOwner);
-        } catch (Exception unreached) {
-            throw new IllegalStateException("the relay could not reach the owner", unreached);
-        }
-        return new StubHost.Answer(owner.statusCode(), owner.headers().firstValue("Content-Type")
-            .orElse("application/json"), owner.body().getBytes(StandardCharsets.UTF_8), Map.of());
     }
 
     /** @return the values the zone holds for a name and type, as stored */

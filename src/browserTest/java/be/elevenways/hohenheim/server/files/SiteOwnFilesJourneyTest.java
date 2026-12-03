@@ -13,7 +13,6 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -28,6 +27,7 @@ import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
@@ -161,7 +161,7 @@ class SiteOwnFilesJourneyTest {
         String siteCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(siteId)));
         URI endpoint = URI.create("http://127.0.0.1:" + APP.port() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        McpHttpSession admin = HohenheimMcpTest.presetSession(mcp, endpoint,
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         Path tooBig = Files.createTempFile("hh-too-big", ".bin");
         Files.write(tooBig, new byte[1024 * 1024]);

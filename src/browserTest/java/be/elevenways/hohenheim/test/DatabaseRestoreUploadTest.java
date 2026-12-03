@@ -16,7 +16,6 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.instance.TestWorkloads;
-import be.elevenways.hohenheim.test.instance.PutOnlineJourneyTest;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.common.time.Now;
@@ -33,7 +32,8 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.operation.OperationRun;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -54,7 +54,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPOutputStream;
-import org.junit.jupiter.api.Tag;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -130,7 +129,7 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             assertThat(claimed.await(30, TimeUnit.SECONDS)).as("step 2 anchor: the claim is held").isTrue();
             HttpResponse<String> gated = postMultipartFile("/databases/" + name + "/restore", "dump", "up.sql", dump);
             assertThat(gated.statusCode()).as("step 2: an ordinary answer, not a failed request").isEqualTo(302);
-            OperationRun refusedRun = PutOnlineJourneyTest.ended(runOf(gated), TenantConduits.operator(), "step 2");
+            OperationRun refusedRun = RunWaits.ended(runOf(gated), TenantConduits.operator(), "step 2");
             unclaim.countDown();
             assertThat(refusedRun.status()).as("step 2: the run failed at the gate").isEqualTo(
                 OperationRunStatus.FAILED);
@@ -173,7 +172,7 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             HttpResponse<String> response = postMultipartFile(
                 "/databases/" + name + "/restore", "dump", name + ".sql", dump);
             assertThat(response.statusCode()).isEqualTo(302);
-            OperationRun restored = PutOnlineJourneyTest.ended(runOf(response), TenantConduits.operator(),
+            OperationRun restored = RunWaits.ended(runOf(response), TenantConduits.operator(),
                 "the upload's run");
             assertThat(restored.status()).as("the upload restored: " + restored.outcome())
                 .isEqualTo(OperationRunStatus.SUCCEEDED);
@@ -213,7 +212,7 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
         LiveLane.requireImage(docker, POSTGRES_IMAGE);
         LiveLane.requireImage(docker, "alpine:latest");
         String name = "toolrestore" + System.nanoTime();
-        String password = "tool-restore-" + HohenheimMcpTest.letters();
+        String password = "tool-restore-" + McpCalls.letters();
         DatabaseService databases = new DatabaseService();
         PrivateNetns netns = PrivateNetns.installEnforcing();
         LiveLane.require(LiveLane.Need.NETNS, netns != null,
@@ -246,17 +245,17 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             // 3. By the tool, as an assistant calls it: the database's code, in place, the app and the path; a run.
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-            String databaseCode = HohenheimMcpTest.code(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID),
+            String databaseCode = McpCalls.code(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID),
                 operator);
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, app, operator);
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, app, operator);
             McpHttpSession.Answer started = admin.call("database_dump_restore", Map.of("code", databaseCode,
                 "in_place", true, "app", appCode, "path", "/data/ledger.sql.gz"));
             assertThat(started.error()).as("step 3: " + started.text()).isFalse();
             Matcher run = Pattern.compile("RUN\\d+").matcher(started.text());
             assertThat(run.find()).as("step 3: a run: " + started.text()).isTrue();
-            McpHttpSession.Answer ended = HohenheimMcpTest.followed(admin, run.group(), "step 3");
+            McpHttpSession.Answer ended = McpCalls.followed(admin, run.group(), "step 3");
             assertThat(ended.text()).as("step 3: it restored, the fresh dump taken first")
                 .contains("Restored " + name + "; the backup taken just before");
 
@@ -277,8 +276,8 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             McpHttpSession.Answer backedUp = admin.call("back_up", Map.of("code", databaseCode));
             Matcher backUpRun = Pattern.compile("RUN\\d+").matcher(backedUp.text());
             assertThat(backUpRun.find()).as("step 4b: a run: " + backedUp.text()).isTrue();
-            String backUpEnded = HohenheimMcpTest.followed(admin, backUpRun.group(), "step 4b").text();
-            String dumpCode = HohenheimMcpTest.code(DatabaseDumpModel.MODEL_ID,
+            String backUpEnded = McpCalls.followed(admin, backUpRun.group(), "step 4b").text();
+            String dumpCode = McpCalls.code(DatabaseDumpModel.MODEL_ID,
                 DatabaseBackups.stored(database.get(DatabaseModel.ID)).getFirst().id(), operator);
             assertThat(backUpEnded).as("step 4b: the run names the dump it made, by its code and size")
                 .contains("to its backup target as " + dumpCode + " (");

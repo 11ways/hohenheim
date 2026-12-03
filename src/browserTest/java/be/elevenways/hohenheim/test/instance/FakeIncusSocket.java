@@ -31,9 +31,9 @@ import java.util.Map;
  * @author Jelle De Loecker
  * @since  0.9.0
  */
-final class FakeIncusSocket implements AutoCloseable {
+public final class FakeIncusSocket implements AutoCloseable {
 
-    final FakeIncusTransport daemon = new FakeIncusTransport();
+    public final FakeIncusTransport daemon = new FakeIncusTransport();
     private final Path socket;
     private final ServerSocketChannel server;
     private final JobRunner serving = JobRunner.create("fake-incus-socket");
@@ -44,7 +44,7 @@ final class FakeIncusSocket implements AutoCloseable {
     }
 
     /** Binds a fresh socket in a temp directory and serves it on a thread {@link #close} stops. */
-    static @NonNull FakeIncusSocket start() throws IOException {
+    public static @NonNull FakeIncusSocket start() throws IOException {
         Path directory = Files.createTempDirectory("fake-incus");
         Path socket = directory.resolve("incus.sock");
         ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
@@ -55,7 +55,7 @@ final class FakeIncusSocket implements AutoCloseable {
     }
 
     /** @return the {@code incus_url} a host row names to reach this daemon */
-    @NonNull String url() {
+    public @NonNull String url() {
         return "unix://" + this.socket;
     }
 

@@ -119,7 +119,7 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
     void anAdministratorChoosesTheSpamServiceThisHohenheimUses(TestReporter reporter) throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         AccessContext operator = TenantConduits.operator();
         page.setViewportSize(1440, 900);
@@ -270,7 +270,7 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
                 // 5. Switch to its own, asked twice at once: ONE app is made from the Spam service template on this
                 //    server, published on loopback, its jar laid in at its start; the line says the address and key
                 //    went.
-                McpHttpSession second = HohenheimMcpTest.presetSession(server, endpoint,
+                McpHttpSession second = McpCalls.presetSession(server, endpoint,
                     TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
                 Integer templateId = SpamserviceApp.template().get(InstanceTemplateModel.ID);
                 long appsBefore = Models.get(InstanceModel.class).find().withTrashed()

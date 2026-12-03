@@ -45,7 +45,7 @@ public final class FakeDeviceDaemon {
     public static final Map<String, Workload> DAEMON = new ConcurrentHashMap<>();
 
     /** Flipped to make the next daemon call refuse (the "row must not survive" lane). */
-    static volatile boolean refuses;
+    public static volatile boolean refuses;
 
     /** The fake kind's id, as an instance record stores it. */
     public static final Identifier KIND = Kind.ID;
@@ -158,16 +158,16 @@ public final class FakeDeviceDaemon {
      * browserTest autoload index and registered in every test JVM, so this fake leaked into every class's kind lists
      * and panel surfaces. Other packages reach it through {@link #KIND} and {@link #registerKind}.
      */
-    static final class Kind implements InstanceKindHandler {
+    public static final class Kind implements InstanceKindHandler {
 
         @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
 
-        static final Identifier ID = Identifier.of("hohenheim", "fake_device_capable");
+        public static final Identifier ID = Identifier.of("hohenheim", "fake_device_capable");
         static final Schema SETTINGS_SCHEMA = new Schema();
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(
             StringField.builder().name("image").build());
 
-        static void register() {
+        public static void register() {
             if (InstanceKinds.getHandler(ID.toString()) == null) {
                 InstanceKinds.register(new Kind());
             }

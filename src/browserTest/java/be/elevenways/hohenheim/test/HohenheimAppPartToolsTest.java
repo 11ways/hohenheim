@@ -15,7 +15,6 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
-import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -38,10 +37,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.ApiSupport.user;
+import static be.elevenways.hohenheim.test.FixtureRows.row;
+import static be.elevenways.hohenheim.test.McpCalls.codeIn;
+import static be.elevenways.hohenheim.test.McpCalls.keyOf;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -62,7 +62,7 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
     void anAdministratorSetsAnAppsVolumesFilesAndSchedulesByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
@@ -71,18 +71,18 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             // A volume is made on the host's volume storage, a directory here.
             FakeHostVolumes.install();
             cleanUp.addLast(FakeHostVolumes::uninstall);
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-            int appId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+            int appId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
                 row.set(InstanceModel.NAME, PREFIX + "app-" + tag);
                 row.set(InstanceModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest")));
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
                 row.set(InstanceModel.HOST_ID, HostModel.localHostId());
             });
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
             // An app built from its repository: its kind mounts declared volumes, which a container's does not.
-            int gitId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+            int gitId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
                 row.set(InstanceModel.NAME, PREFIX + "git-" + tag);
                 row.set(InstanceModel.KIND, ApplicationKind.ID.toString());
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("repository_url",
@@ -90,7 +90,7 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
                 row.set(InstanceModel.HOST_ID, HostModel.localHostId());
             });
-            String gitCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, gitId, TenantConduits.operator());
+            String gitCode = McpCalls.code(InstanceModel.MODEL_ID, gitId, TenantConduits.operator());
 
             // 1. A volume is declared on the built app, its size limit changed; its name is fixed; describe names
             //    its change; it is listed and deleted with its data.
@@ -166,24 +166,24 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 .as("step 2: describe names the call").contains("config_file_set");
 
             // 2b. A template's and a stack service's config files are set by their owner's code and listed by it.
-            int templateId = HohenheimDataToolsTest.record(InstanceTemplateModel.class, cleanUp, row -> {
+            int templateId = FixtureRows.record(InstanceTemplateModel.class, cleanUp, row -> {
                 row.set(InstanceTemplateModel.NAME, PREFIX + "template-" + tag);
                 row.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag",
                     "latest")));
             });
-            String templateCode = HohenheimMcpTest.code(InstanceTemplateModel.MODEL_ID, templateId,
+            String templateCode = McpCalls.code(InstanceTemplateModel.MODEL_ID, templateId,
                 TenantConduits.operator());
-            int stackId = HohenheimDataToolsTest.record(StackModel.class, cleanUp, row -> {
+            int stackId = FixtureRows.record(StackModel.class, cleanUp, row -> {
                 row.set(StackModel.NAME, PREFIX + "stack-" + tag);
                 row.set(StackModel.HOST_ID, HostModel.localHostId());
             });
-            int serviceId = HohenheimDataToolsTest.record(StackServiceModel.class, cleanUp, row -> {
+            int serviceId = FixtureRows.record(StackServiceModel.class, cleanUp, row -> {
                 row.set(StackServiceModel.STACK_ID, stackId);
                 row.set(StackServiceModel.NAME, "web");
                 row.set(StackServiceModel.IMAGE, "alpine");
             });
-            String serviceCode = HohenheimMcpTest.code(StackServiceModel.MODEL_ID, serviceId,
+            String serviceCode = McpCalls.code(StackServiceModel.MODEL_ID, serviceId,
                 TenantConduits.operator());
             for (List<String> owner : List.of(List.of(templateCode, "template_config_file"),
                     List.of(serviceCode, "stack_config_file"))) {
@@ -264,7 +264,7 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 RecordGrants.grant(GrantSubjectType.USER, customerId, InstanceModel.MODEL_ID, managed,
                     HohenheimCapabilities.MANAGE, true);
             }
-            McpHttpSession customer = HohenheimMcpTest.presetSession(server, endpoint, customerId,
+            McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId,
                 "Mcp Parts Customer");
             McpHttpSession.Answer his = customer.call("volume_set", Map.of("owner", gitCode, "name", "cache",
                 "container_path", "/cache"));
@@ -284,22 +284,6 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();
         }
-    }
-
-    /** @return the first code of the kind an answer names */
-    public static String codeIn(String text, String prefix) {
-        Matcher code = Pattern.compile("\\b" + prefix + "\\d+\\b").matcher(text);
-        assertThat(code.find()).as("a " + prefix + " code in: " + text).isTrue();
-        return code.group();
-    }
-
-    /** @return the key of the record a code names */
-    public static int keyOf(Identifier model, String code) {
-        return Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(model, code), code));
-    }
-
-    static Row row(Identifier model, int id) {
-        return Objects.requireNonNull(Models.get(model).findById(id), "record " + id);
     }
 
     /** @return the app's config file at the path */

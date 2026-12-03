@@ -17,7 +17,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 import static be.elevenways.hohenheim.test.ApiSupport.user;
-import static be.elevenways.hohenheim.test.HohenheimAppPartToolsTest.codeIn;
+import static be.elevenways.hohenheim.test.McpCalls.codeIn;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -37,9 +37,9 @@ class HohenheimSpamRecordToolsTest extends HohenheimHttpTestBase {
     void anAdministratorRunsTheSpamServicesClientsKeysAndSamplesByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         UUID adminId = TenantConduits.operatorUser().get(UserModel.ID);
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint, adminId, "Test Admin");
         AccessContext owner = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(adminId, "Test Admin")));
 
         // 1. The three tools are the connection's own.
@@ -181,7 +181,7 @@ class HohenheimSpamRecordToolsTest extends HohenheimHttpTestBase {
                 .doesNotContain(raw).doesNotContain("client_id");
             assertThat(admin.call("read", Map.of("codes", List.of("SPC999"))).text()).as("step 7a: held nowhere")
                 .contains("Nothing here is named SPC999");
-            McpHttpSession outsider = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession outsider = McpCalls.presetSession(server, endpoint,
                 user("mcp-spam-reader-" + tag + "@surface.test", "Mcp Spam Reader"), "Mcp Spam Reader");
             assertThat(outsider.call("read", Map.of("codes", List.of(client))).error())
                 .as("step 7a: no administrator, nothing read").isTrue();
@@ -211,7 +211,7 @@ class HohenheimSpamRecordToolsTest extends HohenheimHttpTestBase {
                 .as("step 7b: no administrator, nothing listed").isTrue();
 
             // 8. A person who is no administrator changes none of them.
-            McpHttpSession person = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession person = McpCalls.presetSession(server, endpoint,
                 user("mcp-spam-records-" + tag + "@surface.test", "Mcp Spam Records"), "Mcp Spam Records");
             assertThat(person.call("spam_client_set", Map.of("code", client, "trusted", false)).error())
                 .as("step 8: no client change").isTrue();

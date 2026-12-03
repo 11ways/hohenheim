@@ -16,7 +16,7 @@ import be.elevenways.hohenheim.server.tls.CertificatePem;
 import be.elevenways.hohenheim.server.tls.SigningRequest;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -253,7 +253,7 @@ class CertificateSigningRequestApiTest extends HohenheimHttpTestBase {
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         UUID adminId = Models.get(UserModel.class).find().where(UserModel.EMAIL.eq("test@hohenheim.local")).first()
             .get(UserModel.ID);
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint, adminId, "Test Admin");
         KeyPair first = TestSigningRequests.rsa(2048);
 
         // 1. A create names its hostnames; a request naming other names is refused naming the request.

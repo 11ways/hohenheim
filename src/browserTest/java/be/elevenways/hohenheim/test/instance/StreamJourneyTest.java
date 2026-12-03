@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -360,7 +361,7 @@ class StreamJourneyTest extends HohenheimTestBase {
     }
 
     private static OperationRun run(Map<String, Object> form, AccessContext viewer) throws InterruptedException {
-        return PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(request(form))), viewer,
+        return RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(request(form))), viewer,
             String.valueOf(form.get(SiteModel.NAME.getName())));
     }
 

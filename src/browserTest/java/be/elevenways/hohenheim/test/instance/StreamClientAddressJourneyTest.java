@@ -10,10 +10,7 @@ import be.elevenways.hohenheim.server.proxy.ProxyProtocolV2;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.sitetype.StreamTarget;
-import be.elevenways.hohenheim.test.FreePorts;
-import be.elevenways.hohenheim.test.HohenheimTestBase;
-import be.elevenways.hohenheim.test.ProxyTestSupport;
-import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.*;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
@@ -116,7 +113,7 @@ class StreamClientAddressJourneyTest extends HohenheimTestBase {
         InetAddress ipv6 = InetAddress.getByName("::1");
 
         // 1. A TCP stream put online with the setting left alone: it is off.
-        OperationRun live = PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+        OperationRun live = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                 OperationRequest.of(PutOnline.PUT_STREAM_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(TenantConduits.operator()).form(Map.of(SiteModel.NAME.getName(), "r4p-mail",
                         "forward_host", "127.0.0.1", "ports", StreamPortRows.of(publicPort,

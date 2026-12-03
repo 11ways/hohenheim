@@ -224,14 +224,14 @@ class PartialWriteContractTest extends HohenheimHttpTestBase {
         for (Case one : cases) {
             Row before = one.model().findById(one.id());
             assertThat(before).as("step 1: " + one.who() + " has its fixture row").isNotNull();
-            Map<String, Object> stored = InlineCellIsolationTest.storedValues(one.model(), one.id());
+            Map<String, Object> stored = FixtureRows.storedValues(one.model(), one.id());
 
             // 2. The map is Map.of: ONE entry and IMMUTABLE, exactly what the cell lane
             //    hands over, keyed by the entry's input name (zenit 944bfc4c2). An override that stages values by
             //    mutating it dies here.
             one.writer().write(before, Map.of(one.field().getInputName(), one.value()));
 
-            Map<String, Object> after = InlineCellIsolationTest.storedValues(one.model(), one.id());
+            Map<String, Object> after = FixtureRows.storedValues(one.model(), one.id());
             assertThat(String.valueOf(after.get(one.column())))
                 .as("step 2: " + one.who() + " wrote '" + one.column() + "'")
                 .isEqualTo(String.valueOf(one.value()));
@@ -241,7 +241,7 @@ class PartialWriteContractTest extends HohenheimHttpTestBase {
             //    write itself reported success.
             for (Map.Entry<String, Object> column : stored.entrySet()) {
                 if (column.getKey().equals(one.column())
-                        || InlineCellIsolationTest.BOOKKEEPING.contains(column.getKey())) {
+                        || FixtureRows.BOOKKEEPING.contains(column.getKey())) {
                     continue;
                 }
                 assertThat(String.valueOf(after.get(column.getKey())))

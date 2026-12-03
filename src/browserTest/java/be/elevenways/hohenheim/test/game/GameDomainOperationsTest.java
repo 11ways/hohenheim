@@ -19,9 +19,8 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.ApiSupport;
-import be.elevenways.hohenheim.test.HohenheimAppPartToolsTest;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
@@ -219,8 +218,8 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
     void aFabricBackendJoinsAnOperatorsProxyByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+        String tag = McpCalls.letters();
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         AccessContext reader = TenantConduits.operator();
         String secret = "his-forwarding-secret-" + tag;
@@ -232,14 +231,14 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         proxySecret.set(InstanceVariableModel.KIND, InstanceVariableModel.KIND_SECRET);
         proxySecret.set(InstanceVariableModel.SECRET_VALUE, secret);
         Models.get(InstanceVariableModel.class).save(proxySecret);
-        String strayCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, instance(PREFIX + "stray-" + tag), reader);
-        String unmountedCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID,
+        String strayCode = McpCalls.code(InstanceModel.MODEL_ID, instance(PREFIX + "stray-" + tag), reader);
+        String unmountedCode = McpCalls.code(InstanceModel.MODEL_ID,
             proxy(PREFIX + "unmounted-" + tag, null), reader);
-        String proxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, proxy, reader);
+        String proxyCode = McpCalls.code(InstanceModel.MODEL_ID, proxy, reader);
         String creative = "creative-" + tag + ".proxyjoin.test";
         String heliodor = "heliodor-" + tag + ".proxyjoin.test";
-        String creativeCode = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID, domain(creative), reader);
-        String heliodorCode = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID, domain(heliodor), reader);
+        String creativeCode = McpCalls.code(SiteDomainModel.MODEL_ID, domain(creative), reader);
+        String heliodorCode = McpCalls.code(SiteDomainModel.MODEL_ID, domain(heliodor), reader);
         List<String> answers = new ArrayList<>();
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try {
@@ -271,7 +270,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             // 2. A "Fabric behind Velocity" template by tools alone: its image and data root, the mod's config file
             //    naming the backend's forwarding secret variable, and an environment value naming it too; Paper's
             //    own file beside it, for a server of that template running Paper.
-            String template = HohenheimAppPartToolsTest.codeIn(called(admin, "template_set", Map.of(
+            String template = McpCalls.codeIn(called(admin, "template_set", Map.of(
                 "name", PREFIX + "fabric-" + tag, "kind", "docker_container", "readiness_kind", "console_line",
                 "readiness_line", ")! For help, type", "stop_command", "stop"), "step 2"), "TP");
             answers.add(called(admin, "app_docker_container_set", Map.of("template", template,
@@ -289,14 +288,14 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 "value", "FABRIC"))), "step 2"));
             answers.add(called(admin, "app_create_from_template", Map.of("template", template,
                 "name", PREFIX + "heliodor-" + tag), "step 2"));
-            int templateId = HohenheimAppPartToolsTest.keyOf(InstanceTemplateModel.MODEL_ID, template);
+            int templateId = McpCalls.keyOf(InstanceTemplateModel.MODEL_ID, template);
             int fabric = Objects.requireNonNull(Models.get(InstanceModel.class).find()
                 .where(InstanceModel.TEMPLATE_ID.eq(templateId)).first(), "step 2: an app from the template")
                 .get(InstanceModel.ID);
             assertThat(Models.get(InstanceFileModel.class).find().where(InstanceFileModel.INSTANCE_ID.eq(fabric))
                 .and(InstanceFileModel.CONTAINER_PATH.eq(PAPER_FILE)).first())
                 .as("step 2: THE ASSERTION, a Fabric server keeps no record of Paper's file").isNull();
-            String fabricCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, fabric, reader);
+            String fabricCode = McpCalls.code(InstanceModel.MODEL_ID, fabric, reader);
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, fabric);
 
             // 3. A game address puts it behind his proxy, as a backend named after the app: his entries stay, his
@@ -306,7 +305,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             String routed = called(admin, "game_address_set", Map.of("address", creativeCode,
                 "backend_app", fabricCode, "proxy_app", proxyCode), "step 3");
             answers.add(routed);
-            String mapping = HohenheimAppPartToolsTest.codeIn(routed, "GD");
+            String mapping = McpCalls.codeIn(routed, "GD");
             String name = PREFIX + "heliodor-" + tag;
             String hisServer = "# Old entries.\nlobby = \"127.0.0.1:30066\"\n";
             String hisHost = "\"creative.blackblock.rocks\" = [\"creative\", \"lobby\"]\n";
@@ -380,7 +379,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             assertThat(String.valueOf(RecordedChanges.of(Models.get(InstanceFileModel.class), proxyFileId))
                 + RecordedChanges.of(Models.get(InstanceModel.class), proxy)
                 + RecordedChanges.of(Models.get(GameDomainModel.class),
-                    HohenheimAppPartToolsTest.keyOf(GameDomainModel.MODEL_ID, mapping)))
+                    McpCalls.keyOf(GameDomainModel.MODEL_ID, mapping)))
                 .as("step 6: not in the recorded changes").doesNotContain(secret);
             assertThat(String.join("\n", answers)).as("step 6: not in an answer").doesNotContain(secret);
         } finally {
@@ -396,8 +395,8 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
     void hisVelocityFileIsRebuiltByToolsAlone() {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+        String tag = McpCalls.letters();
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         AccessContext reader = TenantConduits.operator();
         String secret = "blackblock-forwarding-secret-" + tag;
@@ -409,24 +408,24 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
         proxySecret.set(InstanceVariableModel.SECRET_VALUE, secret);
         Models.get(InstanceVariableModel.class).save(proxySecret);
         configFile(proxy, HIS_SECRET, "{{FORWARDING_SECRET}}");
-        String proxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, proxy, reader);
+        String proxyCode = McpCalls.code(InstanceModel.MODEL_ID, proxy, reader);
         int otherProxy = proxy(PREFIX + "other-proxy-" + tag, "/data");
         configFile(otherProxy, "/data/velocity.toml", "[servers]\n\n[forced-hosts]\n");
-        String otherProxyCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, otherProxy, reader);
+        String otherProxyCode = McpCalls.code(InstanceModel.MODEL_ID, otherProxy, reader);
         int lobby = instance(PREFIX + "lobby-" + tag);
         int heliodor = instance(PREFIX + "heliodor-" + tag);
         int creative = instance(PREFIX + "creative-" + tag);
         int gypsum = instance(PREFIX + "gypsum-" + tag);
         int nether = instance(PREFIX + "nether-" + tag);
-        String heliodorCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, heliodor, reader);
-        String creativeCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, creative, reader);
-        String gypsumCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, gypsum, reader);
-        String netherCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, nether, reader);
+        String heliodorCode = McpCalls.code(InstanceModel.MODEL_ID, heliodor, reader);
+        String creativeCode = McpCalls.code(InstanceModel.MODEL_ID, creative, reader);
+        String gypsumCode = McpCalls.code(InstanceModel.MODEL_ID, gypsum, reader);
+        String netherCode = McpCalls.code(InstanceModel.MODEL_ID, nether, reader);
         String lobbyHost = "lobby-" + tag + ".blackblock.test";
         String creativeHost = "creative-" + tag + ".blackblock.test";
         int lobbyDomain = domain(lobbyHost);
-        String creativeAddress = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID, domain(creativeHost), reader);
-        String extraAddress = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID,
+        String creativeAddress = McpCalls.code(SiteDomainModel.MODEL_ID, domain(creativeHost), reader);
+        String extraAddress = McpCalls.code(SiteDomainModel.MODEL_ID,
             domain("nether-" + tag + ".blackblock.test"), reader);
         List<String> answers = new ArrayList<>();
         GameProxyBackendModel backends = Models.get(GameProxyBackendModel.class);
@@ -518,7 +517,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             String routed = called(admin, "game_address_set", Map.of("address", creativeAddress,
                 "backend_app", creativeCode, "proxy_app", proxyCode, "fallbacks", List.of("spawn")), "step 4");
             answers.add(routed);
-            String creativeMapping = HohenheimAppPartToolsTest.codeIn(routed, "GD");
+            String creativeMapping = McpCalls.codeIn(routed, "GD");
             String hisServer = "lobby = \"127.0.0.1:30066\"\n";
             String hisHost = "\"creative.blackblock.rocks\" = [\"creative\", \"lobby\"]\n";
             String rest = line("heliodor", heliodor, 25570) + line("creative", creative, 25565)
@@ -545,7 +544,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
                 .contains("The game address " + creativeMapping + " (" + creativeHost + ") still routes to creative");
             //    His file brought back by hand with his own gypsum: a backend of Hohenheim's under that name is named
             //    by its code, to be renamed by tool, never a failed push.
-            String gypsumBackend = HohenheimMcpTest.code(GameProxyBackendModel.MODEL_ID,
+            String gypsumBackend = McpCalls.code(GameProxyBackendModel.MODEL_ID,
                 backends.findPair(proxy, gypsum).get(GameProxyBackendModel.ID), reader);
             assertThat(refusal(admin, "config_file_set", Map.of("owner", proxyCode, "path", HIS_CONFIG,
                 "content", shape.replace(line("gypsum", gypsum, 25565), "gypsum = \"10.0.0.9:25565\"\n"))))
@@ -611,7 +610,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             assertThat(called(admin, "list", Map.of("kind", "proxy_backend", "of", otherProxyCode), "step 7b"))
                 .as("step 7b: THE ASSERTION, the other proxy's backends alone").contains("nether").contains("spare")
                 .doesNotContain("heliodor").doesNotContain("creative");
-            String extraMapping = HohenheimAppPartToolsTest.codeIn(extraRouted, "GD");
+            String extraMapping = McpCalls.codeIn(extraRouted, "GD");
             assertThat(called(admin, "list", Map.of("kind", "game_address", "of", otherProxyCode), "step 7b"))
                 .as("step 7b: its address alone").containsPattern(extraMapping + "(?![0-9])")
                 .doesNotContainPattern(creativeMapping + "(?![0-9])");
@@ -621,7 +620,7 @@ class GameDomainOperationsTest extends HohenheimHttpTestBase {
             GameDomains.deleteForInstance(lobby);
             assertThat(backends.findPair(proxy, lobby)).as("step 8: its backend is gone").isNull();
             assertThat((List<String>) Models.get(GameDomainModel.class).findById(
-                    HohenheimAppPartToolsTest.keyOf(GameDomainModel.MODEL_ID, creativeMapping))
+                    McpCalls.keyOf(GameDomainModel.MODEL_ID, creativeMapping))
                 .get(GameDomainModel.FALLBACKS)).as("step 8: no fallback names it").isEmpty();
             assertThat(proxyFile(proxy)).as("step 8: the file without it, his own entries kept")
                 .isEqualTo(HIS_HEAD + hisServer + rest + tried + HIS_MIDDLE + hisHost + "\"" + creativeHost

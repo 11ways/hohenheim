@@ -33,11 +33,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * together cost the default lane seven hermetic journeys. Both classes install THIS, so
  * the split cost no fixture drift; a change to the shape belongs here and nowhere else.
  */
-final class BackupLaneFixture {
+public final class BackupLaneFixture {
 
     final SqlDatasource datasource;
-    final int hostId;
-    final int targetId;
+    public final int hostId;
+    public final int targetId;
     final Path targetRoot;
     final StorageAdapter target;
 
@@ -56,7 +56,7 @@ final class BackupLaneFixture {
      *
      * @param datasource the test class's served database
      */
-    static BackupLaneFixture install(SqlDatasource datasource) throws Exception {
+    public static BackupLaneFixture install(SqlDatasource datasource) throws Exception {
 
         Path staging = Files.createTempDirectory("hohenheim-backup-staging");
         staging.toFile().deleteOnExit();
@@ -87,12 +87,12 @@ final class BackupLaneFixture {
     }
 
     /** Hand the process-global keyring back; the install is the only thing that took one. */
-    static void uninstall() {
+    public static void uninstall() {
         FieldEncryption.installKeyring(null);
     }
 
     /** An instance record of the fake native kind, placed on the fixture's host. */
-    static int instanceRecord(String name, int serverId) {
+    public static int instanceRecord(String name, int serverId) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, FakeNativeDaemons.FakeNativeKind.ID.toString());

@@ -66,7 +66,7 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         AccessContext operator = TenantConduits.operator();
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
@@ -77,15 +77,15 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             HostFixtures.giveLocalVolumeQuota();
             FakeHostVolumes.install();
             cleanUp.push(FakeHostVolumes::uninstall);
-            String localHost = HohenheimMcpTest.code(HostModel.MODEL_ID, HostModel.localHostId(), operator);
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            String localHost = McpCalls.code(HostModel.MODEL_ID, HostModel.localHostId(), operator);
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             UUID customerId = ApiSupport.user(PREFIX + tag + "@surface.test", "Mcp Catalog Customer");
-            McpHttpSession customer = HohenheimMcpTest.presetSession(server, endpoint, customerId,
+            McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId,
                 "Mcp Catalog Customer");
             int incusId = HostFixtures.admittedIncusHost(PREFIX + "incus-" + tag);
             cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), incusId));
-            String incus = HohenheimMcpTest.code(HostModel.MODEL_ID, incusId, operator);
+            String incus = McpCalls.code(HostModel.MODEL_ID, incusId, operator);
 
             // 1. A runtime image of our own is made and changed; a create without its name is refused.
             assertThat(admin.call("runtime_image_set", Map.of("docker_image", "fake/node")).text())
@@ -102,7 +102,7 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             Row builtin = Models.get(RuntimeImageModel.class).find()
                 .where(RuntimeImageModel.BUILTIN.eq(true)).first();
             if (builtin != null) {
-                String builtinCode = HohenheimMcpTest.code(RuntimeImageModel.MODEL_ID,
+                String builtinCode = McpCalls.code(RuntimeImageModel.MODEL_ID,
                     builtin.get(RuntimeImageModel.ID), operator);
                 assertThat(admin.call("runtime_image_set", Map.of("code", builtinCode, "description", "mine"))
                     .error()).as("step 1: a built-in image is not changed").isTrue();
@@ -177,7 +177,7 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                 HardDeletes.byId(Models.get(InstanceModel.class), machineId);
                 FakeDeviceDaemon.DAEMON.remove(FakeDeviceDaemon.handleOf(machineId));
             });
-            String machine = HohenheimMcpTest.code(InstanceModel.MODEL_ID, machineId, operator);
+            String machine = McpCalls.code(InstanceModel.MODEL_ID, machineId, operator);
             assertThat(admin.call("app_device_set", Map.of("app", machine, "name", "data")).text())
                 .as("step 4: a device needs its kind").contains("To create a device, give");
             String disk = made(admin, "app_device_set", Map.of("app", machine, "kind", "disk", "name", "data",
@@ -199,7 +199,7 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             // 5. An application built from an image, not a repository: the app a preview is refused for below.
             int backendId = FakeApps.application(PREFIX + "shop-" + tag, "v1");
             cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceModel.class), backendId));
-            String backend = HohenheimMcpTest.code(InstanceModel.MODEL_ID, backendId, operator);
+            String backend = McpCalls.code(InstanceModel.MODEL_ID, backendId, operator);
             McpHttpSession.Answer games = admin.call("list", Map.of("kind", "game_address"));
             assertThat(games.error()).as("step 5: game addresses are a list kind: " + games.text()).isFalse();
 
@@ -400,7 +400,7 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(outside.error()).as("step 6c: the create refuses a value outside the options").isTrue();
             assertThat(outside.text()).as("step 6c: naming the options it offers, as other refused picks do")
                 .contains("variables.LOADER").contains("paper, fabric").contains("forge");
-            String madeCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, madeId, operator);
+            String madeCode = McpCalls.code(InstanceModel.MODEL_ID, madeId, operator);
             McpHttpSession.Answer setOutside = admin.call("variable_set", Map.of("owner", madeCode, "set",
                 List.of(Map.of("key", "LOADER", "value", "forge"))));
             assertThat(setOutside.error()).as("step 6c: so does variable_set on the app: " + setOutside.text())
@@ -439,12 +439,12 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
                 .contains("stop on its console (its template's, " + game + ")");
             // 6d. (R9 P9) from_app naming an app of a kind no template is captured from: the app is found and refused
             //     in words naming it, never as a record that does not exist.
-            String sizedCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, sizedId, operator);
+            String sizedCode = McpCalls.code(InstanceModel.MODEL_ID, sizedId, operator);
             McpHttpSession.Answer captured = admin.call("template_set", Map.of("from_app", sizedCode));
             assertThat(captured.error()).as("step 6d: " + captured.text()).isTrue();
             assertThat(captured.text()).as("step 6d: THE ASSERTION (R9 P9), the app named and why")
                 .contains(sizedCode).contains("system container").doesNotContain("Nothing here is named");
-            McpHttpSession.Answer gone = admin.call("delete", Map.of("code", HohenheimMcpTest.code(
+            McpHttpSession.Answer gone = admin.call("delete", Map.of("code", McpCalls.code(
                 InstanceModel.MODEL_ID, sizedId, operator), "with_data", true));
             assertThat(gone.error()).as("step 6c: the sized app is deleted, its port never judged: " + gone.text())
                 .isFalse();
@@ -469,7 +469,7 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(purged.error()).as("step 6e: a trashed app is deleted for good: " + purged.text()).isFalse();
             assertThat(purged.text()).as("step 6e: saying it cannot be undone and that its backup stays")
                 .contains("deleted for good").contains("cannot be undone")
-                .contains(HohenheimMcpTest.code(InstanceBackupModel.MODEL_ID, keptId, operator));
+                .contains(McpCalls.code(InstanceBackupModel.MODEL_ID, keptId, operator));
             assertThat(StoredRows.byId(Models.get(InstanceModel.class), sizedId)).as("step 6e: its row is gone")
                 .isNull();
             Row stays = Models.get(InstanceBackupModel.class).findById(keptId);
@@ -477,7 +477,7 @@ class HohenheimCatalogToolsTest extends HohenheimHttpTestBase {
             assertThat(stays.get(InstanceBackupModel.INSTANCE_ID)).as("step 6e: naming no app any more").isNull();
 
             // The app goes as an assistant removes one, its claimed game port with it.
-            assertThat(admin.call("delete", Map.of("code", HohenheimMcpTest.code(InstanceModel.MODEL_ID, madeId,
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(InstanceModel.MODEL_ID, madeId,
                 operator), "with_data", true)).error()).as("step 6b: the app made from it is deleted").isFalse();
             // 7. A script of an app made from no template, and a preview of a container, are refused.
             assertThat(admin.call("app_script_run", Map.of("code", container, "script", "install")).error())

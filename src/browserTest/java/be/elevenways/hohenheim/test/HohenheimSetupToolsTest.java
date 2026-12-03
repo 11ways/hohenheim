@@ -51,9 +51,9 @@ import java.util.Objects;
 import java.util.UUID;
 
 import static be.elevenways.hohenheim.test.ApiSupport.user;
-import static be.elevenways.hohenheim.test.HohenheimAppPartToolsTest.codeIn;
-import static be.elevenways.hohenheim.test.HohenheimAppPartToolsTest.keyOf;
-import static be.elevenways.hohenheim.test.HohenheimAppPartToolsTest.row;
+import static be.elevenways.hohenheim.test.FixtureRows.row;
+import static be.elevenways.hohenheim.test.McpCalls.codeIn;
+import static be.elevenways.hohenheim.test.McpCalls.keyOf;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -74,10 +74,10 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
     void anAdministratorSetsUpTemplatesHooksLimitsCertificatesAndDnsByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         UUID adminId = TenantConduits.operatorUser().get(UserModel.ID);
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint, adminId, "Test Admin");
         try {
             // 0. The panel's one-button key negotiation is an argument of dns_peer_set now, no tool of its own.
             assertThat(admin.toolNames()).as("step 0: the new tools are offered")
@@ -85,13 +85,13 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
                     "quota_set", "certificate_set", "certificate_sign", "domain_import", "dns_peer_set")
                 .doesNotContain("dns_peer_negotiate_key");
 
-            int templateId = HohenheimDataToolsTest.record(InstanceTemplateModel.class, cleanUp, row -> {
+            int templateId = FixtureRows.record(InstanceTemplateModel.class, cleanUp, row -> {
                 row.set(InstanceTemplateModel.NAME, PREFIX + "template-" + tag);
                 row.set(InstanceTemplateModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceTemplateModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag",
                     "latest")));
             });
-            String templateCode = HohenheimMcpTest.code(InstanceTemplateModel.MODEL_ID, templateId,
+            String templateCode = McpCalls.code(InstanceTemplateModel.MODEL_ID, templateId,
                 TenantConduits.operator());
 
             // 1. A template's variables: a generated secret and a bounded number declared; a change keeps what it
@@ -183,7 +183,7 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
 
             // 3. A game address: routed from an address to a backend through a proxy on the same host, its port
             //    changed, a proxy that is the backend refused, deleted.
-            int siteId = HohenheimDataToolsTest.record(SiteModel.class, cleanUp, row -> {
+            int siteId = FixtureRows.record(SiteModel.class, cleanUp, row -> {
                 row.set(SiteModel.NAME, PREFIX + "site-" + tag);
                 row.set(SiteModel.SLUG, PREFIX + "site-" + tag);
                 row.set(SiteModel.UPSTREAM_KIND, "hohenheim:static");
@@ -191,14 +191,14 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
                 row.set(SiteModel.STATUS, "active");
                 row.set(SiteModel.ENABLED, true);
             });
-            int addressId = HohenheimDataToolsTest.record(SiteDomainModel.class, cleanUp, row -> {
+            int addressId = FixtureRows.record(SiteDomainModel.class, cleanUp, row -> {
                 row.set(SiteDomainModel.SITE_ID, siteId);
                 row.set(SiteDomainModel.HOSTNAME, "play-" + tag + ".setup.test");
                 row.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
             });
             int backendId = container(PREFIX + "backend-" + tag, cleanUp);
             // A proxy drawing from the Velocity package, its velocity.toml in its data volume as its template ships it.
-            int proxyId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+            int proxyId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
                 row.set(InstanceModel.NAME, PREFIX + "proxy-" + tag);
                 row.set(InstanceModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
@@ -224,9 +224,9 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             // The backend a game address put on the proxy stays after it, a backend in its own right.
             cleanUp.push(() -> HardDeletes.where(Models.get(GameProxyBackendModel.class),
                 GameProxyBackendModel.PROXY_INSTANCE_ID.eq(proxyId)));
-            String address = HohenheimMcpTest.code(SiteDomainModel.MODEL_ID, addressId, TenantConduits.operator());
-            String backend = HohenheimMcpTest.code(InstanceModel.MODEL_ID, backendId, TenantConduits.operator());
-            String proxy = HohenheimMcpTest.code(InstanceModel.MODEL_ID, proxyId, TenantConduits.operator());
+            String address = McpCalls.code(SiteDomainModel.MODEL_ID, addressId, TenantConduits.operator());
+            String backend = McpCalls.code(InstanceModel.MODEL_ID, backendId, TenantConduits.operator());
+            String proxy = McpCalls.code(InstanceModel.MODEL_ID, proxyId, TenantConduits.operator());
             McpHttpSession.Answer itself = admin.call("game_address_set", Map.of("address", address,
                 "backend_app", backend, "proxy_app", backend));
             assertThat(itself.error()).as("step 3: the proxy is the backend: " + itself.text()).isTrue();
@@ -248,7 +248,7 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
             // 4. A build hook: made on an app that deploys releases, its URL never answered but waiting once on the
             //    app's tab for the key's owner; a new URL replaces it; a name on a change and an app that deploys no
             //    releases refused by name; revoked.
-            int appId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+            int appId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
                 row.set(InstanceModel.NAME, PREFIX + "app-" + tag);
                 row.set(InstanceModel.KIND, ApplicationKind.ID.toString());
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("repository_url",
@@ -256,7 +256,7 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
                 row.set(InstanceModel.HOST_ID, HostModel.localHostId());
             });
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
             AccessContext owner = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(adminId, "Test Admin")));
             McpHttpSession.Answer refusedHook = admin.call("build_hook_set", Map.of("app", backend, "name", "CMS"));
             assertThat(refusedHook.error()).as("step 4: " + refusedHook.text()).isTrue();
@@ -450,7 +450,7 @@ class HohenheimSetupToolsTest extends HohenheimHttpTestBase {
 
     /** @return a stopped container app on this host, removed after the test */
     private static int container(String name, Deque<Runnable> cleanUp) {
-        return HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+        return FixtureRows.record(InstanceModel.class, cleanUp, row -> {
             row.set(InstanceModel.NAME, name);
             row.set(InstanceModel.KIND, "hohenheim:docker_container");
             row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);

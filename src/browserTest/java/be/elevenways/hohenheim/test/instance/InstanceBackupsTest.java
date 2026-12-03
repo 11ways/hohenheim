@@ -4,6 +4,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.host.VolumeBackend;
@@ -11,6 +12,7 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -30,7 +32,6 @@ import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.test.ApiSupport;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -799,7 +800,7 @@ class InstanceBackupsTest {
                         .containsExactly("stopped", "snapshot " + data, "start", "archive " + data + "@");
                     assertThat((Object) Models.get(InstanceModel.class).findById(liveId).get(InstanceModel.STATUS))
                         .as("step 4: it is running as before").isEqualTo(InstanceModel.STATUS_RUNNING);
-                    assertThat(HohenheimMcpTest.readLines(InstanceBackupModel.MODEL_ID, liveBackup,
+                    assertThat(McpCalls.readLines(InstanceBackupModel.MODEL_ID, liveBackup,
                             TenantConduits.operator()).get("snapshot"))
                         .as("step 4: the backup's read says it was stopped for the snapshot")
                         .startsWith("It was stopped for").endsWith("for the snapshot, then started again.");
@@ -1188,7 +1189,7 @@ class InstanceBackupsTest {
     private static OperationRun restoreRun(OperationRequest<Row, ?, ?> request, AccessContext caller, String step) {
         Long run = OperationPipeline.invoke(request).run();
         assertThat(run).as(step + ": the restore is a background run").isNotNull();
-        return PutOnlineJourneyTest.ended(run, caller, step);
+        return RunWaits.ended(run, caller, step);
     }
 
     /** The instance an operator's succeeded restore-to-new run made. */

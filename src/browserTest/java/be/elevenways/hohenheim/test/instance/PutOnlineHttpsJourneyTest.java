@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -305,7 +306,7 @@ class PutOnlineHttpsJourneyTest extends HohenheimTestBase {
     }
 
     private static OperationRun run(Map<String, Object> form, AccessContext viewer) throws InterruptedException {
-        return PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(request(form))), viewer,
+        return RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(request(form))), viewer,
             String.valueOf(form.get(SiteModel.NAME.getName())));
     }
 

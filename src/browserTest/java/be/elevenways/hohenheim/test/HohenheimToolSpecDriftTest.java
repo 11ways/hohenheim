@@ -228,7 +228,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
     private McpHttpSession admin() {
         if (admin == null) {
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            admin = HohenheimMcpTest.presetSession(server, URI.create(baseUrl() + "/zn/mcp/"
+            admin = McpCalls.presetSession(server, URI.create(baseUrl() + "/zn/mcp/"
                 + HohenheimMcpModule.SERVER_NAME), TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         }
         return admin;

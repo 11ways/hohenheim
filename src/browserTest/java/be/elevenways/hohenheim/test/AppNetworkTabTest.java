@@ -44,16 +44,16 @@ class AppNetworkTabTest extends HohenheimTestBase {
 
     @Test
     void anAppManagerReadsWhatItsAppReceivedAndSentOverTime() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "app-tab-" + tag);
-            int app = AppNetworkJourneyTest.application(cleanUp, "network-tab-" + tag);
-            int quiet = AppNetworkJourneyTest.application(cleanUp, "network-quiet-" + tag);
+            TrafficFixtures.countUnder(cleanUp, "app-tab-" + tag);
+            int app = FixtureRows.application(cleanUp, "network-tab-" + tag);
+            int quiet = FixtureRows.application(cleanUp, "network-quiet-" + tag);
             long at = Now.instant().toEpochMilli();
             long megabyte = ByteUnit.MEGABYTE.factor();
-            AppCounters.observe(app, app, AppNetworkJourneyTest.reading(at, 0, 0));
-            AppCounters.observe(app, app, AppNetworkJourneyTest.reading(at + 1_000, 3 * megabyte, megabyte));
+            AppCounters.observe(app, app, TrafficFixtures.reading(at, 0, 0));
+            AppCounters.observe(app, app, TrafficFixtures.reading(at + 1_000, 3 * megabyte, megabyte));
             Row site = ProxyTestSupport.setupInstanceSite("Network tab " + tag, "network-tab-" + tag, app);
             int siteId = site.get(SiteModel.ID);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), siteId));
@@ -81,7 +81,7 @@ class AppNetworkTabTest extends HohenheimTestBase {
                 .as("step 1: the chart says its values are sizes").isEqualTo("bytes");
             assertThat(page.locator("[data-hh-app-network-chart] pl-chart .sr-table").textContent())
                 .as("step 1: each step's bytes read as a size").containsPattern("\\d+(?:[.,]\\d+)? (?:KB|MB)");
-            assertThat(TrafficScreensJourneyTest.pointNames(page, "[data-hh-app-network-chart]"))
+            assertThat(TrafficFixtures.pointNames(page, "[data-hh-app-network-chart]"))
                 .as("step 1: every hour named apart").hasSizeGreaterThan(23).doesNotHaveDuplicates();
             String row = page.locator("[data-hh-app-network-site='" + siteId + "']").textContent();
             assertThat(row).as("step 1: the site's line").contains("Network tab " + tag).contains("2 KB");
@@ -99,7 +99,7 @@ class AppNetworkTabTest extends HohenheimTestBase {
             page.waitForCondition(() -> page.url().contains("period=week"));
             page.waitForCondition(() -> page.locator("[data-hh-app-network-chart] pl-card-description").textContent()
                 .contains("Per day"));
-            List<String> days = TrafficScreensJourneyTest.pointNames(page, "[data-hh-app-network-chart]");
+            List<String> days = TrafficFixtures.pointNames(page, "[data-hh-app-network-chart]");
             assertThat(days).as("step 2: every day named apart").hasSizeGreaterThan(6).doesNotHaveDuplicates();
             assertThat(days.getLast()).as("step 2: today, its day first")
                 .matches("0?" + Now.instant().atZone(OfficeZone.office()).getDayOfMonth() + "\\D.*");

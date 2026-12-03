@@ -48,7 +48,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
-import static be.elevenways.hohenheim.test.HohenheimAppPartToolsTest.codeIn;
+import static be.elevenways.hohenheim.test.McpCalls.codeIn;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -70,7 +70,7 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
 
     @Test
     void aNewAddressGetsTheWizardsCertificateByToolAndByPanel() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         String zone = tag + ".address-https.test";
         ProxyServer previous = ServerMain.getProxyServer();
         Integer httpsPort = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.HTTPS_PORT);
@@ -106,7 +106,7 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
             assertThat(proxy.isHttpsTerminationAvailable()).as("HTTPS terminates").isTrue();
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
             // 1. hostname_set with the wizard's default: the certificate is ordered and the answer says HTTPS works,
@@ -169,7 +169,7 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
             UUID managerId = ApiSupport.user("address-https-" + tag + "@surface.test", "Address Manager");
             RecordGrants.grant(GrantSubjectType.USER, managerId, SiteModel.MODEL_ID, siteId,
                 HohenheimCapabilities.MANAGE, true);
-            McpHttpSession manager = HohenheimMcpTest.presetSession(server, endpoint, managerId, "Address Manager");
+            McpHttpSession manager = McpCalls.presetSession(server, endpoint, managerId, "Address Manager");
             String his = "his." + zone;
             hostnames.add(his);
             asked = ca.requests().size();

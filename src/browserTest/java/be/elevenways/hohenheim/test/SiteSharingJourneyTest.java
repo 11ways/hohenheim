@@ -96,7 +96,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
      */
     @Test
     void aSiteTellsBrowsersWhoMayReadItAndHowLongToKeepItsFiles() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
             // 0. A site serving its own files, read by one other website, its files kept per path.
@@ -247,16 +247,16 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
      */
     @Test
     void anAssistantSetsWhatASiteSharesAndReadsTheFilesFetched() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
             Instant began = Now.instant();
-            TrafficCountingJourneyTest.countUnder(cleanUp, "sharing-" + tag);
+            TrafficFixtures.countUnder(cleanUp, "sharing-" + tag);
             HohenheimTraffic.start();
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
             UUID adminId = TenantConduits.operatorUser().get(UserModel.ID);
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint, adminId, "Test Admin");
 
             // 1. Made by tool: its own files, one reading website, one path asked again.
             McpHttpSession.Answer made = admin.call("address_static_files_set", Map.of("name", "Shared tool " + tag,
@@ -300,7 +300,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
 
             // 5. Files fetched: whole downloads and a resumed range each count, a 404 and a HEAD do not.
             fetchSomeFiles(cleanUp, siteId, tag);
-            TrafficCountingJourneyTest.counted(HohenheimTraffic.sourceOf(siteId), 6, began);
+            TrafficFixtures.counted(HohenheimTraffic.sourceOf(siteId), 6, began);
             McpHttpSession.Answer fetched = admin.call("traffic_read", Map.of("site", code, "period", "hour",
                 "top", "files"));
             assertThat(fetched.error()).as("step 5: " + fetched.text()).isFalse();
@@ -313,7 +313,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
             UUID managerId = ApiSupport.user("sharing-tool-" + tag + "@hohenheim.local", "Sharing Tool Manager");
             RecordGrants.grant(GrantSubjectType.USER, managerId, SiteModel.MODEL_ID, siteId,
                 HohenheimCapabilities.MANAGE, true);
-            McpHttpSession manager = HohenheimMcpTest.presetSession(server, endpoint, managerId,
+            McpHttpSession manager = McpCalls.presetSession(server, endpoint, managerId,
                 "Sharing Tool Manager");
             McpHttpSession.Answer shared = manager.call("address_static_files_set", Map.of("code", code,
                 SiteSharing.READABLE_BY, "any", StaticUpstreamKind.SHOW_HIDDEN_FILES.getName(), true,
@@ -363,11 +363,11 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
      */
     @Test
     void theSharingSectionIsSavedInTheFormAndTheTrafficTabListsTheFilesFetched() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
             Instant began = Now.instant();
-            TrafficCountingJourneyTest.countUnder(cleanUp, "sharing-form-" + tag);
+            TrafficFixtures.countUnder(cleanUp, "sharing-form-" + tag);
             HohenheimTraffic.start();
             Row site = ProxyTestSupport.setupSite("hohenheim:static", "Tadoma downloads " + tag, "form-" + tag,
                 new LinkedHashMap<>(Map.of("own_files", true)));
@@ -496,7 +496,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
 
             // 6. Files fetched on the Traffic tab, across the screen, after real requests.
             fetchSomeFiles(cleanUp, siteId, tag);
-            TrafficCountingJourneyTest.counted(HohenheimTraffic.sourceOf(siteId), 6, began);
+            TrafficFixtures.counted(HohenheimTraffic.sourceOf(siteId), 6, began);
             navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SITES, siteId,
                 HohenheimSlugs.Tab.TRAFFIC).toUrl());
             waitForHydration();
@@ -526,7 +526,7 @@ class SiteSharingJourneyTest extends HohenheimTestBase {
      */
     @Test
     void privatePathsListInOneLineAndAreProtectedFromThePartAlone() {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Row site = ProxyTestSupport.setupSite("hohenheim:static", "Private paths " + tag, "private-" + tag,
             new LinkedHashMap<>(Map.of("own_files", true)));
         int siteId = site.get(SiteModel.ID);

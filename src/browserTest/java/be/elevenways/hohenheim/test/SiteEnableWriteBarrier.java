@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit;
  * parked worker already ran can no longer go stale. A parked worker makes no progress, so
  * release it promptly: queued writers give up as busy after busy_timeout (5s).
  */
-final class SiteEnableWriteBarrier {
+public final class SiteEnableWriteBarrier {
 
     private static volatile Coordinator active;
 
@@ -40,31 +40,31 @@ final class SiteEnableWriteBarrier {
     private SiteEnableWriteBarrier() {
     }
 
-    static void install(Coordinator coordinator) {
+    public static void install(Coordinator coordinator) {
         active = coordinator;
     }
 
-    static void clear() {
+    public static void clear() {
         active = null;
     }
 
     /** Parks ONE designated thread until the test releases it. */
-    static final class Coordinator {
+    public static final class Coordinator {
 
         private final CountDownLatch parked = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private volatile Thread held;
 
-        void holdWriteOf(Thread thread) {
+        public void holdWriteOf(Thread thread) {
             this.held = thread;
         }
 
         /** @return true when the held worker reached the barrier within the timeout */
-        boolean awaitParked() throws InterruptedException {
+        public boolean awaitParked() throws InterruptedException {
             return this.parked.await(10, TimeUnit.SECONDS);
         }
 
-        void releaseHeldWriter() {
+        public void releaseHeldWriter() {
             this.release.countDown();
         }
 

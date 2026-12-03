@@ -311,7 +311,7 @@ class EmptyDatabaseWalkthroughBrowserTest extends HawkeyeBrowserTestBase {
                 "step 10: the panel's first database is stored");
             assertThat((Object) panelMade.get(DatabaseModel.HOST_ID)).as("step 10: THE ASSERTION, on this machine")
                 .isEqualTo(HostModel.localHostId());
-            McpHttpSession tools = HohenheimMcpTest.presetSession(Objects.requireNonNull(McpHostServers.routed(
+            McpHttpSession tools = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
                     HohenheimMcpModule.SERVER_NAME)), URI.create(url("/zn/mcp/" + HohenheimMcpModule.SERVER_NAME)),
                 administrator.get(UserModel.ID), "Hohenheim Administrator");
             McpHttpSession.Answer byTool = tools.call("database_set", Map.of("name", "first-by-tool",

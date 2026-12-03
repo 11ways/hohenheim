@@ -45,8 +45,8 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
     void anAdministratorRunsTheSpamServiceAndItsChannelsByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+        String tag = McpCalls.letters();
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         String channel = null;
         try {
@@ -136,7 +136,7 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             assertThat(tested.text()).as("step 6: whether it was sent").contains("test message: not sent");
 
             // 7. A person who is no administrator changes neither.
-            McpHttpSession person = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession person = McpCalls.presetSession(server, endpoint,
                 user("mcp-spam-" + tag + "@surface.test", "Mcp Spam"), "Mcp Spam");
             assertThat(person.call("spam_service_set", Map.of("use", "none")).error())
                 .as("step 7: no spam service choice").isTrue();
@@ -163,9 +163,9 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
     void anAdministratorRetriesADeliveryAndReadsTheInboxByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         UUID operatorId = TenantConduits.operatorUser().get(UserModel.ID);
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, operatorId, "Test Admin");
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint, operatorId, "Test Admin");
         AccessContext operator = TenantConduits.operator();
         DeliveryModel deliveries = Models.get(DeliveryModel.class);
         NotificationInboxModel inbox = Models.get(NotificationInboxModel.class);
@@ -174,8 +174,8 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.toolNames()).as("step 1: the tools").contains("delivery_retry");
             Row failed = delivery("mcp.failed." + tag, DeliveryStatus.FAILED);
             Row sent = delivery("mcp.sent." + tag, DeliveryStatus.SENT);
-            String failedCode = HohenheimMcpTest.code(DeliveryModel.MODEL_ID, failed.get(DeliveryModel.ID), operator);
-            String sentCode = HohenheimMcpTest.code(DeliveryModel.MODEL_ID, sent.get(DeliveryModel.ID), operator);
+            String failedCode = McpCalls.code(DeliveryModel.MODEL_ID, failed.get(DeliveryModel.ID), operator);
+            String sentCode = McpCalls.code(DeliveryModel.MODEL_ID, sent.get(DeliveryModel.ID), operator);
             assertThat(failedCode).as("step 1: a delivery's code").matches("ND\\d+");
             McpHttpSession.Answer listed = admin.call("list", Map.of("kind", "delivery", "search", tag));
             assertThat(listed.error()).as("step 1: " + listed.text()).isFalse();
@@ -200,7 +200,7 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             // 3. An item of the operator's own inbox: listed by code, read in its words.
             String owner = NotificationInboxOwners.userKey(operatorId);
             Row about = item(owner, "mcp about " + tag, null);
-            String aboutCode = HohenheimMcpTest.code(NotificationInboxModel.MODEL_ID, about.get(NotificationInboxModel.ID),
+            String aboutCode = McpCalls.code(NotificationInboxModel.MODEL_ID, about.get(NotificationInboxModel.ID),
                 operator);
             McpHttpSession.Answer items = admin.call("list", Map.of("kind", "notification_inbox_item"));
             assertThat(items.error()).as("step 3: " + items.text()).isFalse();
@@ -212,7 +212,7 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             // 3b. One item marked read by its code; the same request again answers the first result, a new one says
             //     it was read already.
             Row one = item(owner, "mcp one " + tag, null);
-            String oneCode = HohenheimMcpTest.code(NotificationInboxModel.MODEL_ID, one.get(NotificationInboxModel.ID),
+            String oneCode = McpCalls.code(NotificationInboxModel.MODEL_ID, one.get(NotificationInboxModel.ID),
                 operator);
             String request = UUID.randomUUID().toString();
             McpHttpSession.Answer marked = admin.call("notification_mark_read", Map.of("code", oneCode,
@@ -260,7 +260,7 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
                 .and(NotificationInboxModel.READ_AT.isNull()).count()).as("step 3e: none of them unread").isZero();
 
             // 4. Someone without the delivery log's right retries nothing, and reads no one else's inbox item.
-            McpHttpSession person = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession person = McpCalls.presetSession(server, endpoint,
                 user("mcp-delivery-" + tag + "@surface.test", "Mcp Delivery"), "Mcp Delivery");
             assertThat(person.call("delivery_retry", Map.of("code", failedCode)).error())
                 .as("step 4: no retry").isTrue();
@@ -268,7 +268,7 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
                 .as("step 4: not his item").doesNotContain("mcp about " + tag);
             Row unread = item(owner, "mcp one " + tag, null);
             McpHttpSession.Answer foreign = person.call("notification_mark_read", Map.of("code",
-                HohenheimMcpTest.code(NotificationInboxModel.MODEL_ID, unread.get(NotificationInboxModel.ID),
+                McpCalls.code(NotificationInboxModel.MODEL_ID, unread.get(NotificationInboxModel.ID),
                     operator)));
             assertThat(foreign.error()).as("step 4: not his to mark: " + foreign.text()).isTrue();
             assertThat(inbox.find().noCache().where(NotificationInboxModel.ID.eq(unread.get(NotificationInboxModel.ID)))

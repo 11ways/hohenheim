@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
+import static be.elevenways.hohenheim.test.FixtureRows.sortOf;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -60,18 +61,18 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
     void anAdministratorGuardsSitesByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
             // 1. A passthrough site: made, read, changed; an access list is refused by name; trashed and purged.
             McpHttpSession.Answer passthrough = admin.call("address_passthrough_set", Map.of("name",
                 PREFIX + "tls-" + tag, "forward_host", "backend.example.test", "forward_port", 8443));
             assertThat(passthrough.error()).as("step 1: " + passthrough.text()).isFalse();
-            String tlsCode = HohenheimAppPartToolsTest.codeIn(passthrough.text(), "S");
-            int tlsId = HohenheimAppPartToolsTest.keyOf(SiteModel.MODEL_ID, tlsCode);
+            String tlsCode = McpCalls.codeIn(passthrough.text(), "S");
+            int tlsId = McpCalls.keyOf(SiteModel.MODEL_ID, tlsCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), tlsId));
             assertThat(admin.call("read", Map.of("codes", List.of(tlsCode))).text()).as("step 1: read back")
                 .contains("backend.example.test").contains("8443");
@@ -92,8 +93,8 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 PREFIX + "dev-" + tag, "registration_token", "zdev_" + tag));
             assertThat(namespace.error()).as("step 2: " + namespace.text()).isFalse();
             assertThat(namespace.text()).as("step 2: the token never comes back").doesNotContain("zdev_" + tag);
-            String devCode = HohenheimAppPartToolsTest.codeIn(namespace.text(), "S");
-            int devId = HohenheimAppPartToolsTest.keyOf(SiteModel.MODEL_ID, devCode);
+            String devCode = McpCalls.codeIn(namespace.text(), "S");
+            int devId = McpCalls.keyOf(SiteModel.MODEL_ID, devCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), devId));
             assertThat(admin.call("address_dev_namespace_set", Map.of("code", devCode, "forward_host", "x")).text())
                 .as("step 2: the refusal names it").contains("forward_host");
@@ -108,10 +109,10 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer minted = admin.call("address_dev_namespace_set", Map.of("name",
                 PREFIX + "devmade-" + tag));
             assertThat(minted.error()).as("step 2b: " + minted.text()).isFalse();
-            String mintedCode = HohenheimAppPartToolsTest.codeIn(minted.text(), "S");
-            int mintedId = HohenheimAppPartToolsTest.keyOf(SiteModel.MODEL_ID, mintedCode);
+            String mintedCode = McpCalls.codeIn(minted.text(), "S");
+            int mintedId = McpCalls.keyOf(SiteModel.MODEL_ID, mintedCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), mintedId));
-            String first = EnvironmentSecretsTest.tokenOf(mintedId);
+            String first = FixtureRows.tokenOf(mintedId);
             assertThat(first).as("step 2b: a token made").startsWith("zdev_");
             assertThat(minted.text()).as("step 2b: who sees it where, never the token").contains("Dev sessions")
                 .doesNotContain(first);
@@ -128,7 +129,7 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer renewed = admin.call("address_dev_namespace_set", Map.of("code", mintedCode,
                 SiteRegistrationTokens.REGENERATE, true));
             assertThat(renewed.error()).as("step 2b: " + renewed.text()).isFalse();
-            String second = EnvironmentSecretsTest.tokenOf(mintedId);
+            String second = FixtureRows.tokenOf(mintedId);
             assertThat(second).as("step 2b: a new token replaces it").startsWith("zdev_").isNotEqualTo(first);
             assertThat(renewed.text()).as("step 2b: never in the answer").contains("Dev sessions")
                 .doesNotContain(second);
@@ -136,7 +137,7 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 mintedId), confirmed(""));
             assertThat(clicked.statusCode()).as("step 2b: the panel's own").isIn(302, 303);
             assertThat(landingOf(clicked)).as("step 2b: onto the tab that shows it").isEqualTo(devTab);
-            String third = EnvironmentSecretsTest.tokenOf(mintedId);
+            String third = FixtureRows.tokenOf(mintedId);
             assertThat(third).as("step 2b: and replaces it again").startsWith("zdev_").isNotEqualTo(second);
             assertThat(rendered(adminGet(devTab).body())).as("step 2b: only the newest shown").contains(third)
                 .doesNotContain(second);
@@ -146,7 +147,7 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             int copyId = Objects.requireNonNull(Models.get(SiteModel.class).find()
                 .where(SiteModel.NAME.eq(copyName)).first(), "the copy").get(SiteModel.ID);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), copyId));
-            assertThat(EnvironmentSecretsTest.tokenOf(copyId)).as("step 2b: a copy never shares the token").isNull();
+            assertThat(FixtureRows.tokenOf(copyId)).as("step 2b: a copy never shares the token").isNull();
             assertThat(admin.call("delete", Map.of("code", mintedCode)).error()).as("step 2b: trashed").isFalse();
 
             // 3. An access list: a create without a name refused by name; made, read, its satisfy changed.
@@ -154,14 +155,14 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 .as("step 3: what a create needs").contains("name");
             McpHttpSession.Answer list = admin.call("access_list_set", Map.of("name", PREFIX + "list-" + tag));
             assertThat(list.error()).as("step 3: " + list.text()).isFalse();
-            String listCode = HohenheimAppPartToolsTest.codeIn(list.text(), "AL");
-            int listId = HohenheimAppPartToolsTest.keyOf(AccessListModel.MODEL_ID, listCode);
+            String listCode = McpCalls.codeIn(list.text(), "AL");
+            int listId = McpCalls.keyOf(AccessListModel.MODEL_ID, listCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(AccessListModel.class), listId));
             assertThat(admin.call("read", Map.of("codes", List.of(listCode))).text()).as("step 3: read back")
                 .contains(PREFIX + "list-" + tag);
             assertThat(admin.call("access_list_set", Map.of("code", listCode, "satisfy", "all")).error())
                 .as("step 3: satisfy changed").isFalse();
-            assertThat((String) HohenheimAppPartToolsTest.row(AccessListModel.MODEL_ID, listId)
+            assertThat((String) FixtureRows.row(AccessListModel.MODEL_ID, listId)
                 .get(AccessListModel.SATISFY)).as("step 3: all must pass").isEqualTo(AccessListModel.SATISFY_ALL);
 
             // 4. Two rules on it: a network and a password; a field of another kind refused by name; a password
@@ -169,7 +170,7 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer network = admin.call("access_rule_set", Map.of("access_list", listCode,
                 "kind", "ip_allow", "network", "10.0.0.0/8"));
             assertThat(network.error()).as("step 4: " + network.text()).isFalse();
-            String networkRule = HohenheimAppPartToolsTest.codeIn(network.text(), "RU");
+            String networkRule = McpCalls.codeIn(network.text(), "RU");
             McpHttpSession.Answer wrong = admin.call("access_rule_set", Map.of("access_list", listCode,
                 "kind", "ip_allow", "username", "ops"));
             assertThat(wrong.error()).as("step 4: " + wrong.text()).isTrue();
@@ -181,44 +182,44 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 "kind", "basic_auth", "username", "ops", "password", "pw-" + tag));
             assertThat(password.error()).as("step 4: " + password.text()).isFalse();
             assertThat(password.text()).as("step 4: no password back").doesNotContain("pw-" + tag);
-            String passwordRule = HohenheimAppPartToolsTest.codeIn(password.text(), "RU");
-            int passwordId = HohenheimAppPartToolsTest.keyOf(AccessRuleModel.MODEL_ID, passwordRule);
-            String hash = String.valueOf(AccessRuleModel.dataOf(HohenheimAppPartToolsTest.row(
+            String passwordRule = McpCalls.codeIn(password.text(), "RU");
+            int passwordId = McpCalls.keyOf(AccessRuleModel.MODEL_ID, passwordRule);
+            String hash = String.valueOf(AccessRuleModel.dataOf(FixtureRows.row(
                 AccessRuleModel.MODEL_ID, passwordId)).get("password"));
             assertThat(hash).as("step 4: stored hashed").isNotEqualTo("pw-" + tag).isNotBlank();
             assertThat(admin.call("access_rule_set", Map.of("code", passwordRule, "enabled", false)).error())
                 .as("step 4: switched off").isFalse();
             assertThat(admin.call("access_rule_set", Map.of("code", passwordRule, "enabled", true)).error())
                 .as("step 4: switched on again, its password kept").isFalse();
-            assertThat(AccessRuleModel.dataOf(HohenheimAppPartToolsTest.row(AccessRuleModel.MODEL_ID, passwordId))
+            assertThat(AccessRuleModel.dataOf(FixtureRows.row(AccessRuleModel.MODEL_ID, passwordId))
                 .get("password")).as("step 4: the same hash").isEqualTo(hash);
             McpHttpSession.Answer group = admin.call("access_rule_set", Map.of("access_list", listCode,
                 "kind", "group", "satisfy", "all"));
             assertThat(group.error()).as("step 4: " + group.text()).isFalse();
-            String groupRule = HohenheimAppPartToolsTest.codeIn(group.text(), "RU");
+            String groupRule = McpCalls.codeIn(group.text(), "RU");
             McpHttpSession.Answer inside = admin.call("access_rule_set", Map.of("group", groupRule,
                 "kind", "ip_deny", "network", "192.0.2.0/24"));
             assertThat(inside.error()).as("step 4: " + inside.text()).isFalse();
-            int insideId = HohenheimAppPartToolsTest.keyOf(AccessRuleModel.MODEL_ID,
-                HohenheimAppPartToolsTest.codeIn(inside.text(), "RU"));
-            assertThat((Integer) HohenheimAppPartToolsTest.row(AccessRuleModel.MODEL_ID, insideId)
+            int insideId = McpCalls.keyOf(AccessRuleModel.MODEL_ID,
+                McpCalls.codeIn(inside.text(), "RU"));
+            assertThat((Integer) FixtureRows.row(AccessRuleModel.MODEL_ID, insideId)
                 .get(AccessRuleModel.PARENT_ID)).as("step 4: inside the group")
-                .isEqualTo(HohenheimAppPartToolsTest.keyOf(AccessRuleModel.MODEL_ID, groupRule));
+                .isEqualTo(McpCalls.keyOf(AccessRuleModel.MODEL_ID, groupRule));
 
             // 5. Each rule landed after the rules added before it, in the list's own order.
-            assertThat(sortOf(HohenheimAppPartToolsTest.keyOf(AccessRuleModel.MODEL_ID, networkRule)))
+            assertThat(sortOf(McpCalls.keyOf(AccessRuleModel.MODEL_ID, networkRule)))
                 .as("step 5: the network rule first").isLessThan(sortOf(passwordId));
 
             // 6. The list guards a proxy site made with it, whose read names it; its description changed after.
             McpHttpSession.Answer guarded = admin.call("address_proxy_set", Map.of("name", PREFIX + "site-" + tag,
                 "forward_host", "203.0.113.20", "forward_port", 8080, "access_list", listCode));
             assertThat(guarded.error()).as("step 6: " + guarded.text()).isFalse();
-            String siteCode = HohenheimAppPartToolsTest.codeIn(guarded.text(), "S");
-            int siteId = HohenheimAppPartToolsTest.keyOf(SiteModel.MODEL_ID, siteCode);
+            String siteCode = McpCalls.codeIn(guarded.text(), "S");
+            int siteId = McpCalls.keyOf(SiteModel.MODEL_ID, siteCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), siteId));
             assertThat(admin.call("address_proxy_set", Map.of("code", siteCode, "description", "guarded")).error())
                 .as("step 6: changed, its list kept").isFalse();
-            assertThat((Integer) HohenheimAppPartToolsTest.row(SiteModel.MODEL_ID, siteId)
+            assertThat((Integer) FixtureRows.row(SiteModel.MODEL_ID, siteId)
                 .get(SiteModel.ACCESS_LIST_ID)).as("step 6: the site's list").isEqualTo(listId);
             assertThat(admin.call("read", Map.of("codes", List.of(siteCode))).text()).as("step 6: read names it")
                 .contains(listCode);
@@ -227,12 +228,12 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer path = admin.call("protected_path_set", Map.of("site", siteCode, "path", "/admin",
                 "access_list", listCode));
             assertThat(path.error()).as("step 7: " + path.text()).isFalse();
-            String pathCode = HohenheimAppPartToolsTest.codeIn(path.text(), "PP");
-            int pathId = HohenheimAppPartToolsTest.keyOf(ProtectedPathModel.MODEL_ID, pathCode);
+            String pathCode = McpCalls.codeIn(path.text(), "PP");
+            int pathId = McpCalls.keyOf(ProtectedPathModel.MODEL_ID, pathCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(ProtectedPathModel.class), pathId));
             assertThat(admin.call("protected_path_set", Map.of("code", pathCode, "path", "/wp-admin")).error())
                 .as("step 7: moved").isFalse();
-            assertThat((String) HohenheimAppPartToolsTest.row(ProtectedPathModel.MODEL_ID, pathId)
+            assertThat((String) FixtureRows.row(ProtectedPathModel.MODEL_ID, pathId)
                 .get(ProtectedPathModel.PATH)).as("step 7: the new path").isEqualTo("/wp-admin");
             McpHttpSession.Answer both = admin.call("protected_path_set", Map.of("site", siteCode, "path", "/x",
                 "access_list", listCode, "networks", List.of("10.1.0.0/16")));
@@ -241,9 +242,9 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer made = admin.call("protected_path_set", Map.of("site", siteCode, "path",
                 "/private", "networks", List.of("10.1.0.0/16")));
             assertThat(made.error()).as("step 7: " + made.text()).isFalse();
-            int madeId = HohenheimAppPartToolsTest.keyOf(ProtectedPathModel.MODEL_ID,
-                HohenheimAppPartToolsTest.codeIn(made.text(), "PP"));
-            Integer madeList = HohenheimAppPartToolsTest.row(ProtectedPathModel.MODEL_ID, madeId)
+            int madeId = McpCalls.keyOf(ProtectedPathModel.MODEL_ID,
+                McpCalls.codeIn(made.text(), "PP"));
+            Integer madeList = FixtureRows.row(ProtectedPathModel.MODEL_ID, madeId)
                 .get(ProtectedPathModel.ACCESS_LIST_ID);
             cleanUp.push(() -> HardDeletes.byId(Models.get(AccessListModel.class), madeList));
             cleanUp.push(() -> HardDeletes.byId(Models.get(ProtectedPathModel.class), madeId));
@@ -257,12 +258,12 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer redirect = admin.call("path_redirect_set", Map.of("site", siteCode,
                 "from_path", "/old", "target_url", "/new"));
             assertThat(redirect.error()).as("step 8: " + redirect.text()).isFalse();
-            String redirectCode = HohenheimAppPartToolsTest.codeIn(redirect.text(), "RD");
-            int redirectId = HohenheimAppPartToolsTest.keyOf(SiteRedirectModel.MODEL_ID, redirectCode);
+            String redirectCode = McpCalls.codeIn(redirect.text(), "RD");
+            int redirectId = McpCalls.keyOf(SiteRedirectModel.MODEL_ID, redirectCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteRedirectModel.class), redirectId));
             assertThat(admin.call("path_redirect_set", Map.of("code", redirectCode, "status", "302",
                 "path_match", "prefix")).error()).as("step 8: changed").isFalse();
-            Row redirected = HohenheimAppPartToolsTest.row(SiteRedirectModel.MODEL_ID, redirectId);
+            Row redirected = FixtureRows.row(SiteRedirectModel.MODEL_ID, redirectId);
             assertThat((String) redirected.get(SiteRedirectModel.HTTP_STATUS)).as("step 8: temporary").isEqualTo("302");
             assertThat((String) redirected.get(SiteRedirectModel.TARGET)).as("step 8: kept").isEqualTo("/new");
             assertThat(admin.call("delete", Map.of("code", redirectCode)).error()).as("step 8: deleted").isFalse();
@@ -297,8 +298,8 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer basic = admin.call("sign_in_provider_set", Map.of("name", PREFIX + "basic-" + tag,
                 "kind", "basic", "credentials", List.of(Map.of("username", "ann", "password", "pa-" + tag))));
             assertThat(basic.error()).as("step 10: " + basic.text()).isFalse();
-            String basicCode = HohenheimAppPartToolsTest.codeIn(basic.text(), "SP");
-            int basicId = HohenheimAppPartToolsTest.keyOf(SiteAuthProviderModel.MODEL_ID, basicCode);
+            String basicCode = McpCalls.codeIn(basic.text(), "SP");
+            int basicId = McpCalls.keyOf(SiteAuthProviderModel.MODEL_ID, basicCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteAuthProviderModel.class), basicId));
             String basicRead = admin.call("read", Map.of("codes", List.of(basicCode))).text();
             assertThat(basicRead).as("step 10: read back, no password").contains(PREFIX + "basic-" + tag)
@@ -320,8 +321,8 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 PREFIX + "proteus-" + tag, "kind", "proteus", "endpoint", "https://proteus.example.test",
                 "realm_client", "client-" + tag, "access_key", "key-" + tag));
             assertThat(proteus.error()).as("step 10: " + proteus.text()).isFalse();
-            String proteusCode = HohenheimAppPartToolsTest.codeIn(proteus.text(), "SP");
-            int proteusId = HohenheimAppPartToolsTest.keyOf(SiteAuthProviderModel.MODEL_ID, proteusCode);
+            String proteusCode = McpCalls.codeIn(proteus.text(), "SP");
+            int proteusId = McpCalls.keyOf(SiteAuthProviderModel.MODEL_ID, proteusCode);
             cleanUp.push(() -> HardDeletes.byId(Models.get(SiteAuthProviderModel.class), proteusId));
             assertThat(admin.call("sign_in_provider_set", Map.of("code", proteusCode, "authenticator", "password"))
                 .error()).as("step 10: changed").isFalse();
@@ -334,7 +335,7 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer signIn = admin.call("access_rule_set", Map.of("access_list", listCode,
                 "kind", "auth_provider", "sign_in_provider", proteusCode));
             assertThat(signIn.error()).as("step 10: " + signIn.text()).isFalse();
-            String signInRule = HohenheimAppPartToolsTest.codeIn(signIn.text(), "RU");
+            String signInRule = McpCalls.codeIn(signIn.text(), "RU");
             assertThat(admin.call("delete", Map.of("code", proteusCode)).error()).as("step 10: in use").isTrue();
             assertThat(admin.call("delete", Map.of("code", signInRule)).error()).as("step 10: rule gone").isFalse();
             assertThat(admin.call("delete", Map.of("code", proteusCode)).error()).as("step 10: deleted").isFalse();
@@ -369,13 +370,13 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
     void aPersonKeepsHisOwnDevNamespaceByTools() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         String base = "tools-" + tag + ".example.test";
         UUID adminId = TenantConduits.operatorUser().get(UserModel.ID);
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         DevTunnelClient client = null;
         try {
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint, adminId, "Test Admin");
             cleanUp.push(() -> {
                 Row handle = Models.get(DevHandleModel.class).find().where(DevHandleModel.ACCOUNT_ID.eq(adminId))
                     .first();
@@ -448,12 +449,6 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
             if (client != null) client.stop();
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
-    }
-
-    /** @return the rule's place among its siblings, as stored now */
-    static int sortOf(int ruleId) {
-        return Objects.requireNonNull(Models.get(AccessRuleModel.class).find().noCache()
-            .where(AccessRuleModel.ID.eq(ruleId)).first().get(AccessRuleModel.SORT));
     }
 
     /** @return a basic provider's usernames to their stored hashes, as stored now */

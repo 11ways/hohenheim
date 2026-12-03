@@ -24,7 +24,7 @@ import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.server.cluster.ClusterNudge;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -568,7 +568,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             // container made from it gets an anonymous volume there.
             daemon.declaresVolumes("postgres:17-alpine", POSTGRES_DATA, "/etc/postgresql");
             daemon.declaresVolumes("fake/app:v1", "/cache");
-            McpHttpSession admin = HohenheimMcpTest.presetSession(Objects.requireNonNull(McpHostServers.routed(
+            McpHttpSession admin = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
                 HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
@@ -593,11 +593,11 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 DatabaseModel.HOST_ID.getName(), HostModel.localHostId(),
                 DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
             Row shopApp = app(cleanup, PREFIX + "power-shop-app", shop);
-            String serverCode = HohenheimMcpTest.code(DatabaseEngineModel.MODEL_ID, serverId,
+            String serverCode = McpCalls.code(DatabaseEngineModel.MODEL_ID, serverId,
                 TenantConduits.operator());
-            String shopCode = HohenheimMcpTest.code(DatabaseModel.MODEL_ID, shop.get(DatabaseModel.ID),
+            String shopCode = McpCalls.code(DatabaseModel.MODEL_ID, shop.get(DatabaseModel.ID),
                 TenantConduits.operator());
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, shopApp.get(InstanceModel.ID),
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, shopApp.get(InstanceModel.ID),
                 TenantConduits.operator());
             assertThat(List.of(daemon.isRunning(handle), DatabaseVerdict.ofEngine(server).state(),
                     daemon.anonymousVolumesOf(handle).size()))
@@ -689,7 +689,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             cleanup.add(() -> OwnedInstances.inScopeUnchecked(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID, ownId,
                 () -> Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(ownEngine))
                     .delete()));
-            String ownCode = HohenheimMcpTest.code(DatabaseModel.MODEL_ID, ownId, TenantConduits.operator());
+            String ownCode = McpCalls.code(DatabaseModel.MODEL_ID, ownId, TenantConduits.operator());
             McpHttpSession.Answer ownStarted = admin.call("power", Map.of("code", ownCode, "action", "start"));
             assertThat(ownStarted.error()).as("step 6: " + ownStarted.text()).isFalse();
             assertThat(daemon.isRunning(ownHandle)).as("step 6: its server runs").isTrue();
@@ -721,7 +721,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             Row ownFolder = InstanceVolumes.declaredFor(ownEngine).getFirst();
             assertThat((Long) ownFolder.get(InstanceVolumeModel.QUOTA_BYTES))
                 .as("step 6d: THE ASSERTION, its folder limited to 64 MB").isEqualTo(64L * 1024 * 1024);
-            String folderCode = HohenheimMcpTest.code(InstanceVolumeModel.MODEL_ID,
+            String folderCode = McpCalls.code(InstanceVolumeModel.MODEL_ID,
                 ownFolder.get(InstanceVolumeModel.ID), TenantConduits.operator());
             McpHttpSession.Answer byVolume = admin.call("volume_set", Map.of("code", folderCode,
                 "size_limit_mb", 32));
@@ -763,7 +763,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             daemon.filesOf(legacyHandle).directory("/var", "0:0").directory("/var/lib", "0:0")
                 .directory("/var/lib/postgresql", "0:0").directory(POSTGRES_DATA, "70:70")
                 .file(POSTGRES_DATA + "/PG_VERSION", "17\n").owned(POSTGRES_DATA + "/PG_VERSION", "70:70", 0600);
-            String legacyCode = HohenheimMcpTest.code(DatabaseEngineModel.MODEL_ID, legacyId,
+            String legacyCode = McpCalls.code(DatabaseEngineModel.MODEL_ID, legacyId,
                 TenantConduits.operator());
             McpHttpSession.Answer unmoved = admin.call("power", Map.of("code", legacyCode, "action", "restart"));
             assertThat(unmoved.error()).as("step 7: " + unmoved.text()).isTrue();
@@ -803,7 +803,7 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             String named = deletedHandle + "-vol-data";
             daemon.seedVolume(named, OwnerLabels.of(InstanceModel.MODEL_ID, deletedId));
             assertThat(daemon.anonymousVolumesOf(deletedHandle)).as("step 9 anchor: its anonymous volume").hasSize(1);
-            McpHttpSession.Answer gone = admin.call("delete", Map.of("code", HohenheimMcpTest.code(
+            McpHttpSession.Answer gone = admin.call("delete", Map.of("code", McpCalls.code(
                 InstanceModel.MODEL_ID, deletedId, TenantConduits.operator())));
             assertThat(gone.error()).as("step 9: " + gone.text()).isFalse();
             assertThat(List.of(daemon.exists(deletedHandle), daemon.anonymousVolumes().equals(running),

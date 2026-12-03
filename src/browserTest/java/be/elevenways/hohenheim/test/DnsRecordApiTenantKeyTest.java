@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.dns.DnsRecordDto;
 import be.elevenways.hohenheim.dns.DnsRecordListResponse;
 import be.elevenways.hohenheim.model.DnsRecordModel;
-import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.protoblast.common.time.Now;
@@ -16,14 +15,11 @@ import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.Zenit;
-import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 
 import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -36,6 +32,7 @@ import static be.elevenways.hohenheim.test.ApiSupport.idOf;
 import static be.elevenways.hohenheim.test.ApiSupport.user;
 import static be.elevenways.hohenheim.test.DnsFixtures.createZone;
 import static be.elevenways.hohenheim.test.DnsFixtures.record;
+import static be.elevenways.hohenheim.test.FixtureRows.site;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -253,27 +250,6 @@ class DnsRecordApiTenantKeyTest extends HohenheimHttpTestBase {
     }
 
     // --- plumbing ---------------------------------------------------------------------
-
-    /** A static site answering one exact hostname; the DNS tests that judge hostname authority share it. */
-    static int site(String name, String slug, String hostname) {
-        Model sites = Models.get(SiteModel.class);
-        Row site = sites.createEmptyRow();
-        site.set(SiteModel.NAME, name);
-        site.set(SiteModel.SLUG, slug);
-        site.set(SiteModel.UPSTREAM_KIND, "hohenheim:static");
-        site.set(SiteModel.SETTINGS, Map.of("root_path", "/tmp"));
-        site.set(SiteModel.STATUS, "active");
-        site.set(SiteModel.ENABLED, true);
-        sites.save(site);
-        Model domains = Models.get(SiteDomainModel.class);
-        Row domain = domains.createEmptyRow();
-        domain.set(SiteDomainModel.SITE_ID, site.get(SiteModel.ID));
-        domain.set(SiteDomainModel.HOSTNAME, hostname);
-        domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
-        domain.set(SiteDomainModel.FORCE_SSL, false);
-        domains.save(domain);
-        return site.get(SiteModel.ID);
-    }
 
     private HttpResponse<String> post(String path, String body) throws Exception {
         return tenantPost(path, body);

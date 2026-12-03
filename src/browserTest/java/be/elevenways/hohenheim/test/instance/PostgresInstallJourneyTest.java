@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -123,7 +124,7 @@ class PostgresInstallJourneyTest {
         form.put("hostId", hostId);
         form.put(PutOnline.HTTPS.getName(), PutOnline.HTTPS_LATER);
         form.put("variables", Map.of());
-        OperationRun run = PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+        OperationRun run = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                 OperationRequest.of(PutOnline.PUT_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(TenantConduits.operator()).subjects(List.of(template)).form(form))),
             TenantConduits.operator(), "step 1");

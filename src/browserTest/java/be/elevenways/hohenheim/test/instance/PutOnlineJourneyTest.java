@@ -10,7 +10,6 @@ import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
-import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.time.Now;
@@ -47,13 +46,14 @@ import be.elevenways.zenit.server.http.RateLimitMiddleware;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
+import static be.elevenways.hohenheim.test.RunWaits.ended;
+import static be.elevenways.hohenheim.test.RunWaits.runOf;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
@@ -502,13 +502,6 @@ public class PutOnlineJourneyTest extends HohenheimTestBase {
         assertThat(notAMachine.field()).as("step 5: on the kind").isEqualTo(InstanceModel.KIND.getName());
     }
 
-    /** @return the run a background answer names */
-    static long runOf(OperationResult<?> answer) {
-        Long run = answer.run();
-        assertThat(run).as("a background answer names its run").isNotNull();
-        return run;
-    }
-
     @Test
     void theHttpsStepSummarizesWhatWillBeCreatedAndWhetherTheAddressPointsHere() {
         var servers = Models.get(HostModel.class);
@@ -554,13 +547,5 @@ public class PutOnlineJourneyTest extends HohenheimTestBase {
             local.set(HostModel.PUBLIC_IPV4, declared);
             servers.save(local);
         }
-    }
-
-    /** Polls until the run has ended, failing after twenty seconds. */
-    public static OperationRun ended(long runId, AccessContext viewer, String step) {
-        return Poll.value(step + ": run " + runId + " ends", Duration.ofSeconds(20), Duration.ofMillis(50), () -> {
-            OperationRun run = OperationRuns.of(runId, viewer);
-            return run != null && run.status() != OperationRunStatus.RUNNING ? run : null;
-        });
     }
 }

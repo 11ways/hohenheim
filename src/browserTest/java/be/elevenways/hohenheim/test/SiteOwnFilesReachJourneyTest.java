@@ -103,7 +103,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
      */
     @Test
     void aManagersKeyPutsInstallersIntoTheSiteOverSftpAndAnyoneDownloadsThem() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         List<Runnable> restore = new ArrayList<>();
         ProxyServer proxy = null;
         try {
@@ -253,7 +253,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
      */
     @Test
     void theFilesTabOfASiteUploadsListsAndDownloadsItsOwnFiles() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         int siteId = site("tab-" + tag, true);
         int folderSiteId = site("tab-folder-" + tag, false);
         String email = "files-tab-" + tag + "@hohenheim.local";
@@ -345,11 +345,11 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
      */
     @Test
     void anAssistantReadsWritesMovesAndDeletesASitesOwnFilesByItsCode() throws IOException {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         UUID adminId = TenantConduits.operatorUser().get(UserModel.ID);
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint, adminId, "Test Admin");
 
         // 1. The operator makes the site serving its own files, by tool.
         McpHttpSession.Answer made = admin.call("address_static_files_set", Map.of("name", "Tool files " + tag,
@@ -366,7 +366,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         UUID manager = ApiSupport.user("files-tool-" + tag + "@hohenheim.local", "Files tool " + tag);
         RecordGrants.grant(GrantSubjectType.USER, manager, SiteModel.MODEL_ID, siteId, HohenheimCapabilities.MANAGE,
             true);
-        McpHttpSession own = HohenheimMcpTest.presetSession(server, endpoint, manager, "Files tool " + tag);
+        McpHttpSession own = McpCalls.presetSession(server, endpoint, manager, "Files tool " + tag);
 
         // 2. His assistant makes a folder and writes a file into it.
         McpHttpSession.Answer folder = own.call("file_write", Map.of("code", code, "path", "/docs", "folder", true));
@@ -423,7 +423,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         UUID stranger = ApiSupport.user("files-tool-stranger-" + tag + "@hohenheim.local", "Stranger " + tag);
         RecordGrants.grant(GrantSubjectType.USER, stranger, SiteModel.MODEL_ID, folderSiteId,
             HohenheimCapabilities.MANAGE, true);
-        McpHttpSession foreign = HohenheimMcpTest.presetSession(server, endpoint, stranger, "Stranger " + tag);
+        McpHttpSession foreign = McpCalls.presetSession(server, endpoint, stranger, "Stranger " + tag);
         McpHttpSession.Answer refused = foreign.call("file_read", Map.of("code", code, "path", "/docs"));
         assertThat(refused.error()).as("step 5: " + refused.text()).isTrue();
         assertThat(refused.text()).as("step 5: nothing of it").doesNotContain("Read me.txt");
@@ -469,7 +469,7 @@ class SiteOwnFilesReachJourneyTest extends HohenheimTestBase {
         assertThat(move.error()).as("step 6: the move by the same code: " + move.text()).isFalse();
         Matcher run = Pattern.compile("RUN\\d+").matcher(move.text());
         assertThat(run.find()).as("step 6: the move names its run: " + move.text()).isTrue();
-        HohenheimMcpTest.followed(admin, run.group(), "step 6");
+        McpCalls.followed(admin, run.group(), "step 6");
         assertThat(newer.resolve(SiteFiles.prefixOf(siteId)).resolve("docs/Kept.txt"))
             .as("step 6: the move consolidated the file left behind").hasContent("kept " + tag);
         assertThat(Files.exists(storage.resolve(SiteFiles.prefixOf(siteId)).resolve("docs/Kept.txt")))

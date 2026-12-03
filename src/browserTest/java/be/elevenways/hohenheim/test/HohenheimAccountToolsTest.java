@@ -73,14 +73,14 @@ class HohenheimAccountToolsTest extends HohenheimHttpTestBase {
     void aCustomerRunsHisOwnAccountByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         String email = PREFIX + tag + "@example.test";
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
             UUID customerId = ApiSupport.user(email, "Mcp Account Customer");
             cleanUp.push(() -> HardDeletes.byId(Models.get(UserModel.class), customerId));
             PasswordService.setPassword(customerId, PASSWORD);
-            McpHttpSession preset = HohenheimMcpTest.presetSession(server, endpoint, customerId,
+            McpHttpSession preset = McpCalls.presetSession(server, endpoint, customerId,
                 "Mcp Account Customer");
 
             // 1. The default preset reads its account, says it may not act on it, and is offered none of the writes.
@@ -107,7 +107,7 @@ class HohenheimAccountToolsTest extends HohenheimHttpTestBase {
                 .isEqualTo("Mcp Account Customer");
 
             // 3. A key carrying the account access is offered every write and says so.
-            McpHttpSession own = HohenheimMcpTest.presetSession(server, endpoint, customerId,
+            McpHttpSession own = McpCalls.presetSession(server, endpoint, customerId,
                 "Mcp Account Customer", AccountOperations.OWN_ACCOUNT_SCOPE);
             assertThat(own.toolNames()).as("step 3: the writes").containsAll(WRITES);
             assertThat(own.call("account_read", Map.of()).text()).as("step 3: it may")

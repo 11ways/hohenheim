@@ -18,8 +18,8 @@ import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -239,7 +239,7 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
         Row local = Models.get(HostModel.class).findById(localId);
         HostPreflight.Check live = PrivilegedHelperCheck.of(PrivilegedHelper.standing(HostShell.forHost(local)),
             PrivilegedHelperCheck.levelCommand(local));
-        String read = HohenheimMcpTest.readLines(HostModel.MODEL_ID, localId, TenantConduits.operator())
+        String read = McpCalls.readLines(HostModel.MODEL_ID, localId, TenantConduits.operator())
             .get(PrivilegedHelperCheck.READ_LINE);
         assertThat(String.valueOf(read)).as("step 5c: THE ASSERTION, its read is what its helper says now")
             .isEqualTo(live == null ? "null" : say(Objects.requireNonNull(live.found()).words(), EN));

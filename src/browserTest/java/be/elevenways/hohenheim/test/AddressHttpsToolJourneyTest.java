@@ -21,7 +21,7 @@ import java.util.Deque;
 import java.util.Map;
 import java.util.Objects;
 
-import static be.elevenways.hohenheim.test.HohenheimAppPartToolsTest.codeIn;
+import static be.elevenways.hohenheim.test.McpCalls.codeIn;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -39,9 +39,9 @@ class AddressHttpsToolJourneyTest extends HohenheimHttpTestBase {
     void aNewAddressSaysWhatHttpsGivesIt() {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Boolean letsEncryptWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Ssl.LETSENCRYPT_ENABLED);
         Deque<Row> made = new ArrayDeque<>();
         try {

@@ -25,36 +25,36 @@ import java.util.Map;
  * instead of silently answering success -- a gap here must fail the test, not hide
  * behind a default.
  */
-final class FakeIncusTransport implements IncusTransport {
+public final class FakeIncusTransport implements IncusTransport {
 
-    final Map<String, Object> aclStore = new LinkedHashMap<>();
-    final Map<String, Object> networkStore = new LinkedHashMap<>();
+    public final Map<String, Object> aclStore = new LinkedHashMap<>();
+    public final Map<String, Object> networkStore = new LinkedHashMap<>();
     /** Each host interface's live {@code state} (up or down), as {@code GET /1.0/networks/<name>/state} reports it. */
-    final Map<String, String> networkStates = new LinkedHashMap<>();
-    final Map<String, String> imageAliases = new LinkedHashMap<>();
-    final Map<String, Map<String, Object>> instances = new LinkedHashMap<>();
+    public final Map<String, String> networkStates = new LinkedHashMap<>();
+    public final Map<String, String> imageAliases = new LinkedHashMap<>();
+    public final Map<String, Map<String, Object>> instances = new LinkedHashMap<>();
 
     /** Custom volumes of the fake's one pool (default-pool), keyed by volume name. */
-    final Map<String, Map<String, Object>> customVolumes = new LinkedHashMap<>();
+    public final Map<String, Map<String, Object>> customVolumes = new LinkedHashMap<>();
 
     /** The last alias a POST /1.0/images publish carried, for assertions. */
-    String lastPublishedAlias;
+    public String lastPublishedAlias;
 
     /** What GET /state answers for every instance; the resize gate reads this. */
-    String instanceStatus = "Stopped";
+    public String instanceStatus = "Stopped";
 
     /** The default pool's total size; a restore's capacity probe reads it (the pool reports nothing used). */
     volatile long poolTotalBytes = 100L * 1024 * 1024 * 1024;
 
     /** The default profile's bridge and its subnet, as `incus network show incusbr0` reports it. */
     static final String BRIDGE = "incusbr0";
-    volatile String bridgeAddress = "10.120.5.1/24";
+    public volatile String bridgeAddress = "10.120.5.1/24";
 
     /** Dynamic dnsmasq leases of the bridge (address and hostname); static ones derive from the instances' NICs. */
-    final List<Map<String, Object>> dynamicLeases = new ArrayList<>();
+    public final List<Map<String, Object>> dynamicLeases = new ArrayList<>();
 
-    Map<String, Object> lastCreateBody;
-    boolean execAttempted;
+    public Map<String, Object> lastCreateBody;
+    public boolean execAttempted;
 
     /** The daemon's trust store: fingerprint to entry name. */
     final Map<String, String> certificates = new LinkedHashMap<>();

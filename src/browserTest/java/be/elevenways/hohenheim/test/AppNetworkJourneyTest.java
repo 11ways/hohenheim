@@ -4,10 +4,8 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
-import be.elevenways.hohenheim.server.runtime.StatsReading;
 import be.elevenways.hohenheim.server.traffic.AppCounters;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
-import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -34,6 +32,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
+import static be.elevenways.hohenheim.test.FixtureRows.application;
+import static be.elevenways.hohenheim.test.TrafficFixtures.reading;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -49,10 +49,10 @@ class AppNetworkJourneyTest extends HohenheimHttpTestBase {
 
     @Test
     void anAppsCountersAddUpOverResetsAndRestartsAndAreReadByTool() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
-            TrafficCountingJourneyTest.countUnder(cleanUp, "apps-" + tag);
+            TrafficFixtures.countUnder(cleanUp, "apps-" + tag);
             int app = application(cleanUp, "network-" + tag);
             int foreign = application(cleanUp, "network-foreign-" + tag);
             // Two workloads of the app, a release and the one after it, each with its own counters.
@@ -98,12 +98,12 @@ class AppNetworkJourneyTest extends HohenheimHttpTestBase {
                 "127.0.0.1", null, null));
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             AccessContext operator = TenantConduits.operator();
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, app, operator);
-            String foreignCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, foreign, operator);
-            String siteCode = HohenheimMcpTest.code(SiteModel.MODEL_ID, siteId, operator);
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, app, operator);
+            String foreignCode = McpCalls.code(InstanceModel.MODEL_ID, foreign, operator);
+            String siteCode = McpCalls.code(SiteModel.MODEL_ID, siteId, operator);
             McpHttpSession.Answer day = admin.call("app_network_read", Map.of("code", appCode));
             assertThat(day.error()).as("step 5: " + day.text()).isFalse();
             assertThat(day.text()).as("step 5: the day's bytes, per hour")
@@ -126,7 +126,7 @@ class AppNetworkJourneyTest extends HohenheimHttpTestBase {
             cleanUp.push(() -> Models.get(UserModel.class).delete(customer));
             RecordGrants.grant(GrantSubjectType.USER, customer, InstanceModel.MODEL_ID, app,
                 HohenheimCapabilities.MANAGE, true);
-            McpHttpSession own = HohenheimMcpTest.presetSession(server, endpoint, customer, "Network customer");
+            McpHttpSession own = McpCalls.presetSession(server, endpoint, customer, "Network customer");
             McpHttpSession.Answer his = own.call("app_network_read", Map.of("code", appCode));
             assertThat(his.error()).as("step 7: " + his.text()).isFalse();
             assertThat(his.text()).as("step 7: his own app").contains("received: 1100 bytes");
@@ -136,18 +136,6 @@ class AppNetworkJourneyTest extends HohenheimHttpTestBase {
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
-    }
-
-    /** @return an app record, deleted at the end */
-    static int application(Deque<Runnable> cleanUp, String name) {
-        int id = FakeApps.application(name, "v1");
-        cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceModel.class), id));
-        return id;
-    }
-
-    /** @return a reading of cumulative counters at a moment, the stats lane's shape */
-    static StatsReading reading(long at, long rxBytes, long txBytes) {
-        return new StatsReading(at, null, 1, 0, 0, rxBytes, txBytes);
     }
 
     /** @return the app's bytes over the day around now, "received 800, sent 400" */

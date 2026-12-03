@@ -22,6 +22,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static be.elevenways.hohenheim.test.FixtureRows.settingsOf;
+import static be.elevenways.hohenheim.test.FixtureRows.tokenOf;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -229,18 +231,6 @@ class EnvironmentSecretsTest extends HohenheimTestBase {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("environment_variables", new LinkedHashMap<>(Map.of("SITE_GREETING", greeting)));
         return settings;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> settingsOf(int siteId) {
-        Object settings = Models.get(SiteModel.class).findById(siteId).get(SiteModel.SETTINGS);
-        return settings instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
-    }
-
-    /** @return the site's registration token as stored now, null for none */
-    static String tokenOf(int siteId) {
-        Object token = settingsOf(siteId).get("registration_token");
-        return token == null ? null : String.valueOf(token);
     }
 
     private static List<Row> revisionRows(int siteId) {

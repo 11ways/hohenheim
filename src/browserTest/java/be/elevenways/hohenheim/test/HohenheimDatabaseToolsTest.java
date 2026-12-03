@@ -16,7 +16,6 @@ import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
-import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
@@ -73,7 +72,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
     void anAdministratorSetsDatabasesAndBackupTargetsByToolsAlone() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
@@ -83,7 +82,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             HostFixtures.giveLocalVolumeQuota();
             FakeHostVolumes.install();
             cleanUp.push(FakeHostVolumes::uninstall);
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
 
             // 1. A shared engine is created by name and kind; its ceiling changes, its name does not. The tool is
@@ -114,7 +113,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             //     the argument setting it; only_for without for_everyone false is refused by name, never dropped.
             String projectName = PREFIX + "project-" + tag;
             int projectId = ApiSupport.project(projectName);
-            String projectCode = HohenheimMcpTest.code(ProjectModel.MODEL_ID, projectId, TenantConduits.operator());
+            String projectCode = McpCalls.code(ProjectModel.MODEL_ID, projectId, TenantConduits.operator());
             McpHttpSession.Answer dropped = admin.call("database_server_set", Map.of("name",
                 PREFIX + "dropped-" + tag, "engine", DatabaseModel.ENGINE_POSTGRES, "only_for", projectCode));
             assertThat(dropped.error()).as("step 1b: " + dropped.text()).isTrue();
@@ -157,7 +156,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
 
             // 2b. A database made for no project on that project's own engine is refused, saying whose it is and what
             //     to do; an engine named beside a placement that is not shared is refused by name, never dropped.
-            String localCode = HohenheimMcpTest.code(HostModel.MODEL_ID, HostModel.localHostId(),
+            String localCode = McpCalls.code(HostModel.MODEL_ID, HostModel.localHostId(),
                 TenantConduits.operator());
             McpHttpSession.Answer outside = admin.call("database_set", Map.of("name", PREFIX + "out" + tag,
                 "engine", DatabaseModel.ENGINE_POSTGRES, "placement", DatabaseModel.PLACEMENT_SHARED,
@@ -230,9 +229,9 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 }
                 HardDeletes.byId(Models.get(HostModel.class), farHost);
             });
-            String farHostCode = HohenheimMcpTest.code(HostModel.MODEL_ID, farHost, TenantConduits.operator());
+            String farHostCode = McpCalls.code(HostModel.MODEL_ID, farHost, TenantConduits.operator());
             String farName = PREFIX + "far-project-" + tag;
-            String farCode = HohenheimMcpTest.code(ProjectModel.MODEL_ID, ApiSupport.project(farName),
+            String farCode = McpCalls.code(ProjectModel.MODEL_ID, ApiSupport.project(farName),
                 TenantConduits.operator());
             McpHttpSession.Answer farEngine = admin.call("database_server_set", Map.of("name",
                 PREFIX + "far-engine-" + tag, "engine", DatabaseModel.ENGINE_POSTGRES, "host", farHostCode,
@@ -301,14 +300,14 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             assertThat(frozen.text()).as("step 3: the refusal names it").contains("db_user");
 
             // 4. The database is attached to an app on its host, its prefix changed, then detached by delete.
-            int appId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+            int appId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
                 row.set(InstanceModel.NAME, PREFIX + "app-" + tag);
                 row.set(InstanceModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest")));
                 row.set(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED);
                 row.set(InstanceModel.HOST_ID, HostModel.localHostId());
             });
-            String appCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, appId, TenantConduits.operator());
             McpHttpSession.Answer attached = admin.call("app_database_set",
                 Map.of("app", appCode, "database", databaseCode, "env_prefix", "MAIN"));
             assertThat(attached.error()).as("step 4: " + attached.text()).isFalse();
@@ -333,7 +332,7 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
                 .containsPattern("\\b" + databaseCode + "\\b").containsPattern("\\b" + appCode + "\\b");
             //     A page of links is titled in one read per side however many links it holds: the link to a second app
             //     titled alone, then beside the first, costs no read of either side the one did not.
-            int otherAppId = HohenheimDataToolsTest.record(InstanceModel.class, cleanUp, row -> {
+            int otherAppId = FixtureRows.record(InstanceModel.class, cleanUp, row -> {
                 row.set(InstanceModel.NAME, PREFIX + "other-" + tag);
                 row.set(InstanceModel.KIND, "hohenheim:docker_container");
                 row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest")));
@@ -471,14 +470,14 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             // 6. A backup restore routes by in_place: a host is for a new app only, and an incomplete backup is not
             //    restored.
             //    A failed one whose end is unknown (settled at boot: begun, never ended) reads no length of time.
-            int backupId = HohenheimDataToolsTest.record(InstanceBackupModel.class, cleanUp, row -> {
+            int backupId = FixtureRows.record(InstanceBackupModel.class, cleanUp, row -> {
                 row.set(InstanceBackupModel.INSTANCE_ID, appId);
                 row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
                 row.set(InstanceBackupModel.STARTED_AT, Instant.parse("2026-11-30T02:27:51Z"));
             });
-            String backupCode = HohenheimMcpTest.code(InstanceBackupModel.MODEL_ID, backupId,
+            String backupCode = McpCalls.code(InstanceBackupModel.MODEL_ID, backupId,
                 TenantConduits.operator());
-            String hostCode = HohenheimMcpTest.code(HostModel.MODEL_ID, HostModel.localHostId(),
+            String hostCode = McpCalls.code(HostModel.MODEL_ID, HostModel.localHostId(),
                 TenantConduits.operator());
             McpHttpSession.Answer hostInPlace = admin.call("backup_restore",
                 Map.of("code", backupCode, "in_place", true, "host", hostCode));
@@ -494,14 +493,14 @@ class HohenheimDatabaseToolsTest extends HohenheimHttpTestBase {
             //     history names the storage it was given by that storage's code, never its id (2026-11-30: no size
             //     and no duration in "read BK5"; "Backup target set to 6").
             Instant began = Instant.parse("2026-11-30T02:15:26Z");
-            int completeId = HohenheimDataToolsTest.record(InstanceBackupModel.class, cleanUp, row -> {
+            int completeId = FixtureRows.record(InstanceBackupModel.class, cleanUp, row -> {
                 row.set(InstanceBackupModel.INSTANCE_ID, appId);
                 row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
                 row.set(InstanceBackupModel.SIZE_BYTES, 2_806_694_254L);
                 row.set(InstanceBackupModel.STARTED_AT, began);
                 row.set(InstanceBackupModel.FINISHED_AT, began.plusSeconds(244));
             });
-            String completeCode = HohenheimMcpTest.code(InstanceBackupModel.MODEL_ID, completeId,
+            String completeCode = McpCalls.code(InstanceBackupModel.MODEL_ID, completeId,
                 TenantConduits.operator());
             assertThat(admin.call("read", Map.of("codes", List.of(completeCode))).text())
                 .as("step 6b: a read says its size, as a size, and how long it took, as a length")

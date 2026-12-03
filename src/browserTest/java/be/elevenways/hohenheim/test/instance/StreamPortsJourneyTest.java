@@ -13,10 +13,7 @@ import be.elevenways.hohenheim.server.cms.SitePortMoves;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
-import be.elevenways.hohenheim.test.FreePorts;
-import be.elevenways.hohenheim.test.HohenheimTestBase;
-import be.elevenways.hohenheim.test.ProxyTestSupport;
-import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.*;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -297,7 +294,7 @@ class StreamPortsJourneyTest extends HohenheimTestBase {
     }
 
     private static OperationRun run(Map<String, Object> form, AccessContext viewer) throws InterruptedException {
-        return PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+        return RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                 OperationRequest.of(PutOnline.PUT_STREAM_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(TenantConduits.operator()).form(form))), viewer,
             String.valueOf(form.get(SiteModel.NAME.getName())));

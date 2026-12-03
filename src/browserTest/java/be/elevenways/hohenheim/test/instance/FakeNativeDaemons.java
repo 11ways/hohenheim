@@ -127,13 +127,13 @@ public final class FakeNativeDaemons {
     }
 
     /** The fake daemon of a host record, created on first use. */
-    static Map<String, FakeWorkload> daemonOf(int serverId) {
+    public static Map<String, FakeWorkload> daemonOf(int serverId) {
         return DAEMONS.computeIfAbsent(HostModel.nameOf(serverId),
             name -> new ConcurrentHashMap<>());
     }
 
     /** The handle the fake kinds spell for an instance id. */
-    static String handleOf(int instanceId) {
+    public static String handleOf(int instanceId) {
         followDatabase();
         return "fake-instance-" + instanceId;
     }
@@ -191,8 +191,8 @@ public final class FakeNativeDaemons {
             name -> ConcurrentHashMap.newKeySet());
     }
 
-    static final class FakeWorkload {
-        final Map<String, String> data = new LinkedHashMap<>();
+    public static final class FakeWorkload {
+        public final Map<String, String> data = new LinkedHashMap<>();
         final List<String> snapshots = new ArrayList<>();
         boolean running;
         /** The kernel OOM-killed the workload while the container kept running (sticky until a start). */
@@ -255,7 +255,7 @@ public final class FakeNativeDaemons {
     // without the lane is refused BY NAME" testable.
 
     /** handle -> the stream {@code openStats} last handed out; the test pushes into it. */
-    static final Map<String, ScriptedStream> STATS_STREAMS = new ConcurrentHashMap<>();
+    public static final Map<String, ScriptedStream> STATS_STREAMS = new ConcurrentHashMap<>();
 
     /** handle -> the stream {@code openConsole} last handed out. */
     static final Map<String, ScriptedStream> CONSOLE_STREAMS = new ConcurrentHashMap<>();
@@ -281,7 +281,7 @@ public final class FakeNativeDaemons {
     static final Set<String> TAIL_FAILS = ConcurrentHashMap.newKeySet();
 
     /** handle -> what the one-shot console tail answers. */
-    static final Map<String, String> TAILS = new ConcurrentHashMap<>();
+    public static final Map<String, String> TAILS = new ConcurrentHashMap<>();
 
     /** handle -> the grace the newest stop of that workload gave it, in seconds. */
     static final Map<String, Integer> STOP_GRACES = new ConcurrentHashMap<>();
@@ -327,13 +327,13 @@ public final class FakeNativeDaemons {
      * workload is a SIBLING of the instance's own: it runs whether or not the workload
      * itself still exists, which is precisely what a clear reinstall depends on.
      */
-    static final Map<String, List<String>> INSTALL_RUNS = new ConcurrentHashMap<>();
+    public static final Map<String, List<String>> INSTALL_RUNS = new ConcurrentHashMap<>();
 
     /** handle -> the environment the last install run received (the instance variables). */
     static final Map<String, Map<String, String>> INSTALL_ENV = new ConcurrentHashMap<>();
 
     /** Handles whose install script must EXIT NON-ZERO: a failing install step. */
-    static final Set<String> INSTALL_FAILS = ConcurrentHashMap.newKeySet();
+    public static final Set<String> INSTALL_FAILS = ConcurrentHashMap.newKeySet();
 
     /** handle -> every update script an app update ran inside that running workload, in order. */
     static final Map<String, List<String>> UPDATE_RUNS = new ConcurrentHashMap<>();
@@ -344,7 +344,7 @@ public final class FakeNativeDaemons {
     }
 
     /** Forget every recorded install run; call between journeys. */
-    static void resetInstalls() {
+    public static void resetInstalls() {
         INSTALL_RUNS.clear();
         INSTALL_ENV.clear();
         UPDATE_RUNS.clear();
@@ -352,7 +352,7 @@ public final class FakeNativeDaemons {
     }
 
     /** Forget every scripted stream and failure; call between journeys. */
-    static void resetStreams() {
+    public static void resetStreams() {
         STATS_STREAMS.values().forEach(ScriptedStream::close);
         CONSOLE_STREAMS.values().forEach(ScriptedStream::close);
         STATS_STREAMS.clear();
@@ -952,11 +952,11 @@ public final class FakeNativeDaemons {
      * every class's kind picker and filter (InstanceSurfacesBrowserTest's stored surfaces caught it). A fixture outside
      * this package names it through {@link #nativeKind()}.
      */
-    static final class FakeNativeKind implements InstanceKindHandler {
+    public static final class FakeNativeKind implements InstanceKindHandler {
 
         @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
 
-        static final Identifier ID = Identifier.of("hohenheim", "fake_native");
+        public static final Identifier ID = Identifier.of("hohenheim", "fake_native");
         static final Schema SETTINGS_SCHEMA = new Schema();
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(
             StringField.builder().name("image").build());

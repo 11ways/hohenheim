@@ -20,11 +20,7 @@ import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.site.SiteOperations;
-import be.elevenways.hohenheim.test.ApiSupport;
-import be.elevenways.hohenheim.test.HardDeletes;
-import be.elevenways.hohenheim.test.HohenheimTestBase;
-import be.elevenways.hohenheim.test.ProxyTestSupport;
-import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.*;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
@@ -152,7 +148,7 @@ class PanelDeployRunJourneyTest extends HohenheimTestBase {
             String runPage = CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, runId).toUrl();
             assertThat(landingOf(started)).as("step 4: on the Deploys tab, naming that run")
                 .endsWith(deploysTab + "?run=" + runId);
-            assertThat(PutOnlineJourneyTest.ended(runId, operator, "step 4").status())
+            assertThat(RunWaits.ended(runId, operator, "step 4").status())
                 .as("step 4: and it ended on its own").isNotEqualTo(OperationRunStatus.RUNNING);
             String landed = adminGet(landingOf(started)).body();
             assertThat(landed).as("step 4: the Deploys tab names the run").contains("data-cms-record-run-title")
@@ -202,7 +198,7 @@ class PanelDeployRunJourneyTest extends HohenheimTestBase {
                 .toUrl();
             assertThat(landingOf(rolledBack)).as("step 6: on the site's front door, naming that run")
                 .contains("/admin/sites/" + siteId + "/page/").endsWith("?run=" + siteRunId);
-            assertThat(PutOnlineJourneyTest.ended(siteRunId, operator, "step 6").status())
+            assertThat(RunWaits.ended(siteRunId, operator, "step 6").status())
                 .as("step 6: and it ended on its own").isNotEqualTo(OperationRunStatus.RUNNING);
             assertThat(adminGet(landingOf(rolledBack)).body()).as("step 6: the site links to the ended run's page")
                 .contains("data-cms-record-run-open").contains(siteRunPage);

@@ -54,6 +54,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static be.elevenways.hohenheim.test.FixtureRows.forget;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -90,7 +91,7 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
 
     @Test
     void aSignedLinkOpensAPrivateFolderOfAnyKindOfSite() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         ProxyServer proxy = null;
         HttpServer upstream = null;
@@ -189,7 +190,7 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
             //    in and the secrets by their ends, never a secret, and neither does the rule's read or history.
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             String pathCode = Objects.requireNonNull(RecordCodes.codeUnjudged(ProtectedPathModel.MODEL_ID,
                 String.valueOf(pathId)));
@@ -298,7 +299,7 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
 
     @Test
     void aSignedLinkKeepsToItsWireAndHasNoSideDoor() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         ProxyServer proxy = null;
         try {
@@ -320,7 +321,7 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
             int port = ProxyTestSupport.httpPort(proxy);
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             String siteCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID,
                 String.valueOf(siteId)));
@@ -488,7 +489,7 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer network = admin.call("access_rule_set", Map.of("access_list", listCode,
                 "kind", "ip_allow", "network", "127.0.0.1/32"));
             assertThat(network.error()).as("step 5: " + network.text()).isFalse();
-            String networkCode = HohenheimAppPartToolsTest.codeIn(network.text(), "RU");
+            String networkCode = McpCalls.codeIn(network.text(), "RU");
             proxy.getDispatcher().reloadRoutes();
             assertThat(ProxyTestSupport.rawRequest(port, host, "/beta/app.bin")).as("step 5: any, the network alone")
                 .startsWith("HTTP/1.1 200");
@@ -576,12 +577,6 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
         return Objects.requireNonNull(Models.get(AccessRuleModel.class).find()
             .where(AccessRuleModel.ACCESS_LIST_ID.eq(path.get(ProtectedPathModel.ACCESS_LIST_ID)))
             .and(AccessRuleModel.TYPE.eq(AccessRuleModel.TYPE_SIGNED_LINK)).first(), "a signed-link rule");
-    }
-
-    /** Removes a protected path and the list its protection made. */
-    static void forget(Row path) {
-        HardDeletes.byId(Models.get(ProtectedPathModel.class), path.get(ProtectedPathModel.ID));
-        HardDeletes.byId(Models.get(AccessListModel.class), path.get(ProtectedPathModel.ACCESS_LIST_ID));
     }
 
     /** @return the rule's current secret as the ORM opens it */

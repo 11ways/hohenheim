@@ -1,11 +1,9 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
-import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
-import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -13,31 +11,21 @@ import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
-import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.Download;
 import com.microsoft.playwright.Page;
-import com.sun.net.httpserver.HttpServer;
 import be.elevenways.protoblast.testsupport.text.InOrder;
-import be.elevenways.protoblast.testsupport.time.Poll;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -58,13 +46,12 @@ import static org.assertj.core.api.Assertions.offset;
  */
 class SiteAccessLogJourneyTest extends HohenheimTestBase {
 
-    private static final Duration WAIT = Duration.ofSeconds(15);
     private static final String LINE = "[data-hh-access-log-line]";
     private static final String LONG_PATH = "/migadmin/lang/legacy/legacy/filechecksum/" + "a".repeat(240);
 
     @Test
     void aSiteManagerReadsFollowsNarrowsAndDownloadsItsSitesAccessLog() throws Exception {
-        try (Fixture fixture = Fixture.start("tab")) {
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("tab")) {
             fixture.request(fixture.siteA, "/ok", "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) "
                 + "Gecko/20100101 Firefox/133.0", "Referer: https://from.example/page");
             fixture.request(fixture.siteA, "/missing");
@@ -159,7 +146,7 @@ class SiteAccessLogJourneyTest extends HohenheimTestBase {
             // 3. Path contains narrows the lines through the filter form, and the address says so.
             page.locator("[data-hh-access-log-filters] pl-input[name='path'] input").fill("/missing");
             page.waitForURL(url -> url.contains("path=") && url.contains("missing"), new Page.WaitForURLOptions()
-                .setTimeout(WAIT.toMillis()));
+                .setTimeout(SiteAccessLogFixture.WAIT.toMillis()));
             waitForHydration();
             awaitRows("step 3: the one matching line", 1);
 
@@ -209,7 +196,7 @@ class SiteAccessLogJourneyTest extends HohenheimTestBase {
             awaitRows("step 7: the lines as they were", 4);
             page.locator("[data-hh-access-log-filters] pl-input[name='to'] input").fill("2100-01-01T00:00");
             page.waitForURL(url -> url.contains("from=") && url.contains("to="), new Page.WaitForURLOptions()
-                .setTimeout(WAIT.toMillis()));
+                .setTimeout(SiteAccessLogFixture.WAIT.toMillis()));
             waitForHydration();
             assertThat(page.locator("[data-hh-access-log-summary]").textContent())
                 .as("step 7: the range read, naming no period").contains("1 to 4 of 4, newest first");
@@ -218,7 +205,7 @@ class SiteAccessLogJourneyTest extends HohenheimTestBase {
 
     @Test
     void anAssistantReadsASitesAccessLogByTool() throws Exception {
-        try (Fixture fixture = Fixture.start("tool")) {
+        try (SiteAccessLogFixture fixture = SiteAccessLogFixture.start("tool")) {
             fixture.request(fixture.siteA, "/ok", "User-Agent: probe/2.0");
             fixture.request(fixture.siteA, "/missing");
             fixture.request(fixture.siteB, "/other-site");
@@ -226,10 +213,10 @@ class SiteAccessLogJourneyTest extends HohenheimTestBase {
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
             UUID adminId = TenantConduits.operatorUser().get(UserModel.ID);
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint, adminId, "Test Admin");
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint, adminId, "Test Admin");
             AccessContext operator = TenantConduits.operator();
-            String codeA = HohenheimMcpTest.code(SiteModel.MODEL_ID, fixture.siteA, operator);
-            String codeB = HohenheimMcpTest.code(SiteModel.MODEL_ID, fixture.siteB, operator);
+            String codeA = McpCalls.code(SiteModel.MODEL_ID, fixture.siteA, operator);
+            String codeB = McpCalls.code(SiteModel.MODEL_ID, fixture.siteB, operator);
 
             // 1. The site's lines newest first, as the log holds them, never another site's.
             McpHttpSession.Answer all = admin.call("access_log_read", Map.of("site", codeA));
@@ -262,7 +249,7 @@ class SiteAccessLogJourneyTest extends HohenheimTestBase {
             fixture.cleanUp.push(() -> Models.get(UserModel.class).delete(customer));
             RecordGrants.grant(GrantSubjectType.USER, customer, SiteModel.MODEL_ID, fixture.siteA,
                 HohenheimCapabilities.MANAGE, true);
-            McpHttpSession own = HohenheimMcpTest.presetSession(server, endpoint, customer, "Log customer");
+            McpHttpSession own = McpCalls.presetSession(server, endpoint, customer, "Log customer");
             assertThat(own.call("access_log_read", Map.of("site", codeA)).text()).as("step 4: his own site")
                 .contains("/missing");
             McpHttpSession.Answer foreign = own.call("access_log_read", Map.of("site", codeB));
@@ -279,124 +266,10 @@ class SiteAccessLogJourneyTest extends HohenheimTestBase {
     private void awaitRows(String step, int count) {
         try {
             page.waitForCondition(() -> page.locator(LINE).count() == count,
-                new Page.WaitForConditionOptions().setTimeout(WAIT.toMillis()));
+                new Page.WaitForConditionOptions().setTimeout(SiteAccessLogFixture.WAIT.toMillis()));
         } catch (RuntimeException timedOut) {
             // The assertion below names what the page showed instead.
         }
         assertThat(page.locator(LINE).count()).as(step).isEqualTo(count);
-    }
-
-    /**
-     * Two sites behind a running proxy and an upstream, their access log in a file of the test's own.
-     *
-     * AIDEV-NOTE: TrafficScreensJourneyTest boots its sites through this fixture too.
-     */
-    static final class Fixture implements AutoCloseable {
-        final Deque<Runnable> cleanUp = new ArrayDeque<>();
-        final String tag = HohenheimMcpTest.letters();
-        private Path log;
-        ProxyServer proxy;
-        int siteA;
-        int siteB;
-        /** Where a site of the fixture forwards: its upstream. */
-        private Map<String, Object> forward;
-        /** The requests sent, so each waits for its own line. */
-        private int sent;
-        static Fixture start(String name) throws Exception {
-            Fixture fixture = new Fixture();
-            try {
-                fixture.boot(name);
-            } catch (Exception | Error failed) {
-                fixture.close();
-                throw failed;
-            }
-            return fixture;
-        }
-
-        private void boot(String name) throws Exception {
-            String path = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Logging.ACCESS_PATH);
-            Boolean on = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Logging.ACCESS_TO_FILE);
-            this.cleanUp.push(() -> {
-                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_PATH, path);
-                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_TO_FILE, on);
-            });
-            this.log = Files.createTempDirectory("hh-access-" + name).resolve("access.log");
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_PATH, this.log.toString());
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Logging.ACCESS_TO_FILE, true);
-            HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            upstream.createContext("/", exchange -> {
-                byte[] body = "answered".getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(exchange.getRequestURI().getPath().equals("/missing") ? 404 : 200,
-                    body.length);
-                exchange.getResponseBody().write(body);
-                exchange.close();
-            });
-            upstream.start();
-            this.cleanUp.push(() -> upstream.stop(0));
-            this.forward = Map.of("forward_host", "127.0.0.1", "forward_port", upstream.getAddress().getPort());
-            this.siteA = this.site("a");
-            this.siteB = this.site("b");
-            this.proxy = ProxyTestSupport.startProxy();
-            this.cleanUp.push(this.proxy::stop);
-        }
-
-        /** @return a new site forwarding to the fixture's upstream at an address of its own */
-        int site(String letter) {
-            String slug = "access-" + letter + "-" + this.tag;
-            Row site = ProxyTestSupport.setupSite("hohenheim:address", "Access " + letter + " " + this.tag, slug,
-                this.forward);
-            ProxyTestSupport.addDomain(site, hostOf(site.get(SiteModel.ID)), "exact", null, false);
-            int id = site.get(SiteModel.ID);
-            this.cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), id));
-            if (this.proxy != null) {
-                // A site made while the proxy runs is routed once the proxy reads its routes again.
-                this.proxy.getDispatcher().reloadRoutes();
-            }
-            return id;
-        }
-
-        String hostOf(int siteId) {
-            return "site" + siteId + "-" + this.tag + ".access.test";
-        }
-
-        /**
-         * Sends one request and waits for its line: the line lands after the client read the response, so a next
-         * request could otherwise be logged first.
-         */
-        void request(int siteId, String path, String... headers) throws Exception {
-            ProxyTestSupport.rawRequest(ProxyTestSupport.httpPort(this.proxy), this.hostOf(siteId), path, headers);
-            this.awaitLines(++this.sent);
-        }
-
-        /** Sends {@code count} requests back to back, a moment's burst, then waits for all their lines. */
-        void requests(int siteId, String path, int count, String... headers) throws Exception {
-            for (int i = 0; i < count; i++) {
-                ProxyTestSupport.rawRequest(ProxyTestSupport.httpPort(this.proxy), this.hostOf(siteId), path, headers);
-            }
-            this.sent += count;
-            this.awaitLines(this.sent);
-        }
-
-        /** Waits until the log holds this many lines; a line lands once its response is sent. */
-        void awaitLines(int count) {
-            Poll.value("the access log holds " + count + " lines", WAIT, () -> {
-                try {
-                    return Files.exists(this.log) && Files.readAllLines(this.log).size() >= count ? count : null;
-                } catch (IOException unreadable) {
-                    return null;
-                }
-            });
-        }
-
-        @Override
-        public void close() {
-            while (!this.cleanUp.isEmpty()) {
-                try {
-                    this.cleanUp.pop().run();
-                } catch (RuntimeException ignored) {
-                    // Every other clean-up still runs.
-                }
-            }
-        }
     }
 }

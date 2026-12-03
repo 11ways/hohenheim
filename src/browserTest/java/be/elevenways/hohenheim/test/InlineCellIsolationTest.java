@@ -25,7 +25,6 @@ import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.LongField;
-import be.elevenways.zenit.common.orm.field.SchemaField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.forms.common.choose.InlineCreateFieldState;
@@ -44,6 +43,7 @@ import java.util.TreeSet;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
+import static be.elevenways.hohenheim.test.FixtureRows.storedValues;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -67,12 +67,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class InlineCellIsolationTest extends HohenheimHttpTestBase {
 
     private static final String PREFIX = "inliso-";
-
-    /**
-     * Columns every write moves by design, so they are not evidence of a leak: the ORM
-     * stamps {@code updated_at} on every UPDATE.
-     */
-    static final Set<String> BOOKKEEPING = Set.of("updated_at");
 
     /**
      * Columns one cell's write moves by its model's own rule, keyed {@code model#column}: writing a domain's force_ssl
@@ -179,7 +173,7 @@ class InlineCellIsolationTest extends HohenheimHttpTestBase {
                 // that moved was moved by an updateRow reading a key the submit never
                 // carried, and nothing in the response would have said so.
                 for (Map.Entry<String, Object> column : before.entrySet()) {
-                    if (column.getKey().equals(name) || BOOKKEEPING.contains(column.getKey())
+                    if (column.getKey().equals(name) || FixtureRows.BOOKKEEPING.contains(column.getKey())
                             || CONSEQUENCES.getOrDefault(model.getModelId() + "#" + name, Set.of())
                                 .contains(column.getKey())) {
                         continue;
@@ -215,29 +209,6 @@ class InlineCellIsolationTest extends HohenheimHttpTestBase {
             }
         }
         return targets;
-    }
-
-    /**
-     * Every stored column of the row, as the database holds it.
-     *
-     * AIDEV-NOTE: table-stored and localized fields are skipped rather than read -- the
-     * first throws on a plain {@code row.get}, the second needs a locale chain. No
-     * resource here declares either as inline-editable (the framework refuses a
-     * localized one at registration), so the skip cannot hide a leak they would carry.
-     */
-    static Map<String, Object> storedValues(Model model, int id) {
-        Row row = model.findById(id);
-        assertThat(row).as("the fixture row of " + model.getModelId() + " still exists").isNotNull();
-        Map<String, Object> values = new LinkedHashMap<>();
-        for (Map.Entry<String, Field<?, ?>> entry : model.getSchema().getFields().entrySet()) {
-            Field<?, ?> field = entry.getValue();
-            if (field.isLocalized()
-                    || (field instanceof SchemaField schema && schema.isTableStored())) {
-                continue;
-            }
-            values.put(entry.getKey(), row.get(field));
-        }
-        return values;
     }
 
     /** A value the field will accept that is different from what is stored now. */

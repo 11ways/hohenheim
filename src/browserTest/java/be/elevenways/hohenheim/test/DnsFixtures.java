@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.DnsZonePeerModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.test.support.StubHost;
 
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.xbill.DNS.DClass;
@@ -23,6 +24,8 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.net.URLDecoder;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -34,7 +37,7 @@ public final class DnsFixtures {
     }
 
     /** An enabled zone with the conventional SOA fields and no declared role. */
-    static int createZone(String origin) {
+    public static int createZone(String origin) {
         return zone(origin, null, null, false);
     }
 
@@ -44,7 +47,7 @@ public final class DnsFixtures {
     }
 
     /** An enabled DNSSEC-signed zone with the conventional SOA fields and no declared role. */
-    static int createSignedZone(String origin) {
+    public static int createSignedZone(String origin) {
         return zone(origin, null, null, true);
     }
 
@@ -80,7 +83,7 @@ public final class DnsFixtures {
      *
      * @return the stored record's id
      */
-    static int record(int zone, String name, String type, String value) {
+    public static int record(int zone, String name, String type, String value) {
         DnsRecordModel records = Models.get(DnsRecordModel.class);
         Row row = records.createEmptyRow();
         row.set(DnsRecordModel.ZONE_ID, zone);
@@ -97,8 +100,8 @@ public final class DnsFixtures {
      *
      * @return the stored record's id
      */
-    static int record(int zone, String name, String type, String value,
-                      @Nullable Integer priority, @Nullable Integer weight, @Nullable Integer port) {
+    public static int record(int zone, String name, String type, String value,
+                             @Nullable Integer priority, @Nullable Integer weight, @Nullable Integer port) {
         DnsRecordModel records = Models.get(DnsRecordModel.class);
         Row row = records.createEmptyRow();
         row.set(DnsRecordModel.ZONE_ID, zone);
@@ -112,7 +115,7 @@ public final class DnsFixtures {
     }
 
     /** An ACME-managed challenge row, the one an import or a cleanup must reason about. */
-    static int acmeRow(int zone) {
+    public static int acmeRow(int zone) {
         DnsRecordModel records = Models.get(DnsRecordModel.class);
         Row row = records.createEmptyRow();
         row.set(DnsRecordModel.ZONE_ID, zone);
@@ -126,7 +129,7 @@ public final class DnsFixtures {
     }
 
     /** A nameserver peer reachable for zone transfers, carrying no TSIG material. */
-    static int transferPeer(String name, String host, int port) {
+    public static int transferPeer(String name, String host, int port) {
         DnsPeerModel peers = Models.get(DnsPeerModel.class);
         Row peer = peers.createEmptyRow();
         peer.set(DnsPeerModel.NAME, name);
@@ -138,7 +141,7 @@ public final class DnsFixtures {
     }
 
     /** A transfer peer holding an hmac-sha256 TSIG key. */
-    static int transferPeer(String name, String host, int port, String keyName, String secret) {
+    public static int transferPeer(String name, String host, int port, String keyName, String secret) {
         DnsPeerModel peers = Models.get(DnsPeerModel.class);
         Row peer = peers.createEmptyRow();
         peer.set(DnsPeerModel.NAME, name);
@@ -158,7 +161,7 @@ public final class DnsFixtures {
      * A peer with admin credentials IS a Hohenheim peer; the type is what DnsPeerApi.forPeer
      * keys on, so a credentialed peer must declare it.
      */
-    static int apiPeer(String name, @Nullable String baseUrl) {
+    public static int apiPeer(String name, @Nullable String baseUrl) {
         DnsPeerModel peers = Models.get(DnsPeerModel.class);
         Row peer = peers.createEmptyRow();
         peer.set(DnsPeerModel.NAME, name);
@@ -172,7 +175,7 @@ public final class DnsFixtures {
     }
 
     /** Authorize a peer on a zone; returns the link row id. */
-    static int linkZonePeer(int zoneId, int peerId) {
+    public static int linkZonePeer(int zoneId, int peerId) {
         DnsZonePeerModel links = Models.get(DnsZonePeerModel.class);
         Row link = links.createEmptyRow();
         link.set(DnsZonePeerModel.ZONE_ID, zoneId);
@@ -182,7 +185,7 @@ public final class DnsFixtures {
     }
 
     /** @return the fields of a urlencoded body, in the order sent */
-    static Map<String, String> formFields(String body) {
+    public static Map<String, String> formFields(String body) {
         Map<String, String> fields = new LinkedHashMap<>();
         for (String pair : body.split("&")) {
             int split = pair.indexOf('=');
@@ -195,7 +198,7 @@ public final class DnsFixtures {
     }
 
     /** Asks the server on the port one question over UDP, unsigned and without recursion unless asked. */
-    static Message udpQuery(int port, String name, int type, boolean edns, boolean rd) throws Exception {
+    public static Message udpQuery(int port, String name, int type, boolean edns, boolean rd) throws Exception {
         Message query = Message.newQuery(Record.newRecord(Name.fromString(name + "."), type, DClass.IN));
         if (!rd) {
             query.getHeader().unsetFlag(Flags.RD);
@@ -217,7 +220,7 @@ public final class DnsFixtures {
     }
 
     /** Asks the server on the port one question over TCP, as one length-prefixed message. */
-    static Message tcpQuery(int port, String name, int type) throws Exception {
+    public static Message tcpQuery(int port, String name, int type) throws Exception {
         Message query = Message.newQuery(Record.newRecord(Name.fromString(name + "."), type, DClass.IN));
         byte[] wire = query.toWire(65535);
         try (Socket socket = new Socket("127.0.0.1", port)) {
@@ -232,5 +235,17 @@ public final class DnsFixtures {
             in.readFully(data);
             return new Message(data);
         }
+    }
+
+    /** @return the relay's answer: the owner's status, type and body as it gave them to the copy's call */
+    public static StubHost.Answer relayed(HttpRequest.Builder toOwner) {
+        HttpResponse<String> owner;
+        try {
+            owner = HohenheimTestBase.sendRequest(toOwner);
+        } catch (Exception unreached) {
+            throw new IllegalStateException("the relay could not reach the owner", unreached);
+        }
+        return new StubHost.Answer(owner.statusCode(), owner.headers().firstValue("Content-Type")
+            .orElse("application/json"), owner.body().getBytes(StandardCharsets.UTF_8), Map.of());
     }
 }

@@ -57,7 +57,7 @@ import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.PointedNames;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -65,7 +65,7 @@ import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.FakeMinecraftServer;
-import be.elevenways.hohenheim.test.instance.GameServerPutOnlineJourneyTest;
+import be.elevenways.hohenheim.test.instance.GameAppRows;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -1046,7 +1046,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         //     people, and takes him out again; a Manager's own key sets a Helper in his project the same way.
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         String feenyCode = Objects.requireNonNull(RecordCodes.codeUnjudged(ProjectModel.MODEL_ID,
             String.valueOf((Object) feeny.get(ProjectModel.ID))));
@@ -1080,7 +1080,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             "email", PREFIX + "tool@door.test", "remove", true, "request", UUID.randomUUID().toString()));
         assertThat(out.error()).as("step 23: " + out.text()).isFalse();
         assertThat(roleIn(feeny, toolId)).as("step 23: and out again").isNull();
-        McpHttpSession manager = HohenheimMcpTest.presetSession(server, endpoint, memberId, PREFIX + "Member");
+        McpHttpSession manager = McpCalls.presetSession(server, endpoint, memberId, PREFIX + "Member");
         McpHttpSession.Answer byManager = manager.call("project_person_set", Map.of("project", feenyCode,
             "email", PREFIX + "tool@door.test", "role", ProjectRoles.HELPER.key(), "console_power", true,
             "request", UUID.randomUUID().toString()));
@@ -1350,7 +1350,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(keyOf(catchThrowable(() -> new InstanceTemplates().createFromTemplate(otherTemplate,
                 PREFIX + "forged-main", null, intoFeeny, mainOf(creatorId)))))
             .as("step 29: the main address naming Feeny").isEqualTo("template_not_allowed");
-        McpHttpSession creatorTools = HohenheimMcpTest.presetSession(server, endpoint, creatorId, PREFIX + "Creator");
+        McpHttpSession creatorTools = McpCalls.presetSession(server, endpoint, creatorId, PREFIX + "Creator");
         McpHttpSession.Answer byTool = creatorTools.call("app_create_from_template", Map.of("template",
             Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
                 String.valueOf((Object) otherTemplate.get(InstanceTemplateModel.ID)))),
@@ -1707,7 +1707,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             server.playing("skerit", "Woutie_");
             server.answer("banlist players", "There are 0 ban(s):");
             server.answer("whitelist list", "There are 1 whitelisted player(s): LotteBuilds");
-            int appId = GameServerPutOnlineJourneyTest.packagedApp(PREFIX + "quarry-live", gameId, null, server,
+            int appId = GameAppRows.packagedApp(PREFIX + "quarry-live", gameId, null, server,
                 "RCON_PASSWORD");
             Projects.adoptRecord(quarry, InstanceModel.MODEL_ID, appId);
             Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(appId));
@@ -1786,7 +1786,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             }
 
             // c. Stopped: the Files tab (its sibling works while the server is down) and Play say one state word.
-            GameServerPutOnlineJourneyTest.running(appId, InstanceModel.STATUS_STOPPED);
+            GameAppRows.running(appId, InstanceModel.STATUS_STOPPED);
             String manager = sessionFor(managerId).token();
             String stoppedPlay = atDoor(port, QUARRY, "/manage/" + HohenheimSlugs.INSTANCES + "/" + appId
                 + "/page/" + HohenheimSlugs.Tab.PLAY, manager);
@@ -1929,9 +1929,9 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         Row rivals = databaseServer(PREFIX + "mysql-rival", "mysql", host);
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        McpHttpSession admin = HohenheimMcpTest.presetSession(mcp, endpoint,
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-        McpHttpSession creatorTools = HohenheimMcpTest.presetSession(mcp, endpoint, creatorId, PREFIX + "Mine Creator");
+        McpHttpSession creatorTools = McpCalls.presetSession(mcp, endpoint, creatorId, PREFIX + "Mine Creator");
         String mineCode = codeOf(ProjectModel.MODEL_ID, mine.get(ProjectModel.ID));
         String newDatabase = "/manage/" + HohenheimSlugs.DATABASES + "/new";
 

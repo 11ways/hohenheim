@@ -63,26 +63,26 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
     void anAppReachesAnotherByAStableNameUntilTheLinkOrEitherAppIsRemoved() throws Exception {
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource())) {
             FakeDockerDaemon daemon = apps.daemon();
             AccessContext operator = TenantConduits.operator();
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             int mail = app(cleanUp, "mail-" + tag);
             int resolver = app(cleanUp, "resolver-" + tag);
             int third = app(cleanUp, "third-" + tag);
-            String mailCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, mail, operator);
-            String resolverCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, resolver, operator);
-            String thirdCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, third, operator);
+            String mailCode = McpCalls.code(InstanceModel.MODEL_ID, mail, operator);
+            String resolverCode = McpCalls.code(InstanceModel.MODEL_ID, resolver, operator);
+            String thirdCode = McpCalls.code(InstanceModel.MODEL_ID, third, operator);
             String name = resolverCode.toLowerCase() + AppLinks.NAME_ENDING;
             String network = AppLinks.linkHandle(mail, resolver);
-            KeptReleaseDropTest.deployed(admin, mailCode, "step 0");
-            KeptReleaseDropTest.deployed(admin, resolverCode, "step 0");
-            KeptReleaseDropTest.deployed(admin, thirdCode, "step 0");
+            McpCalls.deployed(admin, mailCode, "step 0");
+            McpCalls.deployed(admin, resolverCode, "step 0");
+            McpCalls.deployed(admin, thirdCode, "step 0");
 
             // 1. Refused in words before anything changes: an app to itself, a port the reached app does not declare
             //    it listens on, an app on another server, an app whose driver has no link networks.
@@ -98,7 +98,7 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(far))
                 .assign(InstanceModel.HOST_ID, elsewhere).updateAll();
             assertRefused(admin.call("app_link", Map.of("code", mailCode, "reaches",
-                    HohenheimMcpTest.code(InstanceModel.MODEL_ID, far, operator), "ports", "8080")),
+                    McpCalls.code(InstanceModel.MODEL_ID, far, operator), "ports", "8080")),
                 "step 1: another server", "an app link joins two apps of one server");
             int vm = ApiSupport.instance(PREFIX + "vm-" + tag);
             cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceModel.class), vm));
@@ -106,7 +106,7 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
                 .assign(InstanceModel.KIND, VmKind.ID.toString()).assign(InstanceModel.HOST_ID, HostModel.localHostId())
                 .updateAll();
             assertRefused(admin.call("app_link", Map.of("code", mailCode, "reaches",
-                    HohenheimMcpTest.code(InstanceModel.MODEL_ID, vm, operator), "ports", "8080")),
+                    McpCalls.code(InstanceModel.MODEL_ID, vm, operator), "ports", "8080")),
                 "step 1: no link networks", "without link networks");
             assertThat(Models.get(InstanceLinkModel.class).findTouching(List.of(mail, resolver, far, vm)))
                 .as("step 1: nothing was written").isEmpty();
@@ -167,8 +167,8 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
             undeclared.remove("container_port");
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(silent))
                 .assign(InstanceModel.SETTINGS, undeclared).updateAll();
-            String quietCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, quiet, operator);
-            String silentCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, silent, operator);
+            String quietCode = McpCalls.code(InstanceModel.MODEL_ID, quiet, operator);
+            String silentCode = McpCalls.code(InstanceModel.MODEL_ID, silent, operator);
             McpHttpSession.Answer bothWait = admin.call("app_link", Map.of("code", quietCode, "reaches", silentCode,
                 "ports", "80/tcp"));
             assertThat(bothWait.error()).as("step 3c: " + bothWait.text()).isFalse();
@@ -191,14 +191,14 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
             Row resolverRow = Models.get(InstanceModel.class).findById(resolver);
             resolverRow.set(InstanceModel.SETTINGS, migrating);
             Models.get(InstanceModel.class).save(resolverRow);
-            KeptReleaseDropTest.deployed(admin, resolverCode, "step 4");
+            McpCalls.deployed(admin, resolverCode, "step 4");
             String oneShot = container(resolver) + "-predeploy";
             assertThat(daemon.callsFor(oneShot)).as("step 4: the resolver's one-shot joined the link before it ran")
                 .contains("link-connect:" + network + ":" + oneShot);
             assertThat(daemon.aliasesJoinedWith(network, oneShot)).as("step 4: under no name: its release answers to it")
                 .isEmpty();
             FakeApps.setSettings(mail, "v2");
-            KeptReleaseDropTest.deployed(admin, mailCode, "step 4");
+            McpCalls.deployed(admin, mailCode, "step 4");
             assertThat(daemon.linkMembersOf(network)).as("step 4: the new containers of both")
                 .contains(container(mail), container(resolver));
             assertThat(daemon.aliasesOf(network, container(resolver))).as("step 4: the same name")
@@ -227,7 +227,7 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
             Projects.adoptRecord(project, InstanceModel.MODEL_ID, mail);
             Projects.adoptRecord(project, InstanceModel.MODEL_ID, resolver);
             Projects.adoptRecord(other, InstanceModel.MODEL_ID, third);
-            McpHttpSession his = HohenheimMcpTest.presetSession(server, endpoint, person, "Link person");
+            McpHttpSession his = McpCalls.presetSession(server, endpoint, person, "Link person");
             assertRefused(his.call("app_link", Map.of("code", mailCode, "reaches", thirdCode, "ports", "8080")),
                 "step 6: across projects", "only an administrator links apps across projects");
             McpHttpSession.Answer own = his.call("app_link", Map.of("code", mailCode, "reaches", resolverCode,
@@ -242,8 +242,8 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
             int solo = app(cleanUp, "solo-" + tag);
             RecordGrants.grant(GrantSubjectType.USER, loner, InstanceModel.MODEL_ID, solo,
                 HohenheimCapabilities.MANAGE, true);
-            String soloCode = HohenheimMcpTest.code(InstanceModel.MODEL_ID, solo, operator);
-            McpHttpSession lone = HohenheimMcpTest.presetSession(server, endpoint, loner, "Loner");
+            String soloCode = McpCalls.code(InstanceModel.MODEL_ID, solo, operator);
+            McpHttpSession lone = McpCalls.presetSession(server, endpoint, loner, "Loner");
             assertThat(lone.call("describe", Map.of("code", soloCode)).text()).as("step 7: not offered")
                 .doesNotContain("app_link");
             assertThat(lone.call("app_link", Map.of("code", soloCode, "reaches", resolverCode, "ports", "8080"))

@@ -2,8 +2,8 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -467,14 +467,14 @@ class InstanceStatusReconcileTest {
                 .assign(InstanceModel.STARTED_AT, before).updateAll();
             assertThat(InstanceStatusReconciler.comingBack(Models.get(InstanceModel.class).findById(id)))
                 .as("step 4: not judged since this controller started").isTrue();
-            assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+            assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
                 .get(InstanceModel.STATUS.getName()))
                 .as("step 4: THE ASSERTION, its read says it is coming back, in words")
                 .startsWith("coming back").doesNotContain(InstanceModel.STATUS_RUNNING);
 
             // 5. The sweep judges it: the daemon answers running, and the read says running again.
             assertThat(reconciler.reconcile(id).verdict()).as("step 5: confirmed").isEqualTo(Verdict.CONFIRMED);
-            assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+            assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
                 .get(InstanceModel.STATUS.getName())).as("step 5: judged, it reads running")
                 .isEqualTo(InstanceModel.STATUS_RUNNING);
 

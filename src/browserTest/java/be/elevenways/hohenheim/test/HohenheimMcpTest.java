@@ -32,10 +32,8 @@ import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
-import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpDescribeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -50,7 +48,6 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.RecordGrants;
-import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.data.RecordSource;
@@ -73,12 +70,8 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
-import be.elevenways.zenit.server.operation.OperationPipeline;
-import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRunOperations;
-import be.elevenways.zenit.server.operation.RecordCodeOperations;
 import be.elevenways.zenit.server.operation.RecordCodes;
-import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.TestAccessContexts;
@@ -103,6 +96,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.ApiSupport.user;
+import static be.elevenways.hohenheim.test.FixtureRows.site;
+import static be.elevenways.hohenheim.test.McpCalls.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -115,8 +110,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @since  0.1.0
  */
 public class HohenheimMcpTest extends HohenheimHttpTestBase {
-
-    private static final String PREFIX = "mcp-journey-";
 
     /** A secret of the customer's app, long enough to be masked wherever the app prints it. */
     private static final String SECRET = "hh-mcp-secret-7c1e9a5b";
@@ -1916,11 +1909,11 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer guarded = admin.call("protected_path_set", Map.of("site", siteCode, "path",
                 guardedPath, "networks", List.of("10.1.0.0/16")));
             assertThat(guarded.error()).as("step 8: " + guarded.text()).isFalse();
-            String guardedCode = HohenheimAppPartToolsTest.codeIn(guarded.text(), "PP");
+            String guardedCode = McpCalls.codeIn(guarded.text(), "PP");
             McpHttpSession.Answer moved = admin.call("path_redirect_set", Map.of("site", siteCode, "from_path",
                 guardedPath + "-old", "target_url", "/new"));
             assertThat(moved.error()).as("step 8: " + moved.text()).isFalse();
-            String movedCode = HohenheimAppPartToolsTest.codeIn(moved.text(), "RD");
+            String movedCode = McpCalls.codeIn(moved.text(), "RD");
             String pathsList = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.PROTECTED_PATHS).toUrl();
             String redirectsList = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.REDIRECTS).toUrl();
             String sitePaths = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SITES, siteId,
@@ -1955,8 +1948,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(rendered(adminGet(sitePaths).body())).as("step 8: and in the panel").contains(guardedPath);
             assertThat(rendered(adminGet(siteRedirects).body())).contains(guardedPath + "-old");
             // The path, its unshared list and the redirect go before the site does, as a person removes them.
-            Integer guardedList = HohenheimAppPartToolsTest.row(ProtectedPathModel.MODEL_ID,
-                HohenheimAppPartToolsTest.keyOf(ProtectedPathModel.MODEL_ID, guardedCode))
+            Integer guardedList = FixtureRows.row(ProtectedPathModel.MODEL_ID,
+                McpCalls.keyOf(ProtectedPathModel.MODEL_ID, guardedCode))
                 .get(ProtectedPathModel.ACCESS_LIST_ID);
             assertThat(admin.call("delete", Map.of("code", guardedCode)).error()).as("step 8: path deleted").isFalse();
             assertThat(admin.call("delete", Map.of("code", movedCode)).error()).as("step 8: redirect deleted")
@@ -2364,22 +2357,6 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         return runs.save(row).get(OperationRunModel.ID);
     }
 
-    /**
-     * A session of a key the account mints from the "Hohenheim assistant" preset, as its API keys page does, holding
-     * the scopes named beside it too ("Choose access myself" beside the preset).
-     */
-    public static McpHttpSession presetSession(McpHostServer server, URI endpoint, UUID accountId, String name,
-                                               String... extraScopes) {
-        AccessContext account = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(accountId, name)));
-        CredentialPresets.Preset preset = server.credentialPreset(account);
-        assertThat(preset).as(name + " is offered the preset").isNotNull();
-        List<String> scopes = new ArrayList<>(ApiKeyService.presetScopes(account, preset));
-        assertThat(scopes).as("the preset admits the server").contains(McpScopes.server("hohenheim"));
-        scopes.addAll(List.of(extraScopes));
-        String key = ApiKeyService.create(account, accountId, PREFIX + letters(), scopes, null).plaintext();
-        return McpHttpSession.open(endpoint, bearer(key));
-    }
-
     /** @return the code of the run a background tool's call started on the app, as its answer names it */
     private static String startedRun(McpHttpSession session, String tool, String appCode, String step) {
         McpHttpSession.Answer started = session.call(tool, Map.of("code", appCode));
@@ -2390,47 +2367,11 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         return run.group();
     }
 
-    /** @return what the run's read tool tells of the run once it is no longer running */
-    static McpHttpSession.Answer followed(McpHttpSession session, String run, String step) {
-        String read = Objects.requireNonNull(OperationRunOperations.READ.assistantName());
-        String running = "status: " + OperationRunStatus.RUNNING.storageKey();
-        McpHttpSession.Answer ended = Poll.value(step + ": " + run + " ends", Duration.ofSeconds(20),
-            Duration.ofMillis(50), () -> {
-                McpHttpSession.Answer answer = session.call(read, Map.of("code", run));
-                return answer.text().contains(running) ? null : answer;
-            });
-        assertThat(ended.error()).as(step + ": " + ended.text()).isFalse();
-        return ended;
-    }
-
     /** Waits on the release engine's drains and the background pool, so a deploy is not refused as one under way. */
     private static void settle(String step) {
         assertThat(ReleaseEngine.awaitDrainsIdle(Duration.ofSeconds(20))).as(step + ": the drains settled").isTrue();
         assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20))).as(step + ": the background settled")
             .isTrue();
-    }
-
-    public static String code(Identifier model, int id, AccessContext reader) {
-        String code = RecordCodes.codes(model, List.of(String.valueOf(id)), reader).get(String.valueOf(id));
-        assertThat(code).as(model + " " + id + " has a code").isNotNull();
-        return code;
-    }
-
-    /** @return what a read of the record by its code says beside its fields, line name to value, as a tool's read */
-    public static Map<String, String> readLines(Identifier model, int id, AccessContext reader) {
-        RecordCodeOperations.Reading reading = OperationPipeline.invoke(OperationRequest.of(RecordCodeOperations.READ,
-                CmsPlacementSurface.ADMIN_ACTION).caller(reader)
-            .form(Map.of("ids", List.of(code(model, id, reader))))).value();
-        Map<String, String> lines = new LinkedHashMap<>();
-        for (RecordReadLines.Line line : reading.records().getFirst().lines()) {
-            lines.put(line.name(), line.value());
-        }
-        return lines;
-    }
-
-    /** @return letters alone, so a name says no number an answer could be suspected of */
-    public static String letters() {
-        return UUID.randomUUID().toString().replaceAll("[^a-f]", "");
     }
 
     /** An authored app of the fake image that declares no console contract, so its log is read, never streamed. */
@@ -2478,24 +2419,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             .orderBy(ReleaseOperationModel.ID, SortOrder.DESC).first();
     }
 
-    private static String[] bearer(String key) {
-        return new String[] {"Authorization", "Bearer " + key};
-    }
-
     private static boolean enabled(int siteId) {
         return Boolean.TRUE.equals(Models.get(SiteModel.class).find().noCache().where(SiteModel.ID.eq(siteId))
             .first().get(SiteModel.ENABLED));
-    }
-
-    static int site(String name) {
-        Row row = Models.get(SiteModel.class).createEmptyRow();
-        row.set(SiteModel.NAME, name);
-        row.set(SiteModel.SLUG, name);
-        row.set(SiteModel.UPSTREAM_KIND, "hohenheim:static");
-        row.set(SiteModel.ENABLED, true);
-        row.set(SiteModel.STATUS, SiteModel.STATUS_ACTIVE);
-        row.set(SiteModel.SETTINGS, new LinkedHashMap<>(Map.of("root_path", "/tmp/" + name)));
-        Models.get(SiteModel.class).save(row);
-        return row.get(SiteModel.ID);
     }
 }

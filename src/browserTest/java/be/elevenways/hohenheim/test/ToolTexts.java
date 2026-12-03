@@ -13,18 +13,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author Jelle De Loecker
  * @since  0.1.0
  */
-final class ToolTexts {
+public final class ToolTexts {
 
     private ToolTexts() {
     }
 
     /** Fails when the text is a bare microcopy key ("mcp_folder"), which is what a key no catalog holds says. */
-    static void assertWorded(String text, String where) {
+    public static void assertWorded(String text, String where) {
         assertThat(text).as(where + " says words, not a key: " + text).doesNotMatch("[a-z][a-z0-9_.:-]*");
     }
 
     /** @return every description in an input schema, nested entries' and enum members' too */
-    static List<String> descriptions(Object schema) {
+    public static List<String> descriptions(Object schema) {
         List<String> found = new ArrayList<>();
         if (schema instanceof Map<?, ?> map) {
             map.forEach((key, value) -> {

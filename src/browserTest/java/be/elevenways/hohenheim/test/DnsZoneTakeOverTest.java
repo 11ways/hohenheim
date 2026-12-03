@@ -86,7 +86,7 @@ class DnsZoneTakeOverTest extends HohenheimHttpTestBase {
 
     @Test
     void aZoneMovesToTheServerHoldingItsCopyAndEveryNameKeepsItsAnswer() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         String ownerOrigin = "owner-" + tag + ".move.test";
         String copyOrigin = "copy-" + tag + ".move.test";
         // The two halves of one shared transfer key, one per server's peer row.
@@ -120,13 +120,13 @@ class DnsZoneTakeOverTest extends HohenheimHttpTestBase {
         try (HistoryTestSupport.Scope recording = HistoryTestSupport.optionalRecording();
              StubHost relay = StubHost.startSecure("owner-" + tag + ".move.peer.test");
              StubHost gone = StubHost.startSecure("gone-" + tag + ".move.peer.test")) {
-            relay.serveBy(copyPath + "/state", request -> renamed(DnsRecordForwardingTest.relayed(
+            relay.serveBy(copyPath + "/state", request -> renamed(DnsFixtures.relayed(
                 requestTo(ownerPath + "/state").header("Authorization", "Bearer " + peerKey).GET()),
                 ownerOrigin, copyOrigin, ownerKey, takerKey));
             relay.serveBy(copyPath + "/hand-over", request -> {
                 serve(source, copyOrigin, ownerOrigin, servedBump.get() - 1);
                 Map<String, String> form = DnsFixtures.formFields(request.body());
-                return renamed(DnsRecordForwardingTest.relayed(requestTo(ownerPath + "/hand-over")
+                return renamed(DnsFixtures.relayed(requestTo(ownerPath + "/hand-over")
                     .header("Authorization", "Bearer " + peerKey)
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(ApiSupport.form("key_name", ownerKey,
@@ -147,15 +147,15 @@ class DnsZoneTakeOverTest extends HohenheimHttpTestBase {
             DnsZoneStore.INSTANCE.putSecondarySnapshot(DnsZoneStore.snapshotFromTransfer(copyZone, copyOrigin,
                 renamed(Objects.requireNonNull(DnsZoneStore.INSTANCE.getZone(ownerOrigin)), ownerOrigin, copyOrigin,
                     0)));
-            String copyCode = HohenheimMcpTest.code(DnsZoneModel.MODEL_ID, copyZone, TenantConduits.operator());
-            McpHttpSession operator = HohenheimMcpTest.presetSession(server, endpoint, admin.get(UserModel.ID),
+            String copyCode = McpCalls.code(DnsZoneModel.MODEL_ID, copyZone, TenantConduits.operator());
+            McpHttpSession operator = McpCalls.presetSession(server, endpoint, admin.get(UserModel.ID),
                 "Test Admin");
 
             // 1. Refusals, each in its own words, nothing changed: someone who is no administrator, a primary zone,
             //    a copy behind the owner, a signed zone, an owner not listing this server, an owner unable to call
             //    back, records tied to the owner, an older owner, an owner that cannot be reached.
             UUID customerId = ApiSupport.user("dns-move-" + tag + "@move.test", "Move Customer");
-            McpHttpSession customer = HohenheimMcpTest.presetSession(server, endpoint, customerId, "Move Customer");
+            McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId, "Move Customer");
             assertRefused(customer.call("domain_take_over", Map.of("dns_zone", copyCode)), "step 1a", null);
             assertRefused(operator.call("domain_take_over", Map.of("dns_zone", ownerOrigin)), "step 1b", null);
             setSerial(ownerZone, serial + 5);
@@ -188,7 +188,7 @@ class DnsZoneTakeOverTest extends HohenheimHttpTestBase {
             assertRefused(take(operator, copyCode), "step 1i", "could not be asked");
             owner.set(DnsPeerModel.BASE_URL, relayUrl);
             Models.get(DnsPeerModel.class).save(owner);
-            relay.serveBy(copyPath + "/state", request -> renamed(DnsRecordForwardingTest.relayed(
+            relay.serveBy(copyPath + "/state", request -> renamed(DnsFixtures.relayed(
                 requestTo(ownerPath + "/state").header("Authorization", "Bearer " + peerKey).GET()),
                 ownerOrigin, copyOrigin, ownerKey, takerKey));
             assertUnmoved(copyZone, copyOrigin, ownerZone, ownerRows, serial, "step 1");
@@ -263,7 +263,7 @@ class DnsZoneTakeOverTest extends HohenheimHttpTestBase {
 
     @Test
     void aDynamicUpdateForACopiedZoneIsSentToTheServerKeepingIt() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         String origin = "dyn-" + tag + ".move.test";
         String token = DynamicDnsService.mintToken();
         try (StubHost relay = StubHost.startSecure("dyn-" + tag + ".move.peer.test")) {

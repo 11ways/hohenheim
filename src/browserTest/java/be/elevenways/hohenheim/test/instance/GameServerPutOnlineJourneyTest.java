@@ -7,7 +7,6 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
-import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
@@ -15,7 +14,6 @@ import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.host.StorageAreas;
-import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
@@ -42,6 +40,7 @@ import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
@@ -73,10 +72,10 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.DnsFixtures;
 import be.elevenways.hohenheim.test.HardDeletes;
-import be.elevenways.hohenheim.test.HohenheimMcpTest;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
@@ -149,6 +148,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static be.elevenways.hohenheim.test.instance.GameAppRows.packagedApp;
+import static be.elevenways.hohenheim.test.instance.GameAppRows.running;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
@@ -311,7 +312,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         //    start in place, which is what an operator finds on a host whose daemon refuses the start.
         String gameAddress = "mc." + ORIGIN;
         Map<String, Object> form = serviceForm(PREFIX + "survival", "", gameAddress);
-        OperationRun run = PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+        OperationRun run = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                 OperationRequest.of(PutOnline.PUT_SERVICE_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(operator).subjects(List.of(minecraft)).form(form))),
             operator, "step 3");
@@ -555,7 +556,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             });
             assertThat(daemon.hasVolume(named)).as("step 2: its named volume stays").isTrue();
             String appCode = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(appId));
-            assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator())
+            assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator())
                     .get(InstanceOperationHandlers.MUST_MOVE))
                 .as("step 2: THE ASSERTION (P1), its read says it moves first, its volume and by which call")
                 .contains("data").contains("volume_move code=" + appCode);
@@ -764,7 +765,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .as("step 4: its folder is on its host").isTrue();
             assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(appId)))
                 .as("step 4: its settings keep no named volume").doesNotContainKey(NamedVolumeSettings.KEY);
-            assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator()))
+            assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator()))
                 .as("step 4: moved, its read no longer says it moves")
                 .doesNotContainKey(InstanceOperationHandlers.MUST_MOVE);
 
@@ -795,7 +796,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             assertThat(files.exists("/config/paper.yml")).as("step 5b: emptied on purpose, it stays empty").isFalse();
             // (P4) Its read lists each folder by its code: where it is mounted and that it has no size limit; the
             //      folder's own read says whose it is, and the same.
-            Map<String, String> appRead = HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId,
+            Map<String, String> appRead = McpCalls.readLines(InstanceModel.MODEL_ID, appId,
                 TenantConduits.operator());
             Row configRow = volumeNamed(appId, "config");
             String configCode = RecordCodes.codeUnjudged(InstanceVolumeModel.MODEL_ID,
@@ -805,7 +806,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .as("step 5b: THE ASSERTION (P4), each folder in its app's read")
                 .allSatisfy(line -> assertThat(line).startsWith("VO").contains("no limit"))
                 .anySatisfy(line -> assertThat(line).startsWith(configCode + ",").contains("/config"));
-            Map<String, String> folderRead = HohenheimMcpTest.readLines(InstanceVolumeModel.MODEL_ID,
+            Map<String, String> folderRead = McpCalls.readLines(InstanceVolumeModel.MODEL_ID,
                 configRow.get(InstanceVolumeModel.ID), TenantConduits.operator());
             assertThat(String.valueOf(folderRead.get("app")))
                 .as("step 5b: THE ASSERTION (P4), the folder's read: its app")
@@ -944,7 +945,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             Row gameHost = Models.get(HostModel.class).findById(hostId);
             int fastArea = HostFixtures.plantArea(hostId, "Fast", FAST_AREA, HostFixtures.xfs());
             try {
-                Map<String, String> serverRead = HohenheimMcpTest.readLines(HostModel.MODEL_ID, hostId,
+                Map<String, String> serverRead = McpCalls.readLines(HostModel.MODEL_ID, hostId,
                     TenantConduits.operator());
                 assertThat(List.of(String.valueOf(serverRead.get(StorageAreas.READ_LINE + VolumeBackends.volumeRoot())),
                         String.valueOf(serverRead.get(StorageAreas.READ_LINE + FAST_AREA))))
@@ -964,7 +965,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     Map.of("area", "standard", "name", "Snapshot")));
                 assertThat(List.of(((Violations) taken).all().getFirst().message().key(),
                         ((Violations) nested).all().getFirst().message().key(), renamed,
-                        String.valueOf(HohenheimMcpTest.readLines(HostModel.MODEL_ID, hostId, TenantConduits.operator())
+                        String.valueOf(McpCalls.readLines(HostModel.MODEL_ID, hostId, TenantConduits.operator())
                             .get(StorageAreas.READ_LINE + VolumeBackends.volumeRoot()))))
                     .as("step 5h: a taken name and an area inside an area refused; the first area renamed")
                     .satisfiesExactly(
@@ -1077,7 +1078,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .contains("to the Fast area (" + FAST_AREA + ")").contains("checked")
                     .doesNotContain("kept snapshot");
                 new InstanceSnapshots().delete(strandedSnapshot);
-                assertThat(String.valueOf(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId,
+                assertThat(String.valueOf(McpCalls.readLines(InstanceModel.MODEL_ID, appId,
                         TenantConduits.operator()).get("volume data")))
                     .as("step 5j: its read names the area, and that it lacks the snapshots its kind asks")
                     .contains("the Fast area (" + FAST_AREA + ")").contains("XFS project quota")
@@ -1230,7 +1231,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             int kept = legacyEngine(keptDatabase);
             // (R14 P3) A dedicated database's read says it moves first, by its own code, and its status.
             int keptDatabaseId = keptDatabase.get(DatabaseModel.ID);
-            Map<String, String> databaseRead = HohenheimMcpTest.readLines(DatabaseModel.MODEL_ID, keptDatabaseId,
+            Map<String, String> databaseRead = McpCalls.readLines(DatabaseModel.MODEL_ID, keptDatabaseId,
                 TenantConduits.operator());
             assertThat(String.valueOf(databaseRead.get(InstanceOperationHandlers.MUST_MOVE)))
                 .as("step 8: THE ASSERTION (P3), its read says it moves first, by its own code")
@@ -1290,7 +1291,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 () -> daemon.isRunning(engineHandle) && InstanceModel.STATUS_RUNNING.equals(statusOf(serverEngine)));
             assertThat(daemon.callCount("create:" + engineHandle))
                 .as("step 9a: THE ASSERTION (U2), back on its own container").isEqualTo(engineCreates);
-            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+            assertThat(McpCalls.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
                     .get(DatabaseParts.STATUS_LINE))
                 .as("step 9a: its read says it runs")
                 .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("running")));
@@ -1317,7 +1318,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(serverEngine))
                 .assign(InstanceModel.STATUS_OBSERVED_AT, before).assign(InstanceModel.UPDATED_AT, before)
                 .assign(InstanceModel.STARTED_AT, before).updateAll();
-            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+            assertThat(McpCalls.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
                     .get(DatabaseParts.STATUS_LINE))
                 .as("step 9a: THE ASSERTION, unchecked since this controller started, its read says it is coming back")
                 .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("coming_back")))
@@ -1326,12 +1327,12 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             new InstanceStatusReconciler().reconcile(serverEngine);
             Poll.until("the refused restart of the gone engine is recorded", Duration.ofSeconds(15),
                 () -> InstanceModel.STATUS_ERROR.equals(statusOf(serverEngine)));
-            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator()))
+            assertThat(McpCalls.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator()))
                 .as("step 9a: THE ASSERTION (U2), its read says it is down after an error, and that it moves first")
                 .hasEntrySatisfying(DatabaseParts.STATUS_LINE, status -> assertThat(status)
                     .startsWith(MicrocopyText.say(HohenheimMicrocopy.DATABASE_STATUS.of("stopped_after_error"))))
                 .containsKey(InstanceOperationHandlers.MUST_MOVE);
-            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+            assertThat(McpCalls.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
                     .get(InstanceOperationHandlers.MUST_MOVE))
                 .as("step 9: THE ASSERTION (P1), its read says it moves first, by its own code")
                 .contains("volume_move code=" + serverCode).doesNotContainPattern("AP\\d");
@@ -1383,7 +1384,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .as("step 9: THE ASSERTION (R10 Q4), moved, its failed status and its stale reason are gone; red on"
                     + " eb5e8894")
                 .containsExactly(DatabaseModel.STATUS_ACTIVE, "null");
-            assertThat(HohenheimMcpTest.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
+            assertThat(McpCalls.readLines(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator())
                     .get("volume " + DatabaseContainerKind.DATA_FOLDER))
                 .as("step 9: THE ASSERTION (P4), moved, its read shows its folder and that it is overwritten in place")
                 .contains(POSTGRES_DATA).contains("in place").doesNotContainPattern("VO\\d");
@@ -1586,7 +1587,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         // 2. Put online leaving them as they open: the app holds the answers, the defaults, as its variables, and no
         //    environment row repeats them.
         String gameAddress = "heliodor." + ORIGIN;
-        PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+        RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                 OperationRequest.of(PutOnline.PUT_SERVICE_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(operator).subjects(List.of(minecraft))
                     .form(serviceForm(PREFIX + "heliodor", "", gameAddress)))),
@@ -2124,7 +2125,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 assertThat(backedUp.told().stream().map(MicrocopyText::say).toList())
                     .as("step 3d: the backup's answer says how it was held still")
                     .contains("Its saving was paused for the snapshot, then resumed; it kept running.");
-                assertThat(HohenheimMcpTest.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator())
+                assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, appId, TenantConduits.operator())
                         .get("backups taken"))
                     .as("step 3d: its read says how its backups are taken, in its package's lines")
                     .contains("pause its saving").contains("save-off, save-all flush").contains("save-on");
@@ -2686,34 +2687,6 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         return row.get(InstanceTemplateModel.ID);
     }
 
-    /**
-     * A running app on this machine whose ports are the fake server's, asked with the secret its variable holds:
-     * made from the template when one is named, else carrying its own package.
-     */
-    public static int packagedApp(String name, Integer templateId, String ownPackage, FakeMinecraftServer server,
-                                  String passwordVariable) {
-        Row row = Models.get(InstanceModel.class).createEmptyRow();
-        row.set(InstanceModel.NAME, name);
-        row.set(InstanceModel.KIND, "hohenheim:docker_container");
-        Map<String, Object> settings = new LinkedHashMap<>();
-        settings.put("image", "itzg/minecraft-server");
-        settings.put(InstanceKindFields.PLAY_PAGE, true);
-        settings.put(PublishedPort.FIELD, Map.of(
-            "game", server.port() + ":25565/" + PublishedPort.TCP,
-            "rcon", PublishedPort.LOOPBACK + ":" + server.rconPort() + ":25575/" + PublishedPort.TCP));
-        if (ownPackage != null) {
-            settings.put(GamePackages.SETTING, ownPackage);
-        }
-        row.set(InstanceModel.SETTINGS, settings);
-        row.set(InstanceModel.TEMPLATE_ID, templateId);
-        row.set(InstanceModel.HOST_ID, HostModel.localHostId());
-        Models.get(InstanceModel.class).save(row);
-        int id = row.get(InstanceModel.ID);
-        new InstanceVariables().setValue(id, null, passwordVariable, VariableKind.SECRET.token(), "rcon-g2-secret");
-        running(id, InstanceModel.STATUS_RUNNING);
-        return id;
-    }
-
     /** @return the names of the copies a folder move held of a folder that are still beside it */
     private static List<String> heldCopies(FakeHostVolumes volumes, String hostPath) throws IOException {
         Path folder = volumes.directoryOf(PREFIX + "host", hostPath);
@@ -2724,21 +2697,6 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             return siblings.map(path -> path.getFileName().toString())
                 .filter(name -> name.startsWith(folder.getFileName() + "@move-")).toList();
         }
-    }
-
-    /**
-     * Sets the stored status the page reads, as a sweep that saw it would, and when it started: running for 2h46m,
-     * starting for 38 seconds.
-     */
-    public static void running(int instanceId, String status) {
-        var update = Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
-            .assign(InstanceModel.STATUS, status);
-        if (InstanceModel.STATUS_RUNNING.equals(status)) {
-            update = update.assign(InstanceModel.STARTED_AT, Now.instant().minusSeconds(2 * 3600 + 46 * 60));
-        } else if (InstanceModel.STATUS_STARTING.equals(status)) {
-            update = update.assign(InstanceModel.STARTED_AT, Now.instant().minusSeconds(38));
-        }
-        update.updateAll();
     }
 
     /** @return the opening tag of the drawn button of an operation, empty when the page draws none */
@@ -2971,7 +2929,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
         // 2. A free port the operator chooses is claimed and published as chosen; without a game address that step
         //    is skipped.
         int chosen = FreePorts.tcpAndUdp();
-        OperationRun run = PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+        OperationRun run = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                 OperationRequest.of(PutOnline.PUT_SERVICE_ONLINE, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
                     .subjects(List.of(minecraft)).form(serviceForm(PREFIX + "creative", String.valueOf(chosen), "")))),
             operator, "step 2");
@@ -3160,7 +3118,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
 
         // 4. One run with a game port, a query port and a game address: app, ports and game address done.
         String gameAddress = "svc." + ORIGIN;
-        OperationRun run = PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+        OperationRun run = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                 OperationRequest.of(PutOnline.PUT_WORKLOAD_SERVICE_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(operator).form(imageServiceForm(PREFIX + "image-service", Map.of(),
                         List.of(portRow("game", "25565", "tcp"), portRow("query", "25565", "udp")), gameAddress)))),
@@ -3281,7 +3239,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .isEqualTo(WorkloadIsolation.VIRTUAL_MACHINE.token());
 
                 // 3. One run with a game port and a game address: app, ports and game address done, and started.
-                OperationRun run = PutOnlineJourneyTest.ended(PutOnlineJourneyTest.runOf(OperationPipeline.invoke(
+                OperationRun run = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(
                         OperationRequest.of(PutOnline.PUT_WORKLOAD_SERVICE_ONLINE, CmsPlacementSurface.ADMIN_ACTION)
                             .caller(operator).form(form))),
                     operator, "step 3");

@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
@@ -194,7 +195,7 @@ class ReleasesTabJourneyTest extends HohenheimTestBase {
             long runId = runs.get(0).id();
             assertThat(landingOf(started)).as("step 5b: on the Deploys tab, naming that run")
                 .endsWith("/admin/instances/" + shop + "/page/" + HohenheimSlugs.Tab.DEPLOYMENTS + "?run=" + runId);
-            assertThat(PutOnlineJourneyTest.ended(runId, operator, "step 5b").status())
+            assertThat(RunWaits.ended(runId, operator, "step 5b").status())
                 .as("step 5b: and it ended on its own").isNotEqualTo(OperationRunStatus.RUNNING);
             assertThat(adminGet(partUrl(shop)).statusCode()).as("step 5b: the part re-reads after the run")
                 .isEqualTo(200);

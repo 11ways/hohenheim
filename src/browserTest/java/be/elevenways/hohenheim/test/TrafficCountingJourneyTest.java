@@ -59,6 +59,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
+import static be.elevenways.hohenheim.test.TrafficFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -75,8 +76,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
 
-    private static final Duration WAIT = Duration.ofSeconds(15);
-
     /** A request answered at normal speed: the proxy's own work is milliseconds, so a second means it waited. */
     private static final Duration PROMPT = Duration.ofSeconds(1);
 
@@ -86,7 +85,7 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
 
     @Test
     void everyAnswerOfASiteIsCountedOnceAndReadByTool() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         Instant began = Now.instant();
         try {
@@ -157,11 +156,11 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
             // 4. An administrator reads it by tool: the totals, the steps and a top table.
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             AccessContext operator = TenantConduits.operator();
-            String servedCode = HohenheimMcpTest.code(SiteModel.MODEL_ID, served, operator);
-            String guardedCode = HohenheimMcpTest.code(SiteModel.MODEL_ID, guarded, operator);
+            String servedCode = McpCalls.code(SiteModel.MODEL_ID, served, operator);
+            String guardedCode = McpCalls.code(SiteModel.MODEL_ID, guarded, operator);
             McpHttpSession.Answer day = admin.call("traffic_read", Map.of("site", servedCode));
             assertThat(day.error()).as("step 4: " + day.text()).isFalse();
             assertThat(day.text()).as("step 4: the day's totals").contains("requests: 4;")
@@ -180,7 +179,7 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
             assertThat(admin.call("traffic_read", Map.of("site", servedCode, "top", "visitors")).text())
                 .as("step 4: the visitors in full").contains("127.0.0.1");
             McpHttpSession.Answer none = admin.call("traffic_read", Map.of("site",
-                HohenheimMcpTest.code(SiteModel.MODEL_ID, quiet, operator)));
+                McpCalls.code(SiteModel.MODEL_ID, quiet, operator)));
             assertThat(none.text()).as("step 4: a span without a request says so in one line")
                 .contains("steps: none, no requests in this span").doesNotContain("steps, each");
             McpHttpSession.Answer everySite = admin.call("traffic_read", Map.of());
@@ -201,7 +200,7 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
             cleanUp.push(() -> Models.get(UserModel.class).delete(customer));
             RecordGrants.grant(GrantSubjectType.USER, customer, SiteModel.MODEL_ID, served,
                 HohenheimCapabilities.MANAGE, true);
-            McpHttpSession own = HohenheimMcpTest.presetSession(server, endpoint, customer, "Traffic customer");
+            McpHttpSession own = McpCalls.presetSession(server, endpoint, customer, "Traffic customer");
             McpHttpSession.Answer his = own.call("traffic_read", Map.of("site", servedCode));
             assertThat(his.error()).as("step 6: " + his.text()).isFalse();
             assertThat(his.text()).as("step 6: his own site").contains("requests: 4;");
@@ -218,7 +217,7 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
 
     @Test
     void countingNeverSlowsARequestAndTheDashboardSaysWhatItCost() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         Instant began = Now.instant();
         try {
@@ -286,7 +285,7 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
 
     @Test
     void aZonesQuestionsAreCountedOnceAndReadByTool() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         Instant began = Now.instant();
         try {
@@ -321,7 +320,7 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
             //    the resolver.
             URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
             McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = HohenheimMcpTest.presetSession(server, endpoint,
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
                 TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             McpHttpSession.Answer asked = admin.call("domain_queries_read", Map.of("dns_zone", origin,
                 "top", "names"));
@@ -341,24 +340,13 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
             assertThat(pages.text()).as("step 3: the refusal names it").contains("top");
             UUID customer = ApiSupport.user("traffic-dns-" + tag + "@hohenheim.local", "Zone customer");
             cleanUp.push(() -> Models.get(UserModel.class).delete(customer));
-            McpHttpSession.Answer his = HohenheimMcpTest.presetSession(server, endpoint, customer, "Zone customer")
+            McpHttpSession.Answer his = McpCalls.presetSession(server, endpoint, customer, "Zone customer")
                 .call("domain_queries_read", Map.of("dns_zone", origin));
             assertThat(his.error()).as("step 3: " + his.text()).isTrue();
             assertThat(his.text()).as("step 3: nothing of it").doesNotContain("questions:");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
-    }
-
-    /** Points the data path, and so the stores, at a folder of the test's own; the stores count again at the end. */
-    static void countUnder(Deque<Runnable> cleanUp, String name) throws Exception {
-        String dataPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
-        cleanUp.push(() -> {
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, dataPath);
-            HohenheimTraffic.start();
-        });
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH,
-            Files.createTempDirectory("hh-traffic-" + name).toString());
     }
 
     /** @return the access log the proxy writes for this test, switched on */
@@ -409,7 +397,7 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
 
     /** A redirect of the site from the path to its root, answered before the upstream. */
     private static void redirect(Deque<Runnable> cleanUp, int siteId, String from) {
-        int id = HohenheimDataToolsTest.record(SiteRedirectModel.class, cleanUp, row -> {
+        int id = FixtureRows.record(SiteRedirectModel.class, cleanUp, row -> {
             row.set(SiteRedirectModel.SITE_ID, siteId);
             row.set(SiteRedirectModel.FROM_PATH, from);
             row.set(SiteRedirectModel.MATCH, SiteRedirectModel.MATCH_EXACT);
@@ -420,11 +408,11 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
 
     /** An access list on the site that every address of this machine fails. */
     private static void refuseThisMachine(Deque<Runnable> cleanUp, int siteId) {
-        int list = HohenheimDataToolsTest.record(AccessListModel.class, cleanUp, row -> {
+        int list = FixtureRows.record(AccessListModel.class, cleanUp, row -> {
             row.set(AccessListModel.NAME, "Traffic refusal " + siteId);
             row.set(AccessListModel.SATISFY, AccessListModel.SATISFY_ALL);
         });
-        HohenheimDataToolsTest.record(AccessRuleModel.class, cleanUp, row -> {
+        FixtureRows.record(AccessRuleModel.class, cleanUp, row -> {
             row.set(AccessRuleModel.ACCESS_LIST_ID, list);
             row.set(AccessRuleModel.TYPE, AccessRuleModel.TYPE_IP_DENY);
             row.set(AccessRuleModel.DATA, new LinkedHashMap<>(Map.of("network", "127.0.0.0/8")));
@@ -452,20 +440,6 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
         System.out.println("TRAFFIC " + step + ": answered in " + elapsed.toMillis() + " ms");
         assertThat(answer).as(step + ": answered").contains(" 200 ");
         assertThat(elapsed).as(step + ": at normal speed").isLessThan(PROMPT);
-    }
-
-    /** @return the source's totals since the test began, once they hold at least this many requests */
-    static TrafficTotals counted(String source, long requests, Instant began) {
-        return Poll.value(source + " counts " + requests, WAIT, () -> {
-            TrafficTotals read = totalsOf(HohenheimTraffic.Counted.WEB, source, began);
-            return read.requests() >= requests ? read : null;
-        });
-    }
-
-    static TrafficTotals totalsOf(HohenheimTraffic.Counted counted, String source, Instant began) {
-        TrafficStore store = Objects.requireNonNull(HohenheimTraffic.store(counted), "the stores count");
-        return store.reader().totals(TrafficQuery.of(source, began.minusSeconds(60), Now.instant().plusSeconds(60),
-            TrafficGranularity.MINUTE));
     }
 
     /** @return how often the name nobody serves was asked, from the unserved source's table of names */

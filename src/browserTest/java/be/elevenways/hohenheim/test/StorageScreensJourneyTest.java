@@ -417,10 +417,10 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
      */
     @Test
     void storagesStoredBeforeTheRoundReadWithTheirRealValues() throws Exception {
-        String tag = HohenheimMcpTest.letters();
+        String tag = McpCalls.letters();
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        McpHttpSession admin = HohenheimMcpTest.presetSession(mcp, endpoint,
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint,
             TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
         SftpTestServer server = SftpTestServer.shared();
         Integer hostId = null;
@@ -434,7 +434,7 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             assertThat(String.join("", StackServiceSecretsTest.rawColumn(
                 "SELECT settings FROM backup_targets WHERE id = ?", diskId))).as("step 1: stored in the former shape")
                 .contains("\"path\"").doesNotContain("\"folder\"");
-            String diskCode = HohenheimMcpTest.code(BackupTargetModel.MODEL_ID, diskId, TenantConduits.operator());
+            String diskCode = McpCalls.code(BackupTargetModel.MODEL_ID, diskId, TenantConduits.operator());
             assertThat(admin.call("read", Map.of("codes", List.of(diskCode))).text()).as("step 1: the read tool")
                 .contains(folder.toString()).doesNotContain("Folder: not set");
             Row found = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(diskId), "step 1");
@@ -466,7 +466,7 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             String pin = "ssh-ed25519 " + server.hostKey("ssh-ed25519");
             String clientKey = Objects.requireNonNull(Objects.requireNonNull(Models.get(HostModel.class)
                 .findById(hostId)).get(HostTrustSlot.SSH.clientPrivate()), "step 3: the host's client key");
-            String boxCode = HohenheimMcpTest.code(BackupTargetModel.MODEL_ID, boxId, TenantConduits.operator());
+            String boxCode = McpCalls.code(BackupTargetModel.MODEL_ID, boxId, TenantConduits.operator());
             String read = admin.call("read", Map.of("codes", List.of(boxCode))).text();
             assertThat(read).as("step 3: the read tool").contains(SftpTestServer.HOST, boxFolder, SftpTestServer.USER,
                 server.hostKey("ssh-ed25519")).doesNotContain("Host: not set").doesNotContain(clientKey);
