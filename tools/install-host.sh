@@ -37,6 +37,7 @@ SWAP_SIZE=""
 WITH_DOCKER="no"
 DRY_RUN="no"
 HELPER_ONLY="no"
+INCUS_POOLS=()
 
 ROLE_NAMES="proxy dns firewall stacks databases instances"
 role_proxy="false"; role_dns="false"; role_firewall="false"
@@ -108,6 +109,16 @@ Options:
   --volume-root-size <GB>   instead make the volume root a btrfs LOOP FILE of this size
                             on this host's own disk (at --volume-root): for trying
                             Hohenheim out, not for production
+  --incus-pool [<name>=]<place>
+                            run Incus guests here (system containers, VMs, workspaces): installs
+                            Incus from the Zabbly stable repo, makes this storage pool, a managed
+                            bridge (incusbr0) and gives the service user its unix socket. Implies
+                            the instances role. Repeatable; the first may leave its name out (it is
+                            then "default") and becomes the default profile's root pool. <place> is
+                            an existing ZFS pool or dataset (tank, tank/incus), a directory on a
+                            btrfs filesystem (a subvolume is made there) or a plain directory; it
+                            must be empty. A pool that exists already is never changed or re-made,
+                            so a re-run touches no pool that holds guests
   --sftp                    switch SFTP for app files on (hohenheim.sftp.enabled in a
                             freshly seeded local.dry); otherwise it is off
   --swap <size>             create a swapfile of this size (e.g. 2G) with vm.swappiness=10
@@ -145,6 +156,7 @@ while [ $# -gt 0 ]; do
         --volume-root-size) VOLUME_ROOT_GB="${2:-}"; shift 2 ;;
         --volume-root) VOLUME_ROOT_DIR="${2:-}"; VOLUME_ROOT_GIVEN="yes"; shift 2 ;;
         --area) AREA_DIRS+=("${2:-}"); shift 2 ;;
+        --incus-pool) INCUS_POOLS+=("${2:-}"); shift 2 ;;
         --sftp) SFTP_ON="yes"; shift ;;
         --swap) SWAP_SIZE="${2:-}"; shift 2 ;;
         --panel-port) PANEL_PORT="${2:-}"; shift 2 ;;
@@ -178,6 +190,65 @@ for role in "${requested_roles[@]}"; do
 done
 
 if [ "$role_instances" = "true" ] || [ "$role_databases" = "true" ] || [ "$role_stacks" = "true" ]; then
+    WITH_DOCKER="yes"
+fi
+
+# Each --incus-pool entry, split into its name and its place once: every later step reads these arrays. A pool
+# name is one Incus object name; a place is a plain absolute path or a ZFS pool/dataset name, never quoted into
+# a command line as anything else.
+INCUS_POOL_NAMES=()
+INCUS_POOL_PLACES=()
+INCUS_POOL_DRIVERS=()
+INCUS_POOL_ASKED=()
+for entry in "${INCUS_POOLS[@]}"; do
+    case "$entry" in
+        *=*) pool_name="${entry%%=*}"; pool_place="${entry#*=}" ;;
+        *) pool_name=""; pool_place="$entry" ;;
+    esac
+    if [ -z "$pool_name" ]; then
+        [ "${#INCUS_POOL_NAMES[@]}" -eq 0 ] || fail "--incus-pool $entry names no pool; only the first --incus-pool may leave its name out (it is then \"default\"). Write <name>=<place>."
+        pool_name="default"
+    fi
+    case "$pool_name" in
+        [a-z]*) ;;
+        *) fail "--incus-pool $entry: a pool name starts with a lowercase letter, got '$pool_name'" ;;
+    esac
+    case "$pool_name" in
+        *[!a-z0-9-]*) fail "--incus-pool $entry: a pool name holds only a-z, 0-9 and -, got '$pool_name'" ;;
+    esac
+    for known in "${INCUS_POOL_NAMES[@]}"; do
+        [ "$known" != "$pool_name" ] || fail "--incus-pool names pool '$pool_name' twice"
+    done
+    case "$pool_place" in
+        '') fail "--incus-pool $entry names no place: an existing ZFS pool or dataset, or a directory" ;;
+        /*)
+            case "$pool_place" in
+                *[!A-Za-z0-9._/-]*|*//*|*/|*/./*|*/../*) fail "--incus-pool $entry: '$pool_place' must be a plain absolute path ([A-Za-z0-9._/-])" ;;
+            esac
+            ;;
+        *)
+            case "$pool_place" in
+                [A-Za-z0-9]*) ;;
+                *) fail "--incus-pool $entry: '$pool_place' is neither an absolute path nor a ZFS pool or dataset name" ;;
+            esac
+            case "$pool_place" in
+                *[!A-Za-z0-9._/:-]*|*//*|*/) fail "--incus-pool $entry: '$pool_place' is no ZFS pool or dataset name ([A-Za-z0-9._/:-])" ;;
+            esac
+            ;;
+    esac
+    INCUS_POOL_NAMES+=("$pool_name")
+    INCUS_POOL_ASKED+=("$pool_place")
+    # A path is judged and used as what it resolves to: find does not follow a symlinked start, so a link to a
+    # populated tree would read as empty, and Incus would make the pool where the link points.
+    case "$pool_place" in
+        /*) INCUS_POOL_PLACES+=("$(realpath -m -- "$pool_place")") ;;
+        *) INCUS_POOL_PLACES+=("$pool_place") ;;
+    esac
+done
+# Incus guests are instances to Hohenheim, and their kernel isolation lane is the privileged helper the
+# instances role installs: asking for a pool asks for the role.
+if [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ] && [ "$role_instances" != "true" ]; then
+    role_instances="true"
     WITH_DOCKER="yes"
 fi
 
@@ -336,10 +407,115 @@ if { [ -n "$VOLUME_ROOT_GB" ] || [ "$(fs_type "$VOLUME_ROOT_DIR")" = btrfs ]; } 
         && ! dpkg -s btrfs-progs >/dev/null 2>&1; then
     BTRFS_MISSING="yes"
 fi
+
+# Whether this machine's Incus already holds pool $1; false while Incus is not installed.
+incus_pool_exists() {
+    command -v incus >/dev/null 2>&1 && incus storage show "$1" >/dev/null 2>&1
+}
+# Whether this machine's Incus daemon answers an authenticated read within 30 s.
+incus_answers() {
+    timeout 30 incus query /1.0 >/dev/null 2>&1
+}
+# The nearest existing directory at or above $1, whose filesystem a place not made yet will be on.
+existing_ancestor() {
+    local at="$1"
+    while [ ! -e "$at" ] && [ "$at" != "/" ]; do
+        at="$(dirname "$at")"
+    done
+    printf '%s' "$at"
+}
+INCUS_MISSING="no"
+if [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ] && ! command -v incus >/dev/null 2>&1; then
+    INCUS_MISSING="yes"
+fi
+# AIDEV-NOTE: an installed Incus whose daemon does not answer is started BEFORE anything is judged: every judgement
+# below asks the daemon, and a silent one would read as "no pool yet" and plan a pool over one that exists. A service
+# that runs and still does not answer is refused, as is a daemon that does not answer once started. A dry run cannot
+# start it, so it says the pools are judged once a real run has started it.
+INCUS_UNJUDGED="no"
+if [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ] && [ "$INCUS_MISSING" = "no" ] && ! incus_answers; then
+    if systemctl is-active --quiet incus.service 2>/dev/null; then
+        fail "Incus is installed and incus.service runs, but its daemon does not answer (incus query /1.0); nothing was changed. See: journalctl -u incus -n 80"
+    elif [ "$DRY_RUN" = "yes" ]; then
+        run systemctl start incus.socket incus.service
+        info "Incus is installed but its daemon does not answer: a real run starts it here and judges its pools once it answers"
+        INCUS_UNJUDGED="yes"
+    else
+        info "Incus is installed but its daemon does not answer: starting it before anything is judged"
+        systemctl start incus.socket incus.service \
+            || fail "Incus is installed but its daemon does not answer, and systemctl could not start it; nothing else was changed. See: journalctl -u incus -n 80"
+        # Only the answer below is the verdict: waitready's own failure is said there, in words.
+        incus admin waitready --timeout=60 >/dev/null 2>&1 || true
+        incus_answers \
+            || fail "Incus is installed but its daemon still does not answer after it was started (incus query /1.0); nothing else was changed. See: journalctl -u incus -n 80"
+    fi
+fi
+# AIDEV-NOTE: each pool is judged here, before anything changes, on its RESOLVED place: its driver follows from that
+# place. A pool Incus holds already is kept only when it lies on that place with that driver (section 5b never
+# touches it, which is what makes a re-run safe for a pool with guests); one elsewhere, or one whose source Incus does
+# not say, is refused, never warned about. A place for a pool to make that holds anything is refused, because Incus
+# makes the pool over it.
+for i in "${!INCUS_POOL_NAMES[@]}"; do
+    pool_name="${INCUS_POOL_NAMES[$i]}"
+    pool_place="${INCUS_POOL_PLACES[$i]}"
+    pool_asked="${INCUS_POOL_ASKED[$i]}"
+    pool_said="$pool_place"
+    [ "$pool_asked" = "$pool_place" ] || pool_said="$pool_place (resolved from $pool_asked)"
+    if [ "$INCUS_UNJUDGED" = "yes" ]; then
+        INCUS_POOL_DRIVERS+=("unjudged")
+        continue
+    fi
+    case "$pool_place" in
+        /*) [ "$(fs_type "$(existing_ancestor "$pool_place")")" = btrfs ] && pool_driver="btrfs" || pool_driver="dir" ;;
+        *) pool_driver="zfs" ;;
+    esac
+    if incus_pool_exists "$pool_name"; then
+        found_source="$(incus storage get "$pool_name" source 2>/dev/null)" || found_source=""
+        found_driver="$(incus storage list --format csv --columns nD 2>/dev/null \
+            | awk -F, -v n="$pool_name" '$1 == n {print $2}')" || found_driver=""
+        [ -n "$found_source" ] && [ -n "$found_driver" ] \
+            || fail "--incus-pool $pool_name=$pool_asked: this Incus has pool $pool_name but did not say its source and driver; nothing was changed. See: incus storage show $pool_name"
+        [ "$found_source" = "$pool_place" ] \
+            || fail "--incus-pool $pool_name=$pool_asked: this Incus already has pool $pool_name on $found_source ($found_driver), not on $pool_said; nothing was changed. An existing pool is never moved or made again: name the place it lies on, or another pool name."
+        [ "$found_driver" = "$pool_driver" ] \
+            || fail "--incus-pool $pool_name=$pool_asked: this Incus already has pool $pool_name on $found_source as a $found_driver pool, and that place makes a $pool_driver pool; nothing was changed. An existing pool is never made again: name another pool name, or remove the pool first."
+        INCUS_POOL_DRIVERS+=("kept")
+        continue
+    fi
+    case "$pool_place" in
+        /*)
+            if [ "$pool_driver" = btrfs ]; then
+                # A subvolume's root is inode 256 on btrfs; a plain directory there would give the pool no
+                # snapshot of its own, so it is refused rather than used.
+                if [ -e "$pool_place" ] && [ "$(stat -c %i "$pool_place" 2>/dev/null)" != 256 ]; then
+                    fail "--incus-pool $pool_name=$pool_said is a directory on btrfs but no subvolume; nothing was changed. Remove it (rmdir $pool_place) so this script makes a subvolume there, or name another place."
+                fi
+                [ -e "$pool_place" ] || dpkg -s btrfs-progs >/dev/null 2>&1 || BTRFS_MISSING="yes"
+            fi
+            if [ -e "$pool_place" ]; then
+                [ -d "$pool_place" ] || fail "--incus-pool $pool_name=$pool_said is not a directory; nothing was changed."
+                [ -z "$(find "$pool_place" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ] \
+                    || fail "--incus-pool $pool_name=$pool_said is not empty; nothing was changed. Incus makes a pool only on an empty place: name an empty or absent directory."
+            fi
+            ;;
+        *)
+            command -v zpool >/dev/null 2>&1 \
+                || fail "--incus-pool $pool_name=$pool_place names a ZFS pool or dataset, but this machine has no ZFS tools; nothing was changed. Install zfsutils-linux and import the pool, or name a directory."
+            zpool list -H -o name "${pool_place%%/*}" >/dev/null 2>&1 \
+                || fail "--incus-pool $pool_name=$pool_place: ZFS pool ${pool_place%%/*} is not imported on this machine; nothing was changed. Import it (zpool import ${pool_place%%/*}) and run this again."
+            if zfs list -H -o name "$pool_place" >/dev/null 2>&1 \
+                    && [ "$(zfs list -H -o name -r -d 1 "$pool_place" | wc -l)" -gt 1 ]; then
+                fail "--incus-pool $pool_name=$pool_place holds datasets already; nothing was changed. Incus makes a pool only on an empty dataset: name a new one (such as $pool_place/incus), which Incus creates."
+            fi
+            ;;
+    esac
+    INCUS_POOL_DRIVERS+=("$pool_driver")
+done
 TO_INSTALL="$BASE_MISSING"
 [ -n "$JAVA_BIN" ] || TO_INSTALL="$TO_INSTALL temurin-$JAVA_MAJOR-jre"
 [ "$DOCKER_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL docker-ce"
 [ "$BTRFS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL btrfs-progs"
+[ "$INCUS_MISSING" = "no" ] || TO_INSTALL="$TO_INSTALL incus"
 
 # AIDEV-NOTE: a Debian release past its long-term support is ARCHIVED: its indexes still
 # load, but the security pool no longer serves the packages they name, so an apt-get
@@ -413,6 +589,11 @@ repo_codename() {
     else
         printf 'bookworm'
     fi
+}
+
+# The primary key fingerprint of the OpenPGP key file $1, empty when gpg cannot read it.
+key_fingerprint() {
+    gpg --batch --show-keys --with-colons "$1" 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}'
 }
 
 # --- 2. base packages -------------------------------------------------------
@@ -493,6 +674,181 @@ if [ "$role_firewall" = "true" ] && getent group systemd-journal >/dev/null 2>&1
         skip "$SERVICE_USER already in the systemd-journal group"
     else
         run usermod -aG systemd-journal "$SERVICE_USER"
+    fi
+fi
+
+# --- 5b. Incus --------------------------------------------------------------
+
+# AIDEV-NOTE: everything here is a "make it if it is missing" step, judged by asking Incus, never by a marker file:
+# an existing pool, NIC or root disk is kept exactly as it is (an operator's own `incus admin init` included), so a
+# re-run changes nothing and never re-initialises Incus or touches a pool that holds guests. Incus comes from the
+# Zabbly stable repo, the Incus line Hohenheim is tested against; Debian's own package lags it by major versions.
+step "Incus"
+INCUS_CHANGED="no"
+INCUS_PROBLEMS=()
+if [ "${#INCUS_POOL_NAMES[@]}" -eq 0 ]; then
+    skip "no --incus-pool given: this host runs no Incus guests"
+else
+    if [ "$INCUS_MISSING" = "no" ]; then
+        skip "incus already installed ($(incus --version 2>/dev/null || printf 'version unknown'))"
+    else
+        # AIDEV-NOTE: the suite is the one Zabbly publishes for THIS Debian release, never another release's: a
+        # release it does not publish is refused rather than given bookworm's packages. The key is trusted only when
+        # its fingerprint is Zabbly's own, published in github.com/zabbly/incus and confirmed against the key served
+        # on 2026-12-04.
+        INCUS_BASE="https://pkgs.zabbly.com/incus/stable"
+        ZABBLY_FINGERPRINT="4EFC590696CB15B87C73A3AD82CC8797C838DCFD"
+        curl -fsI "$INCUS_BASE/dists/$CODENAME/Release" >/dev/null 2>&1 \
+            || fail "Zabbly publishes no Incus for Debian '$CODENAME' (no $INCUS_BASE/dists/$CODENAME/Release, or it did not answer); nothing about Incus was changed. Run this on a Debian release Zabbly publishes, or install Incus yourself and run this again."
+        INCUS_SUITE="$CODENAME"
+        info "installing incus from the Zabbly stable repo ($INCUS_SUITE)"
+        if [ "$DRY_RUN" = "yes" ] && [ -z "${INSTALL_HOST_DRY_RUN_ZABBLY_KEY:-}" ]; then
+            printf '   PLAN: fetch https://pkgs.zabbly.com/key.asc and install it as /etc/apt/keyrings/zabbly.asc only when its fingerprint is %s\n' "$ZABBLY_FINGERPRINT"
+        else
+            # A dry run judges the file the test hook names instead of the download, and installs nothing.
+            zabbly_key="${INSTALL_HOST_DRY_RUN_ZABBLY_KEY:-}"
+            if [ "$DRY_RUN" != "yes" ]; then
+                zabbly_key="$(mktemp)"
+                curl -fsSL https://pkgs.zabbly.com/key.asc -o "$zabbly_key" \
+                    || { rm -f "$zabbly_key"; fail "the Zabbly key could not be fetched from https://pkgs.zabbly.com/key.asc; nothing about Incus was changed."; }
+            fi
+            found_fingerprint="$(key_fingerprint "$zabbly_key")"
+            if [ "$found_fingerprint" != "$ZABBLY_FINGERPRINT" ]; then
+                [ "$DRY_RUN" = "yes" ] || rm -f "$zabbly_key"
+                fail "the key served as Zabbly's has fingerprint ${found_fingerprint:-unreadable}, not Zabbly's $ZABBLY_FINGERPRINT; it is not trusted and nothing about Incus was changed."
+            fi
+            info "the Zabbly key's fingerprint is $ZABBLY_FINGERPRINT"
+            run install -m 0755 -d /etc/apt/keyrings
+            run install -m 0644 -o root -g root "$zabbly_key" /etc/apt/keyrings/zabbly.asc
+            [ "$DRY_RUN" = "yes" ] || rm -f "$zabbly_key"
+        fi
+        write_file /etc/apt/sources.list.d/zabbly-incus-stable.sources 0644 root:root "Enabled: yes
+Types: deb
+URIs: $INCUS_BASE
+Suites: $INCUS_SUITE
+Components: main
+Architectures: $(dpkg --print-architecture 2>/dev/null || printf 'amd64')
+Signed-By: /etc/apt/keyrings/zabbly.asc
+"
+        run apt-get update -qq
+        run apt-get install -y -qq incus
+        INCUS_CHANGED="yes"
+    fi
+    if [ "$BTRFS_MISSING" = "yes" ] && ! command -v btrfs >/dev/null 2>&1; then
+        run apt-get install -y -qq btrfs-progs
+    fi
+    if systemctl is-enabled --quiet incus.service 2>/dev/null && [ "$INCUS_MISSING" = "no" ] && incus_answers; then
+        skip "incus enabled, its daemon answering"
+    else
+        run systemctl enable --now incus.socket incus.service
+        INCUS_CHANGED="yes"
+    fi
+    run incus admin waitready --timeout=60
+
+    for i in "${!INCUS_POOL_NAMES[@]}"; do
+        pool_name="${INCUS_POOL_NAMES[$i]}"
+        pool_place="${INCUS_POOL_PLACES[$i]}"
+        pool_driver="${INCUS_POOL_DRIVERS[$i]}"
+        if [ "$pool_driver" = "unjudged" ]; then
+            info "pool $pool_name on $pool_place: judged once the daemon answers (a real run starts it first)"
+            continue
+        fi
+        if [ "$pool_driver" = "kept" ]; then
+            skip "pool $pool_name exists on $pool_place, as asked: kept as it is"
+            continue
+        fi
+        if [ "$pool_driver" = "btrfs" ] && [ ! -e "$pool_place" ]; then
+            run btrfs subvolume create "$pool_place"
+        elif [ "$pool_driver" = "dir" ] && [ ! -e "$pool_place" ]; then
+            run install -d -m 0711 "$pool_place"
+        fi
+        if [ "$pool_place" = "${INCUS_POOL_ASKED[$i]}" ]; then
+            info "making pool $pool_name: $pool_driver on $pool_place"
+        else
+            info "making pool $pool_name: $pool_driver on $pool_place (resolved from ${INCUS_POOL_ASKED[$i]})"
+        fi
+        run incus storage create "$pool_name" "$pool_driver" "source=$pool_place"
+        INCUS_CHANGED="yes"
+    done
+
+    # AIDEV-NOTE: every profile step asks for the DEVICE first and keeps one that is there, whatever it names, so a
+    # re-run completes a broken run (a pool made, the profile not) and never adds a device twice; what a kept device
+    # names is judged by the checks below. Each read of the daemon that fails stops the run in its own words.
+    # The default profile's NIC is what every guest inherits and what the isolation ACL rides; Hohenheim needs it on
+    # a MANAGED bridge (preflight managed_network). One the operator made is kept, even one Hohenheim cannot use.
+    profile_devices=""
+    if [ "$INCUS_MISSING" = "no" ] && [ "$INCUS_UNJUDGED" = "no" ]; then
+        profile_devices="$(incus profile device list default 2>/dev/null)" \
+            || fail "the default profile's devices could not be read (incus profile device list default); Incus was left as it is now. Run this again once the daemon answers."
+    fi
+    if [ "$INCUS_UNJUDGED" = "yes" ]; then
+        info "the default profile's eth0 and root disk: judged once the daemon answers (a real run starts it first)"
+    elif printf '%s\n' "$profile_devices" | grep -qx eth0; then
+        profile_network="$(incus profile device get default eth0 network 2>/dev/null || true)"
+        skip "the default profile has its eth0 (network ${profile_network:-none named}): kept as it is"
+    else
+        if [ "$INCUS_MISSING" = "no" ] && [ "$INCUS_UNJUDGED" = "no" ] && incus network show incusbr0 >/dev/null 2>&1; then
+            skip "network incusbr0 exists"
+        else
+            run incus network create incusbr0
+        fi
+        run incus profile device add default eth0 nic network=incusbr0 name=eth0
+        INCUS_CHANGED="yes"
+    fi
+    if [ "$INCUS_UNJUDGED" = "yes" ]; then
+        :
+    elif printf '%s\n' "$profile_devices" | grep -qx root; then
+        profile_pool="$(incus profile device get default root pool 2>/dev/null || true)"
+        skip "the default profile has its root disk (pool ${profile_pool:-none named}): kept as it is"
+    else
+        run incus profile device add default root disk path=/ "pool=${INCUS_POOL_NAMES[0]}"
+        INCUS_CHANGED="yes"
+    fi
+
+    # The service user reaches the daemon over its unix socket, which incus-admin may open; the unit names the
+    # group too, so it survives a re-created service user.
+    if id -nG "$SERVICE_USER" 2>/dev/null | tr ' ' '\n' | grep -qx incus-admin; then
+        skip "$SERVICE_USER already in the incus-admin group"
+    else
+        run usermod -aG incus-admin "$SERVICE_USER"
+        INCUS_CHANGED="yes"
+    fi
+
+    # AIDEV-NOTE: the cheap checks, with the incus client and no JVM, on EVERY run: what this step made, kept or
+    # found is read back, so a re-run that changed nothing still proves the daemon answers, each asked pool lies on
+    # its place, the default profile's root disk names a pool and its NIC a network this Incus holds, and the service
+    # user is in the group. A failure is said and the run ends non-zero after the rest (section 16); a dry run that
+    # plans Incus changes cannot read their outcome, so it says the checks follow them.
+    if [ "$DRY_RUN" = "yes" ] && [ "$INCUS_CHANGED" = "yes" ]; then
+        info "after these changes a real run checks with the incus client: the daemon answers, each pool lies on its place, the default profile's root disk and NIC name a pool and a network Incus holds, $SERVICE_USER is in incus-admin"
+    else
+        incus_answers || INCUS_PROBLEMS+=("the Incus daemon does not answer (incus query /1.0)")
+        for i in "${!INCUS_POOL_NAMES[@]}"; do
+            found_source="$(incus storage get "${INCUS_POOL_NAMES[$i]}" source 2>/dev/null)" || found_source=""
+            [ "$found_source" = "${INCUS_POOL_PLACES[$i]}" ] \
+                || INCUS_PROBLEMS+=("pool ${INCUS_POOL_NAMES[$i]} is not on ${INCUS_POOL_PLACES[$i]} (Incus says: ${found_source:-no such pool})")
+        done
+        checked_pool="$(incus profile device get default root pool 2>/dev/null)" || checked_pool=""
+        if [ -z "$checked_pool" ]; then
+            INCUS_PROBLEMS+=("the default profile's root disk names no pool")
+        elif ! incus storage show "$checked_pool" >/dev/null 2>&1; then
+            INCUS_PROBLEMS+=("the default profile's root disk names pool $checked_pool, which this Incus does not hold")
+        fi
+        checked_network="$(incus profile device get default eth0 network 2>/dev/null)" || checked_network=""
+        if [ -z "$checked_network" ]; then
+            INCUS_PROBLEMS+=("the default profile's eth0 names no network")
+        elif ! incus network show "$checked_network" >/dev/null 2>&1; then
+            INCUS_PROBLEMS+=("the default profile's eth0 names network $checked_network, which this Incus does not hold")
+        fi
+        id -nG "$SERVICE_USER" 2>/dev/null | tr ' ' '\n' | grep -qx incus-admin \
+            || INCUS_PROBLEMS+=("$SERVICE_USER is not in the incus-admin group")
+        if [ "${#INCUS_PROBLEMS[@]}" -eq 0 ]; then
+            info "checked with the incus client: the daemon answers, each pool lies on its place, the default profile's root disk is on pool $checked_pool and its eth0 on network $checked_network, $SERVICE_USER is in incus-admin"
+        else
+            for problem in "${INCUS_PROBLEMS[@]}"; do
+                printf 'ERROR: Incus: %s\n' "$problem" >&2
+            done
+        fi
     fi
 fi
 
@@ -1540,6 +1896,14 @@ if [ "$role_firewall" = "true" ]; then
     JOURNAL_GROUP="SupplementaryGroups=systemd-journal
 "
 fi
+# The Incus socket's group, the same way: the daemon's socket is incus-admin's to open.
+INCUS_AFTER=""
+INCUS_GROUP=""
+if [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ]; then
+    INCUS_AFTER=" incus.service"
+    INCUS_GROUP="SupplementaryGroups=incus-admin
+"
+fi
 
 # --sun-misc-unsafe-memory-access=allow: undertow frees its pooled direct buffers
 # through sun.misc.Unsafe::invokeCleaner (DirectByteBufferDeallocator, every release
@@ -1558,14 +1922,14 @@ fi
 # would rewrite it.
 UNIT_BODY="[Unit]
 Description=Hohenheim controller
-After=network-online.target$DOCKER_AFTER
+After=network-online.target$DOCKER_AFTER$INCUS_AFTER
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_USER
-${DOCKER_GROUP}${JOURNAL_GROUP}WorkingDirectory=$PREFIX
+${DOCKER_GROUP}${JOURNAL_GROUP}${INCUS_GROUP}WorkingDirectory=$PREFIX
 ExecStart=$JAVA_BIN -XX:+AutoCreateSharedArchive -XX:SharedArchiveFile=$CDS_ARCHIVE -jar $JAR_TARGET
 Restart=always
 RestartSec=5
@@ -1653,6 +2017,49 @@ case "$LOCAL_HOST" in
     *) LOCAL_HOST_NEXT="   3. The local host was not checked by this run. Hosts > local shows whether it takes
       apps; Check and admit there (tool: server_admission_set state=admitted) admits it." ;;
 esac
+
+# --- 14c. the local Incus daemon ---------------------------------------------
+# The Incus checks a server row runs, run offline against this machine's daemon over its unix socket AS THE SERVICE
+# USER: proof that the socket, the group and the daemon's pool, bridge and kernel answer before anyone enrols the
+# row. A refusal names the failed checks and the install goes on. It stores nothing: no row exists yet.
+# AIDEV-NOTE: a re-run that changed nothing about Incus or the jar skips it, as the local host admission does: the
+# check is a second JVM beside the running service, which a 1 GB machine cannot hold (seen on Daystrom 2026-12-04).
+step "Local Incus check"
+LOCAL_INCUS="not-checked"
+if [ "${#INCUS_POOL_NAMES[@]}" -eq 0 ]; then
+    skip "no --incus-pool given"
+elif [ "$INCUS_CHANGED" != "yes" ] && [ "$MIGRATED" != "yes" ]; then
+    skip "nothing about Incus or the jar changed: the check of the run that set it up stands"
+    LOCAL_INCUS="kept"
+elif [ "$DRY_RUN" = "yes" ]; then
+    run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-incus"
+    LOCAL_INCUS="planned"
+elif run bash -c "cd '$PREFIX' && sudo -u '$SERVICE_USER' '$JAVA_BIN' -jar '$JAR_TARGET' --check-local-incus"; then
+    LOCAL_INCUS="passed"
+else
+    LOCAL_INCUS="refused"
+    info "this machine's Incus did not pass every check; the lines above name which"
+fi
+INCUS_NEXT=""
+if [ "${#INCUS_POOL_NAMES[@]}" -gt 0 ]; then
+    case "$LOCAL_INCUS" in
+        passed) INCUS_VERDICT="It passed every check it was given (--check-local-incus above); its kernel checks run when that server is checked and admitted." ;;
+        planned) INCUS_VERDICT="--check-local-incus runs its checks after this run's Incus steps." ;;
+        kept) INCUS_VERDICT="This run changed nothing there, and the incus client's checks above passed; Servers > that server > Check runs every check again." ;;
+        *) INCUS_VERDICT="It did NOT pass every check (--check-local-incus above names which); fix that first." ;;
+    esac
+    if [ "${#INCUS_PROBLEMS[@]}" -gt 0 ]; then
+        INCUS_VERDICT="It is NOT as asked: $(IFS=';'; printf '%s' "${INCUS_PROBLEMS[*]}" | sed 's/;/; /g'). Fix that, then run this again."
+    fi
+    INCUS_NEXT="   7. Incus guests: this machine's Incus has the pools ${INCUS_POOL_NAMES[*]} and the bridge on its
+      default profile. $INCUS_VERDICT
+      Hohenheim reaches it as a SECOND server row: a server row runs ONE runtime, and the local
+      row is Docker's. Left to click, once:
+        a. Servers > Add: runtime Incus, Incus address unix://
+           (tool: server_set name=<a name> runtime=incus incus_url=unix://)
+        b. on that server: Check and admit (tool: server_admission_set state=admitted)
+      Its read then lists the pools with their free room; a guest's Storage pool field picks one."
+fi
 
 # --- 15. service ------------------------------------------------------------
 
@@ -1779,3 +2186,10 @@ $VOLUME_NEXT
       - the provider firewall panel (open 53 udp+tcp, 80, 443; keep $PANEL_PORT closed)
       - adding this host as a DNS peer on the existing primary
 NEXT
+if [ -n "$INCUS_NEXT" ]; then
+    printf '%s\n' "$INCUS_NEXT"
+fi
+# The Incus checks of section 5b end the run non-zero, after everything else was done and said.
+if [ "${#INCUS_PROBLEMS[@]}" -gt 0 ]; then
+    fail "this machine's Incus is not as asked: section Incus and step 7 above say what"
+fi

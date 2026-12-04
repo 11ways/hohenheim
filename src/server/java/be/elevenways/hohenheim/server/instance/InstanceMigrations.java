@@ -185,9 +185,10 @@ public final class InstanceMigrations {
             return followsApp;
         }
         // The kind-on-host verdict FIRST of the host's own, as migrateTo asks it: a host of the wrong runtime is
-        // never asked for a client below.
+        // never asked for a client below. It judges the settings the guest would land with there.
         Microcopy placement = InstancePlacement.kindRefusalOn(serverId, resolved.handler(),
-            resolved.row().get(InstanceModel.QUOTA_BUCKET), InstanceModel.settingsOf(resolved.row()),
+            resolved.row().get(InstanceModel.QUOTA_BUCKET), InstancePlacement.poolOnArrival(serverId,
+                resolved.serverId(), InstanceModel.settingsOf(resolved.row())).settings(),
             InstanceVolumes.declaresAny(resolved.row().get(InstanceModel.ID)));
         if (placement != null) {
             return placement;
@@ -284,20 +285,22 @@ public final class InstanceMigrations {
      * onto the target's shared database server of its kind, the named one where the target has several.
      *
      * @param databaseServerId the target's shared database server the caller named, null for none
+     * @return the words saying the guest landed on another storage pool than it named, null when it did not
      * @throws Violations naming the refusal or failure
      */
-    public void migrateTo(int instanceId, int targetServerId, @Nullable Integer databaseServerId) {
+    public @Nullable Microcopy migrateTo(int instanceId, int targetServerId, @Nullable Integer databaseServerId) {
         // Operator-only for the same reason restore-to-new is: this lane bypasses the
         // tenant creation funnel and decides placement -- both operator authorities.
         if (TenantWrites.isTenantOriginated()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("migrate_operator_only"));
         }
-        this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
+        return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
             () -> migrateToLocked(instanceId, targetServerId, databaseServerId));
     }
 
     /** {@link #migrateTo}'s body; the caller holds the instance's operation lock. */
-    private void migrateToLocked(int instanceId, int targetServerId, @Nullable Integer databaseServerId) {
+    private @Nullable Microcopy migrateToLocked(int instanceId, int targetServerId,
+                                                @Nullable Integer databaseServerId) {
         Resolved resolved = this.instances.resolve(instanceId);
         // A destination may create the workload from its spec.
         resolved.requireImage();
@@ -315,9 +318,12 @@ public final class InstanceMigrations {
         if (followsApp != null) {
             throw Violations.ofForm(followsApp);
         }
-        // THE kind-on-host verdict the survey shows beside this host (destinationsFor), so the two cannot disagree.
+        // THE kind-on-host verdict the survey shows beside this host (destinationsFor), so the two cannot disagree,
+        // judging the settings the guest lands with there (InstancePlacement.poolOnArrival).
+        InstancePlacement.Arrival arrival = InstancePlacement.poolOnArrival(targetServerId, resolved.serverId(),
+            InstanceModel.settingsOf(resolved.row()));
         Microcopy placement = InstancePlacement.kindRefusalOn(targetServerId, resolved.handler(),
-            resolved.row().get(InstanceModel.QUOTA_BUCKET), InstanceModel.settingsOf(resolved.row()),
+            resolved.row().get(InstanceModel.QUOTA_BUCKET), arrival.settings(),
             InstanceVolumes.declaresAny(resolved.row().get(InstanceModel.ID)));
         if (placement != null) {
             throw Violations.ofForm(placement);
@@ -328,7 +334,7 @@ public final class InstanceMigrations {
         // answers instance_host_unreachable, never a raw HostTrustException 500.
         InstanceRuntime targetRuntime = InstanceService.runtimeFor(resolved.handler(),
             targetName);
-        Transport transport = transportFor(resolved, targetRuntime, targetServerId);
+        Transport transport = transportFor(resolved, targetRuntime, targetServerId, arrival.told() != null);
         if (transport == null) {
             throw HohenheimViolations.instanceRefusal("migrate_unsupported", resolved.row(), null);
         }
@@ -369,13 +375,15 @@ public final class InstanceMigrations {
         DatabaseServerMoves.Plan plan = databases.plan(resolved.row(), targetServerId, databaseServerId);
         try {
             plan.holding(() -> {
-                moveHeld(instanceId, targetServerId, resolved, targetName, targetRuntime, transport, databases, plan);
+                moveHeld(instanceId, targetServerId, resolved, targetName, targetRuntime, transport, databases, plan,
+                    arrival);
                 return null;
             });
         } catch (IOException unexpected) {
             // moveHeld turns every failure of its own into a refusal; only the leases' IOException signature is left.
             throw HohenheimViolations.instanceRefusal("instance_migrate_failed", resolved.row(), unexpected);
         }
+        return arrival.told();
     }
 
     /**
@@ -384,7 +392,8 @@ public final class InstanceMigrations {
      */
     private void moveHeld(int instanceId, int targetServerId, @NonNull Resolved resolved, @NonNull String targetName,
                           @NonNull InstanceRuntime targetRuntime, @NonNull Transport transport,
-                          @NonNull DatabaseServerMoves databases, DatabaseServerMoves.@NonNull Plan plan) {
+                          @NonNull DatabaseServerMoves databases, DatabaseServerMoves.@NonNull Plan plan,
+                          InstancePlacement.@NonNull Arrival arrival) {
         // The plan asked again under its leases: what changed since (an app attached, a name made on the target)
         // refuses before anything stops.
         databases.requireCurrent(plan, resolved.row());
@@ -524,7 +533,8 @@ public final class InstanceMigrations {
 
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetServerId,
-                InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(resolved.row()));
+                InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(resolved.row()),
+                arrival.told() == null ? null : arrival.settings());
             this.checkpoint.accept("flipped");
         } catch (IOException | RuntimeException error) {
             // The same deterministic settle a killed controller gets at boot; it
@@ -794,9 +804,14 @@ public final class InstanceMigrations {
             // The databases were copied and checked before the source copy went: they finish their switch with the
             // record, and their old copies are retired last, once the record is handed over.
             DatabaseServerMoves.switchAll(row, targetId);
+            // The pool the import landed on is read off the destination as the move decided it, so a record whose pool
+            // the destination lacks is handed over on its default pool here too.
+            InstancePlacement.Arrival arrival = InstancePlacement.poolOnArrival(targetId, resolved.serverId(),
+                InstanceModel.settingsOf(row));
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetId,
-                InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row));
+                InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row),
+                arrival.told() == null ? null : arrival.settings());
             new DatabaseServerMoves(this.databaseService).retireAll(row, targetId);
             Blast.log("MIGRATE: completed interrupted migration of", handle,
                 "onto", targetName);
@@ -883,10 +898,11 @@ public final class InstanceMigrations {
      * answer the ownership question does not get to move data.
      */
     private @Nullable Transport transportFor(@NonNull Resolved resolved,
-                                             @NonNull InstanceRuntime targetRuntime, int targetServerId) {
+                                             @NonNull InstanceRuntime targetRuntime, int targetServerId,
+                                             boolean toDefaultPool) {
         if (resolved.runtime() instanceof NativeSnapshotSupport sourceNative
                 && targetRuntime instanceof NativeSnapshotSupport targetNative) {
-            return new NativeTransport(resolved, sourceNative, targetNative);
+            return new NativeTransport(resolved, sourceNative, targetNative, toDefaultPool);
         }
         if (resolved.runtime() instanceof VolumeSnapshotSupport sourceVolumes
                 && resolved.runtime() instanceof WorkloadAttribution
@@ -908,13 +924,16 @@ public final class InstanceMigrations {
         private final @NonNull NativeSnapshotSupport source;
         private final @NonNull NativeSnapshotSupport target;
         private final @NonNull Map<String, Path> disks = new LinkedHashMap<>();
+        private final boolean toDefaultPool;
         private @Nullable Path export;
 
+        /** @param toDefaultPool whether the guest lands on the destination's default pool, its own not being there */
         NativeTransport(@NonNull Resolved resolved, @NonNull NativeSnapshotSupport source,
-                        @NonNull NativeSnapshotSupport target) {
+                        @NonNull NativeSnapshotSupport target, boolean toDefaultPool) {
             this.resolved = resolved;
             this.source = source;
             this.target = target;
+            this.toDefaultPool = toDefaultPool;
         }
 
         @Override
@@ -939,7 +958,9 @@ public final class InstanceMigrations {
             }
             // The extra interfaces are read off the record's rows, so the destination's bridge comes through the
             // import's one ensure before the daemon validates the definition naming it.
-            this.target.importBackup(this.resolved.spec(), this.export, this.disks,
+            InstanceSpec landing = this.toDefaultPool ? this.resolved.spec().withStoragePool(null)
+                : this.resolved.spec();
+            this.target.importBackup(landing, this.export, this.disks,
                 !InstanceDevices.extraNicsOf(this.resolved.row().get(InstanceModel.ID)).isEmpty());
         }
     }

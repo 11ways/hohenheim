@@ -31,18 +31,18 @@ import java.util.Set;
  */
 public enum PreflightFinding {
 
-    DAEMON_UNREACHABLE,
+    DAEMON_UNREACHABLE(true),
     DOCKER_REACHABLE,
     INCUS_REACHABLE,
     API_VERSION,
-    API_VERSION_UNREADABLE,
+    API_VERSION_UNREADABLE(true),
     PROBE_IMAGE_UNOBTAINABLE,
     KERNEL_PROBE_EXEC_FAILED,
     KERNEL_PROBE_ANSWERED,
     PROBE_CONTAINER_FAILED,
     PROBE_INSTANCE_FAILED,
-    PROBE_UNANSWERED,
-    USERNS_UNREADABLE,
+    PROBE_UNANSWERED(true),
+    USERNS_UNREADABLE(true),
     USERNS_REMAPPED,
     USERNS_IDENTITY,
     USERNS_IDENTITY_INCUS,
@@ -67,17 +67,17 @@ public enum PreflightFinding {
     KERNEL_LANE_UNBUILDABLE,
     RESOURCES_MEASURED,
     RESOURCES_NO_MEMORY,
-    RESOURCES_UNREADABLE,
+    RESOURCES_UNREADABLE(true),
     TRUSTED,
     NOT_TRUSTED,
     DRIVERS,
     DRIVERS_NO_LXC,
     STORAGE_POOLS,
     STORAGE_NONE_CREATED,
-    STORAGE_UNLISTED,
+    STORAGE_UNLISTED(true),
     BRIDGE_PRESENT,
     BRIDGE_MISSING,
-    NETWORKS_UNLISTED,
+    NETWORKS_UNLISTED(true),
     ACL_ENFORCEABLE,
     ACL_NOT_READ_BACK,
     ACL_REFUSED,
@@ -86,7 +86,7 @@ public enum PreflightFinding {
     LAN_PARENT_MANAGED,
     LAN_PARENT_UNSUPPORTED,
     LAN_PARENT_DOWN,
-    LAN_PARENT_UNREADABLE,
+    LAN_PARENT_UNREADABLE(true),
     HELPER_LEVEL,
     HELPER_MISSING,
     HELPER_OLDER,
@@ -95,6 +95,24 @@ public enum PreflightFinding {
     HELPER_WITHOUT_AREAS,
     VOLUME_ACCOUNTING_ON,
     VOLUME_ACCOUNTING_OFF;
+
+    private final boolean unanswered;
+
+    PreflightFinding() {
+        this(false);
+    }
+
+    PreflightFinding(boolean unanswered) {
+        this.unanswered = unanswered;
+    }
+
+    /**
+     * Whether this finding says the check's question was asked and not answered (the daemon did not answer, a read
+     * failed), rather than what the host is: such a check fails, and is said as not answered.
+     */
+    public boolean unanswered() {
+        return this.unanswered;
+    }
 
     /** The stored check entry's key holding the finding's token. */
     public static final String TOKEN_KEY = "finding";

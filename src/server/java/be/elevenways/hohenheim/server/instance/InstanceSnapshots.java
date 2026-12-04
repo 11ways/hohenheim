@@ -501,7 +501,7 @@ public final class InstanceSnapshots {
                 total += actualSize;
             }
         }
-        RestoreCapacity.require(resolved.serverId(), total);
+        RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(), total);
         RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, hostTotal);
 
         InstanceStatus live = resolved.liveStatus();

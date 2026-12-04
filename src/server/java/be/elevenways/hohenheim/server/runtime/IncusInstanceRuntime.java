@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
@@ -20,6 +21,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -189,7 +191,8 @@ public final class IncusInstanceRuntime
     public static final Set<SpecFeature> FEATURES = Collections.unmodifiableSet(EnumSet.of(
         SpecFeature.CLOUD_INIT, SpecFeature.ROOT_DISK_SIZE, SpecFeature.BANDWIDTH_LIMIT,
         SpecFeature.PREPARED_IMAGE, SpecFeature.INSTALL_MEDIA, SpecFeature.RUN_USER, SpecFeature.LOCAL_NETWORK,
-        SpecFeature.FIXED_MAC, SpecFeature.NESTING, SpecFeature.IMPORTED_MACHINE));
+        SpecFeature.FIXED_MAC, SpecFeature.NESTING, SpecFeature.IMPORTED_MACHINE,
+        SpecFeature.STORAGE_POOL));
 
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
@@ -222,7 +225,14 @@ public final class IncusInstanceRuntime
         }
         IncusMachineImport machine = existing == null && spec.imageOrigin().namesFile()
             ? IncusMachineImport.on(this.serverName, this.incus, this.type) : null;
-        IncusMachineImport.Source file = machine == null ? null : machine.judge(spec.image(), spec.rootDiskGb());
+        IncusMachineImport.Source file = machine == null ? null
+            : machine.judge(spec.image(), spec.rootDiskGb(), spec.storagePool());
+        if (existing == null && machine == null) {
+            // The pool and its room for the root disk and every data disk still to make are judged before the daemon
+            // is asked to make anything, as the import's are; the placement gate asked the pool question, and this is
+            // the driver's own word for paths that skip it.
+            requirePlaceable(spec, spec.dataDisksGb().keySet());
+        }
         if (machine != null) {
             // Only once the file is judged: an image an earlier import of this workload left (its answer lost before
             // or after the daemon stored it) goes before the next is made.
@@ -314,9 +324,10 @@ public final class IncusInstanceRuntime
         // The root quota rides the CREATE body too: the daemon sizes the volume while it
         // makes it, so the workload never exists at an unquotaed size. (A VM whose
         // declared size is under the image's own volume is refused by the daemon here,
-        // verbatim -- that is a real constraint, not something to paper over.)
-        if (spec.rootDiskGb() != null) {
-            devices.put(ROOT_DEVICE, this.devices.rootDevice(spec.rootDiskGb()));
+        // verbatim -- that is a real constraint, not something to paper over.) So does a
+        // declared pool: the root volume is made on it, never moved there afterwards.
+        if (spec.rootDiskGb() != null || spec.storagePool() != null) {
+            devices.put(ROOT_DEVICE, this.devices.rootDevice(this.devices.poolFor(spec), spec.rootDiskGb()));
         }
         devices.putAll(IncusDefinitions.bindDevices(spec));
         definition.put("devices", devices);
@@ -1124,6 +1135,19 @@ public final class IncusInstanceRuntime
     public static @NonNull String managedPoolNameOf(@NonNull IncusClient incus)
             throws IOException {
         return IncusDefinitions.managedPoolName(incus);
+    }
+
+    /** The server's name as a refusal says it; a runtime made without one is this machine's own daemon. */
+    @NonNull String serverLabel() {
+        return this.serverName == null ? "local" : this.serverName;
+    }
+
+    /**
+     * Refuse a workload whose pool the daemon does not hold, or whose pool has no room for its declared root disk and
+     * the {@code landing} data disks not made there yet ({@link IncusDeviceLane#requirePlaceable}).
+     */
+    void requirePlaceable(@NonNull InstanceSpec spec, @NonNull Collection<String> landing) throws IOException {
+        this.devices.requirePlaceable(spec, landing);
     }
 
     // -- PtySupport -------------------------------------------------------------

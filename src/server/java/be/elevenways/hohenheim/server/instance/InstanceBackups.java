@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -739,8 +740,10 @@ public final class InstanceBackups {
      *
      * @param notRestored one sentence per thing the archive declared and restore skipped
      * @param movedPorts  each fixed host port the target host already held, now one it picks ("game 30000/tcp")
+     * @param poolMoved   the words saying the copy landed on another storage pool than its backup named, or null
      */
-    public record Restored(int instanceId, @NonNull List<String> notRestored, @NonNull List<String> movedPorts) {
+    public record Restored(int instanceId, @NonNull List<String> notRestored, @NonNull List<String> movedPorts,
+                           @Nullable Microcopy poolMoved) {
 
         /** Whether the restored record is everything the archive described. */
         public boolean complete() {
@@ -980,7 +983,7 @@ public final class InstanceBackups {
             String name = newName != null && !newName.isBlank() ? newName
                 : opened.manifest().instanceName() + "-restored-" + stamp;
             return restoreOpened(opened, staging, name, serverSpelling, tenant, backup.get(InstanceBackupModel.ID),
-                null);
+                sourceServerOf(backup), null);
         } finally {
             if (opened != null) {
                 try {
@@ -1024,7 +1027,7 @@ public final class InstanceBackups {
      */
     public @NonNull Restored restoreMoved(BackupArchive.@NonNull Opened opened, @NonNull Path staging, int serverId,
                                           @NonNull String code, @NonNull String source, @NonNull Landed landed) {
-        return restoreOpened(opened, staging, opened.manifest().instanceName(), serverId, null, null,
+        return restoreOpened(opened, staging, opened.manifest().instanceName(), serverId, null, null, null,
             new Arrival(code, source, landed));
     }
 
@@ -1074,6 +1077,8 @@ public final class InstanceBackups {
         Map<String, Object> typed = InstanceKindFields.typedNumbers(InstanceModel.SETTINGS, kindId, settings);
         int serverId = InstancePlacement.chooseForBucket(InstanceQuota.creationBucket(),
             InstancePlacement.Workload.imported(kind, typed).declaring(declaresVolumes), null);
+        // Judged as the landing judges it (restoreOpened): a pool this server's Incus lacks gives way to its default.
+        typed = InstancePlacement.poolOnArrival(serverId, null, typed).settings();
         PortsOnCopy ports = PortsOnCopy.of(kind, typed, serverId);
         if (!ports.moved().isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_ports_held")
@@ -1103,13 +1108,14 @@ public final class InstanceBackups {
     /**
      * Restores a verified archive as a new record named {@code name}: everything checked before the record exists.
      *
-     * @param backupId the backup restored, null for a move
-     * @param moved    a move's arrival, null for a restore
+     * @param backupId     the backup restored, null for a move
+     * @param sourceServer the server here the backed-up record runs on; null when it is gone or elsewhere (a move)
+     * @param moved        a move's arrival, null for a restore
      */
     private @NonNull Restored restoreOpened(BackupArchive.@NonNull Opened opened, @NonNull Path staging,
                                             @NonNull String name, @Nullable Object serverSpelling,
                                             @Nullable TenantRestore tenant, @Nullable Object backupId,
-                                            @Nullable Arrival moved) {
+                                            @Nullable Integer sourceServer, @Nullable Arrival moved) {
         BackupManifest manifest = opened.manifest();
         InstanceKindHandler restoredKind = InstanceKinds.getHandler(manifest.kind());
         if (restoredKind == null) {
@@ -1148,8 +1154,11 @@ public final class InstanceBackups {
             : InstancePlacement.chooseForBucket(InstanceQuota.creationBucket(),
                 InstancePlacement.Workload.imported(restoredKind, settings)
                     .declaring(!manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty()), null);
+        // A copy on another server whose Incus lacks the backup's pool lands on that server's default pool, said
+        // in words; on its own server the pool stays required (InstancePlacement.poolOnArrival).
+        InstancePlacement.Arrival arrival = InstancePlacement.poolOnArrival(serverId, sourceServer, settings);
         // A fixed host port the target host already holds (the original beside it) becomes one it picks.
-        PortsOnCopy ports = PortsOnCopy.of(restoredKind, settings, serverId);
+        PortsOnCopy ports = PortsOnCopy.of(restoredKind, arrival.settings(), serverId);
         if (moved != null && !ports.moved().isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_ports_held")
                 .withArg("ports", String.join(", ", ports.moved())));
@@ -1163,8 +1172,10 @@ public final class InstanceBackups {
         if (refused != null) {
             throw Violations.ofForm(refused);
         }
-        // The data disks count at their declared size: that is what each restored volume claims on the host.
-        RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
+        // The data disks count at their declared size: that is what each restored volume claims on the host, on
+        // the pool the copy lands on.
+        RestoreCapacity.require(serverId, GuestStoragePool.declaredIn(ports.settings()),
+            Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
         RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, manifest.totalHostVolumeBytes());
         boolean application = InstanceKinds.isReleaseManaged(manifest.kind());
         Integer runtimeImageId = null;
@@ -1221,7 +1232,7 @@ public final class InstanceBackups {
             // from the moment it exists. An operator's restore plants nothing (RecordOwners.creationOwnerSubjects).
             HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, newId, TenantWrites.acting());
             Restored restored = landRestore(backupId, manifest, opened, staging, profile, application, record,
-                newId, notRestored, ports.moved(), moved == null);
+                newId, notRestored, ports.moved(), arrival.told(), moved == null);
             if (moved != null) {
                 moved.landed().landed(newId);
             }
@@ -1247,7 +1258,8 @@ public final class InstanceBackups {
                                           BackupArchive.@NonNull Opened opened, @NonNull Path staging,
                                           @Nullable InstanceProfile profile, boolean application, @NonNull Row record,
                                           int newId, @NonNull List<String> notRestored,
-                                          @NonNull List<String> movedPorts, boolean records) {
+                                          @NonNull List<String> movedPorts, @Nullable Microcopy poolMoved,
+                                          boolean records) {
         // The table-backed rows the settings map cannot carry, BEFORE resolve():
         // variable values substitute into the spec's command and environment, so a
         // spec resolved without them is a spec for a different workload. The host volumes
@@ -1290,7 +1302,7 @@ public final class InstanceBackups {
                     InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(),
                         declared, tars);
                 });
-                Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts);
+                Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved);
                 if (records) {
                     recordRestore(newId, backupId, restored);
                 }
@@ -1318,7 +1330,7 @@ public final class InstanceBackups {
         } catch (IOException error) {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", record, error);
         }
-        Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts);
+        Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved);
         if (records) {
             recordRestore(newId, backupId, restored);
         }
@@ -1326,6 +1338,13 @@ public final class InstanceBackups {
             "to NEW instance", newId, restored.complete()
                 ? "(complete)" : "- NOT restored: " + restored.describeLosses());
         return restored;
+    }
+
+    /** @return the server of the record a backup was made of, null when that record is gone */
+    private static @Nullable Integer sourceServerOf(@NonNull Row backup) {
+        Integer instanceId = backup.get(InstanceBackupModel.INSTANCE_ID);
+        Row source = instanceId == null ? null : Models.get(InstanceModel.class).findById(instanceId);
+        return source == null ? null : source.get(InstanceModel.HOST_ID);
     }
 
     /**
@@ -1519,7 +1538,7 @@ public final class InstanceBackups {
                             + declared);
                 }
             }
-            RestoreCapacity.require(resolved.serverId(), manifest.totalVolumeBytes());
+            RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(), manifest.totalVolumeBytes());
             RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, manifest.totalHostVolumeBytes());
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
             checked.run();
@@ -1616,7 +1635,7 @@ public final class InstanceBackups {
             Map<String, Path> disks = BackupArchive.extractDisks(opened, staging.resolve("disks"));
             // The ports are claimed on this host before the workload lands, so its proxies forward the numbers the
             // record now holds; the deploy that starts it reuses these claims.
-            InstanceSpec spec = resolved.spec().withPreallocatedPorts(
+            InstanceSpec spec = resolved.spec().withDataDisksGb(diskSizes).withPreallocatedPorts(
                 PortPublications.reserve(newId, resolved.serverId(), resolved.spec().publications()));
             InstanceDevices.recordImportedDevices(newId,
                 nativeSupport.importBackup(spec, export, disks, manifest.mayCarryExtraNics()));

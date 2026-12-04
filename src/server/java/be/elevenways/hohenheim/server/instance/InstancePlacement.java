@@ -6,11 +6,15 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostAdmission;
+import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.PlacementRefusal;
+import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -24,7 +28,9 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -496,6 +502,51 @@ public final class InstancePlacement {
             }
             return all.get(0).message();
         }
+    }
+
+    /**
+     * A guest's settings as they land on {@code targetServerId}: the storage pool it names kept when that server's
+     * Incus holds it or when the guest stays on its own server, else cleared, so it lands on that server's default
+     * pool, with words saying which pool it was and which it is now.
+     *
+     * AIDEV-NOTE: THE one place a guest arriving elsewhere (a restore to a new record, a move) decides its pool, read
+     * before the kind gate judges it. On its own server the named pool stays required: the kind gate refuses it in
+     * words when it is gone. A target that cannot be asked keeps the pool, and the kind gate then refuses in words that
+     * the server could not be asked; nothing is cleared on a guess. A source that is not known (the backed-up record
+     * is gone) counts as another server.
+     *
+     * @param sourceServerId the server the guest is on or was backed up from, null when not known
+     */
+    public static @NonNull Arrival poolOnArrival(int targetServerId, @Nullable Integer sourceServerId,
+                                                 @NonNull Map<String, Object> settings) {
+        String declared = GuestStoragePool.declaredIn(settings);
+        Row server = Models.get(HostModel.class).findById(targetServerId);
+        if (declared == null || server == null || !HostModel.isIncus(server)
+                || Objects.equals(sourceServerId, targetServerId)) {
+            return new Arrival(settings, null);
+        }
+        String serverName = String.valueOf((Object) server.get(HostModel.NAME));
+        String landing;
+        try {
+            IncusClient incus = new HostService().incusClientFor(serverName);
+            if (IncusPools.names(incus).contains(declared)) {
+                return new Arrival(settings, null);
+            }
+            landing = IncusPools.poolFor(incus, null);
+        } catch (IOException | RuntimeException unanswered) {
+            Blast.log("PLACEMENT: pools of", serverName, "not read for an arriving guest -", unanswered.getMessage());
+            return new Arrival(settings, null);
+        }
+        Map<String, Object> cleared = new LinkedHashMap<>(settings);
+        cleared.remove(GuestStoragePool.SETTING);
+        return new Arrival(cleared, HohenheimMicrocopy.INSTANCE.of("storage_pool_on_arrival")
+            .withArg("was", declared).withArg("server", serverName).withArg("pool", landing));
+    }
+
+    /**
+     * The settings a guest lands with, and the words saying its storage pool changed, null when it did not.
+     */
+    public record Arrival(@NonNull Map<String, Object> settings, @Nullable Microcopy told) {
     }
 
     /**

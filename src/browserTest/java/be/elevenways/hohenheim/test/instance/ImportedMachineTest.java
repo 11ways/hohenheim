@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -126,6 +127,17 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), bigBackup.toString(), null))
                 .as("step 1: a backup whose stated root and backed-up mount point outgrow the pool")
                 .isEqualTo("import_no_room");
+            // The import meets the one pool gate (IncusPools): a pool the server does not hold is refused naming the
+            // ones it does, and the room judged is the named pool's own.
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null, "nvme"))
+                .as("step 1: a pool the server does not hold").isEqualTo("storage_pool_unknown");
+            daemon.secondPoolUsedBytes = 46 * GIB;
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null,
+                FakeIncusTransport.SECOND_POOL)).as("step 1: a disk the named pool has no room for")
+                .isEqualTo("import_no_room");
+            daemon.secondPoolUsedBytes = 0;
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null,
+                FakeIncusTransport.SECOND_POOL)).as("step 1: the same disk with room on the named pool").isNull();
             assertThat(createRefusal(otherId, VmKind.ID.toString(), disk.toString(), null))
                 .as("step 1: a server whose daemon cannot be asked").isEqualTo("image_unjudged");
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), backup.toString(), null))
@@ -288,11 +300,20 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
     /** @return the key of the create's host verdict for an imported machine of this kind and file */
     private static @Nullable String createRefusal(int hostId, @NonNull String kind, @NonNull String file,
                                                   @Nullable Integer rootDiskGb) {
+        return createRefusal(hostId, kind, file, rootDiskGb, null);
+    }
+
+    /** @return {@link #createRefusal(int, String, String, Integer)} for a machine naming its storage pool */
+    private static @Nullable String createRefusal(int hostId, @NonNull String kind, @NonNull String file,
+                                                  @Nullable Integer rootDiskGb, @Nullable String pool) {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", file);
         settings.put(ImageOrigin.SETTING, ImageOrigin.IMPORTED.key());
         if (rootDiskGb != null) {
             settings.put("root_disk_gb", rootDiskGb);
+        }
+        if (pool != null) {
+            settings.put(GuestStoragePool.SETTING, pool);
         }
         Microcopy refusal = InstancePlacement.createRefusalOn(hostId, InstanceKinds.getHandler(kind), null, settings,
             false);

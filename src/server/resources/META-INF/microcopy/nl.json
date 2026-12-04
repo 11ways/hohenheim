@@ -8808,6 +8808,30 @@
     "text": "MAC-adres {$value} hoort al bij {$name}; twee machines delen er nooit een",
     "scope": "violations"
   },
+  "storage_pool_operator": {
+    "text": "Alleen een beheerder kan de opslagpool van een machine kiezen",
+    "scope": "violations"
+  },
+  "storage_pool_unknown": {
+    "text": "Server '{$server}' heeft geen opslagpool {$pool}; zijn pools zijn {$pools}",
+    "scope": "violations"
+  },
+  "storage_pool_no_room": {
+    "text": "Opslagpool {$pool} op server '{$server}' heeft {$free :bytes} vrij, en de schijven van de machine die daar nog gemaakt worden vragen {$need :bytes}",
+    "scope": "violations"
+  },
+  "storage_pool_kept": {
+    "text": "De opslagpool van {$name} werd gekozen toen hij gemaakt werd; een machine naar een andere pool verhuizen kan nog niet. Maak een nieuwe machine op de andere pool en verhuis zijn gegevens",
+    "scope": "violations"
+  },
+  "storage_pool_not_incus": {
+    "text": "Server '{$server}' draait geen Incus en heeft dus geen opslagpool om te kiezen; laat de opslagpool daar leeg",
+    "scope": "violations"
+  },
+  "storage_pool_kind": {
+    "text": "Een {$kind} bewaart zijn gegevens op zijn server zonder Incus-opslagpool en heeft dus geen opslagpool om te kiezen; laat de opslagpool leeg",
+    "scope": "violations"
+  },
   "database_container": [
     {
       "text": "Databasecontainer",
@@ -19898,6 +19922,16 @@
       "text": "Laat deze container zelf containers draaien, zoals Docker, net als de nesting-functie van een Proxmox-container. Wijzigt u dit terwijl de container draait, dan herstart ze."
     }
   ],
+  "storage_pool": [
+    {
+      "scope": "hohenheim_field",
+      "text": "Opslagpool"
+    },
+    {
+      "scope": "help",
+      "text": "De Incus-opslagpool van zijn server waarop zijn schijf en zijn extra schijven gemaakt worden, zoals default of ssd; het overzicht van een server noemt zijn pools met hun vrije ruimte. Leeg is de standaardpool van de server. Alleen een beheerder kiest hem, wanneer de machine gemaakt wordt: een machine naar een andere pool verhuizen kan nog niet, dus hem later wijzigen wordt geweigerd."
+    }
+  ],
   "network_reach": {
     "scope": "instance_overview",
     "text": "Wie erbij kan"
@@ -22823,6 +22857,7 @@
   "back_up_app_now": {"text": "Nu een back-up maken, op de achtergrond", "scope": "instance"},
   "back_up_app_now_step": {"text": "De volumes van de app naar haar back-updoel kopieren", "scope": "instance"},
   "back_up_app_now_done": {"text": "Back-up gemaakt als {$backup}", "scope": "instance"},
+  "storage_pool_on_arrival": {"text": "Server '{$server}' heeft geen opslagpool {$was}, dus staan zijn schijven nu op de standaardpool {$pool} van die server; zijn opslagpool is leeg", "scope": "instance"},
   "link_app": {"text": "{$actor} koppelde {$subject} aan een andere app", "scope": "hohenheim", "target": "happened"},
   "unlink_app": {"text": "{$actor} verwijderde een koppeling van {$subject} aan een andere app", "scope": "hohenheim", "target": "happened"},
   "link_app_description": {"text": "Laat de app een andere app van haar server bereiken op benoemde poorten ervan, met een naam die bij elke deploy van beide apps dezelfde blijft.", "scope": "hohenheim"},
@@ -22938,6 +22973,15 @@
   "mcp_rename_area": {"text": "Hernoem het opslaggebied dat area noemt in plaats van er een toe te voegen.", "scope": "hohenheim"},
   "finding_helper_without_areas": {"text": "Zijn bevoorrechte helper is versie {$installed}, maar hij werd geinstalleerd zonder de opslaggebieden op {$areas}, dus elke map daar wordt geweigerd tot hij ermee geinstalleerd is. Werk hem bij met: {$command}", "scope": "host_check"},
   "moved_snapshots_deleted": {"text": ".match {$count :integer}\none {{{$moved} 1 bewaarde snapshot ervan lag in de oude map op {$area} en ging mee weg, zoals gevraagd; hij kan niet meer teruggezet worden.}}\n* {{{$moved} {$count :integer} bewaarde snapshots ervan lagen in de oude map op {$area} en gingen mee weg, zoals gevraagd; ze kunnen niet meer teruggezet worden.}}", "scope": "storage_area"},
+  "incus_pool_read": {"text": "{$name}: Incus-pool ({$driver}); {$room}", "scope": "storage_area"},
+  "incus_pool_read_default": {"text": "{$name}, de standaardpool (de schijf van een machine komt daar tenzij de machine een andere noemt): Incus-pool ({$driver}); {$room}", "scope": "storage_area"},
+  "incus_pools_unread": {"text": "niet bekend: Incus van de server antwoordde niet ({$error})", "scope": "storage_area"},
+  "guest_pool_default": {"text": "{$pool}, de standaardpool van de server", "scope": "storage_area"},
+  "guest_pool_unread": {"text": "niet bekend: Incus van de server antwoordde niet", "scope": "storage_area"},
+  "local_incus_unanswered": {"text": "niet beantwoord", "scope": "server"},
+  "local_incus_check": {"text": "{$check}: {$status}; {$detail}", "scope": "server"},
+  "local_incus_passed": {"text": "De Incus-daemon op deze machine doorstond elke controle die hij uitvoerde. Schrijf hem in als een eigen server (runtime Incus, Incus-adres unix://) om er machines op te maken; Controleren en toelaten daar voert ook zijn kernelcontroles uit, die een container maken van de image-server.", "scope": "server"},
+  "local_incus_refused": {"text": "De Incus-daemon op deze machine doorstond niet elke controle die hij uitvoerde: {$checks}. Zijn kernelcontroles lopen wanneer u hem als server controleert en toelaat.", "scope": "server"},
   "volume_area_snapshots_deleted": {"text": ".match {$count :integer}\none {{Map {$name} van {$area} verplaatsen zou 1 bewaarde snapshot ervan wissen, die daar in de map ligt. Er is niets gestopt of gewijzigd. Verplaats ze met drop_snapshots om dat verlies te aanvaarden.}}\n* {{Map {$name} van {$area} verplaatsen zou {$count :integer} bewaarde snapshots ervan wissen, die daar in de map liggen. Er is niets gestopt of gewijzigd. Verplaats ze met drop_snapshots om dat verlies te aanvaarden.}}", "scope": "violations"},
   "drop_snapshots": [{"text": "Snapshots ervan wissen", "scope": "hohenheim_field"}, {"text": "Aanvaard dat bewaarde snapshots die in de map liggen (zoals bij een ZFS-map) met de oude map gewist worden; zonder dit wordt zo een verplaatsing geweigerd.", "scope": "help"}],
   "volume_move_undone": [{"text": "Mapverplaatsing ongedaan", "scope": "hohenheim", "target": "history_fact"}, {"text": "De verplaatsing van een map van {$subject} is niet gebeurd: Hohenheim herstartte halverwege, verwijderde wat het nieuwe gebied kreeg en gaf de app terug op haar oude map", "scope": "hohenheim", "target": "happened"}],

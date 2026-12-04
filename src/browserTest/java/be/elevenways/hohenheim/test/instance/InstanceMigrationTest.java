@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -33,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static be.elevenways.hohenheim.test.MicrocopyText.say;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
@@ -886,6 +889,72 @@ class InstanceMigrationTest {
             .isInstanceOfSatisfying(Violations.class, violations ->
                 assertThat(violations.all()).anySatisfy(violation ->
                     assertThat(violation.message().key()).isEqualTo(key)));
+    }
+
+    /**
+     * A move decides the guest's storage pool where it lands, in the one place a restore decides it too
+     * (InstancePlacement.poolOnArrival): onto a server holding the pool it is kept; onto one whose Incus lacks it the
+     * guest is imported naming no pool, so on that server's default, its setting is cleared in the handoff itself, and
+     * the move says which pool it was and which it is now.
+     */
+    @Test
+    void aMoveOntoAServerWithoutItsPoolLandsOnThatServersDefaultPool() throws Exception {
+        try (FakeIncusSocket lacking = FakeIncusSocket.start(); FakeIncusSocket holding = FakeIncusSocket.start()) {
+            lacking.daemon.secondPoolHeld = false;
+            Db.run(datasource, () -> {
+                InstanceService service = new InstanceService();
+                int lackingId = incusServerAt("mig-pool-lacking", lacking.url());
+                int holdingId = incusServerAt("mig-pool-holding", holding.url());
+                Row row = Models.get(InstanceModel.class).createEmptyRow();
+                row.set(InstanceModel.NAME, "pool-mover");
+                row.set(InstanceModel.KIND, FakeNativeDaemons.FakeNativeKind.ID.toString());
+                row.set(InstanceModel.SETTINGS, Map.of("image", "fake/image",
+                    GuestStoragePool.SETTING, FakeIncusTransport.SECOND_POOL));
+                row.set(InstanceModel.HOST_ID, alphaId);
+                Models.get(InstanceModel.class).save(row);
+                int id = row.get(InstanceModel.ID);
+                try {
+                    service.deploy(id);
+
+                    // 1. Onto a server holding the pool: kept, and nothing said.
+                    assertThat(migrations().migrateTo(id, holdingId, null)).as("step 1: nothing to say").isNull();
+                    assertThat(GuestStoragePool.declaredIn(InstanceModel.settingsOf(
+                            Models.get(InstanceModel.class).findById(id))))
+                        .as("step 1: the pool is kept").isEqualTo(FakeIncusTransport.SECOND_POOL);
+                    assertThat(daemonOf(holdingId).get(handleOf(id)).storagePool)
+                        .as("step 1: imported onto the pool it names").isEqualTo(FakeIncusTransport.SECOND_POOL);
+
+                    // 2. Onto a server whose Incus lacks it: imported naming no pool, the setting cleared with the
+                    //    handoff, and the move says which pool it was and which it is now.
+                    Microcopy told = migrations().migrateTo(id, lackingId, null);
+                    assertThat(told).as("step 2: the move says the pool changed").isNotNull();
+                    assertThat(told.key()).as("step 2: in its own words").isEqualTo("storage_pool_on_arrival");
+                    assertThat(say(told)).as("step 2: naming the pool it was and the one it is now")
+                        .contains(FakeIncusTransport.SECOND_POOL).contains("default-pool");
+                    Row moved = Models.get(InstanceModel.class).findById(id);
+                    assertThat((Object) moved.get(InstanceModel.HOST_ID)).as("step 2: on the new server")
+                        .isEqualTo(lackingId);
+                    assertThat(InstanceModel.settingsOf(moved)).as("step 2: its setting is cleared")
+                        .doesNotContainKey(GuestStoragePool.SETTING);
+                    assertThat(daemonOf(lackingId).get(handleOf(id)).storagePool)
+                        .as("step 2: imported naming no pool, so on the daemon's default").isNull();
+                } finally {
+                    service.destroy(id);
+                    Models.get(HostModel.class).delete(lackingId);
+                    Models.get(HostModel.class).delete(holdingId);
+                }
+            });
+        }
+    }
+
+    /** @return an admitted Incus server whose daemon answers at {@code url} */
+    private static int incusServerAt(String name, String url) {
+        int id = HostFixtures.admittedIncusHost(name);
+        Row server = Models.get(HostModel.class).findById(id);
+        server.set(HostModel.MODE, HostModel.MODE_LOCAL);
+        server.set(HostModel.INCUS_URL, url);
+        Models.get(HostModel.class).save(server);
+        return id;
     }
 
 }

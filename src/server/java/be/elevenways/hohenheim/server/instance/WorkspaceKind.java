@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.ConsoleKind;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
@@ -39,6 +40,7 @@ import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -131,6 +133,9 @@ public final class WorkspaceKind implements InstanceKindHandler {
     /** Which console the start command gets; {@link ConsoleKind} is the vocabulary's home. */
     public static final EnumField CONSOLE_KIND = SETTINGS_SCHEMA.addField(InstanceKindFields.consoleKind());
 
+    /** On an Incus server, the storage pool its disk is made on, chosen at create ({@link GuestStoragePool}). */
+    public static final StringField STORAGE_POOL = SETTINGS_SCHEMA.addField(GuestStoragePool.field());
+
     // What a person DECIDES when creating a workspace is where the code comes from, what
     // builds it, what starts it and which port it serves. Everything else has a working
     // default, so it folds -- in NAMED sections, because a fold whose header says "Build"
@@ -157,7 +162,7 @@ public final class WorkspaceKind implements InstanceKindHandler {
                 HohenheimFormSections.limitsNote(), List.of(
                 HOME_QUOTA_MB.getName(), ENVIRONMENT_VARIABLES.getName(),
                 MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
-                CONSOLE_KIND.getName())));
+                CONSOLE_KIND.getName(), STORAGE_POOL.getName())));
     }
 
     @Override public @NonNull Identifier typeId() { return ID; }
@@ -196,6 +201,23 @@ public final class WorkspaceKind implements InstanceKindHandler {
 
     /** Mounts every declared volume plus its {@code home}; placement demands quota for them. */
     @Override public boolean supportsVolumes() { return true; }
+
+    /**
+     * The volume root's quota, and on an Incus server its storage pool ({@link IncusSpecs#requirePoolPlaceable}); a
+     * pool named for a Docker server is refused, since a Docker server has none.
+     */
+    @Override
+    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                   boolean declaresVolumes) {
+        InstanceKindHandler.super.requirePlaceableOn(serverName, settings, declaresVolumes);
+        if (HostModel.RUNTIME_INCUS.equals(runtimeOf(serverName))) {
+            IncusSpecs.requirePoolPlaceable(serverName, settings);
+        } else if (GuestStoragePool.declaredIn(settings) != null) {
+            throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestStoragePool.SETTING,
+                GuestStoragePool.declaredIn(settings),
+                HohenheimMicrocopy.VIOLATIONS.of("storage_pool_not_incus").withArg("server", serverName));
+        }
+    }
 
     /** Runs inside a runtime image; {@link RuntimeImages#requireFor} refuses without one. */
     @Override public boolean usesRuntimeImage() { return true; }
@@ -288,7 +310,8 @@ public final class WorkspaceKind implements InstanceKindHandler {
             spec.command(List.of("bash", "-lc", startCommand));
         }
 
-        return spec.env(env).build();
+        return spec.env(env).storagePool(GuestStoragePool.declaredIn(settings))
+            .dataDisksGb(incus ? InstanceDevices.diskSizesOf(instanceId) : Map.of()).build();
     }
 
     /**

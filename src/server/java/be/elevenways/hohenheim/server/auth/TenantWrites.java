@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.auth;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -1098,6 +1099,10 @@ public final class TenantWrites {
             if (GuestMacAddress.operatorOnly(settings)) {
                 refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestMacAddress.SETTING,
                     GuestMacAddress.declaredIn(settings), HohenheimMicrocopy.VIOLATIONS.of("mac_address_operator")));
+            }
+            if (GuestStoragePool.operatorOnly(settings)) {
+                refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestStoragePool.SETTING,
+                    GuestStoragePool.declaredIn(settings), HohenheimMicrocopy.VIOLATIONS.of("storage_pool_operator")));
             }
         }
         if (namesFile(settings)) {

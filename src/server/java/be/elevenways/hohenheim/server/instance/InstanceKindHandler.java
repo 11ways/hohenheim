@@ -21,6 +21,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.SpecFeature;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 
 import java.util.LinkedHashMap;
@@ -215,6 +216,22 @@ public interface InstanceKindHandler extends InstanceKindInfo {
             case HostModel.RUNTIME_INCUS -> IncusInstanceRuntime.class;
             default -> null;
         };
+    }
+
+    /**
+     * Whether a record of this kind can be given {@code feature} on at least one runtime it runs on: what a write
+     * judges a declared feature by before any host is asked. A driver this does not know delivers nothing.
+     */
+    default boolean deliversAnywhere(@NonNull SpecFeature feature) {
+        for (String runtime : this.supportedRuntimes()) {
+            Class<? extends InstanceRuntime> driver = this.driverOn(runtime);
+            Set<SpecFeature> delivered = driver == DockerInstanceRuntime.class ? DockerInstanceRuntime.FEATURES
+                : driver == IncusInstanceRuntime.class ? IncusInstanceRuntime.FEATURES : Set.of();
+            if (delivered.contains(feature)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

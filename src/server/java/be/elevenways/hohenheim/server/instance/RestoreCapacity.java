@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostKeys;
+import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.server.process.Termination;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.LongSupplier;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * The available-capacity half of "restore verifies checksums AND available capacity
@@ -42,16 +45,24 @@ public final class RestoreCapacity {
 
     /**
      * Dispatches on the host's DECLARED runtime: docker hosts stat the daemon's data
-     * root (local fs / ssh df), incus hosts ask the daemon's own storage pool.
+     * root (local fs / ssh df), incus hosts ask the daemon's default storage pool.
      *
      * @throws Violations {@code restore_capacity} (insufficient) or
      *         {@code restore_capacity_unknown} (unmeasurable)
      */
     public static void require(int serverId, long requiredBytes) {
+        require(serverId, null, requiredBytes);
+    }
+
+    /**
+     * {@link #require(int, long)} on the storage pool the guest's disks land on, null for the server's default; a
+     * Docker host has no pools and ignores it.
+     */
+    public static void require(int serverId, @Nullable String pool, long requiredBytes) {
         if (requiredBytes <= 0) {
             return;
         }
-        judge(serverId, availableBytesOn(serverId), requiredBytes);
+        judge(serverId, availableBytesOn(serverId, pool), requiredBytes);
     }
 
     /**
@@ -108,12 +119,17 @@ public final class RestoreCapacity {
      * @throws Violations {@code restore_capacity_unknown} when nothing can be measured
      */
     public static long availableBytesOn(int serverId) {
+        return availableBytesOn(serverId, null);
+    }
+
+    /** @return what the server has free for a guest whose disks land on {@code pool}, null for its default */
+    static long availableBytesOn(int serverId, @Nullable String pool) {
         Row server = Models.get(HostModel.class).findById(serverId);
         String runtime = server != null ? HostModel.runtimeOf(server)
             : HostModel.RUNTIME_DOCKER;
         try {
             return HostModel.RUNTIME_INCUS.equals(runtime)
-                ? incusAvailableBytes(serverId)
+                ? incusAvailableBytes(serverId, pool)
                 : availableBytes(serverId,
                     new HostService().clientFor(HostModel.nameOf(serverId)));
         } catch (IOException | RuntimeException error) {
@@ -156,9 +172,10 @@ public final class RestoreCapacity {
         }
     }
 
-    /** Free space of the pool the default profile's root device names (or the first pool). */
-    private static long incusAvailableBytes(int serverId) throws IOException {
-        return HostDisk.incusSpace(new HostService().incusClientFor(HostModel.nameOf(serverId))).freeBytes();
+    /** Free space of the named pool, else of the pool the default profile's root device names (or the first pool). */
+    private static long incusAvailableBytes(int serverId, @Nullable String pool) throws IOException {
+        IncusClient incus = new HostService().incusClientFor(HostModel.nameOf(serverId));
+        return pool == null ? HostDisk.incusSpace(incus).freeBytes() : IncusPools.space(incus, pool).freeBytes();
     }
 
     private static long availableBytes(int serverId, DockerClient docker) throws IOException {

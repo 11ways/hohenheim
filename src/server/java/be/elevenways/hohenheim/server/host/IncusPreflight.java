@@ -541,13 +541,11 @@ public final class IncusPreflight {
     private static void checkStorage(IncusClient client, List<HostPreflight.Check> checks,
                                      Map<String, Object> facts) {
         try {
-            List<Map<String, Object>> pools = client.storagePools();
             List<String> described = new ArrayList<>();
             boolean created = false;
-            for (Map<String, Object> pool : pools) {
-                described.add(pool.get("name") + "(" + pool.get("driver") + ","
-                    + pool.get("status") + ")");
-                created |= "Created".equalsIgnoreCase(Objects.toString(pool.get("status"), ""));
+            for (IncusPools.Pool pool : IncusPools.listed(client)) {
+                described.add(pool.name() + "(" + pool.driver() + "," + pool.status() + ")");
+                created |= pool.created();
             }
             facts.put(HostFact.STORAGE_POOLS.token(), String.join(" ", described));
             checks.add(HostPreflight.Check.of("storage_pool",

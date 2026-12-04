@@ -182,6 +182,204 @@ else
     expect "a volume root that is an owned directory is refused in words" "$OUT" "is a directory this installer gives to hohenheim; the volume root stays root's"
 fi
 
+# 2d. Incus guests: --incus-pool installs and initialises Incus, makes each pool not made yet, keeps what exists,
+#     runs the local Incus check as the service user and ends on what is left to click.
+mkdir -p "$WORK/pool-b"
+PLAN="$(plan_of --roles proxy --incus-pool "$WORK/pool-a" --incus-pool "ssd=$WORK/pool-b")"
+expect "a pool asks for the instances role" "$PLAN" "instances=true"
+expect "the first pool without a name is default" "$PLAN" "incus storage create default"
+expect "on the place named" "$PLAN" "source=$WORK/pool-a"
+expect "a named pool on an empty directory" "$PLAN" "incus storage create ssd"
+expect "a missing place is made first" "$PLAN" "making pool default"
+if command -v incus >/dev/null 2>&1; then
+    ok "Incus is installed on this machine: its own profile decides the bridge and root steps"
+else
+    expect "Incus comes from the Zabbly stable repo" "$PLAN" "write /etc/apt/sources.list.d/zabbly-incus-stable.sources"
+    expect "and is installed through apt" "$PLAN" "apt-get install -y -qq incus"
+    expect "the daemon is started and awaited" "$PLAN" "incus admin waitready --timeout=60"
+    expect "a managed bridge is made" "$PLAN" "incus network create incusbr0"
+    expect "and is the default profile's NIC" "$PLAN" "incus profile device add default eth0 nic network=incusbr0 name=eth0"
+    expect "the first pool is the default profile's root" "$PLAN" "incus profile device add default root disk path=/ pool=default"
+fi
+expect "the service user reaches the socket" "$PLAN" "usermod -aG incus-admin"
+expect "the local Incus is checked as the service user" "$PLAN" "--check-local-incus"
+expect "the last lines say a second server row is left to add" "$PLAN" "Hohenheim reaches it as a SECOND server row"
+expect "with the tool that adds it" "$PLAN" "server_set name=<a name> runtime=incus incus_url=unix://"
+expect "and the one that admits it" "$PLAN" "b. on that server: Check and admit (tool: server_admission_set state=admitted)"
+PLAN="$(plan_of --roles proxy)"
+expect "no Incus without --incus-pool" "$PLAN" "no --incus-pool given: this host runs no Incus guests"
+expect "and no second row to add" "$PLAN" "SECOND server row" no
+mkdir -p "$WORK/full"
+printf 'data\n' > "$WORK/full/kept"
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --incus-pool "$WORK/full" 2>&1)"; then
+    no "a place that holds files is refused"
+else
+    expect "a place that holds files is refused in words" "$OUT" "--incus-pool default=$WORK/full is not empty; nothing was changed"
+fi
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --incus-pool "$WORK/a" --incus-pool "$WORK/b" 2>&1)"; then
+    no "a second pool without a name is refused"
+else
+    expect "a second pool without a name is named" "$OUT" "only the first --incus-pool may leave its name out"
+fi
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --incus-pool "Fast=$WORK/a" 2>&1)"; then
+    no "a pool name Incus would not take is refused"
+else
+    expect "a pool name Incus would not take is named" "$OUT" "a pool name starts with a lowercase letter"
+fi
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --incus-pool "$WORK/a" --incus-pool "default=$WORK/b" 2>&1)"; then
+    no "a pool named twice is refused"
+else
+    expect "a pool named twice is named" "$OUT" "names pool 'default' twice"
+fi
+if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --incus-pool "pxdnosuchpool/incus" 2>&1)"; then
+    no "a ZFS place this machine cannot reach is refused"
+else
+    expect "a ZFS place this machine cannot reach is refused before any change" "$OUT" "nothing was changed"
+fi
+
+# 2e. The Incus a run finds: stand-ins for the incus client, systemctl and id answer from FAKE_* variables, so the
+#     judgements of an installed Incus are driven without one. Everything else is the machine's own.
+FAKEBIN="$WORK/fakebin"
+mkdir -p "$FAKEBIN"
+cat > "$FAKEBIN/incus" <<'FAKE'
+#!/usr/bin/env bash
+# The incus client of a machine whose Incus is described by FAKE_INCUS_POOLS ("name:driver:source ..."),
+# FAKE_INCUS_PROFILE_DEVICES, FAKE_INCUS_PROFILE_POOL, FAKE_INCUS_PROFILE_NETWORK and FAKE_INCUS_NETWORKS.
+[ "$1" = "--version" ] && { echo "6.0-fake"; exit 0; }
+[ "${FAKE_INCUS_DOWN:-no}" = "yes" ] && exit 1
+pool_field() {
+    local entry
+    for entry in ${FAKE_INCUS_POOLS:-}; do
+        [ "${entry%%:*}" = "$1" ] && { printf '%s' "$entry" | cut -d: -f"$2"; return 0; }
+    done
+    return 1
+}
+case "$*" in
+    "query /1.0") exit 0 ;;
+    "storage show "*) pool_field "$3" 1 >/dev/null ;;
+    "storage get "*" source") pool_field "$3" 3 ;;
+    "storage list --format csv --columns nD")
+        for entry in ${FAKE_INCUS_POOLS:-}; do printf '%s,%s\n' "${entry%%:*}" "$(printf '%s' "$entry" | cut -d: -f2)"; done ;;
+    "profile device list default") printf '%s\n' ${FAKE_INCUS_PROFILE_DEVICES:-} ;;
+    "profile device get default root pool") printf '%s\n' "${FAKE_INCUS_PROFILE_POOL:-}" ;;
+    "profile device get default eth0 network") printf '%s\n' "${FAKE_INCUS_PROFILE_NETWORK:-}" ;;
+    "network show "*) case " ${FAKE_INCUS_NETWORKS:-} " in *" $3 "*) exit 0 ;; *) exit 1 ;; esac ;;
+    *) exit 1 ;;
+esac
+FAKE
+cat > "$FAKEBIN/systemctl" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "is-active --quiet incus.service") [ "${FAKE_INCUS_ACTIVE:-no}" = "yes" ] ;;
+    "is-enabled --quiet incus.service") [ "${FAKE_INCUS_DOWN:-no}" != "yes" ] ;;
+    *) exec systemctl.real "$@" ;;
+esac
+FAKE
+cat > "$FAKEBIN/id" <<'FAKE'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-nG" ] && [ -n "${FAKE_ID_GROUPS:-}" ]; then printf '%s\n' "$FAKE_ID_GROUPS"; else exec id.real "$@"; fi
+FAKE
+ln -s "$(command -v systemctl || printf /bin/false)" "$FAKEBIN/systemctl.real"
+ln -s "$(command -v id)" "$FAKEBIN/id.real"
+chmod +x "$FAKEBIN/incus" "$FAKEBIN/systemctl" "$FAKEBIN/id"
+with_incus() {
+    PATH="$FAKEBIN:$PATH" bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances "$@" 2>&1
+}
+mkdir -p "$WORK/pool-ok" "$WORK/populated" "$WORK/empty-target"
+printf 'data\n' > "$WORK/populated/kept"
+ln -s "$WORK/populated" "$WORK/link-populated"
+ln -s "$WORK/empty-target" "$WORK/link-empty"
+export FAKE_INCUS_PROFILE_DEVICES="eth0 root" FAKE_INCUS_PROFILE_POOL="default" FAKE_INCUS_PROFILE_NETWORK="incusbr0"
+export FAKE_INCUS_NETWORKS="incusbr0" FAKE_ID_GROUPS="hohenheim incus-admin"
+
+# A place is judged on what it resolves to: a link to a populated tree is not empty, and a pool on a link to an
+# empty directory is made on that directory, which the plan names.
+if OUT="$(FAKE_INCUS_POOLS="" with_incus --incus-pool "$WORK/link-populated")"; then
+    no "a link to a populated tree is refused"
+else
+    expect "a link to a populated tree is refused on its resolved place" "$OUT" "default=$WORK/populated (resolved from $WORK/link-populated) is not empty; nothing was changed"
+fi
+PLAN="$(FAKE_INCUS_POOLS="" with_incus --incus-pool "$WORK/link-empty")"
+expect "a pool on a link is made where the link points" "$PLAN" "incus storage create default dir source=$WORK/empty-target"
+expect "and the plan says what it resolved" "$PLAN" "making pool default: dir on $WORK/empty-target (resolved from $WORK/link-empty)"
+
+# A pool of the asked name on another place or driver, or one whose source Incus does not say, is refused in words
+# before anything changes, never warned about and kept.
+if OUT="$(FAKE_INCUS_POOLS="default:dir:/var/lib/incus/storage-pools/default" with_incus --incus-pool "$WORK/pool-ok")"; then
+    no "a pool on another place is refused"
+else
+    expect "a pool on another place is refused in words" "$OUT" "this Incus already has pool default on /var/lib/incus/storage-pools/default (dir), not on $WORK/pool-ok; nothing was changed"
+fi
+if OUT="$(FAKE_INCUS_POOLS="default:btrfs:$WORK/pool-ok" with_incus --incus-pool "$WORK/pool-ok")"; then
+    no "a pool of another driver is refused"
+else
+    expect "a pool of another driver is refused in words" "$OUT" "as a btrfs pool, and that place makes a dir pool; nothing was changed"
+fi
+if OUT="$(FAKE_INCUS_POOLS="default:dir:" with_incus --incus-pool "$WORK/pool-ok")"; then
+    no "a pool whose source is not said is refused"
+else
+    expect "a pool whose source is not said is refused in words" "$OUT" "did not say its source and driver; nothing was changed"
+fi
+
+# An installed Incus whose daemon does not answer is started before anything is judged; one whose service runs and
+# still does not answer is refused.
+PLAN="$(FAKE_INCUS_DOWN=yes FAKE_INCUS_ACTIVE=no with_incus --incus-pool "$WORK/pool-ok")"
+expect "a silent daemon is started first" "$PLAN" "PLAN: systemctl start incus.socket incus.service"
+expect "and its pools are judged once it answers" "$PLAN" "a real run starts it here and judges its pools once it answers"
+expect "no pool is planned over one that may exist" "$PLAN" "incus storage create" no
+if OUT="$(FAKE_INCUS_DOWN=yes FAKE_INCUS_ACTIVE=yes with_incus --incus-pool "$WORK/pool-ok")"; then
+    no "a running daemon that does not answer is refused"
+else
+    expect "a running daemon that does not answer is refused in words" "$OUT" "incus.service runs, but its daemon does not answer (incus query /1.0); nothing was changed"
+fi
+
+# A re-run that finds everything as asked changes nothing, and still runs the incus client's own checks.
+PLAN="$(FAKE_INCUS_POOLS="default:dir:$WORK/pool-ok" with_incus --incus-pool "$WORK/pool-ok")"
+expect "an existing pool on its place is kept" "$PLAN" "skip: pool default exists on $WORK/pool-ok, as asked: kept as it is"
+expect "no pool is made" "$PLAN" "incus storage create" no
+expect "and no profile device added" "$PLAN" "incus profile device add" no
+expect "the re-run's own checks run and pass" "$PLAN" "checked with the incus client: the daemon answers, each pool lies on its place, the default profile's root disk is on pool default and its eth0 on network incusbr0, hohenheim is in incus-admin"
+
+# The default profile's root disk is kept when it is there, whatever it names, and what it names is checked: a root
+# disk naming no pool, or a pool Incus does not hold, ends the run non-zero in words; no second root disk is added.
+if OUT="$(FAKE_INCUS_POOLS="default:dir:$WORK/pool-ok" FAKE_INCUS_PROFILE_POOL="" with_incus --incus-pool "$WORK/pool-ok")"; then
+    no "a root disk naming no pool is refused"
+else
+    expect "a root disk without a pool is kept" "$OUT" "the default profile has its root disk (pool none named): kept as it is"
+    expect "and no second one is added" "$OUT" "profile device add default root" no
+    expect "and the check says it" "$OUT" "ERROR: Incus: the default profile's root disk names no pool"
+fi
+if OUT="$(FAKE_INCUS_POOLS="default:dir:$WORK/pool-ok" FAKE_INCUS_PROFILE_POOL="gone" with_incus --incus-pool "$WORK/pool-ok")"; then
+    no "a root disk naming a pool Incus does not hold is refused"
+else
+    expect "a root disk naming a missing pool is said" "$OUT" "ERROR: Incus: the default profile's root disk names pool gone, which this Incus does not hold"
+fi
+if OUT="$(FAKE_INCUS_POOLS="default:dir:$WORK/pool-ok" FAKE_INCUS_PROFILE_NETWORK="lost" \
+        with_incus --incus-pool "$WORK/pool-ok")"; then
+    no "a NIC on a missing network is refused"
+else
+    expect "a NIC on a missing network is said" "$OUT" "ERROR: Incus: the default profile's eth0 names network lost, which this Incus does not hold"
+fi
+unset FAKE_INCUS_PROFILE_DEVICES FAKE_INCUS_PROFILE_POOL FAKE_INCUS_PROFILE_NETWORK FAKE_INCUS_NETWORKS FAKE_ID_GROUPS
+
+# The Zabbly key is trusted only with Zabbly's fingerprint: a dry run judges the key file the hook names.
+if command -v incus >/dev/null 2>&1; then
+    ok "Incus is installed on this machine: the key step is not reached"
+elif ! command -v gpg >/dev/null 2>&1; then
+    ok "no gpg on this machine: the key check is proven on Daystrom only"
+else
+    mkdir -m 0700 "$WORK/gnupg"
+    GNUPGHOME="$WORK/gnupg" gpg --batch --passphrase '' --quick-gen-key "not zabbly <nobody@example.invalid>" \
+        ed25519 sign never >/dev/null 2>&1
+    GNUPGHOME="$WORK/gnupg" gpg --batch --armor --export "nobody@example.invalid" > "$WORK/not-zabbly.asc"
+    if OUT="$(GNUPGHOME="$WORK/gnupg" INSTALL_HOST_DRY_RUN_ZABBLY_KEY="$WORK/not-zabbly.asc" \
+            bash "$SCRIPT" --dry-run --jar "$JAR" --roles instances --incus-pool "$WORK/pool-ok" 2>&1)"; then
+        no "a key with another fingerprint is refused"
+    else
+        expect "a key with another fingerprint is refused in words" "$OUT" "not Zabbly's 4EFC590696CB15B87C73A3AD82CC8797C838DCFD; it is not trusted and nothing about Incus was changed"
+    fi
+fi
+
 # 3. Refusals.
 if OUT="$(bash "$SCRIPT" --dry-run --jar "$JAR" --roles proxy,bogus 2>&1)"; then
     no "unknown role is refused"

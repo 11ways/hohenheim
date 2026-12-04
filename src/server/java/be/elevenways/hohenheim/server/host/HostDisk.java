@@ -103,13 +103,6 @@ public final class HostDisk {
 
     /** The space of the pool the default profile's root disk lives on ({@link IncusDefinitions#managedPoolName}). */
     public static @NonNull DiskSpace incusSpace(@NonNull IncusClient incus) throws IOException {
-        String pool = IncusDefinitions.managedPoolName(incus);
-        Map<String, Object> resources = incus.storagePoolResources(pool);
-        if (resources.get("space") instanceof Map<?, ?> space
-                && space.get("total") instanceof Number total
-                && space.get("used") instanceof Number used) {
-            return new DiskSpace(total.longValue(), Math.max(0, total.longValue() - used.longValue()));
-        }
-        throw new IOException("Incus pool '" + pool + "' reported no space usage");
+        return IncusPools.space(incus, IncusDefinitions.managedPoolName(incus));
     }
 }

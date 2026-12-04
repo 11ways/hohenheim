@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.InstanceBackupOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.*;
@@ -914,6 +915,87 @@ class InstanceBackupsTest {
                 service.destroy(instanceId);
             }
         });
+    }
+
+    /**
+     * A copy decides its storage pool where it lands (InstancePlacement.poolOnArrival): on its own server and on one
+     * holding the pool it keeps it; on a server whose Incus lacks it, it lands on that server's default pool, the
+     * setting is cleared and the outcome says which pool it was and which it is now.
+     */
+    @Test
+    void aCopyOnAServerWithoutItsPoolLandsOnThatServersDefaultPool() throws Exception {
+        try (FakeIncusSocket lacking = FakeIncusSocket.start(); FakeIncusSocket holding = FakeIncusSocket.start()) {
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            InstanceBackups backups = new InstanceBackups();
+            // The pool is chosen when the machine is made: a later write changing it is refused.
+            Row original = Models.get(InstanceModel.class).createEmptyRow();
+            original.set(InstanceModel.NAME, "pool-original");
+            original.set(InstanceModel.KIND, FakeNativeDaemons.FakeNativeKind.ID.toString());
+            original.set(InstanceModel.SETTINGS, Map.of("image", "fake/image",
+                GuestStoragePool.SETTING, FakeIncusTransport.SECOND_POOL));
+            original.set(InstanceModel.HOST_ID, hostId);
+            Models.get(InstanceModel.class).save(original);
+            int instanceId = original.get(InstanceModel.ID);
+            List<Integer> copies = new ArrayList<>();
+            List<Integer> servers = new ArrayList<>();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 0);
+            try {
+                lacking.daemon.secondPoolHeld = false;
+                int lackingId = incusServerAt("pool-lacking-" + McpCalls.letters(), lacking.url());
+                int holdingId = incusServerAt("pool-holding-" + McpCalls.letters(), holding.url());
+                servers.add(lackingId);
+                servers.add(holdingId);
+                service.deploy(instanceId);
+                int backupId = backups.backupNow(instanceId, targetId, target);
+
+                // 1. Onto a server whose Incus lacks the pool: the copy lands on that server's default pool, the
+                //    setting is cleared, and the outcome names the pool it was and the one it is now.
+                InstanceBackups.Restored moved = backups.restoreToNew(backupId, "pool-moved", lackingId);
+                copies.add(moved.instanceId());
+                assertThat(moved.poolMoved()).as("step 1: the outcome says the pool changed").isNotNull();
+                assertThat(moved.poolMoved().key()).as("step 1: in its own words")
+                    .isEqualTo("storage_pool_on_arrival");
+                assertThat(say(moved.poolMoved())).as("step 1: naming the pool it was and the one it is now")
+                    .contains(FakeIncusTransport.SECOND_POOL).contains("default-pool");
+                assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(moved.instanceId())))
+                    .as("step 1: the copy's setting is cleared").doesNotContainKey(GuestStoragePool.SETTING);
+                assertThat(FakeNativeDaemons.daemonOf(lackingId).get(FakeNativeDaemons.handleOf(moved.instanceId()))
+                    .storagePool).as("step 1: imported naming no pool, so on the daemon's default").isNull();
+
+                // 2. Onto a server holding the pool: kept, and nothing said.
+                InstanceBackups.Restored kept = backups.restoreToNew(backupId, "pool-kept", holdingId);
+                copies.add(kept.instanceId());
+                assertThat(kept.poolMoved()).as("step 2: nothing to say").isNull();
+                assertThat(GuestStoragePool.declaredIn(InstanceModel.settingsOf(Models.get(InstanceModel.class)
+                        .findById(kept.instanceId())))).as("step 2: the pool is kept")
+                    .isEqualTo(FakeIncusTransport.SECOND_POOL);
+
+                // 3. Onto its own server the named pool stays required: kept, never cleared on a guess.
+                InstanceBackups.Restored beside = backups.restoreToNew(backupId, "pool-beside", hostId);
+                copies.add(beside.instanceId());
+                assertThat(beside.poolMoved()).as("step 3: nothing to say").isNull();
+                assertThat(GuestStoragePool.declaredIn(InstanceModel.settingsOf(Models.get(InstanceModel.class)
+                        .findById(beside.instanceId())))).as("step 3: the pool is kept on its own server")
+                    .isEqualTo(FakeIncusTransport.SECOND_POOL);
+            } finally {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
+                copies.forEach(service::destroy);
+                service.destroy(instanceId);
+                servers.forEach(id -> Models.get(HostModel.class).delete(id));
+            }
+        });
+        }
+    }
+
+    /** @return an admitted Incus server whose daemon answers at {@code url} */
+    private static int incusServerAt(String name, String url) {
+        int id = HostFixtures.admittedIncusHost(name);
+        Row server = Models.get(HostModel.class).findById(id);
+        server.set(HostModel.MODE, HostModel.MODE_LOCAL);
+        server.set(HostModel.INCUS_URL, url);
+        Models.get(HostModel.class).save(server);
+        return id;
     }
 
     /**

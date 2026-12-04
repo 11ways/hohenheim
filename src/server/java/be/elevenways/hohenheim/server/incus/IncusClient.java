@@ -107,6 +107,57 @@ public class IncusClient {
         return this.transport;
     }
 
+    /**
+     * A client of the same daemon whose every request waits at most {@code timeoutMs}: for a read that must not hold
+     * up a page when its daemon does not answer.
+     *
+     * AIDEV-NOTE: it only reads. An upload, a download or a websocket refuses by name, since a short deadline would
+     * cut a stream off midway and leave the daemon holding half of it.
+     */
+    public @NonNull IncusClient capped(long timeoutMs) {
+        IncusTransport inner = this.transport;
+        return new IncusClient(new IncusTransport() {
+            @Override
+            public Http11.@NonNull Raw exchange(@NonNull String method, @NonNull String pathAndQuery,
+                                                @Nullable String jsonBody, long requested) throws IOException {
+                return inner.exchange(method, pathAndQuery, jsonBody, Math.min(requested, timeoutMs));
+            }
+
+            @Override
+            public Http11.@NonNull Raw exchange(@NonNull String method, @NonNull String pathAndQuery,
+                                                @Nullable String jsonBody, @NonNull Map<String, String> headers,
+                                                long requested) throws IOException {
+                return inner.exchange(method, pathAndQuery, jsonBody, headers, Math.min(requested, timeoutMs));
+            }
+
+            @Override
+            public Http11.@NonNull Raw exchangeUpload(@NonNull String method, @NonNull String pathAndQuery,
+                                                      @NonNull Path bodyFile, @NonNull String contentType,
+                                                      @Nullable Map<String, String> extraHeaders, long requested)
+                    throws IOException {
+                throw new IOException("a capped Incus client of " + inner.describe() + " only reads");
+            }
+
+            @Override
+            public Http11.@NonNull Raw exchangeDownload(@NonNull String method, @NonNull String pathAndQuery,
+                                                        @NonNull Path destination, long maxBytes, long requested)
+                    throws IOException {
+                throw new IOException("a capped Incus client of " + inner.describe() + " only reads");
+            }
+
+            @Override
+            public @NonNull IncusWebSocket openWebSocket(@NonNull String pathAndQuery, long connectTimeoutMs)
+                    throws IOException {
+                throw new IOException("a capped Incus client of " + inner.describe() + " only reads");
+            }
+
+            @Override
+            public @NonNull String describe() {
+                return inner.describe();
+            }
+        });
+    }
+
     // -- daemon ---------------------------------------------------------------
 
     /** The {@code GET /1.0} payload: api_version, auth, environment (when trusted). */
@@ -691,11 +742,16 @@ public class IncusClient {
      * here are daemon object names, which carry neither spaces nor commas.
      *
      * @param deviceOverrides device name to the keys to set on it
+     * @param pool            the storage pool the instance lands on, null for the default profile's
      */
     public void importInstance(@NonNull Path archive, @NonNull String newName,
-                               @NonNull Map<String, Map<String, String>> deviceOverrides) throws IOException {
+                               @NonNull Map<String, Map<String, String>> deviceOverrides,
+                               @Nullable String pool) throws IOException {
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("X-Incus-Name", newName);
+        if (pool != null) {
+            headers.put("X-Incus-pool", pool);
+        }
         List<String> entries = new ArrayList<>();
         deviceOverrides.forEach((device, keys) ->
             keys.forEach((key, value) -> entries.add(device + "," + key + "=" + value)));

@@ -108,6 +108,10 @@ import java.util.Map;
  *                      or flavour that cannot nest refuses it by name
  * @param legacyBios    whether a VM boots a classic BIOS instead of UEFI (a disk made under Proxmox's default
  *                      firmware); a guest of no firmware ignores it, as it ignores {@code secureBoot}
+ * @param storagePool   the storage pool of its daemon its root disk and data disks are made on, or null for the one
+ *                      the daemon's default profile names; a driver without pools refuses it by name
+ * @param dataDisksGb   the data disks the record holds, device name to declared size in GB, in attach order: what a
+ *                      create must find room for beside the root disk before anything is made
  */
 public record InstanceSpec(@NonNull String handle,
                            @NonNull String image,
@@ -135,7 +139,9 @@ public record InstanceSpec(@NonNull String handle,
                            @NonNull GuestNetworkMode networkMode,
                            @Nullable String macAddress,
                            boolean nesting,
-                           boolean legacyBios) {
+                           boolean legacyBios,
+                           @Nullable String storagePool,
+                           @NonNull Map<String, Integer> dataDisksGb) {
 
     /**
      * Every collection component is defensively copied, so a caller that keeps mutating the
@@ -154,6 +160,7 @@ public record InstanceSpec(@NonNull String handle,
         publications = List.copyOf(publications);
         ownerLabels = copyOrdered(ownerLabels);
         tmpfs = copyOrdered(tmpfs);
+        dataDisksGb = copyOrdered(dataDisksGb);
     }
 
     private static <V> @NonNull Map<String, V> copyOrdered(@NonNull Map<String, V> values) {
@@ -231,6 +238,8 @@ public record InstanceSpec(@NonNull String handle,
         private @Nullable String macAddress;
         private boolean nesting;
         private boolean legacyBios;
+        private @Nullable String storagePool;
+        private @NonNull Map<String, Integer> dataDisksGb = Map.of();
 
         private Builder(@NonNull String handle, @NonNull String image,
                         @NonNull ResourceLimits limits,
@@ -368,13 +377,26 @@ public record InstanceSpec(@NonNull String handle,
             return this;
         }
 
+        /** The storage pool the disks are made on, as GuestStoragePool reads it; null keeps the daemon's default. */
+        public @NonNull Builder storagePool(@Nullable String storagePool) {
+            this.storagePool = storagePool;
+            return this;
+        }
+
+        /** The data disks the record holds, as InstanceDevices.diskSizesOf reads them. */
+        public @NonNull Builder dataDisksGb(@NonNull Map<String, Integer> dataDisksGb) {
+            this.dataDisksGb = dataDisksGb;
+            return this;
+        }
+
         public @NonNull InstanceSpec build() {
             return new InstanceSpec(this.handle, this.image, this.command, this.env,
                 this.volumes, this.binds, this.publications, this.limits, this.hardening,
                 this.ownerLabels, this.cloudInitUserData, this.imageFingerprint,
                 this.imageOrigin, this.secureBoot, this.guestAgent, this.tmpfs,
                 this.healthCheck, this.rootDiskGb, this.networkLimitMbit, this.runUser,
-                this.tty, this.workdir, this.home, this.networkMode, this.macAddress, this.nesting, this.legacyBios);
+                this.tty, this.workdir, this.home, this.networkMode, this.macAddress, this.nesting, this.legacyBios,
+                this.storagePool, this.dataDisksGb);
         }
     }
 
@@ -405,7 +427,7 @@ public record InstanceSpec(@NonNull String handle,
             this.ownerLabels, this.cloudInitUserData, this.imageFingerprint, this.imageOrigin,
             this.secureBoot, this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
     }
 
     /** A copy carrying the record's pinned resolved image identity. */
@@ -415,7 +437,7 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, fingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
     }
 
     /** A copy made from this image instead: an image id the daemon holds, which a create never pulls. */
@@ -425,7 +447,7 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
     }
 
     /**
@@ -438,7 +460,27 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
+    }
+
+    /** A copy made on this pool instead: the spec under which a guest lands on another server's default pool. */
+    public @NonNull InstanceSpec withStoragePool(@Nullable String pool) {
+        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+            this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
+            this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
+            this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting, this.legacyBios, pool, this.dataDisksGb);
+    }
+
+    /** A copy holding these data disks: the spec of a restore whose disks were recorded after it was resolved. */
+    public @NonNull InstanceSpec withDataDisksGb(@NonNull Map<String, Integer> disks) {
+        return new InstanceSpec(this.handle, this.image, this.command, this.env, this.volumes,
+            this.binds, this.publications, this.limits, this.hardening, this.ownerLabels,
+            this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
+            this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, disks);
     }
 
     /**
@@ -452,7 +494,7 @@ public record InstanceSpec(@NonNull String handle,
             this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
             this.guestAgent, this.tmpfs, null, this.rootDiskGb,
             this.networkLimitMbit, this.runUser, false, this.workdir, this.home, this.networkMode,
-            this.macAddress, this.nesting, this.legacyBios);
+            this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
     }
 
     private static @NonNull List<PortPublication> listOf(@Nullable PortPublication one) {

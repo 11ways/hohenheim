@@ -11,6 +11,10 @@ import be.elevenways.hohenheim.server.HohenheimHost;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
+import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.incus.IncusTransport;
+import be.elevenways.hohenheim.server.incus.IncusWebSocket;
+import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.migration.InstallsAt;
@@ -52,6 +56,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -439,6 +444,59 @@ class OfflineCommandLaneTest {
             DockerClient.overrideLocalTransportForTest(null);
             before.restore();
         }
+    }
+
+    /**
+     * The installer's {@code --check-local-incus} against a daemon that never answers: every check is printed, an
+     * unanswerable one as "not answered" rather than as failed or passed, and the run is refused naming them.
+     */
+    @Test
+    void theLocalIncusCheckNeverSaysPassedWhileACheckWasNotAnswered() {
+        IncusClient silent = new IncusClient(new IncusTransport() {
+            @Override
+            public Http11.Raw exchange(String method, String pathAndQuery, String jsonBody, long timeoutMs)
+                throws IOException {
+                throw new ConnectException("fixture: no Incus daemon");
+            }
+
+            @Override
+            public Http11.Raw exchangeUpload(String method, String pathAndQuery, Path bodyFile, String contentType,
+                                             Map<String, String> extraHeaders, long timeoutMs) throws IOException {
+                throw new ConnectException("fixture: no Incus daemon");
+            }
+
+            @Override
+            public Http11.Raw exchangeDownload(String method, String pathAndQuery, Path destination, long maxBytes,
+                                               long timeoutMs) throws IOException {
+                throw new ConnectException("fixture: no Incus daemon");
+            }
+
+            @Override
+            public IncusWebSocket openWebSocket(String pathAndQuery, long connectTimeoutMs) throws IOException {
+                throw new ConnectException("fixture: no Incus daemon");
+            }
+
+            @Override
+            public String describe() {
+                return "fixture";
+            }
+        });
+        List<String> out = new ArrayList<>();
+
+        // 1. Refused with exit status 1; the refusal names the checks and says where the kernel checks run.
+        assertThatThrownBy(() -> CheckLocalIncusCommand.check(OfflineCommandContext.parse(new String[0], out::add),
+                silent))
+            .as("step 1: a daemon that never answers is refused")
+            .isInstanceOfSatisfying(OfflineCommandException.class, refused -> {
+                assertThat(refused.exitStatus()).isEqualTo(OfflineCommandException.REFUSED);
+                assertThat(refused.getMessage()).contains("did not pass every check it ran")
+                    .contains("Its kernel checks run when you Check and admit it as a server");
+            });
+
+        // 2. Each check was printed: the daemon's own as "not answered", and none of them as passed.
+        assertThat(out).as("step 2: every check is printed").isNotEmpty();
+        assertThat(out.get(0)).as("step 2: the daemon check was not answered").contains(": not answered; ");
+        assertThat(String.join("\n", out)).as("step 2: nothing says passed").doesNotContain("passed every check");
     }
 
     /**

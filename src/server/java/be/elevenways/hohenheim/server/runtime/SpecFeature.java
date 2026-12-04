@@ -132,7 +132,13 @@ public enum SpecFeature {
     IMPORTED_MACHINE(
         spec -> spec.imageOrigin() == ImageOrigin.IMPORTED,
         spec -> "the machine imported from '" + spec.image() + "'",
-        "importing a container dump or a disk image is an incus capability");
+        "importing a container dump or a disk image is an incus capability"),
+
+    /** Disks made on a storage pool the guest names, not the daemon's default one. */
+    STORAGE_POOL(
+        spec -> spec.storagePool() != null,
+        spec -> "disks on the storage pool " + spec.storagePool(),
+        "choosing the storage pool of a guest's disks is an incus capability");
 
     private final @NonNull Predicate<InstanceSpec> requested;
     private final @NonNull Function<InstanceSpec, String> what;

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.protoblast.common.Blast;
@@ -233,7 +234,10 @@ final class IncusArchiveLane {
      */
     private void importWithDisks(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks)
             throws IOException {
-        String pool = disks.isEmpty() ? null : IncusDefinitions.managedPoolName(this.incus);
+        // The pool and its room for the root disk and every data disk landing are judged before anything lands, as a
+        // create's are.
+        this.runtime.requirePlaceable(spec, disks.keySet());
+        String pool = disks.isEmpty() ? null : IncusPools.poolFor(this.incus, spec.storagePool());
         List<String> landed = new ArrayList<>();
         Map<String, Map<String, String>> repoint = new LinkedHashMap<>();
         try {
@@ -257,7 +261,7 @@ final class IncusArchiveLane {
                     repoint.put(device, Map.of("source", source));
                 }
             });
-            this.incus.importInstance(archive, spec.handle(), repoint);
+            this.incus.importInstance(archive, spec.handle(), repoint, spec.storagePool());
         } catch (IOException | RuntimeException failed) {
             for (String volume : landed) {
                 try {

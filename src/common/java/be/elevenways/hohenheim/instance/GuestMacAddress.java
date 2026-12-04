@@ -1,8 +1,8 @@
 package be.elevenways.hohenheim.instance;
 
-import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -30,19 +30,12 @@ public final class GuestMacAddress {
 
     /** @return the settings field, empty by default: the daemon picks an address and keeps it */
     public static @NonNull StringField field() {
-        return StringField.builder().name(SETTING)
-            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(SETTING))
-            .help(HohenheimMicrocopy.HELP.of(SETTING)).build();
+        return TypedGuestSetting.field(SETTING);
     }
 
     /** @return the trimmed typed value, or null when the settings declare none */
     public static @Nullable String declaredIn(@NonNull Map<String, ?> settings) {
-        Object value = settings.get(SETTING);
-        if (value == null) {
-            return null;
-        }
-        String text = String.valueOf(value).trim();
-        return text.isEmpty() ? null : text;
+        return Texts.trimmedOrNull(settings.get(SETTING));
     }
 
     /** @return the declared address as the daemon spells it, or null for none or one no card can carry */

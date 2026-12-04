@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
@@ -208,6 +209,8 @@ public final class FakeNativeDaemons {
         final Map<String, String> cdroms = new LinkedHashMap<>();
         /** Extra network interfaces by device name: an export carries them, an import lands them. */
         final List<String> nics = new ArrayList<>();
+        /** The storage pool the spec it was made or imported under named, null for the daemon's default. */
+        public String storagePool;
         /** Data disks, device name to the volume (in the host's volume store) they point at. */
         final Map<String, String> disks = new LinkedHashMap<>();
         /** Config files staged into it, container path to content. */
@@ -556,6 +559,7 @@ public final class FakeNativeDaemons {
             workload.ownerModel = owner.model();
             workload.ownerId = owner.id();
             workload.tty = spec.tty();
+            workload.storagePool = spec.storagePool();
             land(spec.handle(), workload);
             return spec.handle();
         }
@@ -724,6 +728,7 @@ public final class FakeNativeDaemons {
             FakeWorkload workload = new FakeWorkload();
             workload.ownerModel = owner.model();
             workload.ownerId = owner.id();
+            workload.storagePool = spec.storagePool();
             for (String line : Files.readAllLines(archive)) {
                 if (line.startsWith("data ")) {
                     String[] pair = line.substring(5).split("=", 2);
@@ -971,7 +976,7 @@ public final class FakeNativeDaemons {
      * every class's kind picker and filter (InstanceSurfacesBrowserTest's stored surfaces caught it). A fixture outside
      * this package names it through {@link #nativeKind()}.
      */
-    public static final class FakeNativeKind implements InstanceKindHandler {
+    static final class FakeNativeKind implements InstanceKindHandler {
 
         @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
 
@@ -979,6 +984,8 @@ public final class FakeNativeDaemons {
         static final Schema SETTINGS_SCHEMA = new Schema();
         static final StringField IMAGE = SETTINGS_SCHEMA.addField(
             StringField.builder().name("image").build());
+        /** The storage pool, declared as the machine kinds declare it, so a move or copy decides it as theirs. */
+        static final StringField STORAGE_POOL = SETTINGS_SCHEMA.addField(GuestStoragePool.field());
         /** How it stops, declared as the Docker kind declares it (WorkloadStop reads the app's own first). */
         static final StringField STOP_COMMAND = SETTINGS_SCHEMA.addField(InstanceKindFields.stopCommand());
         static final IntegerField STOP_GRACE = SETTINGS_SCHEMA.addField(InstanceKindFields.stopGrace());
@@ -1039,6 +1046,7 @@ public final class FakeNativeDaemons {
                 .publication(publication)
                 // The real kinds read the same key off the same vocabulary.
                 .tty(ConsoleKind.requireDeclared(settings).interactive())
+                .storagePool(GuestStoragePool.declaredIn(settings))
                 .build();
         }
 

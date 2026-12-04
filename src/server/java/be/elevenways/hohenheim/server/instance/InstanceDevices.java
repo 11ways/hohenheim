@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -122,6 +123,9 @@ public final class InstanceDevices {
                 return;   // volume not materialized yet; deploy's reconcile creates it at size
             }
             support.resizeDisk(resolved.spec(), name, sizeGb);
+        } catch (Violations refused) {
+            revertSize(row, before);
+            throw refused;
         } catch (IOException e) {
             revertSize(row, before);
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("device_resize_failed", resolved.row(), e)
@@ -231,6 +235,16 @@ public final class InstanceDevices {
             nics.add(row.get(InstanceDeviceModel.NAME));
         }
         return nics;
+    }
+
+    /** @return the instance's data disks, device name to declared size in GB, in the order they were attached */
+    public static @NonNull Map<String, Integer> diskSizesOf(int instanceId) {
+        Map<String, Integer> disks = new LinkedHashMap<>();
+        for (Row row : rowsOf(instanceId, DeviceType.DISK)) {
+            Integer size = row.get(InstanceDeviceModel.SIZE_GB);
+            disks.put(row.get(InstanceDeviceModel.NAME), size == null ? 1 : size);
+        }
+        return disks;
     }
 
     /**
@@ -519,6 +533,10 @@ public final class InstanceDevices {
         }
         try {
             daemon.run();
+        } catch (Violations refused) {
+            // The pool's own refusal (no room, an unknown pool) is said in its words, and the row goes as on a failure.
+            Models.get(InstanceDeviceModel.class).delete(row.get(InstanceDeviceModel.ID));
+            throw refused;
         } catch (IOException e) {
             Models.get(InstanceDeviceModel.class).delete(row.get(InstanceDeviceModel.ID));
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("device_attach_failed",

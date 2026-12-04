@@ -185,6 +185,10 @@ public final class InstanceBackupOperationHandlers {
         }
         Restored restored = new Restored(outcome.instanceId(), outcome.complete() ? null : outcome.describeLosses(),
             outcome.movedPorts().isEmpty() ? null : String.join(", ", outcome.movedPorts()));
+        if (outcome.poolMoved() != null) {
+            // Its own step: the copy is on another pool than its backup named (InstancePlacement.poolOnArrival).
+            call.reportStepDone(outcome.poolMoved());
+        }
         call.reportStepDone(told(restored));
         return restored;
     }

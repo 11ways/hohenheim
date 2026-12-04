@@ -50,4 +50,9 @@ public final class IncusClients {
         return new IncusClient(new HttpsIncusTransport(endpoint.host(), endpoint.port(),
             identityCert, identityKey, pinned));
     }
+
+    /** @return the client of THIS machine's own daemon, over its default unix socket, with no server row behind it */
+    public static @NonNull IncusClient local() {
+        return new IncusClient(new UnixIncusTransport(UnixIncusTransport.DEFAULT_SOCKET));
+    }
 }

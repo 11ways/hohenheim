@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusTransport;
@@ -189,10 +190,12 @@ public final class IncusMachineImport {
      * states no size leaves the unpacked size unknown, and the archive's own size is then the only bound judged.
      *
      * @param rootDiskGb the root disk the workload declares, null for the image's own size
+     * @param pool       the storage pool the workload declares, null for the server's default pool
      * @throws Violations in the operator's words, before anything exists on the server
      * @throws IOException when the server or its daemon cannot be asked, or answer in a shape no probe gives
      */
-    public @NonNull Source judge(@NonNull String path, @Nullable Integer rootDiskGb) throws IOException {
+    public @NonNull Source judge(@NonNull String path, @Nullable Integer rootDiskGb,
+                                @Nullable String pool) throws IOException {
         String serverName = String.valueOf((Object) this.server.get(HostModel.NAME));
         if (path.chars().anyMatch(Character::isISOControl)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_control_character")
@@ -228,9 +231,10 @@ public final class IncusMachineImport {
             throw unexpected(serverName, answer);
         }
         Format format = formatOf(head, real, serverName);
-        String pool = IncusDefinitions.managedPoolName(this.incus);
-        Map<String, Object> space = RawValues.map(this.incus.storagePoolResources(pool).get("space"));
-        long total = RawValues.longAt(space, "total");
+        // The pool and its room through the one gate every disk meets (IncusPools): a pool the server does not hold
+        // is refused naming the ones it does.
+        IncusPools.Placed placed = IncusPools.placeOn(serverName, this.incus, pool);
+        long total = placed.space().totalBytes();
         long need = size + switch (format.makes()) {
             case CONTAINER -> {
                 Stated stated = requireVzdump(format, real, serverName);
@@ -254,11 +258,8 @@ public final class IncusMachineImport {
                 yield rootDiskGb == null ? disk : Math.max(disk, rootDiskGb * (1L << 30));
             }
         };
-        long free = total - RawValues.longAt(space, "used");
-        if (free < need) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_no_room").withArg("pool", pool)
-                .withArg("server", serverName).withArg("free", free).withArg("path", real).withArg("need", need));
-        }
+        IncusPools.requireRoom(placed, need, HohenheimMicrocopy.VIOLATIONS.of("import_no_room")
+            .withArg("pool", placed.name()).withArg("server", serverName).withArg("path", real));
         return new Source(real, format, size);
     }
 

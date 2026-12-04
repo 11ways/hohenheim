@@ -8818,6 +8818,30 @@
     "text": "MAC address {$value} already belongs to {$name}; two machines never share one",
     "scope": "violations"
   },
+  "storage_pool_operator": {
+    "text": "Only an operator can choose the storage pool of a machine",
+    "scope": "violations"
+  },
+  "storage_pool_unknown": {
+    "text": "Server '{$server}' has no storage pool {$pool}; its pools are {$pools}",
+    "scope": "violations"
+  },
+  "storage_pool_no_room": {
+    "text": "Storage pool {$pool} on server '{$server}' has {$free :bytes} free, and the disks of the machine still to be made there ask {$need :bytes}",
+    "scope": "violations"
+  },
+  "storage_pool_kept": {
+    "text": "The storage pool of {$name} was chosen when it was made; moving a machine to another pool is not offered yet. Make a new machine on the other pool and move its data instead",
+    "scope": "violations"
+  },
+  "storage_pool_not_incus": {
+    "text": "Server '{$server}' runs no Incus, so it has no storage pool to choose; leave the storage pool empty there",
+    "scope": "violations"
+  },
+  "storage_pool_kind": {
+    "text": "A {$kind} keeps its data on its server without an Incus storage pool, so it has no storage pool to choose; leave the storage pool empty",
+    "scope": "violations"
+  },
   "database_engine_unknown": {
     "text": "Unknown database engine {$engine}",
     "scope": "violations"
@@ -19898,6 +19922,16 @@
       "text": "Lets this container run containers of its own, such as Docker, like the nesting feature of a Proxmox container. Changing it on a running container restarts it."
     }
   ],
+  "storage_pool": [
+    {
+      "scope": "hohenheim_field",
+      "text": "Storage pool"
+    },
+    {
+      "scope": "help",
+      "text": "The Incus storage pool of its server that its disk and its extra disks are made on, such as default or ssd; a server's read lists its pools with their free room. Empty is the server's default pool. Only an operator chooses it, when the machine is made: moving a machine to another pool is not offered yet, so changing it later is refused."
+    }
+  ],
   "network_reach": {
     "scope": "instance_overview",
     "text": "Who reaches it"
@@ -22823,6 +22857,7 @@
   "back_up_app_now": {"text": "Back up now, in the background", "scope": "instance"},
   "back_up_app_now_step": {"text": "Back the app's volumes up to its backup target", "scope": "instance"},
   "back_up_app_now_done": {"text": "Backed up as {$backup}", "scope": "instance"},
+  "storage_pool_on_arrival": {"text": "Server '{$server}' has no storage pool {$was}, so its disks are now on that server's default pool {$pool}; its storage pool setting is empty", "scope": "instance"},
   "link_app": {"text": "{$actor} linked {$subject} to another app", "scope": "hohenheim", "target": "happened"},
   "unlink_app": {"text": "{$actor} removed a link of {$subject} to another app", "scope": "hohenheim", "target": "happened"},
   "link_app_description": {"text": "Lets the app reach another app of its server on named ports of it, by a name that stays the same over every deploy of either app.", "scope": "hohenheim"},
@@ -22938,6 +22973,15 @@
   "mcp_rename_area": {"text": "Rename the storage area named by area instead of adding one.", "scope": "hohenheim"},
   "finding_helper_without_areas": {"text": "Its privileged helper is version {$installed}, but it was installed without the storage areas at {$areas}, so every folder there is refused until it is installed with them. Bring it level with: {$command}", "scope": "host_check"},
   "moved_snapshots_deleted": {"text": ".match {$count :integer}\none {{{$moved} 1 kept snapshot of it lay inside the old folder on {$area} and went with it, as asked; it can no longer be put back.}}\n* {{{$moved} {$count :integer} kept snapshots of it lay inside the old folder on {$area} and went with it, as asked; they can no longer be put back.}}", "scope": "storage_area"},
+  "incus_pool_read": {"text": "{$name}: Incus {$driver} pool; {$room}", "scope": "storage_area"},
+  "incus_pool_read_default": {"text": "{$name}, the default pool (a machine's disk goes there unless the machine names another): Incus {$driver} pool; {$room}", "scope": "storage_area"},
+  "incus_pools_unread": {"text": "not known: the server's Incus did not answer ({$error})", "scope": "storage_area"},
+  "guest_pool_default": {"text": "{$pool}, the server's default pool", "scope": "storage_area"},
+  "guest_pool_unread": {"text": "not known: the server's Incus did not answer", "scope": "storage_area"},
+  "local_incus_unanswered": {"text": "not answered", "scope": "server"},
+  "local_incus_check": {"text": "{$check}: {$status}; {$detail}", "scope": "server"},
+  "local_incus_passed": {"text": "The Incus daemon on this machine passed every check it ran. Enrol it as a server of its own (runtime Incus, Incus address unix://) to make machines on it; Check and admit there also runs its kernel checks, which make a container from the image server.", "scope": "server"},
+  "local_incus_refused": {"text": "The Incus daemon on this machine did not pass every check it ran: {$checks}. Its kernel checks run when you Check and admit it as a server.", "scope": "server"},
   "volume_area_snapshots_deleted": {"text": ".match {$count :integer}\none {{Moving folder {$name} off {$area} would delete 1 kept snapshot of it, which lies inside the folder there. Nothing was stopped or changed. Move it with drop_snapshots to accept that loss.}}\n* {{Moving folder {$name} off {$area} would delete {$count :integer} kept snapshots of it, which lie inside the folder there. Nothing was stopped or changed. Move it with drop_snapshots to accept that loss.}}", "scope": "violations"},
   "drop_snapshots": [{"text": "Delete its snapshots", "scope": "hohenheim_field"}, {"text": "Accept that kept snapshots lying inside the folder (as a ZFS folder's do) are deleted with the old folder; without it such a move is refused.", "scope": "help"}],
   "volume_move_undone": [{"text": "Folder move undone", "scope": "hohenheim", "target": "history_fact"}, {"text": "The move of a folder of {$subject} did not happen: Hohenheim restarted in its middle, removed what the new area got and handed it back on its old folder", "scope": "hohenheim", "target": "happened"}],

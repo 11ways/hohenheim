@@ -121,10 +121,10 @@ class InstanceSettingsSectionTest {
             .containsExactly(false, false, true, true, true);
         // The reserved memory sits beside its maximum (42977d74d).
         assertThat(sectionMembers(WorkspaceKind.SETTINGS_SCHEMA, HohenheimFormSections.RUNTIME))
-            .as("step 2: the runtime fold carries the environment, every ceiling and the"
-                + " console shape")
+            .as("step 2: the runtime fold carries the environment, every ceiling, the console shape and the"
+                + " storage pool of an Incus server")
             .containsExactly("home_quota_mb", "environment_variables", "memory_reserved_mb", "memory_limit_mb",
-                "cpu_limit", "console_kind");
+                "cpu_limit", "console_kind", "storage_pool");
         assertThat(sectionMembers(WorkspaceKind.SETTINGS_SCHEMA, HohenheimFormSections.DEPLOYMENT))
             .as("step 2: and the deployment fold owns the preview lane too")
             .containsExactly("auto_deploy", "poll_interval", "webhook_secret",
@@ -193,10 +193,11 @@ class InstanceSettingsSectionTest {
             .as("the console shape, the Play page, the game package and how it stops have defaults, so they fold")
             .containsExactly("console_kind", "play_page", "game_package", "stop_command", "stop_grace_seconds");
 
-        // 2. A system container adds the privilege declaration and whether containers run inside it to that visible
-        //    run -- a security decision is never folded away. How it is attached to the network folds, as the VM's.
+        // 2. A system container adds the privilege declaration, whether containers run inside it and the storage pool
+        //    its disk is made on to that visible run -- a security or placement decision is never folded away. How it
+        //    is attached to the network folds, as the VM's.
         assertThat(visibleRun(SystemContainerKind.SETTINGS_SCHEMA))
-            .containsExactly("image", "image_origin", "environment_variables", "privileged", "nesting");
+            .containsExactly("image", "image_origin", "environment_variables", "privileged", "nesting", "storage_pool");
         assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
             .containsExactly("network_mode", "mac_address");
 
@@ -205,7 +206,7 @@ class InstanceSettingsSectionTest {
         //    the question the kind asks is different.
         assertThat(visibleRun(VmKind.SETTINGS_SCHEMA))
             .containsExactly("image", "memory_limit_mb", "memory_reserved_mb", "cpu_limit", "root_disk_gb",
-                "network_limit_mbit", "image_origin");
+                "network_limit_mbit", "image_origin", "storage_pool");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.GUEST))
             .containsExactly("cloud_init", "secure_boot", "guest_agent", "legacy_bios");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))

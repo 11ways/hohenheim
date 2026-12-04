@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
@@ -173,6 +174,9 @@ public final class VmKind implements InstanceKindHandler {
     /** The main NIC's fixed hardware address, operator-only like the mode ({@link GuestMacAddress}). */
     public static final StringField MAC_ADDRESS = SETTINGS_SCHEMA.addField(GuestMacAddress.field());
 
+    /** The Incus storage pool its disks are made on, operator-only and chosen at create ({@link GuestStoragePool}). */
+    public static final StringField STORAGE_POOL = SETTINGS_SCHEMA.addField(GuestStoragePool.field());
+
     /**
      * A classic BIOS (SeaBIOS) instead of UEFI: the firmware a Proxmox VM boots by default, so an imported disk with
      * no EFI system partition boots as it did there. Secure Boot is off under it.
@@ -336,14 +340,16 @@ public final class VmKind implements InstanceKindHandler {
 
     /**
      * Refuse a host that cannot put a guest on its local network when the settings ask for it
-     * ({@link IncusSpecs#requireLanPlaceable}), and one without a quota-capable volume root for a guest that declares a
-     * folder.
+     * ({@link IncusSpecs#requireLanPlaceable}), one without a quota-capable volume root for a guest that declares a
+     * folder, and one without the guest's storage pool or room in it for its root disk
+     * ({@link IncusSpecs#requirePoolPlaceable}).
      */
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                    boolean declaresVolumes) {
         InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
         IncusSpecs.requireLanPlaceable(serverName, settings);
+        IncusSpecs.requirePoolPlaceable(serverName, settings);
     }
 
     /**
@@ -409,7 +415,7 @@ public final class VmKind implements InstanceKindHandler {
         }
         try {
             IncusMachineImport.on(serverName, new HostService().incusClientFor(serverName), type)
-                .judge(image, RootDisk.declaredGb(settings));
+                .judge(image, RootDisk.declaredGb(settings), GuestStoragePool.declaredIn(settings));
         } catch (IOException unaskable) {
             throw new IllegalStateException("Server '" + serverName + "' could not be asked about " + image, unaskable);
         }

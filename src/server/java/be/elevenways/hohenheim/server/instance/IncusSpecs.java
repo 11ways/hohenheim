@@ -4,11 +4,14 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.host.IncusPools;
+import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -58,7 +61,9 @@ final class IncusSpecs {
             .rootDiskGb(RootDisk.declaredGb(settings))
             .networkLimitMbit(NetworkBandwidth.declaredMbit(settings))
             .networkMode(nic.mode())
-            .macAddress(nic.macAddress());
+            .macAddress(nic.macAddress())
+            .storagePool(GuestStoragePool.declaredIn(settings))
+            .dataDisksGb(InstanceDevices.diskSizesOf(instanceId));
     }
 
     /**
@@ -86,5 +91,26 @@ final class IncusSpecs {
         Row server = Models.get(HostModel.class).findByName(serverName);
         String parent = server == null ? null : server.get(HostModel.LAN_PARENT);
         return parent == null || parent.isBlank() ? null : parent.trim();
+    }
+
+    /**
+     * Refuse a host whose Incus daemon does not hold the pool the settings name, or whose pool has no room for the
+     * root disk they declare ({@link IncusPools#requirePlaceable}).
+     *
+     * AIDEV-NOTE: a daemon that does not answer within the read's cap leaves the pool NOT KNOWN here, never a refusal:
+     * placement and the declaration judge what a daemon says, and an unreachable daemon is a host's liveness, which
+     * admission and the deploy say. The runtime's create gate (IncusInstanceRuntime.requirePlaceable) asks again before
+     * Incus is asked to make anything, so nothing is made on a pool that was never judged.
+     */
+    static void requirePoolPlaceable(@NonNull String serverName, @NonNull Map<String, Object> settings) {
+        try {
+            IncusClient incus = new HostService().incusClientFor(serverName).capped(IncusPools.READ_TIMEOUT_MS);
+            IncusPools.requirePlaceable(serverName, incus, GuestStoragePool.declaredIn(settings),
+                RootDisk.declaredGb(settings), 0);
+        } catch (IOException | RuntimeException unanswered) {
+            if (unanswered instanceof Violations refused) {
+                throw refused;
+            }
+        }
     }
 }

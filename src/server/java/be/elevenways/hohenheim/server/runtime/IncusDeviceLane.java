@@ -1,16 +1,19 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,14 +58,25 @@ final class IncusDeviceLane {
 
     // -- the root disk ----------------------------------------------------------
 
-    /** The root disk device override: the default profile's pool, our declared size. */
-    @NonNull Map<String, Object> rootDevice(int sizeGb) throws IOException {
+    /**
+     * The root disk device override: the guest's pool, and its declared size when it declares one.
+     *
+     * @param sizeGb null leaves the size to the image and the pool
+     */
+    @NonNull Map<String, Object> rootDevice(@NonNull String pool, @Nullable Integer sizeGb) {
         Map<String, Object> device = new LinkedHashMap<>();
         device.put("type", "disk");
         device.put("path", "/");
-        device.put("pool", managedPoolName());
-        device.put("size", sizeGb + "GiB");
+        device.put("pool", pool);
+        if (sizeGb != null) {
+            device.put("size", sizeGb + "GiB");
+        }
         return device;
+    }
+
+    /** The pool {@code spec}'s disks are made on: the one it declares, else the default profile's root pool. */
+    @NonNull String poolFor(@NonNull InstanceSpec spec) throws IOException {
+        return IncusPools.poolFor(this.incus, spec.storagePool());
     }
 
     /** Read back what the daemon DECLARES for the root device after a write that set it. */
@@ -136,7 +150,9 @@ final class IncusDeviceLane {
                 + "' from " + current + "GiB to " + sizeGb + "GiB: a root disk can only"
                 + " grow. Create a smaller workload and migrate the data instead.");
         }
-        putDevice(spec.handle(), ROOT_DEVICE, rootDevice(sizeGb));
+        // The pool the root disk already lives on stays its pool: a resize never moves it.
+        String livePool = poolOf(this.incus.instance(spec.handle()), ROOT_DEVICE);
+        putDevice(spec.handle(), ROOT_DEVICE, rootDevice(livePool != null ? livePool : poolFor(spec), sizeGb));
         Integer actual = rootDiskGb(spec);
         if (actual == null || actual != sizeGb) {
             throw new IOException("Resize of the root disk of '" + spec.handle() + "' to "
@@ -173,12 +189,38 @@ final class IncusDeviceLane {
 
     // -- extra devices -------------------------------------------------------------
 
+    /**
+     * Refuse a workload whose pool the daemon does not hold, or whose pool has no room for its declared root disk
+     * and the {@code landing} data disks whose volume is not on it yet: THE pool gate of a create, an import and a
+     * new disk (IncusPools).
+     */
+    void requirePlaceable(@NonNull InstanceSpec spec, @NonNull Collection<String> landing) throws IOException {
+        String server = this.runtime.serverLabel();
+        if (landing.isEmpty()) {
+            IncusPools.requirePlaceable(server, this.incus, spec.storagePool(), spec.rootDiskGb(), 0);
+            return;
+        }
+        IncusPools.Placed placed = IncusPools.placeOn(server, this.incus, spec.storagePool());
+        long need = spec.rootDiskGb() == null ? 0 : ByteUnit.GIGABYTE.bytes(spec.rootDiskGb());
+        for (String device : landing) {
+            Integer sizeGb = spec.dataDisksGb().get(device);
+            if (sizeGb != null
+                    && this.incus.customVolume(placed.name(), IncusInstanceRuntime.volumeNameOf(spec, device)) == null) {
+                need = Math.addExact(need, ByteUnit.GIGABYTE.bytes(sizeGb));
+            }
+        }
+        IncusPools.requireRoom(placed, need, IncusPools.noRoom(server, placed));
+    }
+
     void ensureDisk(@NonNull InstanceSpec spec, @NonNull String deviceName, int sizeGb)
             throws IOException {
-        String pool = managedPoolName();
+        String pool = poolFor(spec);
         String volumeName = IncusInstanceRuntime.volumeNameOf(spec, deviceName);
         Map<String, Object> existing = this.incus.customVolume(pool, volumeName);
         if (existing == null) {
+            // A disk not made yet asks its pool for its whole size first, in words, before the daemon is asked.
+            IncusPools.requirePlaceable(this.runtime.serverLabel(), this.incus, spec.storagePool(), null,
+                ByteUnit.GIGABYTE.bytes(sizeGb));
             Map<String, Object> config = new LinkedHashMap<>();
             config.put("size", sizeGb + "GiB");
             // The attribution doctrine holds for volumes exactly as for workloads:
@@ -204,7 +246,7 @@ final class IncusDeviceLane {
 
     void resizeDisk(@NonNull InstanceSpec spec, @NonNull String deviceName, int sizeGb)
             throws IOException {
-        String pool = managedPoolName();
+        String pool = poolFor(spec);
         String volumeName = IncusInstanceRuntime.volumeNameOf(spec, deviceName);
         Map<String, Object> existing = this.incus.customVolume(pool, volumeName);
         if (existing == null) {
@@ -212,6 +254,13 @@ final class IncusDeviceLane {
                 + pool + "'; nothing to resize");
         }
         requireOwnedVolume(spec, volumeName, existing);
+        Integer grownFrom = existing.get("config") instanceof Map<?, ?> stated
+            ? IncusDefinitions.parseSizeGb(stated.get("size")) : null;
+        if (grownFrom != null && sizeGb > grownFrom) {
+            // A grown disk asks its pool for what it grows by, as a new one asks for its whole size.
+            IncusPools.requirePlaceable(this.runtime.serverLabel(), this.incus, spec.storagePool(), null,
+                ByteUnit.GIGABYTE.bytes(sizeGb - grownFrom));
+        }
         Map<String, Object> config = new LinkedHashMap<>();
         if (existing.get("config") instanceof Map<?, ?> current) {
             current.forEach((key, value) -> config.put(String.valueOf(key), value));
@@ -269,7 +318,7 @@ final class IncusDeviceLane {
         cdrom.put("source", mediaVolume);
         cdrom.put("boot.priority", CDROM_BOOT_PRIORITY);
         putDevice(spec.handle(), deviceName, cdrom);
-        ensureRootBootPriority(spec.handle());
+        ensureRootBootPriority(spec);
         requireDevicePresent(spec.handle(), deviceName);
     }
 
@@ -311,7 +360,8 @@ final class IncusDeviceLane {
     }
 
     /** Stamp the root disk's boot priority ABOVE the media's (see ensureCdrom's note). */
-    private void ensureRootBootPriority(@NonNull String handle) throws IOException {
+    private void ensureRootBootPriority(@NonNull InstanceSpec spec) throws IOException {
+        String handle = spec.handle();
         Map<String, Object> instance = this.incus.instance(handle);
         if (instance.get("devices") instanceof Map<?, ?> devices
                 && devices.get(ROOT_DEVICE) instanceof Map<?, ?> root
@@ -327,7 +377,7 @@ final class IncusDeviceLane {
                 // the minimal one so the priority has a device to ride on.
                 root.put("type", "disk");
                 root.put("path", "/");
-                root.put("pool", managedPoolName());
+                root.put("pool", poolFor(spec));
             }
             root.put("boot.priority", ROOT_BOOT_PRIORITY);
             devices.put(ROOT_DEVICE, root);
@@ -356,7 +406,7 @@ final class IncusDeviceLane {
 
     void deleteVolumes(@NonNull InstanceSpec spec, @NonNull List<String> deviceNames)
             throws IOException {
-        String pool = managedPoolName();
+        String pool = poolFor(spec);
         for (String deviceName : deviceNames) {
             String volumeName = IncusInstanceRuntime.volumeNameOf(spec, deviceName);
             Map<String, Object> existing = this.incus.customVolume(pool, volumeName);
@@ -382,7 +432,7 @@ final class IncusDeviceLane {
 
     @Nullable Integer diskSizeGb(@NonNull InstanceSpec spec, @NonNull String deviceName)
             throws IOException {
-        Map<String, Object> volume = this.incus.customVolume(managedPoolName(),
+        Map<String, Object> volume = this.incus.customVolume(poolFor(spec),
             IncusInstanceRuntime.volumeNameOf(spec, deviceName));
         if (volume == null || !(volume.get("config") instanceof Map<?, ?> config)) {
             return null;

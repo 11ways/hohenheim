@@ -69,6 +69,7 @@ class SpecFeatureVocabularyDriftTest {
             case FIXED_MAC -> base().macAddress("bc:24:11:12:34:56");
             case NESTING -> base().nesting(true);
             case IMPORTED_MACHINE -> base().imageOrigin(ImageOrigin.IMPORTED);
+            case STORAGE_POOL -> base().storagePool("ssd");
         }).build();
     }
 

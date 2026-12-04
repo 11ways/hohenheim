@@ -216,7 +216,23 @@ kuifje and every server after it follow this list:
 4. Copy the jar over (`scp build/libs/hohenheim-*-server.jar root@host:/root/`).
 5. Run `tools/install-host.sh` with the roles this machine has:
    `proxy,dns,firewall` for a public front node, plus `instances,databases`
-   and `--volume-root-size` for a compute node.
+   and `--volume-root-size` for a compute node. A machine that runs Incus
+   guests adds `--incus-pool <place>` (once per pool; the first is the default
+   profile's root): an existing ZFS pool or dataset, an absent or empty
+   directory on btrfs (a subvolume is made) or a plain directory, judged on
+   the path it resolves to. The script installs Incus from the Zabbly stable
+   repo (refused on a Debian release Zabbly does not publish, and on a key
+   whose fingerprint is not Zabbly's), starts an installed daemon that does
+   not answer, makes the pools, the managed bridge `incusbr0` and the default
+   profile's NIC and root disk where they are missing, keeps a pool that
+   exists on the asked place and refuses one of that name elsewhere, and puts
+   the service user in `incus-admin`. Every run then checks with the incus
+   client that the daemon answers, each pool lies on its place, the default
+   profile names a pool and a network Incus holds and the service user is in
+   the group, and ends non-zero when one is not so. A run that changed Incus
+   or the jar also runs `--check-local-incus` as the service user (its kernel
+   checks run at admission); its last lines say the Incus server row that is
+   left to add (step 3 of the first-run ceremony).
 6. Complete `/setup` over an ssh tunnel and create the administrator.
 7. Open the provider's firewall: 53 udp+tcp, 80, 443. Keep the panel port
    closed to the internet and reach it through the proxy on a real hostname.
@@ -416,7 +432,8 @@ verify that line before anything else.
    and public addresses are the operator-editable columns.
 3. Enroll the local Incus daemon as a SECOND host row: runtime `incus`,
    `incus_url` = `unix://` (blank also means the default socket), posture
-   `vm_isolated`. No trust ceremony applies -- a unix socket has no wire
+   `vm_isolated` (tool: `server_set name=<n> runtime=incus incus_url=unix://`).
+   `install-host.sh --incus-pool` prepares the daemon for it. No trust ceremony applies -- a unix socket has no wire
    identity to pin, and kernel truth is read through the local sudo runner with
    NO ssh lane. That lane is a placement REQUIREMENT for any
    posture other than `trusted_only`, and the preflight check

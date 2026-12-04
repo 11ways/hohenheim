@@ -37,6 +37,7 @@ import be.elevenways.hohenheim.server.files.InstanceFileOperations;
 import be.elevenways.hohenheim.server.game.GameActions;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.source.GitWebhookProvisioning;
@@ -364,6 +365,11 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             volumeLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // The storage pool a guest's disks are on, to an operator: only an operator chooses it (IncusPools).
+            if (admin) {
+                IncusPools.guestLines(apps, access).forEach((key, line) ->
+                    lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            }
             // A database it uses that does not serve (its server stopped or failed) is said, in the verdict's words.
             DatabasePower.appLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
@@ -763,7 +769,11 @@ public final class InstanceOperationHandlers {
             throw Violations.ofField(InstanceOperations.TARGET_HOST.name(), null,
                 HohenheimMicrocopy.VIOLATIONS.of("migrate_target_required"));
         }
-        new InstanceMigrations().migrateTo(instanceId(call), target, input.database_server());
+        Microcopy poolMoved = new InstanceMigrations().migrateTo(instanceId(call), target, input.database_server());
+        if (poolMoved != null) {
+            // The guest is on another pool than it named: its own step (InstancePlacement.poolOnArrival).
+            call.reportStepDone(poolMoved);
+        }
         return target;
     }
 

@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostProbe;
+import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -82,6 +83,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BinaryOperator;
 
 /**
  * Host inventory parts over stored evidence, explicit trust/lifecycle operations and two-phase enrollment writes.
@@ -158,16 +160,19 @@ public final class HostParts {
             HostOptions.refresh();
             return 1;
         });
-        // A server's read says what its privileged helper does, asked again when its answer is stale (F37).
-        // and its storage areas: kind, what each offers, its room (StorageAreas). One registration per model.
+        // A server's read says what its privileged helper does, asked again when its answer is stale (F37),
+        // its storage areas: kind, what each offers, its room (StorageAreas), and on an Incus server its storage
+        // pools with their driver and room, read from the daemon now (IncusPools). One registration per model.
         RecordReadLines.register(HostModel.MODEL_ID, HostParts.class, (keys, access) -> {
             Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>(PrivilegedHelperCheck.readLines(keys,
                 access));
-            StorageAreas.readLines(keys, access).forEach((key, areas) -> lines.merge(key, areas, (helper, more) -> {
-                List<RecordReadLines.Line> both = new ArrayList<>(helper);
-                both.addAll(more);
-                return both;
-            }));
+            BinaryOperator<List<RecordReadLines.Line>> both = (helper, more) -> {
+                List<RecordReadLines.Line> joined = new ArrayList<>(helper);
+                joined.addAll(more);
+                return joined;
+            };
+            StorageAreas.readLines(keys, access).forEach((key, areas) -> lines.merge(key, areas, both));
+            IncusPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             return lines;
         });
     }

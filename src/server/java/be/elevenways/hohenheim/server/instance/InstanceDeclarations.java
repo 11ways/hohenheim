@@ -3,12 +3,15 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.runtime.SpecFeature;
 import be.elevenways.hohenheim.server.source.GitRepository;
 import be.elevenways.hohenheim.server.source.SourceOwnership;
 import be.elevenways.hohenheim.source.GitRefNames;
@@ -90,10 +93,12 @@ public final class InstanceDeclarations {
         collect(refused, () -> requirePortsTheModePublishes(
             RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
         collect(refused, () -> requireOwnMacAddress(row, stored));
+        collect(refused, () -> requirePoolOnIncus(row, stored));
         if (stored != null) {
             // The form offers exactly InstanceKinds.kindChangesOf; this is the write's half of the same answer.
             collect(refused, () -> InstanceKinds.requireKindChange(stored,
                 row.afterWrite(InstanceModel.KIND, stored)));
+            collect(refused, () -> requireStoragePoolKept(row, stored));
         }
         return refused;
     }
@@ -103,6 +108,45 @@ public final class InstanceDeclarations {
             rule.run();
         } catch (Violations refused) {
             into.addAll(refused);
+        }
+    }
+
+    /**
+     * The storage pool a record's disks are made on is chosen at create and kept: moving a guest between pools is not
+     * offered, so a write that changes the declared pool of an existing record is refused rather than ignored.
+     */
+    static void requireStoragePoolKept(@NonNull Row row, @NonNull Row stored) {
+        String before = GuestStoragePool.declaredIn(RawValues.map(stored.get(InstanceModel.SETTINGS)));
+        String after = GuestStoragePool.declaredIn(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored)));
+        if (!Objects.equals(before, after)) {
+            throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestStoragePool.SETTING, after,
+                HohenheimMicrocopy.VIOLATIONS.of("storage_pool_kept")
+                    .withArg("name", String.valueOf((Object) stored.get(InstanceModel.NAME))));
+        }
+    }
+
+    /**
+     * A storage pool is a fact of an Incus server: a record of a kind no runtime it runs on gives pools to (the Docker
+     * kinds), or on a server of another runtime, is refused at the write, never kept as a setting nothing reads. An
+     * unknown kind delivers nothing, so it is refused too. A record not placed yet is judged by its placement.
+     */
+    static void requirePoolOnIncus(@NonNull Row row, @Nullable Row stored) {
+        String declared = GuestStoragePool.declaredIn(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored)));
+        if (declared == null) {
+            return;
+        }
+        String field = InstanceModel.SETTINGS.getName() + "." + GuestStoragePool.SETTING;
+        String kindName = String.valueOf((Object) row.afterWrite(InstanceModel.KIND, stored));
+        InstanceKindHandler kind = InstanceKinds.getHandler(kindName);
+        if (kind == null || !kind.deliversAnywhere(SpecFeature.STORAGE_POOL)) {
+            throw Violations.ofField(field, declared, HohenheimMicrocopy.VIOLATIONS.of("storage_pool_kind")
+                .withArg("kind", kindName));
+        }
+        Integer hostId = RawValues.parsedInt((Object) row.afterWrite(InstanceModel.HOST_ID, stored));
+        Row server = hostId == null ? null : Models.get(HostModel.class).findById(hostId);
+        if (server != null && !HostModel.isIncus(server)) {
+            throw Violations.ofField(field, declared, HohenheimMicrocopy.VIOLATIONS.of("storage_pool_not_incus")
+                .withArg("server", String.valueOf((Object) server.get(HostModel.NAME))));
         }
     }
 

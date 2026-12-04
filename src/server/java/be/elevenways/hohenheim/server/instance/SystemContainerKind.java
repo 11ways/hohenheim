@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.model.HostModel;
@@ -139,6 +140,9 @@ public final class SystemContainerKind implements InstanceKindHandler {
     /** The main NIC's fixed hardware address, what a LAN router reserves an address by ({@link GuestMacAddress}). */
     public static final StringField MAC_ADDRESS = SETTINGS_SCHEMA.addField(GuestMacAddress.field());
 
+    /** The Incus storage pool its disks are made on, operator-only and chosen at create ({@link GuestStoragePool}). */
+    public static final StringField STORAGE_POOL = SETTINGS_SCHEMA.addField(GuestStoragePool.field());
+
     // A pet box is decided by its image, where that image comes from, what it carries and
     // whether it is privileged; the four ceilings all have "unset means unbounded" and
     // fold under one header. AIDEV-NOTE: after the fields -- membership is validated eagerly.
@@ -236,14 +240,16 @@ public final class SystemContainerKind implements InstanceKindHandler {
     }
 
     /**
-     * One that declares no folder places on any Incus host, one that declares one needs a quota-capable root, and one
-     * on the local network a host that can put it there ({@link IncusSpecs#requireLanPlaceable}).
+     * One that declares no folder places on any Incus host, one that declares one needs a quota-capable root, one
+     * on the local network a host that can put it there ({@link IncusSpecs#requireLanPlaceable}), and every one a
+     * host holding its storage pool with room for its root disk ({@link IncusSpecs#requirePoolPlaceable}).
      */
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                    boolean declaresVolumes) {
         InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
         IncusSpecs.requireLanPlaceable(serverName, settings);
+        IncusSpecs.requirePoolPlaceable(serverName, settings);
     }
 
     /** Materialize every declared folder, given to the host uid the container's root maps to, before its device. */

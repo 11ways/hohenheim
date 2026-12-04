@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * An in-memory ECHO of the handful of Incus endpoints {@link IncusInstanceRuntime}
@@ -42,6 +43,19 @@ public final class FakeIncusTransport implements IncusTransport {
 
     /** Custom volumes of the fake's one pool (default-pool), keyed by volume name. */
     public final Map<String, Map<String, Object>> customVolumes = new LinkedHashMap<>();
+
+    /** The fake's second pool, the one a guest may name instead of the default profile's. */
+    public static final String SECOND_POOL = "ssd-pool";
+
+    /** Custom volumes of {@link #SECOND_POOL}, keyed by volume name. */
+    public final Map<String, Map<String, Object>> secondPoolVolumes = new LinkedHashMap<>();
+
+    /** The second pool's total size and what is used of it. */
+    public volatile long secondPoolTotalBytes = 50L * 1024 * 1024 * 1024;
+    public volatile long secondPoolUsedBytes = 0L;
+
+    /** Whether the daemon holds the second pool at all: a server without it is one a guest naming it moves onto. */
+    public volatile boolean secondPoolHeld = true;
 
     /** The last alias a POST /1.0/images publish carried, for assertions. */
     public String lastPublishedAlias;
@@ -105,9 +119,13 @@ public final class FakeIncusTransport implements IncusTransport {
     final Map<String, String> certificates = new LinkedHashMap<>();
     private int operationCounter;
 
+    /** The longest deadline any exchange was given: what a capped client's reads are held to. */
+    public volatile long longestTimeoutMs;
+
     @Override
     public Http11.Raw exchange(String method, String pathAndQuery, String jsonBody,
                                long timeoutMs) throws IOException {
+        this.longestTimeoutMs = Math.max(this.longestTimeoutMs, timeoutMs);
         String path = pathAndQuery.contains("?")
             ? pathAndQuery.substring(0, pathAndQuery.indexOf('?')) : pathAndQuery;
 
@@ -206,29 +224,47 @@ public final class FakeIncusTransport implements IncusTransport {
             this.networkStore.put(String.valueOf(body.get("name")), body);
             return sync(body);
         }
-        if ("GET".equals(method) && path.equals("/1.0/storage-pools/default-pool/resources")) {
-            // A roomy pool: a restore's capacity probe reads it before anything is created.
-            return sync(Map.of("space", Map.of("total", this.poolTotalBytes, "used", 0L)));
-        }
-        if ("GET".equals(method) && path.equals("/1.0/storage-pools/default-pool/volumes/custom")) {
-            return sync(List.copyOf(this.customVolumes.values()));
-        }
-        if (path.startsWith("/1.0/storage-pools/default-pool/volumes/custom/")) {
-            String name = path.substring("/1.0/storage-pools/default-pool/volumes/custom/".length());
-            if ("GET".equals(method)) {
-                Map<String, Object> volume = this.customVolumes.get(name);
-                return volume == null ? notFound("Storage volume not found") : sync(volume);
+        if ("GET".equals(method) && path.equals("/1.0/storage-pools")) {
+            List<Map<String, Object>> pools = new ArrayList<>();
+            pools.add(Map.of("name", "default-pool", "driver", "zfs", "status", "Created"));
+            if (this.secondPoolHeld) {
+                pools.add(Map.of("name", SECOND_POOL, "driver", "btrfs", "status", "Created"));
             }
-            if ("DELETE".equals(method)) {
-                return this.customVolumes.remove(name) == null
-                    ? notFound("Storage volume not found") : sync(Map.of());
-            }
+            return sync(pools);
         }
-        if ("POST".equals(method) && path.equals("/1.0/storage-pools/default-pool/volumes/custom")) {
-            Map<String, Object> body = new LinkedHashMap<>(parse(jsonBody));
-            body.putIfAbsent("content_type", "block");
-            this.customVolumes.put(String.valueOf(body.get("name")), body);
-            return sync(body);
+        if (path.startsWith("/1.0/storage-pools/")) {
+            String rest = path.substring("/1.0/storage-pools/".length());
+            String pool = rest.contains("/") ? rest.substring(0, rest.indexOf('/')) : rest;
+            String below = rest.substring(pool.length());
+            Map<String, Map<String, Object>> volumes = volumesOf(pool);
+            if (volumes == null) {
+                return notFound("Storage pool not found");
+            }
+            if ("GET".equals(method) && below.equals("/resources")) {
+                // A roomy default pool: a restore's capacity probe reads it before anything is created.
+                return sync(SECOND_POOL.equals(pool)
+                    ? Map.of("space", Map.of("total", this.secondPoolTotalBytes, "used", this.secondPoolUsedBytes))
+                    : Map.of("space", Map.of("total", this.poolTotalBytes, "used", 0L)));
+            }
+            if ("GET".equals(method) && below.equals("/volumes/custom")) {
+                return sync(List.copyOf(volumes.values()));
+            }
+            if (below.startsWith("/volumes/custom/")) {
+                String name = below.substring("/volumes/custom/".length());
+                if ("GET".equals(method)) {
+                    Map<String, Object> volume = volumes.get(name);
+                    return volume == null ? notFound("Storage volume not found") : sync(volume);
+                }
+                if ("DELETE".equals(method)) {
+                    return volumes.remove(name) == null ? notFound("Storage volume not found") : sync(Map.of());
+                }
+            }
+            if ("POST".equals(method) && below.equals("/volumes/custom")) {
+                Map<String, Object> body = new LinkedHashMap<>(parse(jsonBody));
+                body.putIfAbsent("content_type", "block");
+                volumes.put(String.valueOf(body.get("name")), body);
+                return sync(body);
+            }
         }
         if ("POST".equals(method) && path.equals("/1.0/images")) {
             // The publish lane: source type=instance + an alias list. The alias resolves
@@ -432,6 +468,15 @@ public final class FakeIncusTransport implements IncusTransport {
         } catch (Exception malformed) {
             throw new IOException("FakeIncusTransport: bad JSON body: " + json, malformed);
         }
+    }
+
+    /** @return the custom volumes of one of the fake's two pools, null for a pool it does not hold */
+    private @Nullable Map<String, Map<String, Object>> volumesOf(String pool) {
+        return switch (pool) {
+            case "default-pool" -> this.customVolumes;
+            case SECOND_POOL -> this.secondPoolHeld ? this.secondPoolVolumes : null;
+            default -> null;
+        };
     }
 
     @Override

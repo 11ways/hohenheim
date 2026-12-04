@@ -25,6 +25,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
@@ -640,21 +641,27 @@ final class InstanceOperationGuard {
      * the fence, which is the only thing stopping a stale controller from handing off a
      * record a rival already owns.
      *
+     * @param settings the record's settings as it lands, null to keep them: a guest whose storage pool the
+     *                 destination lacks lands with it cleared (InstancePlacement.poolOnArrival), in this same fenced
+     *                 statement, since its write hooks refuse a changed pool
      * @throws Violations {@code instance_fenced_out}
      */
     static void handoff(@NonNull HostLeases leases, int instanceId, int sourceServerId,
                         int targetServerId,
-                        @NonNull String status, @NonNull Object instanceName) {
+                        @NonNull String status, @NonNull Object instanceName,
+                        @Nullable Map<String, Object> settings) {
         requireCause(status, null);
         Row stored = Models.get(InstanceModel.class).findById(instanceId);
         long booked = InstanceCapacity.sourceBookedOf(stored);
         long reserved = InstanceCapacity.windowReservedOf(stored);
-        land(leases, instanceId, sourceServerId, instanceName, isOutcome(status), query -> query
-                .assign(InstanceModel.HOST_ID, targetServerId)
-                .assign(InstanceModel.MIGRATE_TARGET_ID, (Object) null)
-                .assign(InstanceModel.MIGRATE_RESERVED_MB, (Object) null)
-                .assign(InstanceModel.CAPACITY_MB, (int) reserved)
-                .assign(InstanceModel.STATUS, status),
+        land(leases, instanceId, sourceServerId, instanceName, isOutcome(status), query -> {
+                query.assign(InstanceModel.HOST_ID, targetServerId)
+                    .assign(InstanceModel.MIGRATE_TARGET_ID, (Object) null)
+                    .assign(InstanceModel.MIGRATE_RESERVED_MB, (Object) null)
+                    .assign(InstanceModel.CAPACITY_MB, (int) reserved)
+                    .assign(InstanceModel.STATUS, status);
+                return settings == null ? query : query.assign(InstanceModel.SETTINGS, settings);
+            },
             () -> InstanceCapacity.release(sourceServerId, booked));
     }
 
