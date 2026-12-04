@@ -62,7 +62,8 @@ final class InstanceOperationGuard {
      * and every status write is fenced), and making entry atomic is a
      * compare-and-swap-entry redesign shared by all three lanes, not a patch here.
      *
-     * @throws Violations {@code instance_busy}
+     * @throws Violations {@code instance_busy}; {@code instance_restore_held} while a restore's data is owed its put
+     *         back (InstanceModel.RESTORE_PUT_BACK): a start would run it on data from no one moment
      */
     static void requireOperable(@NonNull Row row) {
         String status = row.get(InstanceModel.STATUS);
@@ -71,6 +72,9 @@ final class InstanceOperationGuard {
         if (!InstanceModel.isOperable(row)) {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_busy", row, null)
                 .withArg("status", status));
+        }
+        if (Boolean.TRUE.equals(row.get(InstanceModel.RESTORE_PUT_BACK))) {
+            throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_restore_held", row, null));
         }
     }
 

@@ -423,16 +423,26 @@ public final class InstanceDevices {
      *         refuses and the operator retries
      */
     void destroyCleanup(@NonNull Resolved resolved, int instanceId) throws IOException {
-        List<Row> rows = rowsFor(instanceId);
-        if (rows.isEmpty()) {
+        if (rowsFor(instanceId).isEmpty()) {
             return;
         }
         deleteVolumesOn(resolved.runtime(), resolved);
+        forgetRows(instanceId);
+    }
+
+    /**
+     * Hard-delete the record's device rows, releasing every reservation, and nothing at the daemon: the destroy of a
+     * copy that never landed, whose take-back removed what it made (LandingJournal).
+     */
+    void forgetRows(int instanceId) {
+        List<Row> rows = rowsFor(instanceId);
         for (Row row : rows) {
             Models.get(InstanceDeviceModel.class).delete(row.get(InstanceDeviceModel.ID));
         }
-        Blast.log("INSTANCE: removed", rows.size(), "device row(s) of instance", instanceId,
-            "- volumes deleted at the daemon, reservations released");
+        if (!rows.isEmpty()) {
+            Blast.log("INSTANCE: removed", rows.size(), "device row(s) of instance", instanceId,
+                "- reservations released");
+        }
     }
 
     /**

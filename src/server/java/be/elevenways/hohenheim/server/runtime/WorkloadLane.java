@@ -27,7 +27,10 @@ public enum WorkloadLane {
     LIVE_STATS(StatsStreamSupport.class),
 
     /** The addresses the guest holds on its networks, as the daemon reports them. */
-    GUEST_ADDRESSES(GuestAddressSupport.class);
+    GUEST_ADDRESSES(GuestAddressSupport.class),
+
+    /** A copy of the whole machine as a new app, made at the daemon (InstanceCopies). */
+    MACHINE_COPY(NativeSnapshotSupport.class);
 
     private final @NonNull Class<?> capability;
 

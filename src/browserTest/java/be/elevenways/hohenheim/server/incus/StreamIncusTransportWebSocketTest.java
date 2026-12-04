@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.incus;
 
+import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.zenit.test.support.RawWebSocketUpgrade;
 import be.elevenways.zenit.test.support.WebSocketPeerFrames;
@@ -19,6 +20,7 @@ import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -32,7 +34,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * The Incus websocket lane over the local unix socket, against a fake daemon: the upgrade, a message each way, a
  * fragmented message with a ping between its fragments, and the daemon's close, all through zenit's
- * {@code WebSocketStream} under {@link StreamIncusTransport}.
+ * {@code WebSocketStream} under {@link StreamIncusTransport}; and a HEAD exchange on the same socket, whose answer
+ * carries a Content-Length but no body.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -117,6 +120,20 @@ class StreamIncusTransportWebSocketTest {
                 assertThat(peer.in.read()).as("step 5: the channel closed").isEqualTo(-1);
                 assertThat(socket.receive()).as("step 5: still ended").isNull();
                 socket.close();
+            }
+
+            // 6. A HEAD request's answer names the length of the GET it mirrors and carries no body: the exchange
+            //    answers at once with an empty body, never waiting for bytes the daemon will not send.
+            CompletableFuture<Peer> heading = serve(jobs, daemon,
+                head -> ascii("HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n"));
+            long started = System.nanoTime();
+            Http11.Raw answer = transport.exchange("HEAD", "/1.0/images/fp-head", null, 5_000);
+            long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            try (Peer peer = heading.get(10, TimeUnit.SECONDS)) {
+                assertThat(List.of(peer.head.startsWith("HEAD /1.0/images/fp-head HTTP/1.1\r\n"), answer.status(),
+                        answer.body().length, tookMs < 4_000))
+                    .as("step 6: THE ASSERTION, 200 with no body, before its deadline (%d ms)", tookMs)
+                    .containsExactly(true, 200, 0, true);
             }
         } finally {
             jobs.shutdownNow();

@@ -186,7 +186,14 @@ public enum HohenheimActivityAction implements ActivityAction {
     /** What a project may use was changed: the parts a save changed ({@link ProjectAllowancePart}). */
     PROJECT_ALLOWANCE_CHANGED("project_allowance_changed", ActivitySeverity.CHANGED),
     /** A person of a project was given a role in it, or taken out of it, by the person's name or address. */
-    PROJECT_PERSON_CHANGED("project_person_changed", ActivitySeverity.CHANGED);
+    PROJECT_PERSON_CHANGED("project_person_changed", ActivitySeverity.CHANGED),
+    /** An in-place restore of a whole guest a restart of Hohenheim cut off, put back as it was before it at boot. */
+    RESTORE_UNDONE("restore_undone"),
+    /**
+     * An in-place restore of a whole guest a restart of Hohenheim cut off and that could not be put back at boot;
+     * the detail names its way back and the backup taken before it.
+     */
+    WORKLOAD_RESTORE_STRANDED("workload_restore_stranded", ErrorCause.MESSAGE);
 
     /** A text key: a name, path, hostname or command as the act named it. */
     public static final String NAME_KEY = "name";
@@ -544,10 +551,11 @@ public enum HohenheimActivityAction implements ActivityAction {
             case REPOSITORY_DEPLOYED -> FactShape.of(FactShape.optionalKey(PATH_KEY, CoreTypes.TEXT));
             case MOVE_SHARED, DYNDNS_TOKEN_MINTED, DYNDNS_TOKEN_REVOKED, ROLLED_BACK, VOLUMES_PURGED, TESTED, APPROVED,
                  UNAPPROVED, BACKUP_DOWNLOADED, APP_UPDATED, ENABLED, HTTPS_FORCED, ADMISSION_CORDONED,
-                 ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED -> FactShape.NONE;
+                 ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED, RESTORE_UNDONE -> FactShape.NONE;
             case WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED, WORKLOAD_ISOLATION_REFUSED,
                  WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED, WORKLOAD_RESTORE_FAILED,
-                 WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST, WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED ->
+                 WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST, WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED,
+                 WORKLOAD_RESTORE_STRANDED ->
                 switch (this.errorCause) {
                     case EXIT_CODE -> FactShape.of(FactShape.optionalKey(EXIT_CODE_KEY, CoreTypes.TEXT));
                     case MESSAGE -> FactShape.of(FactShape.optionalKey(MESSAGE_KEY, CoreTypes.TEXT));
@@ -597,8 +605,10 @@ public enum HohenheimActivityAction implements ActivityAction {
             case VOLUMES_PURGED -> List.of(StackModel.MODEL_ID);
             case VARIABLE_SET, VARIABLE_DELETED -> List.of(InstanceModel.MODEL_ID, EnvironmentModel.MODEL_ID);
             case PROXY_BACKEND_WRITTEN, PROXY_BACKEND_REMOVED -> List.of(InstanceModel.MODEL_ID);
-            case DOMAIN_ADDED, DOMAIN_REMOVED, ENABLED, DISABLED, CLONED, REPOSITORY_DEPLOYED, SITE_SIGNED_IN ->
+            case DOMAIN_ADDED, DOMAIN_REMOVED, ENABLED, DISABLED, REPOSITORY_DEPLOYED, SITE_SIGNED_IN ->
                 List.of(SiteModel.MODEL_ID);
+            // A site's copy, and an app's copy (InstanceCopies), each made from the record it names.
+            case CLONED -> List.of(SiteModel.MODEL_ID, InstanceModel.MODEL_ID);
             case TESTED -> List.of(NotificationChannelModel.MODEL_ID);
             case APPROVED, UNAPPROVED -> List.of(InstanceTemplateModel.MODEL_ID);
             case QUARANTINE_LIFTED -> List.of(ReleasedRouteClaimModel.MODEL_ID);
@@ -616,7 +626,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                  SHELL_OPEN, SHELL_CLOSE, WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED,
                  WORKLOAD_ISOLATION_REFUSED, WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED,
                  WORKLOAD_RESTORE_FAILED, WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST,
-                 WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED -> List.of(InstanceModel.MODEL_ID);
+                 WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED, RESTORE_UNDONE, WORKLOAD_RESTORE_STRANDED ->
+                List.of(InstanceModel.MODEL_ID);
             // A database moves with its app (DatabaseServerMoves) and records the same line.
             case MIGRATED -> List.of(InstanceModel.MODEL_ID, DatabaseModel.MODEL_ID);
         };

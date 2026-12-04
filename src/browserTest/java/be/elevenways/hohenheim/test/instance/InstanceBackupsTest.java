@@ -37,6 +37,13 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
+import be.elevenways.hohenheim.instance.VariableKind;
+import be.elevenways.hohenheim.server.instance.InstanceCopies;
+import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.text.InOrder;
 import be.elevenways.zenit.auth.model.GrantModel;
@@ -472,8 +479,8 @@ class InstanceBackupsTest {
 
     /**
      * Restore in place replaces the instance's volumes with the backup's (a REPLACE: what was written since is gone)
-     * after taking a fresh backup that holds exactly what it replaced. It needs DESTROY on the instance, and a
-     * whole-machine export is never offered it.
+     * after taking a fresh backup that holds exactly what it replaced. It needs DESTROY on the instance; a whole-machine
+     * export is restored in place onto the same workload, its way back gone once it stands.
      */
     @Test
     void restoreInPlaceTakesAFreshBackupFirstAndReplacesTheVolumes() throws Exception {
@@ -490,7 +497,7 @@ class InstanceBackupsTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 0);
             Map<String, String> data = FakeNativeDaemons.volumesOf(volumeHost)
                 .get(FakeNativeDaemons.handleOf(instanceId) + "-data").data;
-            int nativeId = instanceRecord("backup-in-place-native", hostId);
+            int nativeId = instanceRecord("backup-in-place-native", volumeHost);
             try {
                 data.put("note", "first");
                 Row backup = Models.get(InstanceBackupModel.class).findById(backups.backupNow(instanceId, targetId,
@@ -597,18 +604,235 @@ class InstanceBackupsTest {
                         .data).as("step 4: restoring it brings back what the first restore replaced")
                     .isEqualTo(Map.of("note", "second", "extra", "written later"));
 
-                // 5. A whole-machine export is never offered the in-place restore, and refuses it by name.
+                // 5. A whole-machine export is offered the in-place restore too: the same workload holds the backup's
+                //    data afterwards, and the way back the restore kept is gone once the restore stands.
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(nativeId))
+                    .assign(InstanceModel.BACKUP_TARGET_ID, targetId).updateAll();
                 service.deploy(nativeId);
+                FakeNativeDaemons.FakeWorkload machine = FakeNativeDaemons.daemonOf(volumeHost)
+                    .get(FakeNativeDaemons.handleOf(nativeId));
+                machine.data.put("note", "first");
                 Row nativeBackup = Models.get(InstanceBackupModel.class).findById(backups.backupNow(nativeId,
                     targetId, target));
+                machine.data.put("note", "second");
                 assertThat(OperationPipeline.offer(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE,
                         TenantConduits.operator(), nativeBackup))
-                    .as("step 5: not offered").isInstanceOf(OperationPipeline.Offer.Hidden.class);
-                Throwable unsupported = catchThrowable(() -> backups.restoreInPlace(
-                    nativeBackup.get(InstanceBackupModel.ID), () -> { }));
-                assertThat(unsupported).as("step 5: refused").isInstanceOf(DomainRefusal.class);
-                assertThat(((DomainRefusal) unsupported).reason()).as("step 5: as unsupported in place")
-                    .isEqualTo(HohenheimRefusalReason.BACKUP_RESTORE_IN_PLACE_UNSUPPORTED);
+                    .as("step 5: offered").isNotInstanceOf(OperationPipeline.Offer.Hidden.class);
+                // The restore records its way back on the app before it keeps it, held restoring by then.
+                String[] recorded = new String[2];
+                FakeNativeDaemons.DURING_WAY_BACK.set(() -> {
+                    Row during = freshRow(nativeId);
+                    recorded[0] = during.get(InstanceModel.RESTORE_WAY_BACK);
+                    recorded[1] = during.get(InstanceModel.STATUS);
+                });
+                OperationRun machineRun = restoreRun(inPlaceRequest(nativeBackup, TenantConduits.operator()),
+                    "step 5");
+                assertThat(machineRun.status()).as("step 5: the restore succeeded (%s)", machineRun.outcome())
+                    .isEqualTo(OperationRunStatus.SUCCEEDED);
+                FakeNativeDaemons.FakeWorkload restoredMachine = FakeNativeDaemons.daemonOf(volumeHost)
+                    .get(FakeNativeDaemons.handleOf(nativeId));
+                assertThat(restoredMachine).as("step 5: the same workload, never a new one").isSameAs(machine);
+                assertThat(restoredMachine.data).as("step 5: it holds the backup's data, replaced not merged")
+                    .isEqualTo(Map.of("note", "first"));
+                assertThat(restoredMachine.snapshots).as("step 5: the way back is gone once the restore stands")
+                    .noneMatch(name -> name.startsWith("hib-restore-"));
+                assertThat(List.of(String.valueOf(recorded[0]).startsWith("hib-restore-"), String.valueOf(recorded[1]),
+                        String.valueOf((Object) freshRow(nativeId).get(InstanceModel.RESTORE_WAY_BACK))))
+                    .as("step 5: its way back recorded on the app before it was kept, cleared once it stood")
+                    .containsExactly(true, InstanceModel.STATUS_RESTORING, "null");
+
+                // 6. (round 2) Hohenheim dies in the middle of an in-place restore of the machine, at each point a
+                //    process death can leave it: stopped with nothing kept yet; the way back kept; the root replaced;
+                //    one of two data disks replaced; the definition put back. At boot the machine, its definition and
+                //    both disks return to the way back, from one moment, the stand-in and the way back are removed,
+                //    the app runs again as it did and its history says the restore was undone.
+                InstanceService.Resolved resolvedMachine = service.resolve(nativeId);
+                NativeSnapshotSupport support = (NativeSnapshotSupport) resolvedMachine.runtime();
+                InstanceSpec machineSpec = resolvedMachine.spec();
+                String machineHandle = FakeNativeDaemons.handleOf(nativeId);
+                Map<String, FakeNativeDaemons.FakeVolume> hostVolumes = FakeNativeDaemons.volumesOf(volumeHost);
+                Path cutExport = fakeFile("in-place-cut", "data note=backup\n");
+                Map<String, Path> cutDisks = new LinkedHashMap<>();
+                for (String device : List.of("data1", "data2")) {
+                    FakeNativeDaemons.FakeVolume disk = new FakeNativeDaemons.FakeVolume();
+                    disk.sizeGb = 1;
+                    hostVolumes.put(machineHandle + "-" + device, disk);
+                    machine.disks.put(device, machineHandle + "-" + device);
+                    Path file = fakeFile("in-place-cut-" + device, "size 1\ndata marker=" + device + "-backup\n");
+                    cutDisks.put(device, file);
+                }
+                int backupBefore = nativeBackup.get(InstanceBackupModel.ID);
+                for (String cut : new String[] {"nothing", "way back", "root", "disk", "definition"}) {
+                    String wayBack = cutOffRestore(support, machineSpec, machine, hostVolumes, cut, cutExport,
+                        cutDisks);
+                    leftByADeadRestore(nativeId, wayBack, backupBefore);
+                    int undone = RecordedChanges.withFact(Models.get(InstanceModel.class), nativeId,
+                        HohenheimActivityAction.RESTORE_UNDONE).size();
+                    InstanceService.recoverInterrupted();
+                    Row settled = freshRow(nativeId);
+                    List<Object> disks = List.of(Map.copyOf(hostVolumes.get(machineHandle + "-data1").data),
+                        Map.copyOf(hostVolumes.get(machineHandle + "-data2").data));
+                    assertThat(List.of(String.valueOf((Object) settled.get(InstanceModel.STATUS)), machine.running,
+                            Map.copyOf(machine.data), disks, String.valueOf(machine.definedFor),
+                            FakeNativeDaemons.daemonOf(volumeHost).containsKey(machineHandle + "-restoring"),
+                            hostVolumes.keySet().stream().anyMatch(name -> name.contains("-restoring")),
+                            FakeNativeDaemons.FakeNativeRuntime.holdsWayBack(machineHandle, wayBack),
+                            FakeNativeDaemons.FakeNativeRuntime.holdsWayBack(machineHandle + "-data1", wayBack),
+                            String.valueOf((Object) settled.get(InstanceModel.RESTORE_WAY_BACK)),
+                            RecordedChanges.withFact(Models.get(InstanceModel.class), nativeId,
+                                HohenheimActivityAction.RESTORE_UNDONE).size()))
+                        .as("step 6 (cut off after %s): THE ASSERTION, put back whole from one moment, running", cut)
+                        .containsExactly(InstanceModel.STATUS_RUNNING, true, Map.of("note", "before"),
+                            List.of(Map.of("marker", "data1-before"), Map.of("marker", "data2-before")),
+                            machineHandle, false, false, false, false, "null", undone + 1);
+                }
+
+                // 6b. (round 3) Putting it back fails at boot, at each of those points: the app is held in error in
+                //     words naming its way back, which stays at the daemon and on the record, marked to put back, so
+                //     nothing starts it; the next start of Hohenheim puts it back from one moment and runs it.
+                for (String cut : new String[] {"nothing", "way back", "root", "disk", "definition"}) {
+                    String refusedWayBack = cutOffRestore(support, machineSpec, machine, hostVolumes, cut, cutExport,
+                        cutDisks);
+                    leftByADeadRestore(nativeId, refusedWayBack, backupBefore);
+                    FakeNativeDaemons.FAIL_RETURN.set(true);
+                    InstanceService.recoverInterrupted();
+                    Row stranded = freshRow(nativeId);
+                    Throwable started = catchThrowable(() -> service.deploy(nativeId));
+                    assertThat(List.of(String.valueOf((Object) stranded.get(InstanceModel.STATUS)),
+                            String.valueOf((Object) stranded.get(InstanceModel.STOPPAGE_CAUSE)),
+                            FakeNativeDaemons.FakeNativeRuntime.holdsWayBack(machineHandle, refusedWayBack),
+                            String.valueOf((Object) stranded.get(InstanceModel.RESTORE_WAY_BACK)),
+                            Boolean.TRUE.equals(stranded.get(InstanceModel.RESTORE_PUT_BACK)), machine.running,
+                            violationKeys(started)))
+                        .as("step 6b (cut off after %s): in error for that cause, its way back kept and recorded, held",
+                            cut)
+                        .containsExactly(InstanceModel.STATUS_ERROR,
+                            HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED.id().getPath(), !"nothing".equals(cut),
+                            refusedWayBack, true, false, "instance_restore_held ");
+                    assertThat(String.valueOf((Object) stranded.get(InstanceModel.STOPPAGE_DETAIL)))
+                        .as("step 6b (cut off after %s): the words name the way back and the backup taken before", cut)
+                        .contains("its way back is the snapshot " + refusedWayBack)
+                        .contains("the backup taken just before the restore is " + RecordCodes.codeUnjudged(
+                            InstanceBackupModel.MODEL_ID, String.valueOf(backupBefore)));
+                    backdate(nativeId);
+                    InstanceService.recoverInterrupted();
+                    Row putBack = freshRow(nativeId);
+                    assertThat(List.of(String.valueOf((Object) putBack.get(InstanceModel.STATUS)), machine.running,
+                            Map.copyOf(machine.data),
+                            List.of(Map.copyOf(hostVolumes.get(machineHandle + "-data1").data),
+                                Map.copyOf(hostVolumes.get(machineHandle + "-data2").data)),
+                            FakeNativeDaemons.FakeNativeRuntime.holdsWayBack(machineHandle, refusedWayBack),
+                            String.valueOf((Object) putBack.get(InstanceModel.RESTORE_WAY_BACK)),
+                            Boolean.TRUE.equals(putBack.get(InstanceModel.RESTORE_PUT_BACK))))
+                        .as("step 6b (cut off after %s): THE ASSERTION, the next boot put it back whole and ran it", cut)
+                        .containsExactly(InstanceModel.STATUS_RUNNING, true, Map.of("note", "before"),
+                            List.of(Map.of("marker", "data1-before"), Map.of("marker", "data2-before")), false, "null",
+                            false);
+                }
+                machine.disks.clear();
+                hostVolumes.keySet().removeIf(name -> name.startsWith(machineHandle + "-data"));
+
+                // 6c. (round 3) In process, the restore's start fails and so does its put back: the restore answers
+                //     so, the app is held in error with its way back kept and recorded, marked to put back, and
+                //     nothing starts it; the next start of Hohenheim puts it back and runs it as it ran.
+                machine.data.clear();
+                machine.data.put("note", "before-6c");
+                int undoneBefore = RecordedChanges.withFact(Models.get(InstanceModel.class), nativeId,
+                    HohenheimActivityAction.RESTORE_UNDONE).size();
+                FakeNativeDaemons.FAIL_RETURN.set(true);
+                FakeNativeDaemons.DURING_START.set(() -> {
+                    throw new IllegalStateException("the guest's init cannot run");
+                });
+                Throwable notPutBack = catchThrowable(() -> backups.restoreInPlace(backupBefore, () -> { }));
+                FakeNativeDaemons.DURING_START.set(null);
+                Row heldRow = freshRow(nativeId);
+                String heldWayBack = heldRow.get(InstanceModel.RESTORE_WAY_BACK);
+                assertThat(List.of(violationKeys(notPutBack), String.valueOf((Object) heldRow.get(InstanceModel.STATUS)),
+                        String.valueOf((Object) heldRow.get(InstanceModel.STOPPAGE_CAUSE)),
+                        String.valueOf(heldWayBack).startsWith("hib-restore-"),
+                        Boolean.TRUE.equals(heldRow.get(InstanceModel.RESTORE_PUT_BACK)), machine.running,
+                        FakeNativeDaemons.FakeNativeRuntime.holdsWayBack(machineHandle, String.valueOf(heldWayBack)),
+                        violationKeys(catchThrowable(() -> service.deploy(nativeId)))))
+                    .as("step 6c: THE ASSERTION, refused as stranded, held in error, its way back kept and recorded")
+                    .containsExactly("instance_restore_stranded ", InstanceModel.STATUS_ERROR,
+                        HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED.id().getPath(), true, true, false, true,
+                        "instance_restore_held ");
+                backdate(nativeId);
+                InstanceService.recoverInterrupted();
+                Row ranAgain = freshRow(nativeId);
+                assertThat(List.of(String.valueOf((Object) ranAgain.get(InstanceModel.STATUS)), machine.running,
+                        Map.copyOf(machine.data), String.valueOf((Object) ranAgain.get(InstanceModel.RESTORE_WAY_BACK)),
+                        FakeNativeDaemons.FakeNativeRuntime.holdsWayBack(machineHandle, String.valueOf(heldWayBack)),
+                        RecordedChanges.withFact(Models.get(InstanceModel.class), nativeId,
+                            HohenheimActivityAction.RESTORE_UNDONE).size()))
+                    .as("step 6c: the next boot put it back as it was before the restore and ran it")
+                    .containsExactly(InstanceModel.STATUS_RUNNING, true, Map.of("note", "before-6c"), "null", false,
+                        undoneBefore + 1);
+
+                // 6d. (round 3) A restart falls after the restore handed the running machine back and before its
+                //     start: at boot the restore stands, its way back goes and the machine is started again; when
+                //     that start fails, the app's state and history say so.
+                for (boolean starts : new boolean[] {true, false}) {
+                    String standing = cutOffRestore(support, machineSpec, machine, hostVolumes, "way back", cutExport,
+                        Map.of());
+                    machine.data.put("note", "restored");
+                    leftHandedBack(nativeId, standing, backupBefore);
+                    int failedStarts = RecordedChanges.withFact(Models.get(InstanceModel.class), nativeId,
+                        HohenheimActivityAction.WORKLOAD_START_FAILED).size();
+                    if (!starts) {
+                        FakeNativeDaemons.DURING_START.set(() -> {
+                            throw new IllegalStateException("the guest's init cannot run");
+                        });
+                    }
+                    InstanceService.recoverInterrupted();
+                    FakeNativeDaemons.DURING_START.set(null);
+                    Row handed = freshRow(nativeId);
+                    assertThat(List.of(String.valueOf((Object) handed.get(InstanceModel.STATUS)),
+                            Map.copyOf(machine.data),
+                            FakeNativeDaemons.FakeNativeRuntime.holdsWayBack(machineHandle, standing),
+                            String.valueOf((Object) handed.get(InstanceModel.RESTORE_WAY_BACK)),
+                            RecordedChanges.withFact(Models.get(InstanceModel.class), nativeId,
+                                HohenheimActivityAction.WORKLOAD_START_FAILED).size() > failedStarts))
+                        .as("step 6d (start %s): THE ASSERTION, the restore stands, its way back gone, %s", starts
+                            ? "works" : "fails", starts ? "running again" : "the failed start said")
+                        .containsExactly(starts ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_ERROR,
+                            Map.of("note", "restored"), false, "null", !starts);
+                }
+                service.deploy(nativeId);
+
+                // 6e. (round 3) The volume lane's restore cut off by a restart: its named volumes are not put back by
+                //     a boot (their copy may be torn), so the app is held in error in words naming the folder that
+                //     holds their copy from before the restore, and the restore's record ends.
+                String coldCopy = InstanceBackups.stagingRoot().resolve("restore-way-back-" + instanceId + "-cut")
+                    .toAbsolutePath().toString();
+                leftByADeadRestore(instanceId, coldCopy, backupBefore);
+                InstanceService.recoverInterrupted();
+                Row named = freshRow(instanceId);
+                assertThat(List.of(String.valueOf((Object) named.get(InstanceModel.STATUS)),
+                        String.valueOf((Object) named.get(InstanceModel.STOPPAGE_CAUSE)),
+                        String.valueOf((Object) named.get(InstanceModel.RESTORE_WAY_BACK))))
+                    .as("step 6e: in error for that cause, the restore's record ended")
+                    .containsExactly(InstanceModel.STATUS_ERROR,
+                        HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED.id().getPath(), "null");
+                assertThat(String.valueOf((Object) named.get(InstanceModel.STOPPAGE_DETAIL)))
+                    .as("step 6e: THE ASSERTION, the words name the folder holding the named volumes' copy")
+                    .contains("in the folder " + coldCopy);
+
+                // 7. A stopped machine restored in place is handed back stopped: nothing started it on the restored
+                //    data, so its answer names the backup taken just before as the way back, and the daemon's way back
+                //    goes with the restore, as every kind's does.
+                service.stop(nativeId);
+                machine.data.put("note", "stopped-before");
+                OperationRun stoppedRun = restoreRun(inPlaceRequest(nativeBackup, TenantConduits.operator()),
+                    "step 7");
+                assertThat(List.of(stoppedRun.status(),
+                        Objects.requireNonNull(stoppedRun.stepDetail(1), "step 7: the restore's line").key(),
+                        machine.running, String.valueOf((Object) freshRow(nativeId).get(InstanceModel.STATUS)),
+                        Map.copyOf(machine.data),
+                        machine.snapshots.stream().noneMatch(name -> name.startsWith("hib-restore-"))))
+                    .as("step 7: THE ASSERTION, restored, handed back stopped, its answer naming the backup before")
+                    .containsExactly(OperationRunStatus.SUCCEEDED, "restored_in_place_unproven", false,
+                        InstanceModel.STATUS_STOPPED, Map.of("note", "first"), true);
             } finally {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 service.destroy(nativeId);
@@ -909,6 +1133,123 @@ class InstanceBackupsTest {
                         .findById(instanceId))))
                     .extracting(PublishedPort::spec).as("step 4: the original is untouched")
                     .containsExactly("30410:25565/tcp", "30411:25565/udp");
+
+                // 5. (round 2) A copy made by InstanceCopies of the running original, which now holds a fixed MAC, a
+                //    plain and a secret variable of its own and a schedule: the held game port is replaced and said,
+                //    the MAC the original holds is dropped and said, both variables are carried as they were, and the
+                //    schedule is said to stay with the original.
+                String mac = "bc:24:11:00:0a:01";
+                Map<String, Object> withMac = new LinkedHashMap<>(InstanceModel.settingsOf(
+                    Models.get(InstanceModel.class).findById(instanceId)));
+                withMac.put(GuestMacAddress.SETTING, mac);
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                    .assign(InstanceModel.SETTINGS, withMac).bypassBehaviours().updateAll();
+                InstanceVariables variables = new InstanceVariables();
+                variables.setValue(instanceId, null, "COPY_PLAIN", VariableKind.PLAIN.token(), "carried plainly");
+                variables.setValue(instanceId, null, "COPY_SECRET", VariableKind.SECRET.token(),
+                    "a fixture secret long enough to keep");
+                new RecordSchedules(datasource).armOnce(InstanceModel.MODEL_ID, instanceId, "copy-probe",
+                    Instant.parse("2099-01-01T00:00:00Z"), InstanceOperations.BACKUP.id(), null, null);
+                InstanceBackups.Restored made = new InstanceCopies().copy(instanceId, "ports-made");
+                copies.add(made.instanceId());
+                Row madeRow = Models.get(InstanceModel.class).findById(made.instanceId());
+                Map<String, String> madeKinds = new LinkedHashMap<>();
+                for (Row variable : Models.get(InstanceVariableModel.class).findByInstanceId(made.instanceId())) {
+                    madeKinds.put(variable.get(InstanceVariableModel.KEY), variable.get(InstanceVariableModel.KIND));
+                }
+                assertThat(List.of(made.movedPorts(),
+                        PublishedPort.of(InstanceModel.settingsOf(madeRow)).stream().map(PublishedPort::spec).toList(),
+                        String.valueOf(GuestMacAddress.of(InstanceModel.settingsOf(madeRow))),
+                        variables.ownValuesFor(made.instanceId()), madeKinds,
+                        String.valueOf((Object) madeRow.get(InstanceModel.STATUS)),
+                        Boolean.TRUE.equals(madeRow.get(InstanceModel.LANDING))))
+                    .as("step 5: THE ASSERTION, port replaced, MAC dropped, both variables carried, landed and running")
+                    .containsExactly(List.of("game 30410/tcp"), List.of("25565/tcp", "30411:25565/udp"), "null",
+                        Map.of("COPY_PLAIN", "carried plainly", "COPY_SECRET", "a fixture secret long enough to keep"),
+                        Map.of("COPY_PLAIN", InstanceVariableModel.KIND_PLAIN,
+                            "COPY_SECRET", InstanceVariableModel.KIND_SECRET),
+                        InstanceModel.STATUS_RUNNING, false);
+                assertThat(made.notRestored()).as("step 5: and it says what it gave up or left with the original")
+                    .anyMatch(line -> line.startsWith("fixed MAC address " + mac + ": ports-original holds it"))
+                    .anyMatch(line -> line.startsWith("1 schedule(s) of the app it was made of"));
+
+                // 6. A copy the daemon fails once its machine exists leaves no record and nothing at the daemon.
+                long appsBefore = Models.get(InstanceModel.class).find().count();
+                Set<String> workloadsBefore = Set.copyOf(FakeNativeDaemons.daemonOf(hostId).keySet());
+                Set<String> volumesBefore = Set.copyOf(FakeNativeDaemons.volumesOf(hostId).keySet());
+                FakeNativeDaemons.FAIL_COPY.set(true);
+                Throwable failedCopy = catchThrowable(() -> new InstanceCopies().copy(instanceId, "ports-failed"));
+                assertThat(List.of(failedCopy != null, Models.get(InstanceModel.class).find().count(),
+                        Set.copyOf(FakeNativeDaemons.daemonOf(hostId).keySet()),
+                        Set.copyOf(FakeNativeDaemons.volumesOf(hostId).keySet())))
+                    .as("step 6: THE ASSERTION, refused, no record, no workload or volume left (%s)", failedCopy)
+                    .containsExactly(true, appsBefore, workloadsBefore, volumesBefore);
+
+                // 6b. (round 3) A workload or a data disk volume that holds one of the copy's names before it refuses
+                //     the copy naming it, and the take-back removes only what the copy made: the holder is untouched,
+                //     the disk the copy made before it is gone, no record stays and no boot finds one to settle.
+                FakeNativeDaemons.FakeWorkload source = FakeNativeDaemons.daemonOf(hostId)
+                    .get(FakeNativeDaemons.handleOf(instanceId));
+                Map<String, FakeNativeDaemons.FakeVolume> hostVolumes = FakeNativeDaemons.volumesOf(hostId);
+                for (String device : List.of("data1", "data2")) {
+                    FakeNativeDaemons.FakeVolume disk = new FakeNativeDaemons.FakeVolume();
+                    disk.sizeGb = 1;
+                    disk.data.put("marker", device);
+                    hostVolumes.put(FakeNativeDaemons.handleOf(instanceId) + "-copy-" + device, disk);
+                    source.disks.put(device, FakeNativeDaemons.handleOf(instanceId) + "-copy-" + device);
+                }
+                FakeNativeDaemons.FakeWorkload strangerWorkload = new FakeNativeDaemons.FakeWorkload();
+                FakeNativeDaemons.FakeVolume strangerVolume = new FakeNativeDaemons.FakeVolume();
+                for (String held : List.of("workload", "volume")) {
+                    String[] handle = new String[1];
+                    FakeNativeDaemons.BEFORE_COPY.set(spec -> {
+                        handle[0] = spec.handle();
+                        if ("workload".equals(held)) {
+                            FakeNativeDaemons.daemonOf(hostId).put(spec.handle(), strangerWorkload);
+                        } else {
+                            hostVolumes.put(spec.handle() + "-data2", strangerVolume);
+                        }
+                    });
+                    long appsBeforeHeld = Models.get(InstanceModel.class).find().count();
+                    Throwable refusedCopy = catchThrowable(() -> new InstanceCopies().copy(instanceId, "ports-held"));
+                    InstanceService.recoverInterrupted();
+                    assertThat(List.of(violationKeys(refusedCopy),
+                            String.valueOf(((Violations) refusedCopy).all().getFirst().message().args().get("reason"))
+                                .contains("already exists"),
+                            Models.get(InstanceModel.class).find().count(),
+                            FakeNativeDaemons.daemonOf(hostId).get(handle[0]) == ("workload".equals(held)
+                                ? strangerWorkload : null),
+                            hostVolumes.get(handle[0] + "-data2") == ("volume".equals(held) ? strangerVolume : null),
+                            hostVolumes.containsKey(handle[0] + "-data1")))
+                        .as("step 6b (a %s holds its name): THE ASSERTION, refused naming it, no record, the holder"
+                            + " untouched, what the copy made gone", held)
+                        .containsExactly("instance_copy_failed ", true, appsBeforeHeld, true, true, false);
+                    FakeNativeDaemons.daemonOf(hostId).remove(handle[0]);
+                    hostVolumes.remove(handle[0] + "-data2");
+                }
+                source.disks.clear();
+                hostVolumes.keySet().removeIf(name -> name.startsWith(FakeNativeDaemons.handleOf(instanceId)
+                    + "-copy-"));
+
+                // 7. A restart of Hohenheim cuts off the making of a new app, a copy's and a restore-to-new's: the
+                //    boot settle takes each back whole, its record and its workload at the daemon, the copy's by what
+                //    it noted it made.
+                String[] noted = new String[1];
+                FakeNativeDaemons.DURING_COPY.set(() -> noted[0] = Models.get(InstanceModel.class).find().noCache()
+                    .where(InstanceModel.NAME.eq("ports-cut-copy")).first().get(InstanceModel.LANDING_MADE));
+                int cutCopy = new InstanceCopies().copy(instanceId, "ports-cut-copy").instanceId();
+                int cutRestore = backups.restoreToNew(backupId, "ports-cut-restore", hostId).instanceId();
+                assertThat(noted[0]).as("step 7: the copy noted its workload before the daemon made it")
+                    .contains(FakeNativeDaemons.handleOf(cutCopy));
+                leftHalfMade(cutCopy, noted[0]);
+                leftHalfMade(cutRestore, null);
+                InstanceService.recoverInterrupted();
+                for (int cut : List.of(cutCopy, cutRestore)) {
+                    assertThat(List.of(Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(cut)).count(),
+                            FakeNativeDaemons.daemonOf(hostId).containsKey(FakeNativeDaemons.handleOf(cut))))
+                        .as("step 7: THE ASSERTION, the half-made app %s is taken back at boot", cut)
+                        .containsExactly(0L, false);
+                }
             } finally {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 copies.forEach(service::destroy);
@@ -1306,6 +1647,107 @@ class InstanceBackupsTest {
     private static OperationRequest<Row, ?, ?> inPlaceRequest(Row backup, AccessContext caller) {
         return OperationRequest.of(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE, CmsPlacementSurface.ADMIN_ACTION)
             .caller(caller).subjects(List.of(backup));
+    }
+
+    /** A temp file holding {@code content} in the fake daemon's export or disk format. */
+    private static Path fakeFile(String prefix, String content) {
+        try {
+            Path file = Files.createTempFile(prefix, ".fake");
+            Files.writeString(file, content);
+            return file;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Does what an in-place restore of the machine does up to {@code cut} and no further, as a process death leaves
+     * it: the machine and its data disks hold "before", the app is stopped, the way back is kept, then the replace
+     * runs to its cut ({@link FakeNativeDaemons#CUT_OFF_AFTER}); "nothing" stops before the way back is kept, "way
+     * back" before the replace.
+     *
+     * @return the way back's name
+     */
+    private static String cutOffRestore(NativeSnapshotSupport support, InstanceSpec spec,
+                                        FakeNativeDaemons.FakeWorkload machine,
+                                        Map<String, FakeNativeDaemons.FakeVolume> volumes, String cut, Path export,
+                                        Map<String, Path> disks) {
+        machine.data.clear();
+        machine.data.put("note", "before");
+        for (String device : disks.keySet()) {
+            Map<String, String> data = volumes.get(spec.handle() + "-" + device).data;
+            data.clear();
+            data.put("marker", device + "-before");
+        }
+        machine.running = false;
+        String wayBack = "hib-restore-cut-" + cut.replace(' ', '-');
+        try {
+            if ("nothing".equals(cut)) {
+                return wayBack;
+            }
+            support.keepWayBack(spec, wayBack);
+            if (!"way back".equals(cut)) {
+                FakeNativeDaemons.CUT_OFF_AFTER.set(cut);
+                support.replaceFromBackup(spec, export, disks, false);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return wayBack;
+    }
+
+    /** Puts back by hand a way back a boot settle could not, and removes it, as an operator would. */
+    private static void putBackByHand(NativeSnapshotSupport support, InstanceSpec spec, String wayBack) {
+        try {
+            support.returnTo(spec, wayBack);
+            support.forgetWayBack(spec, wayBack);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Leaves the record as a process that died in the middle of an in-place restore left it. */
+    private static void leftByADeadRestore(int instanceId, String wayBack, int backupBefore) {
+        leftRestoring(instanceId, InstanceModel.STATUS_RESTORING, wayBack, backupBefore);
+    }
+
+    /**
+     * Leaves the record as a process that died after its in-place restore handed the running machine back stopped
+     * and before it started it again.
+     */
+    private static void leftHandedBack(int instanceId, String wayBack, int backupBefore) {
+        leftRestoring(instanceId, InstanceModel.STATUS_STOPPED, wayBack, backupBefore);
+    }
+
+    private static void leftRestoring(int instanceId, String status, String wayBack, int backupBefore) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.STATUS, status)
+            .assign(InstanceModel.RESTORE_WAY_BACK, wayBack)
+            .assign(InstanceModel.RESTORE_SETTLED, InstanceModel.STATUS_STOPPED)
+            .assign(InstanceModel.RESTORE_RESTART, true)
+            .assign(InstanceModel.RESTORE_BACKUP_ID, backupBefore)
+            .assign(InstanceModel.RESTORE_PUT_BACK, false)
+            .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z")).bypassBehaviours().updateAll();
+    }
+
+    /** Leaves a new app half made, as a process that died while a restore or a copy was landing it left it. */
+    private static void leftHalfMade(int instanceId, String journal) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.STATUS, InstanceModel.STATUS_RESTORING)
+            .assign(InstanceModel.LANDING, true)
+            .assign(InstanceModel.LANDING_MADE, journal)
+            .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z")).bypassBehaviours().updateAll();
+    }
+
+    /** Dates the record's last write before this process, as one an earlier process wrote. */
+    private static void backdate(int instanceId) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+            .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z")).bypassBehaviours().updateAll();
+    }
+
+    /** The record as stored now, past any cache. */
+    private static Row freshRow(int instanceId) {
+        return Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
     }
 
     private static long backupCountOf(int instanceId) {

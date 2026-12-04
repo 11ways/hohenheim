@@ -112,6 +112,24 @@ public final class FakeIncusTransport implements IncusTransport {
     /** Makes the next instance create fail as Incus 7.3 fails an unpack that filled its pool (recorded on daystrom). */
     public volatile boolean fillPoolOnNextCreate;
 
+    /**
+     * How many snapshot restores the daemon refuses before it takes one, as Incus 7.3 refuses one while its own
+     * operation holds the instance: a failed operation whose err alone says it (IncusClient.ApiException#isBusy).
+     */
+    public volatile int busyRestores;
+
+    /** The snapshot restores the daemon took, as "instance@snapshot". */
+    public final List<String> restoresTaken = new ArrayList<>();
+
+    /** Makes the next custom volume copy fail after the daemon made its volume, as a copy cut off part-way leaves it. */
+    public volatile boolean failNextVolumeCopy;
+
+    /** Every custom volume copy asked, as "pool: source -> target". */
+    public final List<String> volumeCopies = new ArrayList<>();
+
+    /** What the wait of each failed operation answers as its err, by operation path. */
+    private final Map<String, String> failedOperations = new LinkedHashMap<>();
+
     /** What each operation's wait answers as its metadata, by operation path. */
     private final Map<String, Map<String, Object>> operationMetadata = new LinkedHashMap<>();
 
@@ -262,7 +280,18 @@ public final class FakeIncusTransport implements IncusTransport {
             if ("POST".equals(method) && below.equals("/volumes/custom")) {
                 Map<String, Object> body = new LinkedHashMap<>(parse(jsonBody));
                 body.putIfAbsent("content_type", "block");
-                volumes.put(String.valueOf(body.get("name")), body);
+                String name = String.valueOf(body.get("name"));
+                if (body.get("source") instanceof Map<?, ?> source && "copy".equals(source.get("type"))) {
+                    this.volumeCopies.add(pool + ": " + source.get("name") + " -> " + name);
+                    body.remove("source");
+                    volumes.put(name, body);
+                    if (this.failNextVolumeCopy) {
+                        this.failNextVolumeCopy = false;
+                        return error(500, "Failed to copy custom volume: Failed to run: zfs send: broken pipe");
+                    }
+                    return sync(body);
+                }
+                volumes.put(name, body);
                 return sync(body);
             }
         }
@@ -354,6 +383,16 @@ public final class FakeIncusTransport implements IncusTransport {
             // flavour guard refused a workload it had itself just written.
             Map<String, Object> body = parse(jsonBody);
             String name = path.substring("/1.0/instances/".length());
+            // A snapshot restore rides the same PUT: never merged into the definition.
+            if (body.get("restore") != null) {
+                if (this.busyRestores > 0) {
+                    this.busyRestores--;
+                    return failedAsync("Failed to create instance restore operation: Instance is busy running a"
+                        + " \"stop\" operation");
+                }
+                this.restoresTaken.add(name + "@" + body.get("restore"));
+                return async();
+            }
             Map<String, Object> stored = new LinkedHashMap<>(
                 this.instances.getOrDefault(name, Map.of()));
             stored.putAll(body);
@@ -375,13 +414,14 @@ public final class FakeIncusTransport implements IncusTransport {
             return instance == null ? notFound("Instance not found") : sync(instance);
         }
         if ("GET".equals(method) && path.matches("/1\\.0/operations/.+/wait")) {
+            String operation = path.substring(0, path.length() - "/wait".length());
+            String failed = this.failedOperations.get(operation);
             Map<String, Object> operationResult = new LinkedHashMap<>();
-            operationResult.put("status_code", 200);
-            operationResult.put("status", "Success");
+            operationResult.put("status_code", failed == null ? 200 : 400);
+            operationResult.put("status", failed == null ? "Success" : "Failure");
             operationResult.put("description", "fake operation");
-            operationResult.put("err", "");
-            operationResult.put("metadata", this.operationMetadata.getOrDefault(
-                path.substring(0, path.length() - "/wait".length()), Map.of()));
+            operationResult.put("err", failed == null ? "" : failed);
+            operationResult.put("metadata", this.operationMetadata.getOrDefault(operation, Map.of()));
             return sync(operationResult);
         }
         if ("GET".equals(method) && path.equals("/1.0")) {
@@ -401,6 +441,13 @@ public final class FakeIncusTransport implements IncusTransport {
         envelope.put("operation", opPath);
         envelope.put("metadata", Map.of());
         return raw(202, Json.stringify(envelope));
+    }
+
+    /** An operation the daemon accepted and that fails with {@code err}, as its wait then answers. */
+    private Http11.Raw failedAsync(String err) {
+        Http11.Raw accepted = async();
+        this.failedOperations.put("/1.0/operations/op-" + this.operationCounter, err);
+        return accepted;
     }
 
     private static Http11.Raw sync(Object metadata) {

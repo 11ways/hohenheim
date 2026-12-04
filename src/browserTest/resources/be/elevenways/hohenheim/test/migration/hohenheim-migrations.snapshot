@@ -388,3 +388,14 @@ table migration:be.elevenways.hohenheim@2026_12_04_000002
   op add_column:notification_channels:locale|string|null=true|uniq=false|pk=false|auto=false|def=none|len=35|prec=null,null
   op add_index:server_alert_latches:server_alert_latches_server_subject_unique(server_id,subject):unique
   op create_table:server_alert_latches[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,subject|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,judged|string|null=false|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+table migration:be.elevenways.hohenheim@2026_12_04_000003
+  checksum 0901799d70aa6d175db961eefe93a92ef87e7db436b545cb8a7a71a7fc3b083f
+  class be.elevenways.hohenheim.migration.M022_GuestRestoreJournal
+  name guest_restore_journal
+  op add_column:instances:landing_made|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instances:landing|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:instances:restore_backup_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instances:restore_put_back|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:instances:restore_restart|boolean|null=true|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:instances:restore_settled|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_column:instances:restore_way_back|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null

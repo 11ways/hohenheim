@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.dry.Dry;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.text.Texts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -13,6 +15,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,6 +75,21 @@ public class IncusClient {
          */
         public boolean isPreconditionFailed() {
             return this.status == 412;
+        }
+
+        /**
+         * The daemon refused a call on an instance because an operation of its own holds that instance.
+         *
+         * AIDEV-NOTE: only the words tell it, measured on Incus 7.3 (daystrom 2026-12-04): the refusal arrives as a
+         * FAILED operation (status_code 400, read here as 500 like every failed operation) whose {@code err} alone
+         * says "Failed to create instance restore operation: Instance is busy running a "start" operation" (or
+         * "stop"), once "In use"; meanwhile {@code /1.0/instances/<name>/state} already reads Stopped (102) and no
+         * list of {@code /1.0/operations} names the lock, so neither a state poll nor an operation wait can tell it.
+         */
+        public boolean isBusy() {
+            String said = String.valueOf(getMessage());
+            return this.status == 500 && !(this instanceof StillRunning)
+                && (said.contains("Instance is busy running") || said.endsWith(": In use"));
         }
     }
 
@@ -349,6 +367,76 @@ public class IncusClient {
         return running;
     }
 
+    /**
+     * Runs {@code call}, again while the daemon refuses it because the instance is busy with an operation of its own
+     * ({@link ApiException#isBusy}).
+     *
+     * AIDEV-NOTE: measured on Incus 7.3 (daystrom 2026-12-04): a start whose init cannot run fails at once and the
+     * daemon holds its own lock on the instance for about half a second; a snapshot restore asked in that moment is
+     * refused, and only the refusal itself tells it.
+     *
+     * @throws IOException the call's own failure, or its busy refusal once {@code budget} has passed
+     */
+    public void whenIdle(@NonNull Duration budget, @NonNull Call call) throws IOException {
+        Now.Deadline deadline = Now.deadline(budget);
+        while (true) {
+            try {
+                call.run();
+                return;
+            } catch (ApiException refused) {
+                if (!refused.isBusy() || deadline.passed()) {
+                    throw refused;
+                }
+            }
+            try {
+                Pace.sleep(Duration.ofMillis(250));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted while waiting for the server to finish its own operation",
+                    interrupted);
+            }
+        }
+    }
+
+    /** One call to the daemon {@link #whenIdle} may run again. */
+    @FunctionalInterface
+    public interface Call {
+        void run() throws IOException;
+    }
+
+    /**
+     * Runs a read of one daemon object.
+     *
+     * @return false when the daemon answers that the object does not exist (404), true when the read succeeds
+     * @throws IOException when the daemon cannot be asked or refuses otherwise: never folded into "absent"
+     */
+    public static boolean found(@NonNull Call read) throws IOException {
+        try {
+            read.run();
+            return true;
+        } catch (ApiException e) {
+            if (e.isNotFound()) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Runs a removal of one daemon object; an object the daemon answers is absent (404) is removed.
+     *
+     * @throws IOException when the daemon cannot be asked or refuses otherwise: the object is NOT gone
+     */
+    public static void removed(@NonNull Call removal) throws IOException {
+        try {
+            removal.run();
+        } catch (ApiException e) {
+            if (!e.isNotFound()) {
+                throw e;
+            }
+        }
+    }
+
     // -- instances ------------------------------------------------------------
 
     /** The instance's definition ({@code GET /1.0/instances/{name}}). */
@@ -423,6 +511,32 @@ public class IncusClient {
     public void deleteInstance(@NonNull String name) throws IOException {
         waitOperation(asyncOperation("DELETE", "/1.0/instances/" + name, null,
             DEFAULT_TIMEOUT_MS), LONG_OP_TIMEOUT_MS);
+    }
+
+    /**
+     * Copy one instance at the daemon and wait ({@code POST /1.0/instances}, source type copy, instance only).
+     *
+     * AIDEV-NOTE: measured on Incus 7.3: {@code config} is MERGED over the source's and each named device REPLACES the
+     * source's device of that name wholesale; volatile keys (MAC, uuid) are minted fresh, and a running source keeps
+     * running. A refresh onto an existing target replaces its root and its whole definition (volatile MAC included)
+     * but keeps the target's own snapshots.
+     *
+     * @param refresh true copies onto the existing {@code target} instead of making it
+     */
+    public void copyInstance(@NonNull String source, @NonNull String target, boolean refresh,
+                             @NonNull Map<String, Object> config, @NonNull Map<String, Object> devices)
+            throws IOException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", target);
+        body.put("source", Map.of("type", "copy", "source", source, "instance_only", true, "refresh", refresh));
+        if (!config.isEmpty()) {
+            body.put("config", config);
+        }
+        if (!devices.isEmpty()) {
+            body.put("devices", devices);
+        }
+        waitOperation(asyncOperation("POST", "/1.0/instances", Json.stringify(body), DEFAULT_TIMEOUT_MS),
+            LONG_OP_TIMEOUT_MS);
     }
 
     /**
@@ -680,6 +794,30 @@ public class IncusClient {
             DEFAULT_TIMEOUT_MS), LONG_OP_TIMEOUT_MS);
     }
 
+    /** Whether {@code path} exists inside the instance ({@code HEAD .../files}); a stopped container answers too. */
+    public boolean fileExists(@NonNull String name, @NonNull String path) throws IOException {
+        Http11.Raw raw = this.transport.exchange("HEAD", filePath(name, path), null, DEFAULT_TIMEOUT_MS);
+        if (raw.status() == 404) {
+            return false;
+        }
+        if (raw.status() < 200 || raw.status() >= 300) {
+            throw new ApiException(raw.status(), "Incus HEAD files of '" + name + "' answered HTTP " + raw.status());
+        }
+        return true;
+    }
+
+    /** Write one root-owned file inside the instance, replacing what is there ({@code POST .../files}). */
+    public void writeFile(@NonNull String name, @NonNull String path, @NonNull String content, @NonNull String mode)
+            throws IOException {
+        envelopeOf(this.transport.exchange("POST", filePath(name, path), content, Map.of("X-Incus-type", "file",
+            "X-Incus-mode", mode, "X-Incus-uid", "0", "X-Incus-gid", "0", "X-Incus-write", "overwrite"),
+            DEFAULT_TIMEOUT_MS));
+    }
+
+    private static @NonNull String filePath(@NonNull String name, @NonNull String path) {
+        return "/1.0/instances/" + name + "/files?path=" + URLEncoder.encode(path, StandardCharsets.UTF_8);
+    }
+
     // -- backups (portable whole-instance exports) ----------------------------
 
     /**
@@ -832,15 +970,7 @@ public class IncusClient {
             Map<String, Object> config = copyOf(instance.get("config"));
             Map<String, Object> devices = copyOf(instance.get("devices"));
             edit.apply(config, devices);
-            Map<String, Object> definition = new LinkedHashMap<>();
-            definition.put("architecture", instance.get("architecture"));
-            definition.put("config", config);
-            definition.put("devices", devices);
-            definition.put("ephemeral", Boolean.TRUE.equals(instance.get("ephemeral")));
-            definition.put("profiles", instance.get("profiles") instanceof List<?> profiles
-                ? profiles : List.of("default"));
-            definition.put("description", instance.get("description") instanceof String text
-                ? text : "");
+            Map<String, Object> definition = mutableDefinition(instance, config, devices);
             try {
                 updateInstance(name, definition, current.etag());
                 return;
@@ -850,6 +980,31 @@ public class IncusClient {
                 }
             }
         }
+    }
+
+    /**
+     * Put back a definition read earlier ({@link #instance}) as it was, volatile keys included, unconditionally: the
+     * way back of a write that replaced the whole definition.
+     */
+    public void putDefinition(@NonNull String name, @NonNull Map<String, Object> instance) throws IOException {
+        updateInstance(name, mutableDefinition(instance, copyOf(instance.get("config")),
+            copyOf(instance.get("devices"))));
+    }
+
+    /** The mutable half of an instance object, with {@code config} and {@code devices} in place of its own. */
+    private static @NonNull Map<String, Object> mutableDefinition(@NonNull Map<String, Object> instance,
+                                                                  @NonNull Map<String, Object> config,
+                                                                  @NonNull Map<String, Object> devices) {
+        Map<String, Object> definition = new LinkedHashMap<>();
+        definition.put("architecture", instance.get("architecture"));
+        definition.put("config", config);
+        definition.put("devices", devices);
+        definition.put("ephemeral", Boolean.TRUE.equals(instance.get("ephemeral")));
+        definition.put("profiles", instance.get("profiles") instanceof List<?> profiles
+            ? profiles : List.of("default"));
+        definition.put("description", instance.get("description") instanceof String text
+            ? text : "");
+        return definition;
     }
 
     private static @NonNull Map<String, Object> copyOf(@Nullable Object map) {
@@ -1046,6 +1201,52 @@ public class IncusClient {
             throws IOException {
         settleMaybeAsync("DELETE", "/1.0/storage-pools/" + pool + "/volumes/custom/" + name,
             null);
+    }
+
+    /**
+     * Copy a custom volume at the daemon ({@code POST .../volumes/custom}, source type copy, volume only).
+     *
+     * @param refresh true copies onto the existing {@code target} and keeps its own snapshots; false refuses an
+     *                existing one ("Volume by that name already exists")
+     */
+    public void copyCustomVolume(@NonNull String pool, @NonNull String sourcePool, @NonNull String source,
+                                 @NonNull String target, boolean refresh) throws IOException {
+        Map<String, Object> from = new LinkedHashMap<>();
+        from.put("type", "copy");
+        from.put("name", source);
+        from.put("pool", sourcePool);
+        from.put("volume_only", true);
+        from.put("refresh", refresh);
+        settleMaybeAsync("POST", "/1.0/storage-pools/" + pool + "/volumes/custom",
+            Json.stringify(Map.of("name", target, "type", "custom", "source", from)));
+    }
+
+    /** Take one named snapshot of a custom volume. */
+    public void createVolumeSnapshot(@NonNull String pool, @NonNull String volume, @NonNull String snapshot)
+            throws IOException {
+        settleMaybeAsync("POST", "/1.0/storage-pools/" + pool + "/volumes/custom/" + volume + "/snapshots",
+            Json.stringify(Map.of("name", snapshot)));
+    }
+
+    /** Roll a custom volume back to one of its snapshots (a replace of its contents). */
+    public void restoreVolumeSnapshot(@NonNull String pool, @NonNull String volume, @NonNull String snapshot)
+            throws IOException {
+        settleMaybeAsync("PUT", "/1.0/storage-pools/" + pool + "/volumes/custom/" + volume,
+            Json.stringify(Map.of("restore", snapshot)));
+    }
+
+    /** Delete one snapshot of a custom volume; 404 surfaces as {@link ApiException#isNotFound}. */
+    public void deleteVolumeSnapshot(@NonNull String pool, @NonNull String volume, @NonNull String snapshot)
+            throws IOException {
+        settleMaybeAsync("DELETE", "/1.0/storage-pools/" + pool + "/volumes/custom/" + volume + "/snapshots/"
+            + snapshot, null);
+    }
+
+    /** Whether a custom volume holds the named snapshot. */
+    public boolean volumeSnapshotExists(@NonNull String pool, @NonNull String volume, @NonNull String snapshot)
+            throws IOException {
+        return found(() -> syncMetadata("GET", "/1.0/storage-pools/" + pool + "/volumes/custom/" + volume
+            + "/snapshots/" + snapshot, null, DEFAULT_TIMEOUT_MS));
     }
 
     /**

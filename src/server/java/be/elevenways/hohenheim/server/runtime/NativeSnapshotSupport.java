@@ -126,4 +126,71 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
      */
     record ImportedDevice(@NonNull String name, @NonNull DeviceType type, @Nullable String source) {
     }
+
+    /**
+     * Keep the STOPPED workload's way back under {@code name}: a snapshot of the machine and one of each data disk
+     * its definition attaches, all at the daemon in their own pools.
+     *
+     * @throws IOException when one cannot be taken; the ones taken before it are removed again
+     */
+    void keepWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
+
+    /**
+     * Put the STOPPED workload back as {@link #keepWayBack} kept it, its machine with its definition first, then each
+     * data disk, and remove a stand-in {@link #replaceFromBackup} left; a way back whose keeping was cut off is put
+     * back as far as it was kept, which is all a replace could have changed.
+     */
+    void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
+
+    /** Remove the way back {@link #keepWayBack} kept; observed-absent is success. */
+    void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException;
+
+    /**
+     * Replace the STOPPED workload's machine and the data disks named in {@code disks} with an exported backup's,
+     * keeping the workload itself: its handle, its definition (MAC and address included) and its snapshots.
+     *
+     * AIDEV-NOTE: the export lands first as a stand-in beside the workload, which is then copied onto it at the
+     * daemon; the stand-in and its volumes are removed whatever happened. The caller keeps the way back first.
+     *
+     * @param disks the exported data disks by device name, each one the workload attaches
+     */
+    void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
+                           boolean extraNics) throws IOException;
+
+    /**
+     * Copy the workload {@code source} runs, running or not, as a NEW stopped workload under {@code spec}: its
+     * machine and data disks copied by the pool, attributed to {@code spec}, with its own MAC and address.
+     *
+     * AIDEV-NOTE: the copy lands only under names nothing holds and notes each in {@code made} once it found the name
+     * free, BEFORE the request that makes it: a copy cut off at any point has noted everything it may have made, and
+     * nothing it found there before. It removes nothing itself when it fails; the caller takes back exactly what was
+     * noted ({@link #takeBack}), in process and at boot alike.
+     *
+     * @param extraNics whether the source carries an extra network interface, whose shared bridge is ensured first
+     * @return the devices the copy's definition carries that Hohenheim models as device rows, as {@link #importBackup}
+     *         answers them
+     * @throws IOException when the copy fails, naming a workload or volume that already held a name it needs
+     */
+    @NonNull List<ImportedDevice> copyFrom(@NonNull InstanceSpec source, @NonNull InstanceSpec spec, boolean extraNics,
+                                           @NonNull Made made) throws IOException;
+
+    /**
+     * Remove the workload and the volumes a copy noted it made ({@link #copyFrom}), and nothing else; observed-absent
+     * is success.
+     *
+     * @param workload the workload's handle, null when the copy never asked for it
+     */
+    void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) throws IOException;
+
+    /** Notes what a copy makes at the daemon, each before the request that makes it. */
+    interface Made {
+
+        void workload(@NonNull String handle);
+
+        void volume(@NonNull MadeVolume volume);
+    }
+
+    /** A custom volume a copy made, in its pool. */
+    record MadeVolume(@NonNull String pool, @NonNull String name) {
+    }
 }

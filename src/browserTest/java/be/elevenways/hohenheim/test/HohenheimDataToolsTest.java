@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
@@ -24,7 +25,9 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -42,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -51,7 +55,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The data tools through the real MCP endpoint, as an administrator's key: an app using a database is not moved
  * away from it, a dump is restored by its code, a database's move routes by cleanup_only, a backup target is tested
- * and deleted, a snapshot's note is changed and the file tools refuse what they cannot do.
+ * and deleted, a snapshot's note is changed, the file tools refuse what they cannot do and app_move's copy flag reaches
+ * the copy of an app, which an app's customer is refused.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -370,6 +375,43 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID, targetId, operator)));
             assertThat(targetGone.error()).as("step 9: " + targetGone.text()).isFalse();
             assertThat(Models.get(BackupTargetModel.class).findById(targetId)).as("step 9: it is gone").isNull();
+
+            // 10. app_move copy=true routes to the copy of an app, which a docker container is not offered: the tool
+            //     names the app it does not apply to and no new app exists.
+            long appsBefore = Models.get(InstanceModel.class).find().count();
+            McpHttpSession.Answer notCopied = admin.call("app_move", Map.of("code", appCode, "copy", true));
+            assertThat(notCopied.error()).as("step 10: " + notCopied.text()).isTrue();
+            assertThat(notCopied.text()).as("step 10: the copy does not apply to the app, named")
+                .contains("cannot be copied").contains(PREFIX + "app-" + tag);
+            assertThat(Models.get(InstanceModel.class).find().count()).as("step 10: no new app").isEqualTo(appsBefore);
+
+            // 10a. app_move copy=true beside a server or another Hohenheim to move to is refused in words, never a
+            //      copy that ignores where it was asked to go: a copy lands on the app's own server.
+            for (Map<String, Object> elsewhere : List.of(Map.<String, Object>of("server", "HS1"),
+                    Map.<String, Object>of("to", "hohenheim", "hohenheim", "elsewhere"))) {
+                Map<String, Object> call = new LinkedHashMap<>(elsewhere);
+                call.put("code", appCode);
+                call.put("copy", true);
+                McpHttpSession.Answer refusedCopy = admin.call("app_move", call);
+                assertThat(List.of(refusedCopy.error(), refusedCopy.text().isBlank(),
+                        Models.get(InstanceModel.class).find().count()))
+                    .as("step 10a (%s): THE ASSERTION, refused in words, no new app (%s)", elsewhere.keySet(),
+                        refusedCopy.text())
+                    .containsExactly(true, false, appsBefore);
+            }
+
+            // 10b. A customer who manages the app is refused its copy by the operator gate, before the app is judged:
+            //      a copy places a new app on a host, which only an operator decides, and no new app exists.
+            UUID customer = ApiSupport.user(PREFIX + "copy-" + tag + "@hohenheim.local", "Copy customer");
+            cleanUp.push(() -> Models.get(UserModel.class).delete(customer));
+            RecordGrants.grant(GrantSubjectType.USER, customer, InstanceModel.MODEL_ID, appId,
+                HohenheimCapabilities.MANAGE, true);
+            McpHttpSession own = McpCalls.presetSession(server, endpoint, customer, "Copy customer");
+            McpHttpSession.Answer tenantCopy = own.call("app_move", Map.of("code", appCode, "copy", true));
+            assertThat(List.of(tenantCopy.error(), tenantCopy.text().contains("cannot be copied"),
+                    Models.get(InstanceModel.class).find().count()))
+                .as("step 10b: THE ASSERTION, refused before the app is judged, no new app (%s)", tenantCopy.text())
+                .containsExactly(true, false, appsBefore);
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();

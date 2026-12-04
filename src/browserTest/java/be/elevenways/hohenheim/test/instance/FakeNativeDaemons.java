@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
@@ -66,6 +67,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * The shared in-memory "daemons" every daemon-free instance journey runs against: three
@@ -215,6 +217,8 @@ public final class FakeNativeDaemons {
         final Map<String, String> disks = new LinkedHashMap<>();
         /** Config files staged into it, container path to content. */
         final Map<String, String> files = new LinkedHashMap<>();
+        /** The workload its definition was written for: its own handle, or the stand-in's a refresh copied over it. */
+        public String definedFor;
     }
 
     /**
@@ -318,6 +322,36 @@ public final class FakeNativeDaemons {
      * thread and inside the operation that started it (a rival asking for the same record).
      */
     public static final AtomicReference<Runnable> DURING_START = new AtomicReference<>();
+
+    /** The handle suffix of an in-place restore's stand-in, the Incus lane's. */
+    static final String STAND_IN = "-restoring";
+
+    /**
+     * Consumed by the next {@code replaceFromBackup}: the step ({@code root}, {@code disk} after the first carried
+     * disk, {@code definition}) after which it stops as a process death would, leaving everything as it is.
+     */
+    static final AtomicReference<String> CUT_OFF_AFTER = new AtomicReference<>();
+
+    /** Consumed by the next {@code returnTo}: the daemon refuses to put the way back. */
+    static final AtomicBoolean FAIL_RETURN = new AtomicBoolean();
+
+    /** Consumed by the next {@code copyFrom}: run once the copy's disks and machine exist, on the caller's thread. */
+    static final AtomicReference<Runnable> DURING_COPY = new AtomicReference<>();
+
+    /** Consumed by the next {@code copyFrom}: it fails once the copy's disks and machine exist, leaving them. */
+    static final AtomicBoolean FAIL_COPY = new AtomicBoolean();
+
+    /** Consumed by the next {@code copyFrom}: run first with the copy's spec, before any name is looked at. */
+    static final AtomicReference<Consumer<InstanceSpec>> BEFORE_COPY = new AtomicReference<>();
+
+    /** The pool every fake volume a copy makes is noted in: the fake daemon keeps volumes in one map. */
+    static final String FAKE_POOL = "default";
+
+    /** Consumed by the next {@code keepWayBack}: run before the way back is kept, on the caller's thread. */
+    static final AtomicReference<Runnable> DURING_WAY_BACK = new AtomicReference<>();
+
+    /** Consumed by the next {@code importBackup}: run before the import lands, on the caller's thread. */
+    static final AtomicReference<Runnable> DURING_IMPORT = new AtomicReference<>();
 
     /**
      * handle -> how many times a runtime was asked to destroy it since a workload was last created under it (by create
@@ -696,6 +730,10 @@ public final class FakeNativeDaemons {
         public @NonNull List<ImportedDevice> importBackup(@NonNull InstanceSpec spec, @NonNull Path archive,
                                                           @NonNull Map<String, Path> disks, boolean extraNics)
                 throws IOException {
+            Runnable during = DURING_IMPORT.getAndSet(null);
+            if (during != null) {
+                during.run();
+            }
             if (this.daemon.containsKey(spec.handle())) {
                 throw new IOException("already exists: " + spec.handle());
             }
@@ -714,14 +752,7 @@ public final class FakeNativeDaemons {
                 FakeVolume volume = new FakeVolume();
                 volume.ownerModel = owner.model();
                 volume.ownerId = owner.id();
-                for (String line : Files.readAllLines(disk.getValue())) {
-                    if (line.startsWith("size ")) {
-                        volume.sizeGb = Integer.parseInt(line.substring(5));
-                    } else if (line.startsWith("data ")) {
-                        String[] pair = line.substring(5).split("=", 2);
-                        volume.data.put(pair[0], pair.length > 1 ? pair[1] : "");
-                    }
-                }
+                readVolume(disk.getValue(), volume);
                 this.volumes.put(name, volume);
                 landed.put(disk.getKey(), name);
             }
@@ -729,6 +760,40 @@ public final class FakeNativeDaemons {
             workload.ownerModel = owner.model();
             workload.ownerId = owner.id();
             workload.storagePool = spec.storagePool();
+            readExport(archive, workload, landed);
+            if (!workload.nics.isEmpty() && !EXTRA_BRIDGES.contains(this.serverName)) {
+                landed.values().forEach(this.volumes::remove);
+                throw new IOException("Failed creating instance record: Invalid devices: Failed to load network"
+                    + " \"hhx-fake\" for project \"default\": Network not found");
+            }
+            land(spec.handle(), workload);
+            return devicesOf(workload);
+        }
+
+        /** The definition's devices in the import's own vocabulary, the shape the Incus lane reads back. */
+        private static @NonNull List<ImportedDevice> devicesOf(@NonNull FakeWorkload workload) {
+            List<ImportedDevice> devices = new ArrayList<>();
+            workload.cdroms.forEach((name, medium) -> devices.add(new ImportedDevice(name, DeviceType.CDROM, medium)));
+            workload.nics.forEach(name -> devices.add(new ImportedDevice(name, DeviceType.NIC, null)));
+            workload.disks.forEach((name, volume) -> devices.add(new ImportedDevice(name, DeviceType.DISK, volume)));
+            return devices;
+        }
+
+        /** Reads an exported disk's size and contents into {@code volume}. */
+        private static void readVolume(@NonNull Path file, @NonNull FakeVolume volume) throws IOException {
+            for (String line : Files.readAllLines(file)) {
+                if (line.startsWith("size ")) {
+                    volume.sizeGb = Integer.parseInt(line.substring(5));
+                } else if (line.startsWith("data ")) {
+                    String[] pair = line.substring(5).split("=", 2);
+                    volume.data.put(pair[0], pair.length > 1 ? pair[1] : "");
+                }
+            }
+        }
+
+        /** Reads an export into {@code workload}; a disk it carries is pointed at its {@code landed} volume. */
+        private static void readExport(@NonNull Path archive, @NonNull FakeWorkload workload,
+                                       @NonNull Map<String, String> landed) throws IOException {
             for (String line : Files.readAllLines(archive)) {
                 if (line.startsWith("data ")) {
                     String[] pair = line.substring(5).split("=", 2);
@@ -746,18 +811,180 @@ public final class FakeNativeDaemons {
                     workload.disks.put(disk[0], landed.getOrDefault(disk[0], disk[1]));
                 }
             }
-            if (!workload.nics.isEmpty() && !EXTRA_BRIDGES.contains(this.serverName)) {
-                landed.values().forEach(this.volumes::remove);
-                throw new IOException("Failed creating instance record: Invalid devices: Failed to load network"
-                    + " \"hhx-fake\" for project \"default\": Network not found");
+        }
+
+        /** The way back of an in-place restore, by handle (or disk volume) and name: the data as it was kept. */
+        private static final Map<String, Map<String, String>> WAY_BACKS = new ConcurrentHashMap<>();
+
+        @Override
+        public void keepWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+            Runnable during = DURING_WAY_BACK.getAndSet(null);
+            if (during != null) {
+                during.run();
             }
-            land(spec.handle(), workload);
-            // The definition's devices in the import's own vocabulary, the shape the Incus lane reads back.
-            List<ImportedDevice> devices = new ArrayList<>();
-            workload.cdroms.forEach((name, medium) -> devices.add(new ImportedDevice(name, DeviceType.CDROM, medium)));
-            workload.nics.forEach(name -> devices.add(new ImportedDevice(name, DeviceType.NIC, null)));
-            workload.disks.forEach((name, volume) -> devices.add(new ImportedDevice(name, DeviceType.DISK, volume)));
-            return devices;
+            FakeWorkload workload = require(spec.handle());
+            workload.snapshots.add(name);
+            WAY_BACKS.put(spec.handle() + "@" + name, new LinkedHashMap<>(workload.data));
+            for (String volume : workload.disks.values()) {
+                WAY_BACKS.put(volume + "@" + name, new LinkedHashMap<>(this.volumes.get(volume).data));
+            }
+        }
+
+        /** As the Incus lane: the machine with its definition, each disk its way back holds, the stand-in removed. */
+        @Override
+        public void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+            if (FAIL_RETURN.getAndSet(false)) {
+                throw new IOException("the daemon refused to restore " + name + " of " + spec.handle());
+            }
+            FakeWorkload workload = require(spec.handle());
+            Map<String, String> kept = WAY_BACKS.get(spec.handle() + "@" + name);
+            if (kept != null) {
+                workload.data.clear();
+                workload.data.putAll(kept);
+                workload.definedFor = spec.handle();
+                for (String volume : workload.disks.values()) {
+                    Map<String, String> disk = WAY_BACKS.get(volume + "@" + name);
+                    if (disk != null) {
+                        this.volumes.get(volume).data.clear();
+                        this.volumes.get(volume).data.putAll(disk);
+                    }
+                }
+            }
+            removeStandIn(spec);
+        }
+
+        @Override
+        public void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            workload.snapshots.remove(name);
+            WAY_BACKS.remove(spec.handle() + "@" + name);
+            workload.disks.values().forEach(volume -> WAY_BACKS.remove(volume + "@" + name));
+        }
+
+        /** @return whether the fake daemon still holds the way back {@code name} of a machine or disk volume */
+        static boolean holdsWayBack(@NonNull String handleOrVolume, @NonNull String name) {
+            return WAY_BACKS.containsKey(handleOrVolume + "@" + name);
+        }
+
+        /**
+         * As the Incus lane: the export lands as a stand-in, its root and definition are copied over the workload,
+         * each carried disk over the workload's, then the workload's own definition is put back and the stand-in
+         * goes. {@link #CUT_OFF_AFTER} stops it after the named step as a process death would, leaving all as it is.
+         */
+        @Override
+        public void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive,
+                                      @NonNull Map<String, Path> disks, boolean extraNics) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            String cutOff = CUT_OFF_AFTER.getAndSet(null);
+            String standIn = spec.handle() + STAND_IN;
+            FakeWorkload exported = new FakeWorkload();
+            readExport(archive, exported, Map.of());
+            exported.ownerModel = workload.ownerModel;
+            exported.ownerId = workload.ownerId;
+            exported.definedFor = standIn;
+            this.daemon.put(standIn, exported);
+            for (Map.Entry<String, Path> disk : disks.entrySet()) {
+                FakeVolume landed = new FakeVolume();
+                readVolume(disk.getValue(), landed);
+                this.volumes.put(standIn + "-" + disk.getKey(), landed);
+            }
+            workload.data.clear();
+            workload.data.putAll(exported.data);
+            workload.definedFor = standIn;
+            if ("root".equals(cutOff)) {
+                return;
+            }
+            int copied = 0;
+            for (String device : disks.keySet()) {
+                FakeVolume volume = this.volumes.get(workload.disks.get(device));
+                if (volume == null) {
+                    throw new IOException("no disk " + device + " on " + spec.handle());
+                }
+                volume.data.clear();
+                volume.data.putAll(this.volumes.get(standIn + "-" + device).data);
+                if (++copied == 1 && "disk".equals(cutOff)) {
+                    return;
+                }
+            }
+            workload.definedFor = spec.handle();
+            if ("definition".equals(cutOff)) {
+                return;
+            }
+            removeStandIn(spec);
+        }
+
+        /** Removes the stand-in of {@code spec}'s workload and the disk volumes it landed; absent is success. */
+        private void removeStandIn(@NonNull InstanceSpec spec) throws IOException {
+            String standIn = spec.handle() + STAND_IN;
+            this.daemon.remove(standIn);
+            require(spec.handle()).disks.keySet().forEach(device -> this.volumes.remove(standIn + "-" + device));
+        }
+
+        /**
+         * As the Incus lane: the source's machine and data disks copied under {@code spec}'s naming and owner, with a
+         * fresh definition, each noted in {@code made} once its name was found free and before it is made; a name
+         * something holds refuses the copy and is left as it is. {@link #BEFORE_COPY} runs first with the copy's spec;
+         * {@link #DURING_COPY} runs once the copy's disks and machine exist; {@link #FAIL_COPY} then fails it leaving
+         * them, so only the controller's own take-back can clear them.
+         */
+        @Override
+        public @NonNull List<ImportedDevice> copyFrom(@NonNull InstanceSpec source, @NonNull InstanceSpec spec,
+                                                      boolean extraNics, @NonNull Made made) throws IOException {
+            Consumer<InstanceSpec> before = BEFORE_COPY.getAndSet(null);
+            if (before != null) {
+                before.accept(spec);
+            }
+            FakeWorkload original = require(source.handle());
+            if (this.daemon.containsKey(spec.handle())) {
+                throw new IOException("Instance '" + spec.handle() + "' already exists at the server and was left as"
+                    + " it is");
+            }
+            if (extraNics) {
+                EXTRA_BRIDGES.add(this.serverName);
+            }
+            OwnerLabels.Owner owner = ownerOf(spec);
+            FakeWorkload copy = new FakeWorkload();
+            copy.ownerModel = owner.model();
+            copy.ownerId = owner.id();
+            copy.storagePool = spec.storagePool();
+            copy.definedFor = spec.handle();
+            copy.data.putAll(original.data);
+            copy.cdroms.putAll(original.cdroms);
+            copy.nics.addAll(original.nics);
+            for (Map.Entry<String, String> disk : original.disks.entrySet()) {
+                FakeVolume from = this.volumes.get(disk.getValue());
+                String name = diskVolumeOf(spec, disk.getKey());
+                if (this.volumes.containsKey(name)) {
+                    throw new IOException("Volume '" + name + "' already exists and was left as it is");
+                }
+                made.volume(new MadeVolume(FAKE_POOL, name));
+                FakeVolume volume = new FakeVolume();
+                volume.ownerModel = owner.model();
+                volume.ownerId = owner.id();
+                volume.sizeGb = from.sizeGb;
+                volume.data.putAll(from.data);
+                this.volumes.put(name, volume);
+                copy.disks.put(disk.getKey(), name);
+            }
+            made.workload(spec.handle());
+            land(spec.handle(), copy);
+            Runnable during = DURING_COPY.getAndSet(null);
+            if (during != null) {
+                during.run();
+            }
+            if (FAIL_COPY.getAndSet(false)) {
+                throw new IOException("the daemon failed the copy of " + source.handle());
+            }
+            return devicesOf(copy);
+        }
+
+        /** As the Incus lane: exactly the noted workload and volumes go; absent is success. */
+        @Override
+        public void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) {
+            if (workload != null) {
+                this.daemon.remove(workload);
+            }
+            volumes.forEach(volume -> this.volumes.remove(volume.name()));
         }
 
         // -- DeviceAttachSupport: install media, NICs and data disks (resize stays unsupported) -------------
@@ -986,6 +1213,8 @@ public final class FakeNativeDaemons {
             StringField.builder().name("image").build());
         /** The storage pool, declared as the machine kinds declare it, so a move or copy decides it as theirs. */
         static final StringField STORAGE_POOL = SETTINGS_SCHEMA.addField(GuestStoragePool.field());
+        /** The fixed MAC address, declared as the machine kinds declare it, so a copy gives it up as theirs. */
+        static final StringField MAC_ADDRESS = SETTINGS_SCHEMA.addField(GuestMacAddress.field());
         /** How it stops, declared as the Docker kind declares it (WorkloadStop reads the app's own first). */
         static final StringField STOP_COMMAND = SETTINGS_SCHEMA.addField(InstanceKindFields.stopCommand());
         static final IntegerField STOP_GRACE = SETTINGS_SCHEMA.addField(InstanceKindFields.stopGrace());

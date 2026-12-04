@@ -161,7 +161,7 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
         assertThat(remote.hostCommand("incus", "exec", ctHandle, "--", "stat", "-c", "%U:%u", "/home/alice/note"))
             .as("step 2: alice still owns her file").isEqualTo("alice:1000");
         assertThat(Poll.value("step 2: an address", Duration.ofSeconds(60), Duration.ofSeconds(2),
-            () -> ipv4Of(incus, ctHandle))).as("step 2: an address").isNotBlank();
+            () -> LiveIncusHost.ipv4Of(incus, ctHandle))).as("step 2: an address").isNotBlank();
         assertThat(remote.hostCommand("incus", "image", "list", "-c", "d", "--format", "csv"))
             .as("step 2: the transient image is gone").doesNotContain("Imported by Hohenheim");
 
@@ -174,7 +174,7 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
         deployed(admin, vm, "step 3");
         String vmHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, vmId);
         assertThat(Poll.value("step 3: the VM's address", Duration.ofMinutes(3), Duration.ofSeconds(3),
-            () -> ipv4Of(incus, vmHandle))).as("step 3: the VM boots and takes an address").isNotBlank();
+            () -> LiveIncusHost.ipv4Of(incus, vmHandle))).as("step 3: the VM boots and takes an address").isNotBlank();
         assertThat(remote.hostCommand("incus", "config", "get", vmHandle, "volatile.base_image"))
             .as("step 3: made from an image the store no longer holds")
             .isNotIn(remote.hostCommand("incus", "image", "list", "-c", "F", "--format", "csv").split("\n"));
@@ -260,24 +260,5 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
     /** @return the text as one single-quoted word of a POSIX shell */
     private static String quoted(String text) {
         return "'" + text.replace("'", "'\\''") + "'";
-    }
-
-    /** The workload's global IPv4 on eth0, or null while it has none. */
-    private static String ipv4Of(IncusClient incus, String handle) {
-        try {
-            Map<String, Object> state = incus.instanceState(handle);
-            if (state.get("network") instanceof Map<?, ?> network && network.get("eth0") instanceof Map<?, ?> eth0
-                    && eth0.get("addresses") instanceof List<?> addresses) {
-                for (Object entry : addresses) {
-                    if (entry instanceof Map<?, ?> address && "inet".equals(address.get("family"))
-                            && "global".equals(address.get("scope")) && address.get("address") instanceof String ip) {
-                        return ip;
-                    }
-                }
-            }
-            return null;
-        } catch (IOException notYet) {
-            return null;
-        }
     }
 }

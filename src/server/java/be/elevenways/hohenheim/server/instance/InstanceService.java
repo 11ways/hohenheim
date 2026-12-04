@@ -1023,11 +1023,18 @@ public final class InstanceService {
             InstanceConsoles.markStopExpected(instanceId);
             InstanceConsoles.closeSession(instanceId);
             InstanceShell.closeSessionsOf(instanceId, InstanceShell.EndReason.WORKLOAD_ENDED);
-            resolved.runtime().destroy(resolved.spec().handle());
-            // Device rows and their daemon-side volumes die WITH the workload,
-            // verified -- destroy soft-deletes the record, so nothing else would ever
-            // release those reservations or reclaim those volumes.
-            new InstanceDevices(this).destroyCleanup(resolved, instanceId);
+            if (LandingJournal.journaled(resolved.row())) {
+                // A copy that never landed: exactly what it made at the daemon goes, never what held one of its names
+                // before (LandingJournal); its device rows go with the record.
+                LandingJournal.takeBack(resolved);
+                new InstanceDevices(this).forgetRows(instanceId);
+            } else {
+                resolved.runtime().destroy(resolved.spec().handle());
+                // Device rows and their daemon-side volumes die WITH the workload,
+                // verified -- destroy soft-deletes the record, so nothing else would ever
+                // release those reservations or reclaim those volumes.
+                new InstanceDevices(this).destroyCleanup(resolved, instanceId);
+            }
             // Destroy is the operator's abandon-ship during a migration too (the
             // ungated-cleanup doctrine): an import already landed on the destination
             // must not outlive its record as an orphan -- removed when the daemon
@@ -1393,7 +1400,8 @@ public final class InstanceService {
         InstanceService service = new InstanceService();
         service.finishInterruptedDestroys();
         List<Row> stuck = Models.get(InstanceModel.class).find()
-            .where(interruptedStatuses())
+            .where(Criteria.or(interruptedStatuses(), InstanceModel.RESTORE_WAY_BACK.isNotNull(),
+                InstanceModel.LANDING.eq(true)))
             .all();
         for (Row row : stuck) {
             service.settleLeftInterrupted(row);
@@ -1431,9 +1439,9 @@ public final class InstanceService {
                 boolean idle = this.operations.runIfIdle(id, () -> {
                     settled[0] = this.settleInterrupted(id);
                     if (!settled[0]) {
-                        Blast.log("INSTANCE: could not settle interrupted",
+                        Blast.log("INSTANCE: did not settle interrupted",
                             row.get(InstanceModel.STATUS), "state of", id,
-                            "- the daemon did not answer; retried by the next status sweep");
+                            "- the daemon did not answer, or what the record owes failed and its state says why");
                     }
                 });
                 if (!idle) {
@@ -1497,24 +1505,41 @@ public final class InstanceService {
     }
 
     /**
-     * Settle one dead-controller {@code capturing}/{@code restoring} record.
+     * Settle one dead-controller {@code capturing}/{@code restoring} record, or one an in-place restore or the making
+     * of a new app left recorded.
      *
      * A capture never changes the payload it reads, so the settle takes DAEMON truth
      * (a killed native-lane capture leaves the workload running, a killed cold-lane one
      * leaves it stopped). An interrupted RESTORE may have half-written the volume, so it
      * settles to {@code error} without asking the daemon -- the workload's presence says
      * nothing about the payload's integrity, and an operator must decide; a folder's move between storage areas, which
-     * holds it restoring too, is undone by its journal instead (FolderAreaMoves.settleInterrupted).
+     * holds it restoring too, is undone by its journal instead (FolderAreaMoves.settleInterrupted), and so is an
+     * in-place restore by the way back it recorded (InstanceSnapshots.settleInterruptedRestore), also when it handed
+     * its app back and its put back failed or was cut off; one that handed its app back otherwise stands
+     * (InstanceSnapshots.endHandedBack). A new app a restore or a copy was making and that never landed is taken back
+     * whole (InstanceBackups.takeBackUnlanded).
      *
-     * @return true when the record was settled, false when the daemon did not answer
+     * @return true when the record was settled; false when the daemon did not answer, or when what the record owes
+     *         (a take-back, a put back, a start) failed and its state says so
      */
     boolean settleInterrupted(int instanceId) {
         Resolved resolved = resolve(instanceId);
         Row row = resolved.row();
+        if (Boolean.TRUE.equals(row.get(InstanceModel.LANDING))) {
+            this.leases.requireFence(resolved.serverId());
+            return new InstanceBackups(this).takeBackUnlanded(instanceId);
+        }
         String status = row.get(InstanceModel.STATUS);
         boolean capturing = InstanceModel.STATUS_CAPTURING.equals(status);
+        boolean restoreRecorded = row.get(InstanceModel.RESTORE_WAY_BACK) != null;
         if (!capturing && !InstanceModel.STATUS_RESTORING.equals(status)) {
-            return true;   // settled by someone else meanwhile
+            if (!restoreRecorded) {
+                return true;   // settled by someone else meanwhile
+            }
+            this.leases.requireFence(resolved.serverId());
+            return Boolean.TRUE.equals(row.get(InstanceModel.RESTORE_PUT_BACK))
+                ? InstanceSnapshots.settleInterruptedRestore(this, resolved)
+                : InstanceSnapshots.endHandedBack(this, resolved);
         }
         String settled;
         if (capturing) {
@@ -1527,10 +1552,14 @@ public final class InstanceService {
             settled = live.running()
                 ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
         } else {
-            // A folder's move between areas holds the record restoring too: its journal undoes it as it ran.
+            // A folder's move between areas holds the record restoring too: its journal undoes it as it ran, and an
+            // in-place restore's record puts back what it replaced.
             this.leases.requireFence(resolved.serverId());
             if (FolderAreaMoves.settleInterrupted(this, resolved)) {
                 return true;
+            }
+            if (restoreRecorded) {
+                return InstanceSnapshots.settleInterruptedRestore(this, resolved);
             }
             settled = InstanceModel.STATUS_ERROR;
         }

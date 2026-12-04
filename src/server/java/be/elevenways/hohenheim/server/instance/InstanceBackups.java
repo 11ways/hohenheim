@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -80,6 +81,7 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -761,21 +763,28 @@ public final class InstanceBackups {
     }
 
     /**
-     * A copy's restored settings for a host: each fixed host port another owner already claims there turned into one
-     * the host picks itself, every free fixed port kept as it was.
+     * A copy's restored settings for a host, judged as it lands beside its original: each fixed host port another
+     * owner already claims there turned into one the host picks itself, and a fixed MAC address another machine of
+     * this controller holds given up, so the daemon mints the copy its own; every free one kept as it was.
      *
-     * AIDEV-NOTE: restore-to-new only (plan section 72): beside its original on the same host the copy's first deploy
-     * was refused on the original's numbers. An in-place restore keeps its record's ports, which its own claims hold.
-     * The single-port shape is read only for a kind publishing through it ({@link InstanceKindHandler#portSettings}).
+     * AIDEV-NOTE: restore-to-new and copy (plan section 72): beside its original on the same host the copy's first
+     * deploy was refused on the original's numbers. An in-place restore keeps its record's ports and MAC, which its
+     * own claims hold. The single-port shape is read only for a kind publishing through it
+     * ({@link InstanceKindHandler#portSettings}). The MAC is judged by the one holder rule a settings write asks
+     * ({@link InstanceDeclarations#macHolder}): before it, the save of a restore whose original still ran was refused
+     * {@code mac_address_taken}, the copy never made.
      *
-     * @param settings the settings to store, a copy when a port moved
-     * @param moved    one "name port/protocol" per port that now takes a free one
+     * @param settings  the settings to store, a copy when a port moved or the MAC was given up
+     * @param moved     one "name port/protocol" per port that now takes a free one
+     * @param givenUpMac the fixed MAC the copy no longer declares, null when it kept its own or declared none
+     * @param macHolder the machine holding {@code givenUpMac}, null with it
      */
-    private record PortsOnCopy(@NonNull Map<String, Object> settings, @NonNull List<String> moved) {
+    record CopyIdentity(@NonNull Map<String, Object> settings, @NonNull List<String> moved,
+                        @Nullable String givenUpMac, @Nullable String macHolder) {
 
-        /** @return the copy's ports on {@code serverId} */
-        static @NonNull PortsOnCopy of(@NonNull InstanceKindHandler kind, @NonNull Map<String, Object> restored,
-                                       int serverId) {
+        /** @return the copy's ports and MAC on {@code serverId} */
+        static @NonNull CopyIdentity of(@NonNull InstanceKindHandler kind, @NonNull Map<String, Object> restored,
+                                        int serverId) {
             Map<String, Object> settings = new LinkedHashMap<>(restored);
             List<String> moved = new ArrayList<>();
             List<PublishedPort> ports = new ArrayList<>();
@@ -799,7 +808,22 @@ public final class InstanceBackups {
                 settings.remove(hostPort);
                 moved.add(hostPort + " " + fixed + "/" + single.protocol());
             }
-            return new PortsOnCopy(moved.isEmpty() ? restored : settings, List.copyOf(moved));
+            String mac = GuestMacAddress.of(restored);
+            Row holder = mac == null ? null : InstanceDeclarations.macHolder(mac, null);
+            if (holder != null) {
+                settings.remove(GuestMacAddress.SETTING);
+            }
+            return new CopyIdentity(moved.isEmpty() && holder == null ? restored : settings, List.copyOf(moved),
+                holder == null ? null : mac, holder == null ? null : String.valueOf((Object) holder.get(
+                    InstanceModel.NAME)));
+        }
+
+        /** Names the fixed MAC the copy gave up in {@code notRestored}, when it gave one up. */
+        void noteMac(@NonNull List<String> notRestored) {
+            if (this.givenUpMac != null) {
+                notRestored.add("fixed MAC address " + this.givenUpMac + ": " + this.macHolder + " holds it, so this"
+                    + " copy gets its own from its host; set one on its Configuration if the network reserves one");
+            }
         }
     }
 
@@ -907,7 +931,7 @@ public final class InstanceBackups {
      * @param declaresVolumes whether the backup carries host volumes, which the restored record will declare
      * @return the first refusal, null when the host takes it
      */
-    private static @Nullable Microcopy destinationRefusal(int serverId, @NonNull InstanceKindHandler kind,
+    static @Nullable Microcopy destinationRefusal(int serverId, @NonNull InstanceKindHandler kind,
                                                           @NonNull Map<String, Object> settings,
                                                           @NonNull List<String> installMedia, boolean declaresVolumes) {
         // The record does not exist yet, so the owner it will be CHARGED to is asked for through the create hook's
@@ -987,7 +1011,7 @@ public final class InstanceBackups {
             String name = newName != null && !newName.isBlank() ? newName
                 : opened.manifest().instanceName() + "-restored-" + stamp;
             return restoreOpened(opened, staging, name, serverSpelling, tenant, backup.get(InstanceBackupModel.ID),
-                sourceServerOf(backup), null);
+                sourceServerOf(backup), backup.get(InstanceBackupModel.INSTANCE_ID), null);
         } finally {
             if (opened != null) {
                 try {
@@ -1037,7 +1061,7 @@ public final class InstanceBackups {
     public @NonNull Restored restoreMoved(BackupArchive.@NonNull Opened opened, @NonNull Path staging, int serverId,
                                           @NonNull String code, @NonNull String source, @Nullable Integer leftover,
                                           @NonNull String here, @NonNull Landed landed) {
-        return restoreOpened(opened, staging, opened.manifest().instanceName(), serverId, null, null, null,
+        return restoreOpened(opened, staging, opened.manifest().instanceName(), serverId, null, null, null, null,
             new Arrival(code, source, landed, leftover, here));
     }
 
@@ -1150,7 +1174,7 @@ public final class InstanceBackups {
             InstancePlacement.Workload.imported(kind, typed).declaring(declaresVolumes), null);
         // Judged as the landing judges it (restoreOpened): a pool this server's Incus lacks gives way to its default.
         typed = InstancePlacement.poolOnArrival(serverId, null, typed).settings();
-        PortsOnCopy ports = PortsOnCopy.of(kind, typed, serverId);
+        CopyIdentity ports = CopyIdentity.of(kind, typed, serverId);
         if (!ports.moved().isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_ports_held")
                 .withArg("ports", String.join(", ", ports.moved())));
@@ -1181,12 +1205,14 @@ public final class InstanceBackups {
      *
      * @param backupId     the backup restored, null for a move
      * @param sourceServer the server here the backed-up record runs on; null when it is gone or elsewhere (a move)
+     * @param sourceId     the record the backup was made of, null for a move
      * @param moved        a move's arrival, null for a restore
      */
     private @NonNull Restored restoreOpened(BackupArchive.@NonNull Opened opened, @NonNull Path staging,
                                             @NonNull String name, @Nullable Object serverSpelling,
                                             @Nullable TenantRestore tenant, @Nullable Object backupId,
-                                            @Nullable Integer sourceServer, @Nullable Arrival moved) {
+                                            @Nullable Integer sourceServer, @Nullable Integer sourceId,
+                                            @Nullable Arrival moved) {
         BackupManifest manifest = opened.manifest();
         InstanceKindHandler restoredKind = InstanceKinds.getHandler(manifest.kind());
         if (restoredKind == null) {
@@ -1224,18 +1250,18 @@ public final class InstanceBackups {
             ? HostModel.canonicalHostId(serverSpelling)
             : InstancePlacement.chooseForBucket(InstanceQuota.creationBucket(),
                 InstancePlacement.Workload.imported(restoredKind, settings)
-                    .declaring(!manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty()), null);
+                    .declaring(manifest.landsFolders()), null);
         // A copy on another server whose Incus lacks the backup's pool lands on that server's default pool, said
         // in words; on its own server the pool stays required (InstancePlacement.poolOnArrival).
         InstancePlacement.Arrival arrival = InstancePlacement.poolOnArrival(serverId, sourceServer, settings);
         // A fixed host port the target host already holds (the original beside it) becomes one it picks.
-        PortsOnCopy ports = PortsOnCopy.of(restoredKind, arrival.settings(), serverId);
+        CopyIdentity ports = CopyIdentity.of(restoredKind, arrival.settings(), serverId);
         if (moved != null && !ports.moved().isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_ports_held")
                 .withArg("ports", String.join(", ", ports.moved())));
         }
         Microcopy refused = destinationRefusal(serverId, restoredKind, ports.settings(), manifest.installMedia(),
-            !manifest.hostVolumes().isEmpty() || !manifest.volumes().isEmpty());
+            manifest.landsFolders());
         if (refused != null && tenant != null) {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_HOST_REFUSED,
                 "the source's host " + serverId + " cannot take the restore", refused);
@@ -1264,29 +1290,12 @@ public final class InstanceBackups {
         }
 
         // -- create the NEW record (quota reserves in the save pipeline) ----
-        // AIDEV-NOTE: the columns BESIDE name/kind/settings/host are set here, before
-        // the save, not stamped afterwards: crash policy and template binding are
-        // ordinary create-time facts, and a record that exists for even one write
-        // without them is a record whose hooks judged the wrong instance.
-        Row record = Models.get(InstanceModel.class).createEmptyRow();
-        record.set(InstanceModel.NAME, name);
-        record.set(InstanceModel.KIND, manifest.kind());
-        record.set(InstanceModel.SETTINGS, ports.settings());
-        record.set(InstanceModel.HOST_ID, serverId);
-        record.set(InstanceModel.RUNTIME_IMAGE_ID, runtimeImageId);
-        record.set(InstanceModel.CRASH_POLICY, profile != null
-            ? profile.crashPolicy() : InstanceModel.CRASH_NONE);
-        record.set(InstanceModel.TEMPLATE_ID, templateId);
-        record.set(InstanceModel.BACKUP_TARGET_ID, localTargetId(profile, notRestored));
-        noteUnrestorableGrouping(profile, notRestored);
-        if (tenant != null) {
-            record.set(InstanceModel.ENVIRONMENT_ID, tenant.environmentId());
-        }
+        // The columns beside name, kind, settings and host are set before the save (copyRecord's AIDEV-NOTE says why).
+        Row record = copyRecord(name, manifest.kind(), ports, serverId, runtimeImageId, templateId, profile,
+            tenant == null ? null : tenant.environmentId(), sourceId, notRestored);
         String[] taken = {null};
-        // No game address, deliberately: the same name on this copy would take the players from the original
-        // (GameAddresses); the operator points it here on the copy's Configuration when that is what they want.
         if (moved == null) {
-            Models.get(InstanceModel.class).save(record);
+            saveLanding(record);
         } else {
             // The code it had there, adopted in the insert's own transaction: no reader here ever sees the record
             // under another code, and it never starts under one (RecordCodeBehaviour.Allocated.adopt).
@@ -1315,6 +1324,8 @@ public final class InstanceBackups {
                     newId, notRestored, ports.moved(), arrival.told(), moved == null);
                 if (moved != null) {
                     moved.landed().landed(newId);
+                } else {
+                    landed(newId);
                 }
                 return restored;
             } catch (RuntimeException failed) {
@@ -1429,6 +1440,43 @@ public final class InstanceBackups {
     }
 
     /**
+     * Saves the new record of a restore or a copy, marked landing until {@link #landed}: a restart in between finds
+     * it and takes it back whole ({@link #takeBackUnlanded}).
+     */
+    static void saveLanding(@NonNull Row record) {
+        record.set(InstanceModel.LANDING, true);
+        Models.get(InstanceModel.class).save(record);
+    }
+
+    /** Ends {@link #saveLanding}'s mark and a copy's journal: a restart finds an app from here on, never a half one. */
+    static void landed(int newId) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(newId))
+            .assign(InstanceModel.LANDING, false).updateAll();
+        LandingJournal.end(newId);
+    }
+
+    /**
+     * Takes back a new app a restart of Hohenheim cut off before it landed ({@link #saveLanding}): its record, its
+     * workload and every volume and folder made for it, as a failed restore or copy is; nobody asked to keep an app
+     * that never finished. The caller holds the record.
+     *
+     * @return whether all of it was taken back; a take-back that failed leaves the record held in error by its
+     *         destroy, which says why, and the next boot tries again
+     */
+    boolean takeBackUnlanded(int newId) {
+        RuntimeException interrupted = new IllegalStateException("a restart of Hohenheim cut off the making of app "
+            + newId);
+        abandonRestore(newId, interrupted);
+        if (interrupted.getSuppressed().length > 0) {
+            Blast.log("BACKUP: could not take back the app", newId, "a restart cut off before it landed -",
+                interrupted.getSuppressed()[0].getMessage());
+            return false;
+        }
+        Blast.log("BACKUP: took back the app", newId, "a restart cut off before it landed");
+        return true;
+    }
+
+    /**
      * Take back what a failed restore-to-new made, through the ordinary destroy: the workload, the volumes its device
      * rows name and the record (its quota reservation with it).
      *
@@ -1437,7 +1485,7 @@ public final class InstanceBackups {
      * what says what went wrong. Only when the destroy itself fails (an unreachable daemon) does the record stay, held
      * in error by that destroy, its failure attached to the restore's.
      */
-    private void abandonRestore(int newId, @NonNull RuntimeException failure) {
+    void abandonRestore(int newId, @NonNull RuntimeException failure) {
         Row record = Models.get(InstanceModel.class).findById(newId);
         try {
             this.instances.destroy(newId);
@@ -1519,18 +1567,20 @@ public final class InstanceBackups {
     /**
      * Restore a complete backup ONTO the instance it was taken from: the archive checked first as it streams from its
      * target ({@code checked} runs once it held), then a fresh backup of the instance taken, then its volumes replaced
-     * with the archive's (InstanceSnapshots.replaceVolumes).
+     * with the archive's (InstanceSnapshots.replaceVolumes, or replaceMachine for a whole-machine export).
      * AIDEV-NOTE: DATA only, as a snapshot restore is: settings, variables and config files stay as they are now, and
-     * the confirmation says so. A whole-machine export, an application and a backup carrying host volumes are refused
-     * with BACKUP_RESTORE_IN_PLACE_UNSUPPORTED (restore-to-new is their way back): the first two replace more than
-     * volumes, and a host volume may be mounted by another instance. The fresh backup is taken under the same claim of
+     * the confirmation says so. An application and a backup carrying host volumes are refused with
+     * BACKUP_RESTORE_IN_PLACE_UNSUPPORTED (restore-to-new is their way back): the first replaces more than volumes, and
+     * a host volume may be mounted by another instance. A whole-machine export replaces the machine and the data disks
+     * it carries, keeping its record, its handle and its definition, MAC and address included, its way back a
+     * daemon-side snapshot of each. The fresh backup is taken under the same claim of
      * the instance as the restore, so nothing is written between the two.
      *
-     * @return the id of the backup taken just before the restore
+     * @return the backup taken just before the restore, and whether a start proved the restored data
      * @throws DomainRefusal BACKUP_SOURCE_GONE, BACKUP_RESTORE_IN_PLACE_UNSUPPORTED or INSTANCE_NOT_PERMITTED
      * @throws Violations naming the verification, pre-restore backup or restore failure
      */
-    public int restoreInPlace(int backupId, @NonNull Runnable checked) {
+    public @NonNull InPlace restoreInPlace(int backupId, @NonNull Runnable checked) {
         Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
         if (backup == null || !InstanceBackupModel.isRestorable(backup)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
@@ -1556,33 +1606,33 @@ public final class InstanceBackups {
     }
 
     /**
-     * Whether a backup can be restored in place, read from its non-sensitive summary as the offer asks it: a
-     * volume-lane payload of a kind that is no application. {@link #restoreInPlace} asks the same of the opened
-     * archive; the host volumes it carries are replaced where their declarations still mount them.
+     * Whether a backup can be restored in place, read from its non-sensitive summary as the offer asks it: a payload
+     * of a kind that is no application, a volume-lane one or a whole machine. {@link #restoreInPlace} asks the same of
+     * the opened archive; the host volumes it carries are replaced where their declarations still mount them.
      */
     public static boolean restorableInPlace(@NonNull Row backup) {
         Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
         String kindId = Texts.stringOrNull(summary.get("kind"));
-        return kindId != null && InstanceKinds.getHandler(kindId) != null && !InstanceKinds.isReleaseManaged(kindId)
-            && !BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(summary.get("payload"));
+        return kindId != null && InstanceKinds.getHandler(kindId) != null && !InstanceKinds.isReleaseManaged(kindId);
     }
 
     /** {@link #restoreInPlace}'s body; the caller holds the instance's operation lock. */
-    private int restoreInPlaceLocked(@NonNull Row backup, int instanceId, @NonNull StorageAdapter target,
+    private @NonNull InPlace restoreInPlaceLocked(@NonNull Row backup, int instanceId, @NonNull StorageAdapter target,
                                      @NonNull Runnable checked) {
         int backupId = backup.get(InstanceBackupModel.ID);
         Resolved resolved = this.instances.resolve(instanceId);
         InstanceOperationGuard.requireOperable(resolved.row());
         String kind = resolved.row().get(InstanceModel.KIND);
-        if (InstanceKinds.isReleaseManaged(kind) || resolved.runtime() instanceof NativeSnapshotSupport) {
+        if (InstanceKinds.isReleaseManaged(kind)) {
             throw unsupportedInPlace(backupId, "its instance is a " + kind);
         }
+        NativeSnapshotSupport machine = resolved.runtime() instanceof NativeSnapshotSupport lane ? lane : null;
         // Refused before the fresh backup where its folders' storage cannot put one back keeping its other snapshots.
         InstanceVolumes.requireRestorableInPlace(resolved.row(), HostModel.nameOf(resolved.serverId()));
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
         try {
-            VolumeSnapshotSupport support = InstanceSnapshots.requireSupport(resolved);
-            Map<String, String> volumes = InstanceSnapshots.logicalVolumes(resolved);
+            VolumeSnapshotSupport support = machine == null ? InstanceSnapshots.requireSupport(resolved) : null;
+            Map<String, String> volumes = machine == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
             // -- ONE check of the whole sum, before anything is read or stops ------
             requireRestoreInPlaceRoom(resolved.row(), backup,
                 measuredData(instanceId, resolved, support, volumes, false));
@@ -1596,18 +1646,27 @@ public final class InstanceBackups {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
                     .withArg("reason", HohenheimViolations.reasonOf(corrupt)));
             }
-            if (!kind.equals(manifest.kind()) || BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload())) {
+            boolean export = BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload());
+            if (!kind.equals(manifest.kind()) || export != (machine != null)) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
                     .withArg("payload", manifest.payload())
                     .withArg("kind", kind));
             }
             resolved.requireImage();
             Set<String> carried = new LinkedHashSet<>();
-            manifest.volumes().forEach(volume -> carried.add(volume.name()));
-            if (!volumes.keySet().containsAll(carried)) {
+            Set<String> held;
+            if (machine == null) {
+                manifest.volumes().forEach(volume -> carried.add(volume.name()));
+                held = volumes.keySet();
+            } else {
+                // A machine's data disks are replaced on the disks it still attaches; one it no longer has refuses.
+                manifest.disks().forEach(disk -> carried.add(disk.device()));
+                held = InstanceDevices.diskSizesOf(instanceId).keySet();
+            }
+            if (!held.containsAll(carried)) {
                 throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
                     "backup " + backupId + " carries volumes " + carried + ", instance " + instanceId
-                        + " declares " + volumes.keySet());
+                        + " declares " + held);
             }
             // A host volume lands where its declaration still mounts it, or the restore refuses before anything stops.
             Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
@@ -1619,7 +1678,8 @@ public final class InstanceBackups {
                             + declared);
                 }
             }
-            RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(), manifest.totalVolumeBytes());
+            RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
+                Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
             RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, manifest.totalHostVolumeBytes());
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
             checked.run();
@@ -1628,10 +1688,14 @@ public final class InstanceBackups {
             int before = backupNow(instanceId, false);
             Map<String, Path> tars;
             Map<String, Path> hostTars;
+            Map<String, Path> disks = Map.of();
             BackupArchive.Opened opened = openVerified(backup, target, staging);
             try {
                 tars = BackupArchive.extractVolumes(opened, staging.resolve("volumes"));
                 hostTars = BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes"));
+                if (machine != null) {
+                    disks = BackupArchive.extractDisks(opened, staging.resolve("disks"));
+                }
             } finally {
                 try {
                     Files.deleteIfExists(opened.zip());
@@ -1646,13 +1710,18 @@ public final class InstanceBackups {
             Resolved current = this.instances.resolve(instanceId);
             InstanceStatus live = current.liveStatus();
             InstanceSnapshots.requirePresent(live, current);
-            InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, hostTars, Map.of(),
-                credentials, live.running());
+            if (machine != null) {
+                InstanceSnapshots.replaceMachine(this.instances, current, machine, exportOf(tars), disks,
+                    manifest.mayCarryExtraNics(), hostTars, live.running(), before);
+            } else {
+                InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, tars, hostTars, Map.of(),
+                    credentials, live.running(), before);
+            }
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return before;
+            return new InPlace(before, live.running());
         } catch (IOException unreadable) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
                 .withArg("reason", HohenheimViolations.reasonOf(unreadable)));
@@ -1660,10 +1729,28 @@ public final class InstanceBackups {
             FileTrees.deleteQuietly(staging);
         }
     }
+    /**
+     * What an in-place restore answers.
+     *
+     * @param before the id of the backup taken just before the restore
+     * @param proven whether the app ran and its start proved the restored data; a stopped app is handed back stopped
+     */
+    public record InPlace(int before, boolean proven) {
+    }
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {
         return new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_IN_PLACE_UNSUPPORTED,
             "backup " + backupId + " cannot be restored in place: " + why);
+    }
+
+    /** @return the whole-machine export an instance_export archive carries */
+    private static @NonNull Path exportOf(@NonNull Map<String, Path> tars) throws IOException {
+        Path export = tars.get("instance");
+        if (export == null) {
+            throw new IOException("Backup archive carries no 'instance'"
+                + " payload entry for its instance_export manifest");
+        }
+        return export;
     }
 
     /**
@@ -1702,11 +1789,7 @@ public final class InstanceBackups {
             }
             Map<String, Path> tars = BackupArchive.extractVolumes(opened,
                 staging.resolve("volumes"));
-            Path export = tars.get("instance");
-            if (export == null) {
-                throw new IOException("Backup archive carries no 'instance'"
-                    + " payload entry for its instance_export manifest");
-            }
+            Path export = exportOf(tars);
             // The export keeps a machine's ISO drives, extra NICs and data disks (an import onto a host holding the
             // ISO lands them), so the new record gets the rows for what the daemon now holds, under the names it
             // holds them. The disks the backup carries get theirs FIRST: their quota is judged before anything lands.
@@ -2017,7 +2100,7 @@ public final class InstanceBackups {
      * and there is no name to re-bind by. The resource refuses deleting a template still
      * in use, so this is a repair case, not a normal one.
      */
-    private static @NonNull InstanceProfile profileOf(@NonNull Row row, int instanceId) {
+    static @NonNull InstanceProfile profileOf(@NonNull Row row, int instanceId) {
         TemplateRef template = null;
         Integer templateId = row.get(InstanceModel.TEMPLATE_ID);
         if (templateId != null) {
@@ -2097,7 +2180,7 @@ public final class InstanceBackups {
      * unrelated template and hand {@code InstanceImagePolicy} a bogus authority to judge
      * against. A mismatch is reported, never guessed at.
      */
-    private static @Nullable Integer localTemplateId(
+    static @Nullable Integer localTemplateId(
             @Nullable InstanceProfile profile, @NonNull List<String> notRestored) {
         TemplateRef template = profile != null ? profile.template() : null;
         if (template == null) {
@@ -2116,7 +2199,7 @@ public final class InstanceBackups {
     }
 
     /** The source's backup destination, re-bound BY NAME (ids do not travel between controllers). */
-    private static @Nullable Integer localTargetId(
+    static @Nullable Integer localTargetId(
             @Nullable InstanceProfile profile, @NonNull List<String> notRestored) {
         String name = profile != null ? profile.backupTargetName() : null;
         if (name == null) {
@@ -2144,7 +2227,7 @@ public final class InstanceBackups {
      * ownership -- a different decision than this method is allowed to make. So it is
      * NAMED instead of silently dropped, and an operator re-groups deliberately.
      */
-    private static void noteUnrestorableGrouping(
+    static void noteUnrestorableGrouping(
             @Nullable InstanceProfile profile, @NonNull List<String> notRestored) {
         String environment = profile != null ? profile.environmentName() : null;
         if (environment != null) {
@@ -2158,7 +2241,7 @@ public final class InstanceBackups {
      * Re-create the instance's own variable rows through the ordinary write funnel, so
      * secrets land in the encrypted carrier and a live console starts redacting them.
      */
-    private static void restoreVariables(int instanceId,
+    static void restoreVariables(int instanceId,
                                          @Nullable InstanceProfile profile) {
         if (profile == null) {
             return;
@@ -2177,7 +2260,7 @@ public final class InstanceBackups {
      * written inside the GeneratedRows system scope, and a hand-authored row on a
      * generated path is exactly what the owning tier refuses next time it materializes.
      */
-    private static void restoreFiles(int instanceId,
+    static void restoreFiles(int instanceId,
                                      @Nullable InstanceProfile profile,
                                      @NonNull List<String> notRestored) {
         if (profile == null) {
@@ -2214,7 +2297,7 @@ public final class InstanceBackups {
      *
      * @throws IOException naming the shortfall; the caller stamps the record ERROR
      */
-    private static void requireRematerialized(@Nullable InstanceProfile profile,
+    static void requireRematerialized(@Nullable InstanceProfile profile,
                                               int instanceId) throws IOException {
         if (profile == null) {
             return;
@@ -2267,6 +2350,56 @@ public final class InstanceBackups {
             Change.fact(HohenheimActivityAction.RESTORED_BACKUP, body));
     }
 
+    /**
+     * Create a copy's NEW record, of a backup or of a running app: the columns beside its name, kind, settings and
+     * host set before the save, the backup target re-bound by name, what it cannot carry named in
+     * {@code notRestored}.
+     *
+     * AIDEV-NOTE: the columns BESIDE name/kind/settings/host are set here, before the save, not stamped afterwards:
+     * crash policy and template binding are ordinary create-time facts, and a record that exists for even one write
+     * without them is a record whose hooks judged the wrong instance. No game address, deliberately: the same name on
+     * this copy would take the players from the original (GameAddresses); the operator points it here on the copy's
+     * Configuration when that is what they want.
+     *
+     * @param templateId the template the record binds to, already judged ({@link #localTemplateId})
+     * @param environmentId the grouping a tenant's restore lands in, null for an operator's
+     * @param sourceId the record the copy is made of, null when that is unknown here (a move)
+     * @return the record, unsaved: the caller saves it, a move adopting its code in the insert's own transaction
+     */
+    static @NonNull Row copyRecord(@NonNull String name, @NonNull String kind, @NonNull CopyIdentity identity,
+                                       int serverId, @Nullable Integer runtimeImageId, @Nullable Integer templateId,
+                                       @Nullable InstanceProfile profile, @Nullable Integer environmentId,
+                                       @Nullable Integer sourceId, @NonNull List<String> notRestored) {
+        Row record = Models.get(InstanceModel.class).createEmptyRow();
+        record.set(InstanceModel.NAME, name);
+        record.set(InstanceModel.KIND, kind);
+        record.set(InstanceModel.SETTINGS, identity.settings());
+        record.set(InstanceModel.HOST_ID, serverId);
+        record.set(InstanceModel.RUNTIME_IMAGE_ID, runtimeImageId);
+        record.set(InstanceModel.CRASH_POLICY, profile != null ? profile.crashPolicy() : InstanceModel.CRASH_NONE);
+        record.set(InstanceModel.TEMPLATE_ID, templateId);
+        record.set(InstanceModel.BACKUP_TARGET_ID, localTargetId(profile, notRestored));
+        noteUnrestorableGrouping(profile, notRestored);
+        noteSchedulesStay(sourceId, notRestored);
+        identity.noteMac(notRestored);
+        if (environmentId != null) {
+            record.set(InstanceModel.ENVIRONMENT_ID, environmentId);
+        }
+        return record;
+    }
+
+    /**
+     * Names the schedules of the app a copy is made of: they stay with it, and the copy starts with none, as a backup
+     * carries none.
+     */
+    static void noteSchedulesStay(@Nullable Integer sourceId, @NonNull List<String> notRestored) {
+        int schedules = sourceId == null ? 0
+            : Models.get(RecordScheduleModel.class).findForRecord(InstanceModel.MODEL_ID, sourceId).size();
+        if (schedules > 0) {
+            notRestored.add(schedules + " schedule(s) of the app it was made of: they stay with that app, and this"
+                + " one starts with none of its own");
+        }
+    }
 
     /**
      * A FAILED row for an attempt that stored nothing, written once the instance's claim is let go; none for an

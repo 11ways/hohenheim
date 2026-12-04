@@ -2,8 +2,11 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
@@ -14,13 +17,19 @@ import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import be.elevenways.zenit.server.storage.StorageAdapter;
+import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -39,6 +48,8 @@ import be.elevenways.zenit.server.task.record.RecordSchedules;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,7 +68,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * Snapshots and backups ON THE INCUS DRIVER, against the real remote
+ * Snapshots, backups and the in-place restore of a whole machine (its failure undone included, and its restart in the
+ * middle put back at boot) ON THE INCUS DRIVER, against the real remote
  * daemon: a DEBIAN system container with a nightly snapshot schedule executed through
  * the real chain runner, a native snapshot-restore round trip (replace, not merge,
  * proven with in-container data over the host's own CLI), an off-host backup exported
@@ -287,10 +299,16 @@ class IncusSnapshotBackupLiveTest {
                 //    manifest's config and secret variable intact, the data intact,
                 //    and -- the attribution half -- the daemon attributes the imported
                 //    instance to the NEW record, not the source it was exported from.
+                //    Its host offers no folder area that can hold a quota: a whole-machine export lands in the
+                //    daemon's pool, never a folder (BackupManifest.landsFolders), so that is no reason to refuse it.
+                int hostId = Models.get(InstanceModel.class).findById(id).get(InstanceModel.HOST_ID);
+                HostFixtures.setVolumeRootKind(hostId, VolumeBackend.UNCHECKED);
+                assertThat(StorageAreas.of(Models.get(HostModel.class).findById(hostId)))
+                    .as("step 7: the host holds no folder area with a quota").noneMatch(area -> area.kind()
+                        .supportsQuota());
                 String operatorBucket = HohenheimAccess.packSubjects(Set.of());
                 long quotaBefore = OwnerBudget.INSTANCES.usedBy(operatorBucket);
-                newId = backups.restoreToNew(backupId, "incus-clone",
-                    Models.get(InstanceModel.class).findById(id).get(InstanceModel.HOST_ID)).instanceId();
+                newId = backups.restoreToNew(backupId, "incus-clone", hostId).instanceId();
                 newHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, newId);
                 assertThat(newId).as("step 7: the new instance has its own id")
                     .isNotEqualTo(id);
@@ -388,6 +406,85 @@ class IncusSnapshotBackupLiveTest {
                     .as("step 10: the daemon-side snapshot is gone").isEqualTo("[]");
                 assertThat(Models.get(InstanceSnapshotModel.class).findById(snapshotId))
                     .as("step 10: and so is the row").isNull();
+
+                // 11. IN-PLACE RESTORE of the whole-machine export: the guest stops, its content is replaced, and it
+                //     starts again as the SAME record, handle, MAC and address; the daemon-side way back is gone and
+                //     no stand-in instance or volume is left.
+                IncusClient incus = new HostService().incusClientFor(HOST);
+                String mac = mac(handle);
+                String address = addressOf(incus, handle, "step 11");
+                exec(handle, "echo in-place-v1 > /root/marker && rm -f /root/after-backup");
+                int inPlaceBackupId = backups.backupNow(id);
+                exec(handle, "echo in-place-v2 > /root/marker && touch /root/after-backup");
+                backups.restoreInPlace(inPlaceBackupId, () -> { });
+                assertThat((String) Models.get(InstanceModel.class).findById(id).get(InstanceModel.STATUS))
+                    .as("step 11: the same record runs again").isEqualTo(InstanceModel.STATUS_RUNNING);
+                assertThat(exec(handle, "cat /root/marker"))
+                    .as("step 11: the backup's content is back under the same handle").isEqualTo("in-place-v1");
+                assertThat(exec(handle, "test -e /root/after-backup && echo there || echo gone"))
+                    .as("step 11: replaced, not merged").isEqualTo("gone");
+                assertThat(mac(handle)).as("step 11: the same MAC").isEqualTo(mac);
+                assertThat(addressOf(incus, handle, "step 11")).as("step 11: the same address").isEqualTo(address);
+                assertNoRestoreLeftovers(handle, "step 11");
+
+                // 12. FORCED FAILURE half-way: a backup whose machine cannot boot (its init moved away) is restored in
+                //     place; the start fails, the way back puts the old content back and starts it, and the refusal
+                //     says so. Nothing of the attempt is left at the daemon.
+                exec(handle, "mv /sbin/init /sbin/init.away");
+                int unbootableBackupId = backups.backupNow(id);
+                exec(handle, "mv /sbin/init.away /sbin/init && echo before-failure > /root/marker");
+                assertThat(catchThrowable(() -> backups.restoreInPlace(unbootableBackupId, () -> { })))
+                    .as("step 12: the failed restore is undone and named")
+                    .isInstanceOfSatisfying(Violations.class, violations ->
+                        assertThat(violations.all()).anySatisfy(violation ->
+                            assertThat(violation.message().key()).isEqualTo("instance_restore_undone")));
+                assertThat(service.liveStatus(id).state()).as("step 12: the guest runs again")
+                    .isEqualTo(ContainerState.RUNNING);
+                assertThat(exec(handle, "cat /root/marker"))
+                    .as("step 12: on the content it had before the attempt").isEqualTo("before-failure");
+                assertThat(mac(handle)).as("step 12: the same MAC").isEqualTo(mac);
+                assertNoRestoreLeftovers(handle, "step 12");
+                System.out.println("=== step 12: incus list after the forced failure:\n"
+                    + host("incus", "list", "-c", "ns4", "-f", "csv"));
+                System.out.println("=== step 12: incus storage volume list after the forced failure:\n"
+                    + volumesOfEveryPool("tn"));
+
+                // 13. (round 2) Hohenheim dies in the middle of an in-place restore of the stopped guest, its way back
+                //     kept and its root and definition replaced from an export: at boot the guest is put back from
+                //     the way back, runs again on the content and with the MAC it had, the restore is said undone,
+                //     and nothing of the attempt is left at the daemon.
+                InstanceService.Resolved resolved = service.resolve(id);
+                NativeSnapshotSupport machine = (NativeSnapshotSupport) resolved.runtime();
+                Path crashExport = workRoot.resolve("crash-export.tar");
+                exec(handle, "echo crash-v1 > /root/marker");
+                service.stop(id);
+                try {
+                    machine.exportBackup(resolved.spec(), crashExport, 8L * 1024 * 1024 * 1024, false);
+                    service.deploy(id);
+                    exec(handle, "echo crash-v2 > /root/marker");
+                    service.stop(id);
+                    machine.keepWayBack(resolved.spec(), "hib-restore-crash");
+                    machine.replaceFromBackup(resolved.spec(), crashExport, Map.of(), false);
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                } finally {
+                    deleteRecursively(crashExport);
+                }
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_RESTORING)
+                    .assign(InstanceModel.RESTORE_WAY_BACK, "hib-restore-crash")
+                    .assign(InstanceModel.RESTORE_SETTLED, InstanceModel.STATUS_STOPPED)
+                    .assign(InstanceModel.RESTORE_RESTART, true)
+                    .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z"))
+                    .bypassBehaviours().updateAll();
+                InstanceService.recoverInterrupted();
+                assertThat(List.of(String.valueOf((Object) Models.get(InstanceModel.class).findById(id)
+                        .get(InstanceModel.STATUS)), exec(handle, "cat /root/marker"), mac(handle),
+                        RecordedChanges.withFact(Models.get(InstanceModel.class), id,
+                            HohenheimActivityAction.RESTORE_UNDONE).size()))
+                    .as("step 13: THE ASSERTION, put back at boot: running, its content and MAC, said undone")
+                    .containsExactly(InstanceModel.STATUS_RUNNING, "crash-v2", mac, 1);
+                assertNoRestoreLeftovers(handle, "step 13");
             } finally {
                 destroyQuietly(service, id);
                 cleanupAtDaemon(handle);
@@ -400,6 +497,44 @@ class IncusSnapshotBackupLiveTest {
     }
 
     // -- plumbing -------------------------------------------------------------
+
+    private static String host(String... command) {
+        try {
+            return remote.hostCommand(command);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static String mac(String handle) {
+        try {
+            return remote.macOf(handle);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** The guest's address once DHCP has answered. */
+    private static String addressOf(IncusClient incus, String handle, String step) {
+        return Poll.value(step + ": an address of " + handle, Duration.ofMinutes(2), Duration.ofSeconds(2),
+            () -> LiveIncusHost.ipv4Of(incus, handle));
+    }
+
+    /** No in-place restore left its way back, its stand-in instance or a stand-in volume at the daemon. */
+    private static void assertNoRestoreLeftovers(String handle, String step) {
+        assertThat(query("/1.0/instances/" + handle + "/snapshots"))
+            .as(step + ": the way back is gone once the restore settled").doesNotContain("hib-restore-");
+        assertThat(daemonInstanceHandles()).as(step + ": no stand-in instance")
+            .doesNotContain(handle + "-restoring");
+        assertThat(volumesOfEveryPool("n"))
+            .as(step + ": no stand-in volume").doesNotContain(handle + "-restoring");
+    }
+
+    /** Every storage volume of the daemon's pools, in these {@code incus storage volume list} columns. */
+    private static String volumesOfEveryPool(String columns) {
+        return host("sh", "-c", "'for pool in $(incus storage list -c n -f csv); do incus storage volume list"
+            + " \"$pool\" -c " + columns + " -f csv; done'");
+    }
 
     private static String exec(String handle, String command) {
         try {

@@ -209,15 +209,26 @@ public final class InstanceDeclarations {
             throw Violations.ofField(field, declared, HohenheimMicrocopy.VIOLATIONS.of("mac_address_invalid")
                 .withArg("value", declared));
         }
-        Integer id = stored == null ? null : stored.get(InstanceModel.ID);
+        Row holder = macHolder(address, stored == null ? null : stored.get(InstanceModel.ID));
+        if (holder != null) {
+            throw Violations.ofField(field, declared, HohenheimMicrocopy.VIOLATIONS.of("mac_address_taken")
+                .withArg("value", declared)
+                .withArg("name", String.valueOf((Object) holder.get(InstanceModel.NAME))));
+        }
+    }
+
+    /**
+     * @param address a normalized address ({@link GuestMacAddress#normalized})
+     * @return the live machine of this controller other than {@code except} that holds {@code address}, or null
+     */
+    static @Nullable Row macHolder(@NonNull String address, @Nullable Integer except) {
         for (Row other : Models.get(InstanceModel.class).find().all()) {
-            if (!Objects.equals(other.get(InstanceModel.ID), id)
+            if (!Objects.equals(other.get(InstanceModel.ID), except)
                     && address.equals(GuestMacAddress.of(InstanceModel.settingsOf(other)))) {
-                throw Violations.ofField(field, declared, HohenheimMicrocopy.VIOLATIONS.of("mac_address_taken")
-                    .withArg("value", declared)
-                    .withArg("name", String.valueOf((Object) other.get(InstanceModel.NAME))));
+                return other;
             }
         }
+        return null;
     }
 
     /**

@@ -255,7 +255,7 @@ class IncusVmLiveTest {
                     .isEqualTo(ContainerState.RUNNING);
                 String[] peerIp = new String[1];
                 Poll.until("peer container IPv4 present", Duration.ofMillis(60_000), POLL_INTERVAL, () -> {
-                    peerIp[0] = ipv4Of(incus, peerHandle);
+                    peerIp[0] = LiveIncusHost.ipv4Of(incus, peerHandle);
                     return peerIp[0] != null;
                 });
                 assertThat(hostCommand("ping", "-c", "1", "-W", "2", peerIp[0]))
@@ -760,28 +760,6 @@ class IncusVmLiveTest {
             } catch (IOException absent) {
                 // a chain the daemon never made is not an error; 7d measures the outcome
             }
-        }
-    }
-
-    /** The workload's global IPv4 on eth0, or null while DHCP has not answered yet. */
-    private static String ipv4Of(IncusClient incus, String handle) {
-        try {
-            Map<String, Object> state = incus.instanceState(handle);
-            if (state.get("network") instanceof Map<?, ?> network
-                    && network.get("eth0") instanceof Map<?, ?> eth0
-                    && eth0.get("addresses") instanceof List<?> addresses) {
-                for (Object entry : addresses) {
-                    if (entry instanceof Map<?, ?> address
-                            && "inet".equals(address.get("family"))
-                            && "global".equals(address.get("scope"))
-                            && address.get("address") instanceof String ip) {
-                        return ip;
-                    }
-                }
-            }
-            return null;
-        } catch (IOException e) {
-            return null;
         }
     }
 

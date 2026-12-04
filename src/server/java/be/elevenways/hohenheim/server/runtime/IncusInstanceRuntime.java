@@ -134,7 +134,7 @@ public final class IncusInstanceRuntime
         this.lanParent = lanParent;
         this.devices = new IncusDeviceLane(this, incus, this.policy, egress, type);
         this.guest = new IncusGuestLane(this, incus, type);
-        this.archive = new IncusArchiveLane(this, incus, this.policy, egress);
+        this.archive = new IncusArchiveLane(this, incus, this.policy, egress, type);
         this.files = new IncusFileLane(incus);
     }
 
@@ -701,14 +701,8 @@ public final class IncusInstanceRuntime
             // stop is a courtesy (already stopped, or already absent); the delete below
             // is the authority
         }
-        try {
-            this.incus.deleteInstance(handle);
-        } catch (IncusClient.ApiException e) {
-            if (!e.isNotFound()) {
-                throw e;   // refused: NOT gone
-            }
-            // 404 = observed absent, which is the outcome destroy exists for.
-        }
+        // Refused is NOT gone; 404 is observed absent, the outcome destroy exists for.
+        IncusClient.removed(() -> this.incus.deleteInstance(handle));
         // An image an import made for this workload and never got to delete (its answer lost) goes with it.
         try {
             IncusMachineImport.forgetLeftovers(this.incus, handle);
@@ -1026,6 +1020,42 @@ public final class IncusInstanceRuntime
                                                       @NonNull Map<String, Path> disks, boolean extraNics)
             throws IOException {
         return this.archive.importBackup(spec, archive, disks, extraNics);
+    }
+
+    @Override
+    public void keepWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        this.archive.keepWayBack(spec, name);
+    }
+
+    @Override
+    public void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        this.archive.returnTo(spec, name);
+    }
+
+    @Override
+    public void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        this.archive.forgetWayBack(spec, name);
+    }
+
+    @Override
+    public void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
+                                  boolean extraNics) throws IOException {
+        this.archive.replaceFromBackup(spec, archive, disks, extraNics);
+    }
+
+    @Override
+    public @NonNull List<ImportedDevice> copyFrom(@NonNull InstanceSpec source, @NonNull InstanceSpec spec,
+                                                  boolean extraNics, @NonNull Made made) throws IOException {
+        return this.archive.copyFrom(source, spec, extraNics, made);
+    }
+
+    @Override
+    public void takeBack(@Nullable String workload, @NonNull List<MadeVolume> volumes) throws IOException {
+        // The workload first, as a destroy removes it: it uses the volumes, which the daemon refuses to remove before.
+        if (workload != null) {
+            destroy(workload);
+        }
+        this.archive.removeVolumes(volumes);
     }
 
     @Override

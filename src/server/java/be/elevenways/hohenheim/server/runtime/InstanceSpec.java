@@ -497,6 +497,25 @@ public record InstanceSpec(@NonNull String handle,
             this.macAddress, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
     }
 
+    /**
+     * This workload's spec under another handle, holding nothing of its identity on the network: no fixed MAC and no
+     * published port, so it may land beside the workload itself while that one keeps both; on the same storage pool.
+     *
+     * AIDEV-NOTE: it keeps the record's owner labels on purpose: the stand-in's data disks are attributed to the
+     * record before the workload's disks take them (IncusDeviceLane.requireOwnedVolume asks exactly that). It is never
+     * taken for the record's guest: every Incus reader of a guest (status, files, devices, claim) asks by handle, and
+     * no Incus reader lists instances by owner; a leftover one is removed by the boot settle of its restore
+     * (InstanceSnapshots.settleInterruptedRestore).
+     */
+    public @NonNull InstanceSpec asStandIn(@NonNull String standInHandle) {
+        return new InstanceSpec(standInHandle, this.image, this.command, this.env, this.volumes,
+            this.binds, List.of(), this.limits, this.hardening, this.ownerLabels,
+            this.cloudInitUserData, this.imageFingerprint, this.imageOrigin, this.secureBoot,
+            this.guestAgent, this.tmpfs, this.healthCheck, this.rootDiskGb,
+            this.networkLimitMbit, this.runUser, this.tty, this.workdir, this.home, this.networkMode,
+            null, this.nesting, this.legacyBios, this.storagePool, this.dataDisksGb);
+    }
+
     private static @NonNull List<PortPublication> listOf(@Nullable PortPublication one) {
         return one == null ? List.of() : List.of(one);
     }

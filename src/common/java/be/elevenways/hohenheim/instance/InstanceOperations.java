@@ -665,6 +665,41 @@ public final class InstanceOperations {
     public record MoveToServerInput(@Nullable String hohenheim) {
     }
 
+    /** The name a copy of an app takes; left out, the app's own with {@code -copy} after it. */
+    public static final StringField COPY_NAME = StringField.builder("name")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("copy_name"))
+        .help(HohenheimMicrocopy.HELP.of("copy_name"))
+        .build();
+
+    /**
+     * Copies a machine as a NEW app on its host, the source running on: its machine and data disks copied by the
+     * host's pool, its folders, variables and config files carried, its MAC and address its own. Answers the new app
+     * and what it does not carry, as a restore to a new app does.
+     *
+     * AIDEV-NOTE: OPERATOR-ONLY, as a migration is: the copy is placed on the source's host, a placement authority,
+     * and InstanceCopies refuses every tenant-originated call by name.
+     */
+    public static final Operation<Row, CopyInput, InstanceBackupOperations.Restored> COPY =
+        Operation.declare(HohenheimIds.id("copy_instance"))
+            .happened(OperationSentences.of("copy_instance"))
+            .label(HohenheimMicrocopy.INSTANCE.of("copy_app"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("copy_instance_description"))
+            .icon(Icon.of("clone"))
+            .one(INSTANCE)
+            .gate(HohenheimSources.OPERATOR)
+            .input(OperationInput.of(FormSpec.builder().add(COPY_NAME).build(), CopyInput.class,
+                values -> new CopyInput(values.get(COPY_NAME))))
+            .result(InstanceBackupOperations.Restored.class)
+            .command(COMMAND_FACET)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .background(OperationSteps.of(
+                OperationSteps.step("copy", HohenheimMicrocopy.INSTANCE.of("copy_app_step"))))
+            .register();
+
+    /** A copy's input: the new app's name, null for the default. */
+    public record CopyInput(@Nullable String name) {
+    }
+
     /**
      * The ISO a machine boots its installer from: the attach on its record and the put-online machine wizard ask it,
      * each scoping the choice to the media present on the host. Optional here, because the wizard may create an empty

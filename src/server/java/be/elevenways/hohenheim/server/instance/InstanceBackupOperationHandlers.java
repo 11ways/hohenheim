@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.instance.InstanceBackupOperations.Restored;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -21,6 +22,7 @@ import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
@@ -28,6 +30,7 @@ import be.elevenways.zenit.server.operation.Authorizer;
 import be.elevenways.zenit.server.operation.InputScope;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -42,8 +45,9 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * The handlers of both restores and the backup delete, attached once per JVM; {@link #init()} only forces the class
- * to load before boot verifies every operation has its handler.
+ * The handlers of both restores, the backup delete and the copy of an app, which lands a new app as restore-to-new
+ * does, attached once per JVM; {@link #init()} only forces the class to load before boot verifies every operation has
+ * its handler.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -63,6 +67,14 @@ public final class InstanceBackupOperationHandlers {
             .handle(call -> refusedInWords(() -> restoreInPlace(call)));
         OperationHandlers.attach(InstanceBackupOperations.DELETE_BACKUP)
             .handle(InstanceBackupOperationHandlers::delete);
+        // A machine whose driver copies at its daemon, and that is no generated row; the operator gate admits the rest.
+        OperationHandlers.attach(InstanceOperations.COPY).source(InstanceOperationHandlers.SUBJECTS)
+            .applies(instance -> InstanceOperationHandlers.authored(instance)
+                && InstanceKinds.offers(instance, WorkloadLane.MACHINE_COPY)
+                && !InstanceKinds.isReleaseManaged(instance.get(InstanceModel.KIND)))
+            // An app it does not apply to is named and refused in words, never "nothing here is named" (R9).
+            .notApplicable(InstanceBackupOperationHandlers::copyRefusal)
+            .handle(call -> refusedInWords(() -> copy(call)));
         // A backup's read says how long it took in the duration's own words, never its two stamps.
         RecordReadLines.register(InstanceBackupModel.MODEL_ID, InstanceBackupOperationHandlers.class,
             Set.of(InstanceBackupModel.STARTED_AT.getName(), InstanceBackupModel.FINISHED_AT.getName()),
@@ -179,6 +191,35 @@ public final class InstanceBackupOperationHandlers {
         Integer serverId = call.input() == null ? null : call.input().host();
         InstanceBackups.Restored outcome = new InstanceBackups().restoreToNew(
             call.subject().get(InstanceBackupModel.ID), null, serverId);
+        return answered(call, outcome, "restored_new");
+    }
+
+
+    /**
+     * The words a run that made a new app leaves: {@code <key>} naming it, {@code <key>_partial} with what it does not
+     * carry, then the fixed ports it gave up.
+     */
+    private static @NonNull Microcopy told(@NonNull Restored restored, @NonNull String key) {
+        Microcopy told = restored.missing() != null
+            ? HohenheimMicrocopy.INSTANCE_BACKUP.of(key + "_partial")
+                .withArg("id", restored.instanceId())
+                .withArg("missing", restored.missing())
+            : HohenheimMicrocopy.INSTANCE_BACKUP.of(key).withArg("id", restored.instanceId());
+        return restored.movedPorts() == null ? told
+            : HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_new_ports_moved").withArg("told", told)
+                .withArg("ports", restored.movedPorts());
+    }
+
+    /** Copies the app as a new one; the run leads to it and its step says what the copy does not carry. */
+    private static @NonNull Restored copy(@NonNull OperationCall<Row, InstanceOperations.CopyInput> call) {
+        InstanceBackups.Restored outcome = new InstanceCopies().copy(call.subject().get(InstanceModel.ID),
+            call.input() == null ? null : call.input().name());
+        return answered(call, outcome, "copied_new");
+    }
+
+    /** Attaches the new app to the run, says its step in {@code key}'s words and answers it. */
+    private static @NonNull Restored answered(@NonNull OperationCall<?, ?> call,
+                                              InstanceBackups.@NonNull Restored outcome, @NonNull String key) {
         Row created = Models.get(InstanceModel.class).findById(outcome.instanceId());
         if (created != null) {
             call.attachSubject(InstanceOperations.INSTANCE, created);
@@ -189,35 +230,38 @@ public final class InstanceBackupOperationHandlers {
             // Its own step: the copy is on another pool than its backup named (InstancePlacement.poolOnArrival).
             call.reportStepDone(outcome.poolMoved());
         }
-        call.reportStepDone(told(restored));
+        call.reportStepDone(told(restored, key));
         return restored;
-    }
-
-    /** The words a finished restore-to-new leaves on its run: the new instance, then what did not come back. */
-    private static @NonNull Microcopy told(@NonNull Restored restored) {
-        Microcopy told = restored.missing() != null
-            ? HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_new_partial")
-                .withArg("id", restored.instanceId())
-                .withArg("missing", restored.missing())
-            : HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_new").withArg("id", restored.instanceId());
-        return restored.movedPorts() == null ? told
-            : HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_new_ports_moved").withArg("told", told)
-                .withArg("ports", restored.movedPorts());
     }
 
     /**
      * Checks the backup can be read, backs the instance up, then restores the backup onto it: the first step says the
-     * check held, the second names the backup taken first.
+     * check held, the second names the backup taken first, as the way back when no start proved the restored data.
      */
     private static @NonNull Integer restoreInPlace(@NonNull OperationCall<Row, Void> call) {
         Row backup = call.subject();
-        int before = new InstanceBackups().restoreInPlace(backup.get(InstanceBackupModel.ID),
+        InstanceBackups.InPlace restored = new InstanceBackups().restoreInPlace(backup.get(InstanceBackupModel.ID),
             () -> call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_checked")
                 .withArg("at", InstanceBackupModel.title(backup))));
+        int before = restored.before();
         Row taken = Models.get(InstanceBackupModel.class).findById(before);
-        call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place")
+        call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of(restored.proven() ? "restored_in_place"
+                : "restored_in_place_unproven")
             .withArg("at", InstanceBackupModel.title(backup))
             .withArg("before", taken != null ? InstanceBackupModel.title(taken) : Microcopy.literal("#" + before)));
         return before;
+    }
+
+    /** The refusal naming an app no copy is made of: generated rows stay unnamed, as their other refusals do. */
+    private static @NonNull DomainRefusal copyRefusal(@NonNull Row instance) {
+        Integer id = instance.get(InstanceModel.ID);
+        if (!InstanceOperationHandlers.authored(instance)) {
+            return new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "instance " + id + " is generated");
+        }
+        String app = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+            + instance.get(InstanceModel.NAME);
+        return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "instance " + id
+            + " is of a kind no copy is made of", HohenheimMicrocopy.VIOLATIONS.of("instance_copy_unsupported")
+            .withArg("name", app));
     }
 }

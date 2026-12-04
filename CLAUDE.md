@@ -191,8 +191,8 @@ on kuifje and robbedoes 2026-11-08, pinned), `M003_CertificateSigningRequests` (
 `M005_LinkedServers` (`2026_11_23_000002`), `M006_SharedRecords` (`2026_11_23_000003`) and `M007_LinkConfirmations`
 (`2026_11_24_000001`, all three applied on starfleet, robbedoes and kuifje 2026-11-24, pinned) and
 `M008_StreamPortLists` (`2026_11_25_000001`, applied on starfleet, robbedoes and kuifje 2026-11-25, pinned), then
-M009 to M021, published and pinned (`HohenheimMigration`'s doc says where each was applied); no migration is open,
-so a schema change is a NEW migration, `M022_...`, which then is the one open migration. The baseline is
+M009 to M021, published and pinned (`HohenheimMigration`'s doc says where each was applied);
+`M022_GuestRestoreJournal` is the one open migration, where a schema change goes. The baseline is
 `src/common/java/be/elevenways/hohenheim/migration/M001_HohenheimBaseline.java`
 (version `2026_10_21_000001`, name `hohenheim_baseline`: the workspace's squash-baseline
 convention), GENERATED on 2026-10-21 by folding
@@ -232,8 +232,8 @@ those citations are history, not files you will find.
   build green. Comments and formatting are outside the digest.
 - A chain has at most ONE migration newer than its last published (live-deployed) version.
   M001 to M021 are published and frozen (`HohenheimMigration`'s doc says where each was applied);
-  no migration is open: a schema change is a NEW migration (`M022_...`), which further changes edit until a live
-  deploy publishes it; after that a schema change is again a new one.
+  `M022_GuestRestoreJournal` is the one open migration, which further changes edit until a live deploy
+  publishes it; after that a schema change is a NEW migration (`M023_...`).
   Use the ORM DSL (`alterTable` + `addColumn`/`dropColumn`), never raw SQL.
   Existing rows are real, so a column added to a populated table is nullable or
   carries a default, and a backfill is a `builder.data(...)` step -- never a

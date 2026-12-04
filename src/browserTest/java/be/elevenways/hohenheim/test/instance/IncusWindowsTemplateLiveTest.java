@@ -220,7 +220,7 @@ class IncusWindowsTemplateLiveTest extends HohenheimTestBase {
                 HohenheimCapabilities.MANAGE, true);
             viewer = RecordingScreenSocket.as(new UserPrincipal(userId, "Windows tenant")).autoAck(true)
                 .with(HohenheimEndpoints.INSTANCE_ID, id).open(HohenheimEndpoints.VM_FRAMEBUFFER);
-            assertThat(ipv4Of(incus, handle))
+            assertThat(LiveIncusHost.ipv4Of(incus, handle))
                 .as("step 5: the guest has NOT taken an address yet, so this frame cannot"
                     + " be coming from a booted guest")
                 .isNull();
@@ -257,7 +257,7 @@ class IncusWindowsTemplateLiveTest extends HohenheimTestBase {
             //    template's own DECLARED readiness (RDP pre-enabled).
             String[] guestIp = new String[1];
             Poll.until("the Windows guest takes a DHCP lease", Duration.ofMillis(600_000), POLL_INTERVAL, () -> {
-                guestIp[0] = ipv4Of(incus, handle);
+                guestIp[0] = LiveIncusHost.ipv4Of(incus, handle);
                 return guestIp[0] != null;
             });
             Poll.until("the Windows guest accepts RDP on 3389", Duration.ofMillis(600_000), POLL_INTERVAL,
@@ -435,28 +435,6 @@ class IncusWindowsTemplateLiveTest extends HohenheimTestBase {
             return remote.instanceInfoOrError(handle);
         } catch (IOException e) {
             return "ERROR: " + e.getMessage();
-        }
-    }
-
-    /** The workload's global IPv4 on eth0, or null while DHCP has not answered yet. */
-    private static String ipv4Of(IncusClient incus, String handle) {
-        try {
-            Map<String, Object> state = incus.instanceState(handle);
-            if (state.get("network") instanceof Map<?, ?> network
-                    && network.get("eth0") instanceof Map<?, ?> eth0
-                    && eth0.get("addresses") instanceof List<?> addresses) {
-                for (Object entry : addresses) {
-                    if (entry instanceof Map<?, ?> address
-                            && "inet".equals(address.get("family"))
-                            && "global".equals(address.get("scope"))
-                            && address.get("address") instanceof String ip) {
-                        return ip;
-                    }
-                }
-            }
-            return null;
-        } catch (IOException notYet) {
-            return null;
         }
     }
 

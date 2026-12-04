@@ -1093,6 +1093,11 @@ public final class InstanceVolumes {
             revertAll(this.ownerInstanceId, this.serverName, this.snapshots);
         }
 
+        /** @return the host path of each folder's rollback snapshot, by folder name */
+        public @NonNull Map<String, String> snapshots() {
+            return Map.copyOf(this.snapshots);
+        }
+
         /** Removes the snapshots; one the host could not remove is logged, never thrown over the outcome. */
         @Override
         public void close() {

@@ -938,4 +938,31 @@ public final class LiveIncusHost {
         }
         return value.trim();
     }
+
+    /** The MAC address the daemon minted for the workload's main NIC, read over the host's own CLI. */
+    public String macOf(String handle) throws IOException {
+        return hostCommand("incus", "config", "get", handle, "volatile.eth0.hwaddr");
+    }
+
+    /** The workload's global IPv4 on eth0, or null while DHCP has not answered yet. */
+    public static @Nullable String ipv4Of(IncusClient incus, String handle) {
+        try {
+            Map<String, Object> state = incus.instanceState(handle);
+            if (state.get("network") instanceof Map<?, ?> network
+                    && network.get("eth0") instanceof Map<?, ?> eth0
+                    && eth0.get("addresses") instanceof List<?> addresses) {
+                for (Object entry : addresses) {
+                    if (entry instanceof Map<?, ?> address
+                            && "inet".equals(address.get("family"))
+                            && "global".equals(address.get("scope"))
+                            && address.get("address") instanceof String ip) {
+                        return ip;
+                    }
+                }
+            }
+            return null;
+        } catch (IOException notYet) {
+            return null;
+        }
+    }
 }

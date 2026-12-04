@@ -91,7 +91,7 @@ abstract class StreamIncusTransport implements IncusTransport {
             OutputStream out = channel.out();
             out.write(request);
             out.flush();
-            return readAnswer(channel.in(), MAX_RESPONSE_BYTES);
+            return readAnswer(channel.in(), MAX_RESPONSE_BYTES, "HEAD".equals(method));
         } catch (IOException e) {
             if (watchdog.expired()) {
                 throw new IOException("Incus request to " + describe() + " timed out after "
@@ -104,12 +104,18 @@ abstract class StreamIncusTransport implements IncusTransport {
         }
     }
 
-    /** One bounded answer: head, then the body copied once under the cap. */
-    private Http11.@NonNull Raw readAnswer(@NonNull InputStream in, long maxBytes)
+    /**
+     * One bounded answer: head, then the body copied once under the cap.
+     *
+     * @param bodiless whether the request was a HEAD, whose Content-Length describes the GET it mirrors: no body follows
+     */
+    private Http11.@NonNull Raw readAnswer(@NonNull InputStream in, long maxBytes, boolean bodiless)
             throws IOException {
         Http11.Head head = Http11.readHead(in, describe());
         ByteArrayOutputStream answer = new ByteArrayOutputStream();
-        Http11.copyBody(in, head, answer, maxBytes, describe());
+        if (!bodiless) {
+            Http11.copyBody(in, head, answer, maxBytes, describe());
+        }
         return new Http11.Raw(head.status(), head.headers(), answer.toByteArray());
     }
 
@@ -140,7 +146,7 @@ abstract class StreamIncusTransport implements IncusTransport {
             out.write(head);
             body.writeTo(out);
             out.flush();
-            return readAnswer(channel.in(), MAX_RESPONSE_BYTES);
+            return readAnswer(channel.in(), MAX_RESPONSE_BYTES, false);
         } catch (IOException e) {
             if (watchdog.expired()) {
                 throw new IOException("Incus upload to " + describe() + " timed out after "

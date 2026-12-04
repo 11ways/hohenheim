@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -33,6 +34,8 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +48,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * A guest's disks on the storage pool it names, daemon-free: the pools read from the daemon with their room, the root
  * disk and the data disks made on the named pool, an unknown pool or one without room for every disk still to make
  * refused in words before the daemon is asked to make anything, a page's read of the pools held to a short deadline,
- * and the write's rules for the setting. The real daemon's half is IncusStoragePoolLiveTest.
+ * a copy's data disk asked of its source's pool and taken back when the copy fails part-way, a call the daemon refuses
+ * while its own operation holds the instance asked again within its budget, and the write's rules for the setting.
+ * The real daemon's half is IncusStoragePoolLiveTest.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -129,6 +134,61 @@ class GuestStoragePoolTest extends HohenheimHttpTestBase {
         assertThat(daemon.longestTimeoutMs).as("step 9: each read held to the short deadline").isEqualTo(3_000L);
         assertThat(catchThrowable(() -> client.capped(3_000).importInstance(Path.of("x.tar"), "never", Map.of(),
             null))).as("step 9: a capped client only reads").isInstanceOf(IOException.class);
+
+        // 10. A copy of the guest asks its data disk's copy of the pool the disk is on, noting that volume before it
+        //     asks; the daemon fails the copy part-way, its volume made, and taking back what the copy noted leaves no
+        //     volume and no instance of it.
+        Map<String, Map<String, Object>> volumesBefore = Map.copyOf(daemon.secondPoolVolumes);
+        daemon.failNextVolumeCopy = true;
+        Noted noted = new Noted();
+        Throwable copy = catchThrowable(() -> incus.copyFrom(spec("pool-vm", FakeIncusTransport.SECOND_POOL, 20),
+            spec("pool-copy", FakeIncusTransport.SECOND_POOL, 20), false, noted));
+        incus.takeBack(noted.workload, noted.volumes);
+        assertThat(List.of(copy instanceof IncusClient.ApiException, daemon.volumeCopies.size(),
+                daemon.volumeCopies.get(0).startsWith(FakeIncusTransport.SECOND_POOL + ": "), noted.volumes.size(),
+                Map.copyOf(daemon.secondPoolVolumes).keySet(), daemon.instances.containsKey("pool-copy")))
+            .as("step 10: THE ASSERTION, refused, asked once of the source's pool, nothing of the copy left (%s)", copy)
+            .containsExactly(true, 1, true, 1, volumesBefore.keySet(), false);
+
+        // 10b. An instance or a volume that holds one of the copy's names before it refuses the copy naming it, nothing
+        //      is noted, and the take-back leaves it as it was: a copy removes only what it made (R2, R3).
+        Map<String, Object> strangerInstance = new LinkedHashMap<>(daemon.instances.get("pool-vm"));
+        daemon.instances.put("pool-stranger", strangerInstance);
+        String heldVolume = IncusInstanceRuntime.volumeNameOf(spec("pool-copy-2", FakeIncusTransport.SECOND_POOL,
+            20), "data");
+        Map<String, Object> strangerVolume = new LinkedHashMap<>(Map.of("name", heldVolume, "config", Map.of()));
+        daemon.secondPoolVolumes.put(heldVolume, strangerVolume);
+        for (String target : List.of("pool-stranger", "pool-copy-2")) {
+            Noted refusedNotes = new Noted();
+            Throwable refused = catchThrowable(() -> incus.copyFrom(spec("pool-vm", FakeIncusTransport.SECOND_POOL,
+                20), spec(target, FakeIncusTransport.SECOND_POOL, 20), false, refusedNotes));
+            incus.takeBack(refusedNotes.workload, refusedNotes.volumes);
+            String named = "pool-stranger".equals(target) ? "'pool-stranger' already exists"
+                : heldVolume + "' already exists";
+            assertThat(List.of(String.valueOf(refused == null ? null : refused.getMessage()).contains(named),
+                    String.valueOf(refusedNotes.workload), refusedNotes.volumes.size(),
+                    daemon.instances.get("pool-stranger") == strangerInstance,
+                    daemon.secondPoolVolumes.get(heldVolume) == strangerVolume,
+                    daemon.instances.containsKey("pool-copy-2")))
+                .as("step 10b (%s): THE ASSERTION, refused naming it, nothing noted, the holder untouched (%s)",
+                    target, refused)
+                .containsExactly(true, "null", 0, true, true, false);
+        }
+        daemon.instances.remove("pool-stranger");
+        daemon.secondPoolVolumes.remove(heldVolume);
+
+        // 11. A snapshot restore the daemon refuses twice as busy with its own operation is asked again and taken;
+        //     one still refused when its budget has passed is the refusal itself.
+        daemon.busyRestores = 2;
+        client.whenIdle(Duration.ofSeconds(30), () -> client.restoreSnapshot("pool-vm", "way-back"));
+        assertThat(List.of(daemon.busyRestores, daemon.restoresTaken))
+            .as("step 11: refused twice, then taken once").containsExactly(0, List.of("pool-vm@way-back"));
+        daemon.busyRestores = Integer.MAX_VALUE;
+        Throwable busy = catchThrowable(() -> client.whenIdle(Duration.ofMillis(600),
+            () -> client.restoreSnapshot("pool-vm", "way-back")));
+        assertThat(busy).as("step 11: past its budget the busy refusal is the answer")
+            .isInstanceOfSatisfying(IncusClient.ApiException.class, refused -> assertThat(refused.isBusy()).isTrue());
+        assertThat(daemon.restoresTaken).as("step 11: and nothing more was restored").hasSize(1);
     }
 
     @Test
@@ -237,6 +297,22 @@ class GuestStoragePoolTest extends HohenheimHttpTestBase {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> rootOf(FakeIncusTransport daemon) {
         return (Map<String, Object>) ((Map<String, Object>) daemon.lastCreateBody.get("devices")).get("root");
+    }
+
+    /** Keeps what a copy notes it makes, as the controller's journal of a landing copy does. */
+    private static final class Noted implements NativeSnapshotSupport.Made {
+        private String workload;
+        private final List<NativeSnapshotSupport.MadeVolume> volumes = new ArrayList<>();
+
+        @Override
+        public void workload(String handle) {
+            this.workload = handle;
+        }
+
+        @Override
+        public void volume(NativeSnapshotSupport.MadeVolume volume) {
+            this.volumes.add(volume);
+        }
     }
 
     private static String keyOf(Throwable thrown) {

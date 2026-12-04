@@ -43,6 +43,7 @@ public final class HohenheimDataTools {
 
     private static final String CLEANUP_ONLY = "cleanup_only";
     private static final String IN_PLACE = "in_place";
+    private static final String COPY = "copy";
     private static final String FOLDER = "folder";
     private static final String ARCHIVE = "archive";
 
@@ -126,15 +127,18 @@ public final class HohenheimDataTools {
             .route(InstanceFileOperations.PACK_SITE, null, ARCHIVE, "pack")
             .build();
         // A move to another Hohenheim of the cluster is the same tool: "to": "hohenheim" with the Hohenheim's name. It
-        // runs on the app's own Hohenheim at the master's order (cluster AppMoves) and answers its run's code.
+        // runs on the app's own Hohenheim at the master's order (cluster AppMoves) and answers its run's code. copy=true
+        // copies the app as a new one on its own server instead of moving it; the answer is the copy's run.
         McpHostTool move = McpCodeTool.builder(MOVE_TOOL, HohenheimTools.words("mcp_tool_app_move"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_app_move"))
             .optionalChoice(ACROSS, HohenheimTools.words("mcp_app_move_to"), List.of(ACROSS_HOHENHEIM))
             .argument(InstanceOperations.TARGET_HOST.name(), SERVER.word())
             .formerArgument(SERVER.former(), SERVER.word())
-            .route(InstanceOperations.MIGRATE, HohenheimDataTools::moved)
-            .route(InstanceOperations.MOVE_TO_SERVER, null, ACROSS, ACROSS_HOHENHEIM)
+            .flag(COPY, HohenheimTools.words("mcp_copy_app"))
+            .route(InstanceOperations.MIGRATE, HohenheimDataTools::moved, COPY, "false")
+            .route(InstanceOperations.MOVE_TO_SERVER, null, ACROSS, ACROSS_HOHENHEIM, COPY, "false")
+            .route(InstanceOperations.COPY, null, COPY, "true")
             .build();
         McpHostTool databaseSet = McpCodeTool.builder("database_set", HohenheimTools.words("mcp_tool_database_set"),
                 HohenheimTools.writes())

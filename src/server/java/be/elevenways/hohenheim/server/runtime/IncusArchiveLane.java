@@ -11,6 +11,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,13 +36,15 @@ final class IncusArchiveLane {
     private final @NonNull IncusClient incus;
     private final @NonNull IncusNetworkPolicy policy;
     private final @NonNull Egress egress;
+    private final @NonNull IncusWorkloadType type;
 
     IncusArchiveLane(@NonNull IncusInstanceRuntime runtime, @NonNull IncusClient incus,
-                     @NonNull IncusNetworkPolicy policy, @NonNull Egress egress) {
+                     @NonNull IncusNetworkPolicy policy, @NonNull Egress egress, @NonNull IncusWorkloadType type) {
         this.runtime = runtime;
         this.incus = incus;
         this.policy = policy;
         this.egress = egress;
+        this.type = type;
     }
 
     void createSnapshot(@NonNull InstanceSpec spec, @NonNull String snapshotName)
@@ -51,15 +54,7 @@ final class IncusArchiveLane {
 
     boolean snapshotExists(@NonNull InstanceSpec spec, @NonNull String snapshotName)
             throws IOException {
-        try {
-            this.incus.snapshot(spec.handle(), snapshotName);
-            return true;
-        } catch (IncusClient.ApiException e) {
-            if (e.isNotFound()) {
-                return false;
-            }
-            throw e;
-        }
+        return IncusClient.found(() -> this.incus.snapshot(spec.handle(), snapshotName));
     }
 
     void restoreSnapshot(@NonNull InstanceSpec spec, @NonNull String snapshotName)
@@ -69,14 +64,7 @@ final class IncusArchiveLane {
 
     void deleteSnapshot(@NonNull InstanceSpec spec, @NonNull String snapshotName)
             throws IOException {
-        try {
-            this.incus.deleteSnapshot(spec.handle(), snapshotName);
-        } catch (IncusClient.ApiException e) {
-            if (!e.isNotFound()) {
-                throw e;   // refused: NOT gone
-            }
-            // 404 = observed absent, which is what delete exists to establish.
-        }
+        IncusClient.removed(() -> this.incus.deleteSnapshot(spec.handle(), snapshotName));
     }
 
     long exportBackup(@NonNull InstanceSpec spec, @NonNull Path destination, long maxBytes,
@@ -95,22 +83,18 @@ final class IncusArchiveLane {
                                                                   long maxBytes) throws IOException {
         Map<String, Object> instance = this.incus.instance(spec.handle());
         List<NativeSnapshotSupport.ExportedDisk> exported = new ArrayList<>();
-        for (NativeSnapshotSupport.ImportedDevice device : IncusDeviceLane.importedDevices(instance)) {
-            if (device.type() != DeviceType.DISK || device.source() == null) {
-                continue;
-            }
-            String volume = device.source();
-            String named = IncusDeviceLane.poolOf(instance, device.name());
-            String pool = named != null ? named : IncusDefinitions.managedPoolName(this.incus);
+        for (DataDisk disk : dataDisks(instance)) {
+            String volume = disk.volume();
+            String pool = disk.pool();
             Map<String, Object> definition = this.incus.customVolume(pool, volume);
             if (definition == null) {
-                throw new IOException("Data disk '" + device.name() + "' of '" + spec.handle() + "' names volume '"
+                throw new IOException("Data disk '" + disk.device() + "' of '" + spec.handle() + "' names volume '"
                     + volume + "', which pool '" + pool + "' does not hold");
             }
             Integer sizeGb = definition.get("config") instanceof Map<?, ?> config
                 ? IncusDefinitions.parseSizeGb(config.get("size")) : null;
             if (sizeGb == null || sizeGb <= 0) {
-                throw new IOException("Data disk '" + device.name() + "' (volume '" + volume + "') declares no size,"
+                throw new IOException("Data disk '" + disk.device() + "' (volume '" + volume + "') declares no size,"
                     + " so a restore could not claim it on its host; give the volume a size");
             }
             Path file = directory.resolve("disk-" + (exported.size() + 1) + ".tar");
@@ -118,9 +102,39 @@ final class IncusArchiveLane {
                 backupName -> this.incus.createVolumeBackup(pool, volume, backupName),
                 backupName -> this.incus.exportVolumeBackup(pool, volume, backupName, file, maxBytes),
                 backupName -> this.incus.deleteVolumeBackup(pool, volume, backupName));
-            exported.add(new NativeSnapshotSupport.ExportedDisk(device.name(), file, size, sizeGb));
+            exported.add(new NativeSnapshotSupport.ExportedDisk(disk.device(), file, size, sizeGb));
         }
         return exported;
+    }
+
+    /**
+     * One data disk a definition attaches: its device, the custom volume behind it, that volume's pool and the
+     * device's own keys.
+     */
+    private record DataDisk(@NonNull String device, @NonNull String pool, @NonNull String volume,
+                            @NonNull Map<String, Object> definition) {
+    }
+
+    /**
+     * The data disks of an instance object, in definition order: the classification {@link
+     * IncusDeviceLane#importedDevices} reads back, each in its named pool or the managed one.
+     */
+    private @NonNull List<DataDisk> dataDisks(@NonNull Map<String, Object> instance) throws IOException {
+        List<DataDisk> disks = new ArrayList<>();
+        Map<?, ?> devices = instance.get("devices") instanceof Map<?, ?> map ? map : Map.of();
+        for (NativeSnapshotSupport.ImportedDevice device : IncusDeviceLane.importedDevices(instance)) {
+            if (device.type() != DeviceType.DISK || device.source() == null) {
+                continue;
+            }
+            String named = IncusDeviceLane.poolOf(instance, device.name());
+            Map<String, Object> definition = new LinkedHashMap<>();
+            if (devices.get(device.name()) instanceof Map<?, ?> keys) {
+                keys.forEach((key, value) -> definition.put(String.valueOf(key), value));
+            }
+            disks.add(new DataDisk(device.name(), named != null ? named : IncusDefinitions.managedPoolName(this.incus),
+                device.source(), definition));
+        }
+        return disks;
     }
 
     /** One call against a named daemon-side backup object. */
@@ -289,6 +303,189 @@ final class IncusArchiveLane {
             throw new IOException("Imported volume '" + volume + "' is gone from pool '" + pool + "'");
         }
         IncusDeviceLane.requireOwnedVolume(spec, volume, readBack);
+    }
+
+    /** The handle suffix of the stand-in an in-place restore lands its export as ({@link #replaceFromBackup}). */
+    static final String STAND_IN_SUFFIX = "-restoring";
+
+    /** The file a system container's identity lives in, emptied in a copy so it makes its own at first boot. */
+    private static final String MACHINE_ID = "/etc/machine-id";
+
+    void keepWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        this.incus.createSnapshot(spec.handle(), name);
+        try {
+            for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
+                this.incus.createVolumeSnapshot(disk.pool(), disk.volume(), name);
+            }
+        } catch (IOException | RuntimeException failed) {
+            try {
+                forgetWayBack(spec, name);
+            } catch (IOException cleanupFailed) {
+                failed.addSuppressed(cleanupFailed);
+            }
+            throw failed;
+        }
+    }
+
+    /**
+     * Put the workload back as the way back kept it: its machine with its definition, then every data disk that way
+     * back holds, then the stand-in a replace left removed; what was never kept is left as it is.
+     *
+     * AIDEV-NOTE: the way back is kept whole before a replace begins (keepWayBack, then replaceFromBackup), so a piece
+     * of it that is missing means the keeping itself was cut off and nothing of the workload was replaced yet: without
+     * the machine's snapshot nothing is restored, and a disk without one keeps what it holds, which is what it held.
+     * Root and data disks never end up from different moments. The refresh that replaces the machine keeps the
+     * workload's own snapshots (proven by IncusSnapshotBackupLiveTest step 12 on Incus 7.3, btrfs), and this way back
+     * stands on that.
+     */
+    void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        boolean kept = IncusClient.found(() -> this.incus.snapshot(spec.handle(), name));
+        if (kept) {
+            // A failed start leaves the daemon's own lock holding the instance for a moment: the restore waits it
+            // out. The machine first: its snapshot holds the definition as it was, so the disks are read off that
+            // one, never off a definition a cut-off replace left naming the stand-in's volumes.
+            this.incus.whenIdle(Duration.ofMinutes(1), () -> this.incus.restoreSnapshot(spec.handle(), name));
+            for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
+                if (this.incus.volumeSnapshotExists(disk.pool(), disk.volume(), name)) {
+                    this.incus.restoreVolumeSnapshot(disk.pool(), disk.volume(), name);
+                }
+            }
+        }
+        removeStandIn(spec);
+    }
+
+    void forgetWayBack(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
+        for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
+            IncusClient.removed(() -> this.incus.deleteVolumeSnapshot(disk.pool(), disk.volume(), name));
+        }
+        deleteSnapshot(spec, name);
+    }
+
+    /**
+     * Land the export as a stand-in beside the stopped workload on its pool, copy it onto the workload with its
+     * disks, and put the workload's own definition back.
+     *
+     * AIDEV-NOTE: a refresh copy replaces the target's root AND its definition, the source's volatile MAC included
+     * (measured on Incus 7.3: the start then fails on a MAC "already defined on another NIC"), so the definition read
+     * before is put back whole, volatile keys included; the target keeps its own snapshots through the refresh, which
+     * is what the way back kept before this stands on (IncusSnapshotBackupLiveTest step 12 is the proof, Incus 7.3,
+     * btrfs). A leftover stand-in of an earlier crash goes first.
+     */
+    void replaceFromBackup(@NonNull InstanceSpec spec, @NonNull Path archive, @NonNull Map<String, Path> disks,
+                           boolean extraNics) throws IOException {
+        Map<String, Object> before = this.incus.instance(spec.handle());
+        Map<String, DataDisk> attached = new LinkedHashMap<>();
+        dataDisks(before).forEach(disk -> attached.put(disk.device(), disk));
+        for (String device : disks.keySet()) {
+            if (!attached.containsKey(device)) {
+                throw new IOException("The backup carries data disk '" + device + "', which '" + spec.handle()
+                    + "' no longer attaches");
+            }
+        }
+        InstanceSpec standIn = standInOf(spec);
+        removeStandIn(spec);
+        try {
+            importBackup(standIn, archive, disks, extraNics);
+            this.incus.copyInstance(standIn.handle(), spec.handle(), true, Map.of(), Map.of());
+            String standInPool = IncusPools.poolFor(this.incus, standIn.storagePool());
+            for (String device : disks.keySet()) {
+                DataDisk target = attached.get(device);
+                this.incus.copyCustomVolume(target.pool(), standInPool,
+                    IncusInstanceRuntime.volumeNameOf(standIn, device), target.volume(), true);
+                attribute(spec, target.pool(), target.volume());
+            }
+            this.incus.putDefinition(spec.handle(), before);
+        } finally {
+            removeStandIn(spec);
+        }
+    }
+
+    /** The stand-in an in-place restore of {@code spec}'s workload lands its export as. */
+    private static @NonNull InstanceSpec standInOf(@NonNull InstanceSpec spec) {
+        return spec.asStandIn(spec.handle() + STAND_IN_SUFFIX);
+    }
+
+    /**
+     * Remove the stand-in of {@code spec}'s workload and the data disk volumes it may have landed, one per data disk
+     * the workload attaches, on the stand-in's pool; absent is success.
+     */
+    private void removeStandIn(@NonNull InstanceSpec spec) throws IOException {
+        InstanceSpec standIn = standInOf(spec);
+        IncusClient.removed(() -> this.incus.deleteInstance(standIn.handle()));
+        String pool = IncusPools.poolFor(this.incus, standIn.storagePool());
+        for (DataDisk disk : dataDisks(this.incus.instance(spec.handle()))) {
+            IncusClient.removed(() -> this.incus.deleteCustomVolume(pool,
+                IncusInstanceRuntime.volumeNameOf(standIn, disk.device())));
+        }
+    }
+
+    /**
+     * Copy the source workload as a new stopped one under {@code spec}: its data disks copied by their pools under
+     * {@code spec}'s own volume names and attributed to it, then the machine, its owner labels {@code spec}'s, its
+     * eth0 fresh on this daemon and its folders {@code spec}'s; each noted in {@code made} before it is asked for.
+     *
+     * AIDEV-NOTE: the eth0 override drops what the source's NIC carries that must stay its own: a fixed MAC (the
+     * caller's settings no longer name one) and a pinned address; the daemon mints a fresh volatile MAC for a copy.
+     * A system container's {@code /etc/machine-id} is emptied so it makes its own at first boot (measured: the copy
+     * kept the source's); a VM's files cannot be written while it is stopped, so its machine-id stays the source's.
+     */
+    @NonNull List<NativeSnapshotSupport.ImportedDevice> copyFrom(@NonNull InstanceSpec source,
+                                                                 @NonNull InstanceSpec spec, boolean extraNics,
+                                                                 NativeSnapshotSupport.@NonNull Made made)
+            throws IOException {
+        this.runtime.ensureSharedObjects(extraNics);
+        Map<String, Object> original = this.incus.instance(source.handle());
+        List<DataDisk> sourceDisks = dataDisks(original);
+        // The pool and its room for the root disk and every data disk copied are judged before anything lands, as a
+        // create's are; the copy's pool is the source's (its settings carry the source's).
+        this.runtime.requirePlaceable(spec, sourceDisks.stream().map(DataDisk::device).toList());
+        // A copy lands only under names nothing holds: what held one before is no part of it, never noted, so its
+        // take-back never touches it.
+        if (IncusClient.found(() -> this.incus.instance(spec.handle()))) {
+            throw new IOException("Instance '" + spec.handle() + "' already exists at the server and was left as it"
+                + " is; a copy lands only as a new one");
+        }
+        Map<String, Object> devices = new LinkedHashMap<>();
+        for (DataDisk disk : sourceDisks) {
+            String volume = IncusInstanceRuntime.volumeNameOf(spec, disk.device());
+            if (this.incus.customVolume(disk.pool(), volume) != null) {
+                throw new IOException("Volume '" + volume + "' already exists on pool '" + disk.pool() + "' and was"
+                    + " left as it is; a copy lands a data disk only on a volume it creates");
+            }
+            made.volume(new NativeSnapshotSupport.MadeVolume(disk.pool(), volume));
+            this.incus.copyCustomVolume(disk.pool(), disk.pool(), disk.volume(), volume, false);
+            attribute(spec, disk.pool(), volume);
+            Map<String, Object> repointed = new LinkedHashMap<>(disk.definition());
+            repointed.put("source", volume);
+            devices.put(disk.device(), repointed);
+        }
+        Map<String, Object> network = new LinkedHashMap<>();
+        this.runtime.applyNetworkDevices(spec, network);
+        devices.put(IncusNetworkPolicy.NIC, network.get(IncusNetworkPolicy.NIC));
+        devices.putAll(IncusDefinitions.bindDevices(spec));
+        Map<String, Object> config = new LinkedHashMap<>();
+        spec.ownerLabels().forEach((key, value) -> config.put(USER_PREFIX + key, value));
+        made.workload(spec.handle());
+        this.incus.copyInstance(source.handle(), spec.handle(), false, config, devices);
+        // The source's proxies and folders ride along under their own names: rewritten as a converge writes them.
+        this.incus.editInstance(spec.handle(), (current, definition) -> {
+            IncusDefinitions.stampNetworkMode(spec, current);
+            this.runtime.applyNetworkDevices(spec, definition);
+            definition.keySet().removeIf(IncusDefinitions::isBindDevice);
+            definition.putAll(IncusDefinitions.bindDevices(spec));
+        });
+        if (this.type == IncusWorkloadType.CONTAINER && this.incus.fileExists(spec.handle(), MACHINE_ID)) {
+            this.incus.writeFile(spec.handle(), MACHINE_ID, "", "0444");
+        }
+        this.runtime.verifyIsolated(spec);
+        return IncusDeviceLane.importedDevices(this.incus.instance(spec.handle()));
+    }
+
+    /** Remove the custom volumes a copy made; observed-absent is success. */
+    void removeVolumes(@NonNull List<NativeSnapshotSupport.MadeVolume> volumes) throws IOException {
+        for (NativeSnapshotSupport.MadeVolume volume : volumes) {
+            IncusClient.removed(() -> this.incus.deleteCustomVolume(volume.pool(), volume.name()));
+        }
     }
 
     /**

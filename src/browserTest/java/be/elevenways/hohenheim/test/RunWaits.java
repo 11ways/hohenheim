@@ -34,7 +34,12 @@ public final class RunWaits {
 
     /** Polls until the run has ended, failing after twenty seconds. */
     public static OperationRun ended(long runId, AccessContext viewer, String step) {
-        return Poll.value(step + ": run " + runId + " ends", Duration.ofSeconds(20), Duration.ofMillis(50), () -> {
+        return ended(runId, viewer, step, Duration.ofSeconds(20));
+    }
+
+    /** Polls until the run has ended, failing after {@code budget}: a live daemon's work takes longer than a fake's. */
+    public static OperationRun ended(long runId, AccessContext viewer, String step, Duration budget) {
+        return Poll.value(step + ": run " + runId + " ends", budget, Duration.ofMillis(50), () -> {
             OperationRun run = OperationRuns.of(runId, viewer);
             return run != null && run.status() != OperationRunStatus.RUNNING ? run : null;
         });

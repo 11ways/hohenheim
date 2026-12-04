@@ -309,6 +309,14 @@ public record BackupManifest(int version,
         return total;
     }
 
+    /**
+     * Whether the restored app lands folders on its host: its host volumes, or a container's volume tars, which land
+     * on folders as named volumes once did; a whole-machine export lands in the daemon's pool, never a folder.
+     */
+    public boolean landsFolders() {
+        return !this.hostVolumes.isEmpty() || (!this.volumes.isEmpty() && !PAYLOAD_INSTANCE_EXPORT.equals(this.payload));
+    }
+
     /** Serialize to the map DRY writes into {@code manifest.dry}. */
     public @NonNull Map<String, Object> toMap() {
         Map<String, Object> root = new LinkedHashMap<>();
