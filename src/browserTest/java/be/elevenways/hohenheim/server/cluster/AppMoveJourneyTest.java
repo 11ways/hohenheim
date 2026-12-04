@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
@@ -357,7 +358,7 @@ class AppMoveJourneyTest {
             Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(silent)).delete();
         }
         assertThat(page).as("step 2: the tab and its card").contains(">Move<").contains("To another server")
-            .contains("The site, its addresses and its certificate move with it.")
+            .contains("The site, its addresses, its certificate and its databases move with it.")
             .contains("The app is stopped while its data is copied.");
         assertThat(moveRow(page, to.name())).as("step 2: %s can take it", to.name())
             .contains(InstanceOperations.MOVE_TO_SERVER.id().getPath()).doesNotContain("data-move-refusal");
@@ -630,30 +631,36 @@ class AppMoveJourneyTest {
 
     /** How a move fails before the app runs on the other server, each a row of the failures table. */
     enum Failure {
-        /** The app uses a database: refused before anything stops. */
-        DATABASE(ROBBEDOES),
+        /** The app's database is used by another app here too: refused before anything stops, naming that app. */
+        DATABASE_USED_ELSEWHERE(ROBBEDOES, true),
+        /** The app's database is not active: refused before anything stops, naming its status. */
+        DATABASE_NOT_ACTIVE(ROBBEDOES, true),
         /** The other server refuses the check: it holds an app of the name already. */
-        TARGET_REFUSES(ROBBEDOES),
+        TARGET_REFUSES(ROBBEDOES, false),
         /** The transfer breaks after its first part arrived. */
-        TRANSFER_BREAKS(ROBBEDOES),
+        TRANSFER_BREAKS(ROBBEDOES, false),
         /** The transfer to the other linked server breaks after its first part arrived there. */
-        TRANSFER_TO_LINKED_BREAKS(HADDOCK),
+        TRANSFER_TO_LINKED_BREAKS(HADDOCK, false),
         /** What arrived differs from what was sent. */
-        CHECKSUM_MISMATCHES(ROBBEDOES),
+        CHECKSUM_MISMATCHES(ROBBEDOES, false),
         /** The app does not start on the other server. */
-        START_FAILS(ROBBEDOES),
+        START_FAILS(ROBBEDOES, false),
         /** The app does not start on the other server, nor on Kuifje again: the run says it stays stopped there. */
-        TAKE_BACK_FAILS(ROBBEDOES),
+        TAKE_BACK_FAILS(ROBBEDOES, false),
         /** The app's code names another app living on the other server. */
-        CODE_HELD(ROBBEDOES),
+        CODE_HELD(ROBBEDOES, false),
         /** The app's code names another app in the other server's trash, no leftover of this one. */
-        CODE_HELD_TRASHED(ROBBEDOES);
+        CODE_HELD_TRASHED(ROBBEDOES, false);
 
         /** The server the move goes to. */
         final Server to;
 
-        Failure(Server to) {
+        /** Whether it is refused before the app stops. */
+        final boolean beforeStop;
+
+        Failure(Server to, boolean beforeStop) {
             this.to = to;
+            this.beforeStop = beforeStop;
         }
     }
 
@@ -678,10 +685,20 @@ class AppMoveJourneyTest {
         try {
             // 1. The failure is set up: the master's words for it are what the run ends with.
             switch (failure) {
-                case DATABASE -> {
+                case DATABASE_USED_ELSEWHERE -> {
+                    String other = after("app ", kuifje.ask("moving-app " + name + "-other " + KUIFJE_IP + " other-"
+                        + hostname)).split(" ")[0];
                     assertThat(kuifje.ask("attach-database " + appKey + " " + name + "-db")).isEqualTo("ok");
-                    expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_database")
-                        .withArg("name", name));
+                    assertThat(kuifje.ask("attach-database " + other + " " + name + "-db")).isEqualTo("ok");
+                    expected = MovingApps.english(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_attached")
+                        .withArg("name", name).withArg("database", name + "-db")
+                        .withArg("others", name + "-other"));
+                }
+                case DATABASE_NOT_ACTIVE -> {
+                    assertThat(kuifje.ask("attach-database " + appKey + " " + name + "-db "
+                        + DatabaseModel.STATUS_PROVISIONING)).isEqualTo("ok");
+                    expected = MovingApps.english(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_not_active")
+                        .withArg("database", name + "-db").withArg("status", DatabaseModel.STATUS_PROVISIONING));
                 }
                 case TARGET_REFUSES -> {
                     planted = Models.get(InstanceModel.class).createEmptyRow();
@@ -754,7 +771,7 @@ class AppMoveJourneyTest {
                 .isEqualTo(OperationRunStatus.REFUSED);
             assertThat(steps[0]).as("step 2: Kuifje's run was refused").isEqualTo(OperationRunStatus.REFUSED.name());
             assertThat(steps[steps.length - 1]).as("step 2: in its words").isEqualTo(expected);
-            if (failure == Failure.DATABASE) {
+            if (failure.beforeStop) {
                 assertThat(String.join(" | ", steps)).as("step 2: nothing stopped").doesNotContain("is stopped");
             }
             if (failure == Failure.START_FAILS || failure == Failure.TAKE_BACK_FAILS) {
@@ -796,7 +813,8 @@ class AppMoveJourneyTest {
 
         // 4. Nothing of it is on the server it was going to: no app, no site, no address, no transfer in its
         //    staging; the master's record says Kuifje holds its code.
-        assertThat(target.ask("left-of " + name + " " + hostname)).as("step 4: nothing on %s", failure.to.name())
+        assertThat(target.ask("left-of " + name + " " + hostname + " " + code))
+            .as("step 4: nothing on %s", failure.to.name())
             .isEqualTo("nothing");
         settle(kuifje);
         assertThat(CodeHomes.peerOf(code)).as("step 4: the code lives on Kuifje").isEqualTo(peer);
@@ -892,7 +910,8 @@ class AppMoveJourneyTest {
         } else {
             assertThat(kuifje.ask("started " + appKey)).as("step 2: it runs on Kuifje again")
                 .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
-            assertThat(place(ROBBEDOES).ask("left-of " + name + " " + hostname)).as("step 2: nothing on the master")
+            assertThat(place(ROBBEDOES).ask("left-of " + name + " " + hostname + " " + code))
+                .as("step 2: nothing on the master")
                 .isEqualTo("nothing");
         }
 

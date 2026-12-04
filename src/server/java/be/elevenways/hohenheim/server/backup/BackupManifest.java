@@ -111,6 +111,40 @@ public record BackupManifest(int version,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
             this.profile, this.application, carried);
     }
+
+    /** The key of a move's part listing the files it carries beside the app, each as {@link #movedPayload} says it. */
+    public static final String MOVED_PAYLOADS = "payloads";
+
+    /**
+     * @return the files a move's part carries beside the app (its databases' dumps), each checked as every payload
+     *         is; empty in every backup
+     * @throws IOException for a listed file the part does not name with its checksum and size
+     */
+    public @NonNull List<PayloadEntry> movedPayloads() throws IOException {
+        if (this.moved == null || !(this.moved.get(MOVED_PAYLOADS) instanceof List<?> listed)) {
+            return List.of();
+        }
+        List<PayloadEntry> payloads = new ArrayList<>();
+        for (Object item : listed) {
+            if (!(item instanceof Map<?, ?> entry) || !(entry.get("file") instanceof String file)
+                    || !(entry.get("sha256") instanceof String sha256) || !(entry.get("size") instanceof Number size)
+                    || file.isBlank() || file.contains("/") || file.contains("..")) {
+                throw new IOException("A move's part lists a payload it does not name with its checksum and size");
+            }
+            payloads.add(new PayloadEntry(file, sha256, size.longValue()));
+        }
+        return payloads;
+    }
+
+    /** @return the payload as a move's part lists it under {@link #MOVED_PAYLOADS} */
+    public static @NonNull Map<String, Object> movedPayload(@NonNull PayloadEntry payload) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("file", payload.file());
+        entry.put("sha256", payload.sha256());
+        entry.put("size", payload.size());
+        return entry;
+    }
+
     /** The manifest format this build WRITES; it reads every version down to 1. */
     public static final int FORMAT_VERSION = 4;
 

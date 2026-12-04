@@ -52,6 +52,9 @@ public final class BackupArchive {
     /** Archive entry prefix of each host volume's payload ({@link BackupManifest.HostVolumeEntry}). */
     public static final String HOST_VOLUME_PREFIX = "host-volumes/";
 
+    /** Archive entry prefix of each file a move carries beside the app ({@link BackupManifest#movedPayloads}). */
+    public static final String MOVED_PREFIX = "moved/";
+
     private BackupArchive() {}
 
     /** A decrypt-and-verify result: the manifest plus the verified plaintext zip. */
@@ -268,9 +271,10 @@ public final class BackupArchive {
 
     /**
      * The payloads beside the volume inventory, by archive entry name: the application's source and image, then
-     * each data disk, then each host volume.
+     * each data disk, then each host volume, then each file a move carries beside the app.
      */
-    private static Map<String, BackupManifest.PayloadEntry> sidePayloads(BackupManifest manifest) {
+    private static Map<String, BackupManifest.PayloadEntry> sidePayloads(BackupManifest manifest)
+            throws IOException {
         Map<String, BackupManifest.PayloadEntry> payloads = new LinkedHashMap<>();
         if (manifest.application() != null) {
             for (BackupManifest.PayloadEntry payload
@@ -283,6 +287,9 @@ public final class BackupArchive {
         }
         for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
             payloads.put(HOST_VOLUME_PREFIX + volume.payload().file(), volume.payload());
+        }
+        for (BackupManifest.PayloadEntry moved : manifest.movedPayloads()) {
+            payloads.put(MOVED_PREFIX + moved.file(), moved);
         }
         return payloads;
     }
@@ -331,6 +338,12 @@ public final class BackupArchive {
                 HOST_VOLUME_PREFIX + volume.payload().file(), directory.resolve(volume.payload().file())));
         }
         return files;
+    }
+
+    /** Extracts one already authenticated file a move carries beside the app, by its {@code file} name. */
+    public static @NonNull Path extractMoved(@NonNull Opened opened, @NonNull String file, @NonNull Path target)
+            throws IOException {
+        return extractEntry(opened, MOVED_PREFIX + file, target);
     }
 
     private static @NonNull Path extractEntry(@NonNull Opened opened, @NonNull String entryName,

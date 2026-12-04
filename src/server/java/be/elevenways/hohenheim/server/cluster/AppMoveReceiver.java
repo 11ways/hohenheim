@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
+import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
@@ -97,8 +98,16 @@ final class AppMoveReceiver {
     /** The largest part of an archive one call carries, before its base64. */
     static final int PART_BYTES = 4 * 1024 * 1024;
 
-    /** What a move's staging folders here and on the server it leaves are named after, which the sweeps match. */
+    /**
+     * What a move's staging folders here and on the server it leaves are named after, which the sweeps match; a
+     * received transfer's folder adds the app's code ({@link #stagingPrefixOf}).
+     */
     static final String STAGING_PREFIX = "move-";
+
+    /** @return the start of the name of every folder a transfer of the app {@code code} is received in here */
+    static @NonNull String stagingPrefixOf(@NonNull String code) {
+        return STAGING_PREFIX + "in-" + code + "-";
+    }
 
     /**
      * The largest body a part comes in: its base64 and its JSON framing.
@@ -226,7 +235,11 @@ final class AppMoveReceiver {
                     }
                     int chosen = InstanceBackups.requireMovable(kind, name, settings,
                         Boolean.TRUE.equals(plan.get("declares_volumes")), folderBytes, image);
-                    requireStagingRoom(folderBytes);
+                    List<Map<String, Object>> databases =
+                        CarriedDatabases.listed(plan.get(CarriedDatabases.DATABASES));
+                    CarriedDatabases.requireReceivable(databases, chosen,
+                        text(plan.get(CarriedDatabases.DATABASE_SERVER)), leftover, name);
+                    requireStagingRoom(Math.addExact(folderBytes, CarriedDatabases.bytesOf(databases)));
                     return chosen;
                 });
             String ticket = SecureTokens.randomToken(32);
@@ -256,7 +269,7 @@ final class AppMoveReceiver {
      *
      * @throws Violations {@code move_server_staging_room}
      */
-    private static void requireStagingRoom(long size) {
+    static void requireStagingRoom(long size) {
         Path root = InstanceBackups.stagingRoot();
         long free;
         try {
@@ -319,7 +332,7 @@ final class AppMoveReceiver {
         String transfer = SecureTokens.randomToken(32);
         Path folder;
         try {
-            folder = DatabaseBackups.ownerOnlyDirectory(InstanceBackups.stagingRoot(), STAGING_PREFIX);
+            folder = DatabaseBackups.ownerOnlyDirectory(InstanceBackups.stagingRoot(), stagingPrefixOf(code));
             Files.createFile(folder.resolve("archive.hib"));
         } catch (IOException | RuntimeException unwritable) {
             return refused(conduit, 503, "staging");
@@ -478,8 +491,9 @@ final class AppMoveReceiver {
         if (!source.equals(app.get(InstanceModel.MOVE_FROM))) {
             return Map.of("state", "none");
         }
+        int arrivalId = app.get(InstanceModel.ID);
         boolean removed = ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
-            () -> new InstanceBackups().abandonArrival(app.get(InstanceModel.ID)));
+            () -> abandonWithDatabases(arrivalId));
         return Map.of("state", removed ? "none" : "pending");
     }
 
@@ -496,10 +510,20 @@ final class AppMoveReceiver {
             }
             int id = arrival.get(InstanceModel.ID);
             boolean removed = ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
-                () -> new InstanceBackups().abandonArrival(id));
+                () -> abandonWithDatabases(id));
             Blast.log("MOVE: an arrival an earlier process left half landed,", arrival.get(InstanceModel.NAME),
                 removed ? "was taken back" : "could not be taken back yet; its source settles it again");
         }
+    }
+
+    /** Takes back an arrival and then the databases it landed with: what a failed landing would have removed. */
+    private static boolean abandonWithDatabases(int arrivalId) {
+        List<Integer> databases = CarriedDatabases.arrivedWith(arrivalId);
+        boolean removed = new InstanceBackups().abandonArrival(arrivalId);
+        if (removed) {
+            CarriedDatabases.takeBack(databases);
+        }
+        return removed;
     }
 
     /** {@link #land}'s body, as the person the master spoke for. */
@@ -518,29 +542,45 @@ final class AppMoveReceiver {
             Map<String, Object> answer = new LinkedHashMap<>();
             // What a move away left of this very app here, read before the landing adopts its code again.
             Row leftover = leftoverOf(transfer.ticket.code);
-            InstanceBackups.Restored restored = new InstanceBackups().restoreMoved(opened, work,
-                transfer.ticket.serverId, transfer.ticket.code,
-                transfer.ticket.source, leftover == null ? null : leftover.get(InstanceModel.ID),
-                LinkedServers.ownName(), appId -> {
-                    Row app = Models.get(InstanceModel.class).findById(appId);
-                    if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))
-                            || !new InstanceService().resolve(appId).liveStatus().running()) {
-                        throw new IllegalStateException("The moved app does not run here");
-                    }
-                    // Read before the landing's transaction, which must be the last thing here that can fail: once it
-                    // committed the app has landed, and a failure after it would take a landed app back.
-                    Map<String, Object> host = hostOf(transfer.ticket.serverId);
-                    // Its sites and the end of its arrival in one transaction: from here on it has landed.
-                    Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
-                        answer.put("left_behind", MovedSites.land(sites, appId,
-                            leftover == null ? null : leftover.get(InstanceModel.ID)));
-                        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
-                            .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
+            CarriedDatabases.Landing databases = new CarriedDatabases.Landing();
+            InstanceBackups.Restored restored;
+            try {
+                restored = new InstanceBackups().restoreMoved(opened, work, transfer.ticket.serverId,
+                    transfer.ticket.code, transfer.ticket.source,
+                    leftover == null ? null : leftover.get(InstanceModel.ID), LinkedServers.ownName(), appId -> {
+                        // Its databases land and attach before its first start reads its environment.
+                        try {
+                            CarriedDatabases.land(moved, CarriedDatabases.inArchive(opened, work), appId,
+                                transfer.ticket.serverId, leftover, work.resolve("aside"), databases);
+                        } catch (IOException failed) {
+                            throw new UncheckedIOException(failed);
+                        }
+                    }, appId -> {
+                        Row app = Models.get(InstanceModel.class).findById(appId);
+                        if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))
+                                || !new InstanceService().resolve(appId).liveStatus().running()) {
+                            throw new IllegalStateException("The moved app does not run here");
+                        }
+                        // Read before the landing's transaction, which must be the last thing here that can fail:
+                        // once it committed the app has landed, and a failure after it would take a landed app back.
+                        Map<String, Object> host = hostOf(transfer.ticket.serverId);
+                        // Its sites and the end of its arrival in one transaction: from here on it has landed.
+                        Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
+                            answer.put("left_behind", MovedSites.land(sites, appId,
+                                leftover == null ? null : leftover.get(InstanceModel.ID)));
+                            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                                .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
+                        });
+                        answer.put("landed", true);
+                        answer.put("code", transfer.ticket.code);
+                        answer.putAll(host);
                     });
-                    answer.put("landed", true);
-                    answer.put("code", transfer.ticket.code);
-                    answer.putAll(host);
-                });
+            } catch (RuntimeException failed) {
+                // The app was taken back as the landing failed; the databases it landed with follow it, and the
+                // leftover's databases it set aside come back.
+                CarriedDatabases.takeBack(databases);
+                throw failed;
+            }
             if (leftover != null) {
                 answer.put("replaced", replaceLeftover(leftover, transfer.ticket.person));
             }

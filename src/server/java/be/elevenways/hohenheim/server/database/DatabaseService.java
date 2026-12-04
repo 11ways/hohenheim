@@ -859,17 +859,33 @@ public class DatabaseService extends DatasourceScoped {
             Row[] inserted = new Row[1];
             model().getResolvedDatasource().withTransaction(transaction -> inserted[0] =
                 insertInTransaction(name, engine, image, user, password, database, ephemeral,
-                    serverName, limits, status, placement, engineId));
+                    serverName, limits, status, placement, engineId, false));
             return inserted[0];
         });
     }
 
-    /** The body of {@link #insertRecord}, run inside its transaction. */
+    /**
+     * {@link #insertRecord} of a database a move brought from another server: its stored credentials held to the
+     * rule for stored ones ({@link #requireLogicalIdentifiers}), never to a new password's minimum.
+     */
+    Row insertCarried(String name, ManagedDatabase.Engine engine, @Nullable String image, String user,
+                      String password, String database, boolean ephemeral, String serverName,
+                      ResourceLimits limits, @NonNull String placement, @Nullable Integer engineId) {
+        return query(() -> {
+            Row[] inserted = new Row[1];
+            model().getResolvedDatasource().withTransaction(transaction -> inserted[0] =
+                insertInTransaction(name, engine, image, user, password, database, ephemeral,
+                    serverName, limits, DatabaseModel.STATUS_PROVISIONING, placement, engineId, true));
+            return inserted[0];
+        });
+    }
+
+    /** The body of {@link #insertRecord}, run inside its transaction; {@code carried} as {@link #insertCarried}. */
     private static Row insertInTransaction(String name, ManagedDatabase.Engine engine, String image,
                                            String user, String password, String database,
                                            boolean ephemeral, String serverName, ResourceLimits limits,
                                            String status, @Nullable String placement,
-                                           @Nullable Integer engineId) {
+                                           @Nullable Integer engineId, boolean carried) {
         DatabaseModel model = model();
         if (model.findByName(name) != null) {
             throw Violations.ofField(DatabaseModel.NAME.getName(), name,
@@ -881,7 +897,11 @@ public class DatabaseService extends DatasourceScoped {
         int serverId = HostModel.canonicalHostId(serverName);
         Row engineRow = null;
         if (DatabaseModel.PLACEMENT_SHARED.equals(resolvedPlacement)) {
-            requireNewLogicalCredentials(user, password, database);
+            if (carried) {
+                requireLogicalIdentifiers(user, password, database);
+            } else {
+                requireNewLogicalCredentials(user, password, database);
+            }
             if (limits.memoryMb() != null || limits.cpus() != null) {
                 throw Violations.ofField(DatabaseModel.MEMORY_LIMIT_MB.getName(),
                     limits.memoryMb(), HohenheimMicrocopy.VIOLATIONS.of("database_shared_limits"));
@@ -2283,6 +2303,23 @@ public class DatabaseService extends DatasourceScoped {
                 + "' came back empty; nothing was switched");
         }
         return fingerprint;
+    }
+
+    /**
+     * One database's size on one host, as its engine counts it ({@link ManagedDatabase.Engine#sizeCommand}).
+     *
+     * @return the bytes it holds
+     * @throws IOException when the engine does not answer one number
+     */
+    long measure(EngineHost host, String handle, String database) throws IOException {
+        DockerClient.ExecResult result = new HostService().clientFor(host.serverId()).exec(handle,
+            host.engine().sizeCommand(host.rootUser(), database), host.engine().fingerprintEnv(host.rootPassword()));
+        String answer = result.stdout().trim();
+        if (result.exitCode() != 0 || !answer.matches("[0-9]+")) {
+            throw new IOException("Could not measure '" + database + "' on engine '" + host.name() + "' (exit "
+                + result.exitCode() + "): " + (result.stderr() + " " + answer).trim());
+        }
+        return Long.parseLong(answer);
     }
 
     /**

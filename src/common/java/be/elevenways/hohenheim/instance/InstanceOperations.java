@@ -629,6 +629,14 @@ public final class InstanceOperations {
         .build();
 
     /**
+     * The shared database server on the other Hohenheim that takes the app's shared databases of its kind, by its name
+     * or code there: the argument {@link #DATABASE_SERVER} is, as text, since only that server can read its codes.
+     */
+    public static final StringField MOVE_DATABASE_SERVER = StringField.builder(DATABASE_SERVER.name())
+        .help(HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_database_server_help"))
+        .build();
+
+    /**
      * Moves an app to another server of the cluster, its code kept: checked on both servers, stopped, its data sent
      * straight to the other server, landed and started there with its sites, then taken out of service here.
      *
@@ -645,8 +653,9 @@ public final class InstanceOperations {
             .icon(Icon.of("truck-fast"))
             .one(INSTANCE)
             .gate(HohenheimSources.OPERATOR)
-            .input(OperationInput.of(FormSpec.builder().add(TARGET_SERVER).build(), MoveToServerInput.class,
-                values -> new MoveToServerInput(values.get(TARGET_SERVER))))
+            .input(OperationInput.of(FormSpec.builder().add(TARGET_SERVER).add(MOVE_DATABASE_SERVER).build(),
+                MoveToServerInput.class, values -> new MoveToServerInput(values.get(TARGET_SERVER),
+                    values.get(MOVE_DATABASE_SERVER))))
             .command(COMMAND_FACET)
             .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .background(OperationSteps.of(
@@ -661,8 +670,11 @@ public final class InstanceOperations {
                     HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_addresses"))))
             .register();
 
-    /** The move between servers' input: the server, by its name or its controller identity. */
-    public record MoveToServerInput(@Nullable String hohenheim) {
+    /**
+     * The move between servers' input: the server, by its name or its controller identity, and, where it holds several
+     * of a kind, its shared database server that takes the app's shared databases of that kind, by its name or code.
+     */
+    public record MoveToServerInput(@Nullable String hohenheim, @Nullable String database_server) {
     }
 
     /** The name a copy of an app takes; left out, the app's own with {@code -copy} after it. */

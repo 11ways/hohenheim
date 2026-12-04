@@ -1032,20 +1032,21 @@ public final class InstanceBackups {
     }
 
     /**
-     * A move's arrival: the code the app keeps, the server it comes from, what runs once it runs here, what a move
-     * away left of it in this server's trash and this server's name.
+     * A move's arrival: the code the app keeps, the server it comes from, what runs once its record exists and before
+     * its first start, what runs once it runs here, what a move away left of it in this server's trash and this
+     * server's name.
      *
      * @param source   the controller identity of the server it comes from, stored on the record until it landed
      * @param leftover the id of the app's leftover here, null for none: the code it still holds is taken over
      */
-    private record Arrival(@NonNull String code, @NonNull String source, @NonNull Landed landed,
-                           @Nullable Integer leftover, @NonNull String here) {
+    private record Arrival(@NonNull String code, @NonNull String source, @NonNull Landed attach,
+                           @NonNull Landed landed, @Nullable Integer leftover, @NonNull String here) {
     }
 
     /**
      * Restores an archive a move brought from another server as a new record of the same name on {@code serverId},
      * under the code it had there, started, then hands it to {@code landed}; anything failing on the way,
-     * {@code landed} too, takes the record back as a failed restore-to-new does, its code given up.
+     * {@code attach} and {@code landed} too, takes the record back as a failed restore-to-new does, its code given up.
      *
      * AIDEV-NOTE: restore-to-new's own path, so a moved app lands exactly as a restored one; it differs in four
      * facts: the name stays, the code stays (adopted in the record's insert transaction, so the app never runs here
@@ -1056,13 +1057,14 @@ public final class InstanceBackups {
      * @param source   the controller identity of the server it comes from ({@link InstanceModel#MOVE_FROM})
      * @param leftover the id of what a move away left of the app in this server's trash, null for none
      * @param here     this server's name, as a refusal of its code says it
+     * @param attach   what the record needs before its first start reads its environment: the databases it moved with
      * @throws Violations naming the refusal or the failure
      */
     public @NonNull Restored restoreMoved(BackupArchive.@NonNull Opened opened, @NonNull Path staging, int serverId,
                                           @NonNull String code, @NonNull String source, @Nullable Integer leftover,
-                                          @NonNull String here, @NonNull Landed landed) {
+                                          @NonNull String here, @NonNull Landed attach, @NonNull Landed landed) {
         return restoreOpened(opened, staging, opened.manifest().instanceName(), serverId, null, null, null, null,
-            new Arrival(code, source, landed, leftover, here));
+            new Arrival(code, source, attach, landed, leftover, here));
     }
 
     /**
@@ -1320,6 +1322,9 @@ public final class InstanceBackups {
                 // Before the variable and file writes, as the create funnel plants it: the creator owns the record
                 // from the moment it exists. An operator's restore plants nothing (RecordOwners.creationOwnerSubjects).
                 HohenheimAccess.grantCreatorManage(InstanceModel.MODEL_ID, newId, TenantWrites.acting());
+                if (moved != null) {
+                    moved.attach().landed(newId);
+                }
                 Restored restored = landRestore(backupId, manifest, opened, staging, profile, application, record,
                     newId, notRestored, ports.moved(), arrival.told(), moved == null);
                 if (moved != null) {

@@ -277,10 +277,10 @@ final class MovingApps {
     }
 
     /**
-     * @return "nothing" when nothing of the app {@code name} is here (no app, no site, no address, no staged
-     *         transfer), else "left" and what is, comma-separated
+     * @return "nothing" when nothing of the app {@code name} of code {@code code} is here (no app, no site, no address,
+     *         no staged transfer of it), else "left" and what is, comma-separated
      */
-    static @NonNull String leftOf(@NonNull String name, @NonNull String hostname) {
+    static @NonNull String leftOf(@NonNull String name, @NonNull String hostname, @NonNull String code) {
         List<String> left = new ArrayList<>();
         if (Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first() != null) {
             left.add("app");
@@ -294,7 +294,8 @@ final class MovingApps {
         }
         try (Stream<Path> staged = Files.isDirectory(InstanceBackups.stagingRoot())
                 ? Files.list(InstanceBackups.stagingRoot()) : Stream.empty()) {
-            if (staged.anyMatch(path -> path.getFileName().toString().startsWith("move-"))) {
+            if (staged.anyMatch(path -> path.getFileName().toString().startsWith(
+                    AppMoveReceiver.stagingPrefixOf(code)))) {
                 left.add("staging");
             }
         } catch (IOException unreadable) {

@@ -6,6 +6,8 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
@@ -17,11 +19,13 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
@@ -30,7 +34,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,7 +52,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * a shared MySQL database is refused by name while the target engine holds its name or user unrecorded or it has
  * nowhere to be backed up, refused when such a name appears after the plan without anything being dropped, busy for
  * every other operation while its move holds it, and then backed up, landed, compared and switched, its old copy
- * dropped last; and the move's content fingerprint is never taken as empty, for every engine.
+ * dropped last; the same database carried to another server of the cluster (CarriedDatabases), refused there in
+ * its words, landed under its code and taken back; and the move's content fingerprint is never taken as empty.
  *
  * AIDEV-NOTE: the copy through real engines (a dedicated Mongo, there and back) is AppMoveWithDatabasesLiveTest's;
  * this class proves on fakes what that one cannot reach in its budget: the shared landing, with the real commands.
@@ -276,6 +285,172 @@ class DatabaseServerMovesTest {
         } finally {
             DockerClient.overrideLocalTransportForTest(null);
             daemon.close();
+        }
+    }
+
+    /**
+     * A shared MySQL database moving with its app to another server of the cluster: measured, held and dumped where it
+     * leaves, each refusal of the server it goes to asked in its words, landed there under its code, name, user and
+     * password and attached to the arriving app, landed again over the leftover a move away left there, taken back
+     * when its load does not compare, and deleted for good with the leftover it stayed with.
+     *
+     * AIDEV-NOTE: one install stands in for both servers (src and dst are two of its hosts); the copy the source keeps
+     * is renamed once dumped, as a second server would hold it under its own records.
+     */
+    @Test
+    void aSharedDatabaseMovesWithItsAppToAnotherServerAndBack() throws Exception {
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        DockerClient.overrideLocalTransportForTest(() -> daemon);
+        Path folder = Files.createTempDirectory("cd-move-");
+        try {
+            int src = HostFixtures.admittedDockerHost("cd-src", 16_384);
+            int dst = HostFixtures.admittedDockerHost("cd-dst", 16_384);
+            int empty = HostFixtures.admittedDockerHost("cd-empty", 16_384);
+            int srcEngine = engine("cd-my-src", src);
+            int dstEngine = engine("cd-my-dst", dst);
+            String srcHandle = EngineHandles.plantEngine(srcEngine, "cd-my-src", "mysql",
+                InstanceModel.STATUS_RUNNING, src);
+            String dstHandle = EngineHandles.plantEngine(dstEngine, "cd-my-dst", "mysql",
+                InstanceModel.STATUS_RUNNING, dst);
+            daemon.seedRunning(srcHandle);
+            daemon.seedRunning(dstHandle);
+            int databaseId = sharedDatabase("cd-shop", src, srcEngine, "shopdb", "shopuser");
+            String code = RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf(databaseId));
+            assertThat(code).as("its code").isNotNull();
+            int app = appRecord("cd-app", src);
+            Row appLink = link(app, databaseId);
+            Models.get(InstanceDatabaseModel.class).find().where(InstanceDatabaseModel.ID.eq(
+                appLink.get(InstanceDatabaseModel.ID))).assign(InstanceDatabaseModel.ENV_PREFIX, "SHOP").updateAll();
+            Row appRow = Models.get(InstanceModel.class).findById(app);
+            List<String> presence = MYSQL.logicalPresenceCommand("root", "shopdb", "shopuser");
+            List<String> fingerprint = MYSQL.fingerprintCommand("root", "shopdb");
+            daemon.answerCommand(srcHandle, MYSQL.sizeCommand("root", "shopdb"), 0, "4096\n", "");
+            daemon.answerCommand(null, fingerprint, 0, "hohenheim-fingerprint\nshopdb.orders 3 9f2c", "");
+            for (String handle : List.of(srcHandle, dstHandle)) {
+                daemon.answerCommand(handle, List.of("mysqldump", "--no-tablespaces", "--single-transaction", "-u",
+                    "root", "shopdb"), 0, "CREATE TABLE orders (id int);\n", "");
+            }
+            daemon.answerCommand(dstHandle, MYSQL.foreignOwnershipCommand("root", "shopdb", "shopuser"), 0, "0", "");
+
+            // 1. Where it leaves: measured by its own server, told to the other server without its password, then
+            //    dumped under its lease with the fingerprint it was dumped at.
+            CarriedDatabases.Outgoing outgoing = CarriedDatabases.outgoing(appRow);
+            assertThat(outgoing.bytes()).as("step 1: its size, as its server said it").isEqualTo(4096L);
+            List<Map<String, Object>> plan = outgoing.plan();
+            assertThat(List.of(plan.get(0).get("code"), plan.get(0).get("name"), plan.get(0).get("placement"),
+                    plan.get(0).get("db_user"), plan.get(0).get("env_prefix"), plan.get(0).containsKey("db_password")))
+                .as("step 1: the plan names it, with no password")
+                .containsExactly(code, "cd-shop", DatabaseModel.PLACEMENT_SHARED, "shopuser", "SHOP", false);
+            Map<String, Object> moved = new LinkedHashMap<>();
+            Map<String, Path> dumps = outgoing.holding(() -> outgoing.dump(folder, moved));
+            moved.put(CarriedDatabases.DATABASE_SERVER, "cd-my-dst");
+            List<Map<String, Object>> carried = CarriedDatabases.listed(moved.get(CarriedDatabases.DATABASES));
+            assertThat(List.of(carried.get(0).get("fingerprint"), carried.get(0).get("db_password"), dumps.size()))
+                .as("step 1: dumped once, with its fingerprint and its password inside the archive's part")
+                .containsExactly("hohenheim-fingerprint\nshopdb.orders 3 9f2c", PASSWORD, 1);
+            CarriedDatabases.Dumps fromArchive = file -> Files.copy(
+                dumps.get(BackupArchive.MOVED_PREFIX + file), folder.resolve("landing-" + file),
+                StandardCopyOption.REPLACE_EXISTING);
+
+            // 2. Where it lands, every refusal is asked before a ticket, each in its words.
+            assertRefusal(() -> CarriedDatabases.requireReceivable(plan, dst, null, null, "cd-app"),
+                "move_server_database_name_taken", "step 2: a server holding a database of its name");
+            assertThat(CarriedDatabases.leaveBehind(appRow)).as("step 2: the app leaves it behind where it was")
+                .containsExactly("cd-shop");
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId))
+                .assign(DatabaseModel.NAME, "cd-shop-left").updateAll();
+            assertRefusal(() -> CarriedDatabases.requireReceivable(plan, empty, null, null, "cd-app"),
+                "migrate_database_no_server", "step 2: a server without a shared MySQL server");
+            int second = engine("cd-my-dst2", dst);
+            assertRefusal(() -> CarriedDatabases.requireReceivable(plan, dst, null, null, "cd-app"),
+                "move_server_database_server_choice", "step 2: two shared MySQL servers, none named");
+            assertRefusal(() -> CarriedDatabases.requireReceivable(plan, dst, "cd-my-src", null, "cd-app"),
+                "migrate_database_server_elsewhere", "step 2: a shared server named that stands elsewhere");
+            int holder = sharedDatabase("cd-holder", dst, dstEngine, "shopdb", "holderuser");
+            assertRefusal(() -> CarriedDatabases.requireReceivable(plan, dst, "cd-my-dst", null, "cd-app"),
+                "database_logical_name_taken", "step 2: its logical name held by another database there");
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(holder)).delete();
+            daemon.answerCommand(dstHandle, presence, 0, "1 0", "");
+            assertRefusal(() -> CarriedDatabases.requireReceivable(plan, dst, "cd-my-dst", null, "cd-app"),
+                "migrate_database_name_unrecorded", "step 2: its name on that server's engine, recorded nowhere");
+            daemon.answerCommand(dstHandle, presence, 0, "0 0", "");
+            CarriedDatabases.requireReceivable(plan, dst, "cd-my-dst", null, "cd-app");
+
+            // 3. It lands before the arriving app starts: made, loaded, compared and attached, under what it had.
+            int arrival = appRecord("cd-arrival", dst);
+            CarriedDatabases.Landing landing = new CarriedDatabases.Landing();
+            CarriedDatabases.land(moved, fromArchive, arrival, dst, null, folder.resolve("aside"), landing);
+            List<Integer> landed = landing.made();
+            Row there = Models.get(DatabaseModel.class).findById(landed.get(0));
+            assertThat(List.of(String.valueOf((Object) there.get(DatabaseModel.NAME)),
+                    String.valueOf(RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf(landed.get(0)))),
+                    String.valueOf((Object) there.get(DatabaseModel.ENGINE_ID)),
+                    String.valueOf((Object) there.get(DatabaseModel.DB_USER)),
+                    String.valueOf((Object) there.get(DatabaseModel.DB_PASSWORD)),
+                    String.valueOf((Object) there.get(DatabaseModel.STATUS))))
+                .as("step 3: its name, code, user and password kept, on the chosen server, active")
+                .containsExactly("cd-shop", code, String.valueOf(dstEngine), "shopuser", PASSWORD,
+                    DatabaseModel.STATUS_ACTIVE);
+            Row arrived = Models.get(InstanceDatabaseModel.class).find()
+                .where(InstanceDatabaseModel.DATABASE_ID.eq(landed.get(0))).first();
+            assertThat(List.of(arrived.get(InstanceDatabaseModel.INSTANCE_ID),
+                    arrived.get(InstanceDatabaseModel.ENV_PREFIX)))
+                .as("step 3: attached to the arriving app under its prefix").containsExactly(arrival, "SHOP");
+            assertThat(daemon.execsOn(dstHandle)).extracting(execution -> execution.command().size() > 3
+                    && "hohenheim-restore".equals(execution.command().get(3)) ? List.of("restore")
+                    : execution.command())
+                .as("step 3: on that server: the probe, the create, the load, the fingerprint and the ownership")
+                .endsWith(presence, MYSQL.createLogicalCommand("root", "shopdb", "shopuser"), List.of("restore"),
+                    fingerprint, MYSQL.foreignOwnershipCommand("root", "shopdb", "shopuser"));
+
+            // 4. A move back lands over the leftover the move away left there: its database never blocks it, is set
+            //    aside (dumped, then dropped) for the landing and is gone once the landing succeeded.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(arrival))
+                .assign(InstanceModel.MOVE_TO, "cd-elsewhere").updateAll();
+            Row leftover = InstanceModel.SOFT_DELETE.trash(Models.get(InstanceModel.class).findById(arrival));
+            CarriedDatabases.requireReceivable(plan, dst, "cd-my-dst", leftover, "cd-app");
+            int again = appRecord("cd-again", dst);
+            CarriedDatabases.Landing landingAgain = new CarriedDatabases.Landing();
+            CarriedDatabases.land(moved, fromArchive, again, dst, leftover, folder.resolve("aside"), landingAgain);
+            List<Integer> landedAgain = landingAgain.made();
+            assertThat(List.of(Models.get(DatabaseModel.class).findById(landed.get(0)) == null,
+                    RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID, String.valueOf(landedAgain.get(0)))))
+                .as("step 4: the leftover's database deleted for good, the arrival's under the code").containsExactly(
+                    true, code);
+            assertThat(daemon.execsOn(dstHandle)).extracting(FakeDockerDaemon.Exec::command)
+                .as("step 4: the leftover's copy was dumped, then dropped with its data")
+                .contains(List.of("mysqldump", "--no-tablespaces", "--single-transaction", "-u", "root", "shopdb"),
+                    MYSQL.dropLogicalCommand("root", "shopdb", "shopuser", true));
+
+            // 5. A landing taken back removes what it made; one whose load does not compare takes itself back.
+            InstanceModel.SOFT_DELETE.trash(Models.get(InstanceModel.class).findById(again));
+            CarriedDatabases.takeBack(landedAgain);
+            assertThat(Models.get(DatabaseModel.class).findById(landedAgain.get(0))).as("step 5: taken back").isNull();
+            daemon.answerCommand(dstHandle, fingerprint, 0, "hohenheim-fingerprint\nshopdb.orders 2 0000", "");
+            int failing = appRecord("cd-failing", dst);
+            CarriedDatabases.Landing landingFailing = new CarriedDatabases.Landing();
+            assertThat(catchThrowable(() -> CarriedDatabases.land(moved, fromArchive, failing, dst, null,
+                folder.resolve("aside"), landingFailing))).as("step 5: a load that does not compare fails the landing")
+                .isInstanceOf(IOException.class).hasMessageContaining("fingerprint");
+            assertThat(List.of(landingFailing.made().isEmpty(),
+                    Models.get(DatabaseModel.class).findByName("cd-shop") == null))
+                .as("step 5: and leaves nothing made").containsExactly(true, true);
+
+            // 6. Where it left, the copy stays with the app in the trash until its delete for good removes it.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
+                .assign(InstanceModel.MOVE_TO, "cd-dst").updateAll();
+            Row trashedApp = InstanceModel.SOFT_DELETE.trash(Models.get(InstanceModel.class).findById(app));
+            assertThat(CarriedDatabases.purgeLeftBehind(trashedApp))
+                .as("step 6: the delete for good names it").containsExactly("cd-shop-left");
+            assertThat(Models.get(DatabaseModel.class).findById(databaseId)).as("step 6: and it is gone").isNull();
+            assertThat(daemon.execsOn(srcHandle)).extracting(FakeDockerDaemon.Exec::command)
+                .as("step 6: dropped with its data where it was")
+                .endsWith(MYSQL.dropLogicalCommand("root", "shopdb", "shopuser", true));
+            Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.ID.eq(second)).delete();
+        } finally {
+            DockerClient.overrideLocalTransportForTest(null);
+            daemon.close();
+            FileTrees.deleteQuietly(folder);
         }
     }
 

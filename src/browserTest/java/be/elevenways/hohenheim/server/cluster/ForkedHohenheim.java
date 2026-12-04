@@ -1064,8 +1064,8 @@ final class ForkedHohenheim implements AutoCloseable {
                 case "leftovers" -> "leftovers " + MovingApps.leftovers(words[1]);
                 // "owner ID": "owner <uid>" the app's folder was given here.
                 case "owner" -> "owner " + MovingApps.ownerOf(Integer.parseInt(words[1]));
-                // "left-of NAME HOSTNAME": what of the app is here (MovingApps.leftOf).
-                case "left-of" -> MovingApps.leftOf(words[1], words[2]);
+                // "left-of NAME HOSTNAME CODE": what of the app is here (MovingApps.leftOf).
+                case "left-of" -> MovingApps.leftOf(words[1], words[2], words[3]);
                 // "break-parts on|off": from "on", a transfer here breaks once its first part arrived.
                 case "break-parts" -> {
                     AppMoveReceiver.checkpointPart = "on".equals(words[1]) ? transfer -> {
@@ -1185,17 +1185,22 @@ final class ForkedHohenheim implements AutoCloseable {
                     yield "cert-names " + (certificate == null ? "none"
                         : String.join(",", CertificateCoverage.namesOf(certificate)));
                 }
-                // "attach-database ID NAME": the app uses a new database of that name here.
+                // "attach-database ID NAME [STATUS]": the app uses the database of that name here, made active (or of
+                // that status) when there is none yet.
                 case "attach-database" -> {
-                    Row database = Models.get(DatabaseModel.class).createEmptyRow();
-                    database.set(DatabaseModel.NAME, words[2]);
-                    database.set(DatabaseModel.ENGINE, "postgres");
-                    database.set(DatabaseModel.DB_USER, "appuser");
-                    database.set(DatabaseModel.DB_PASSWORD, "s3cret");
-                    database.set(DatabaseModel.DB_NAME, "appdb");
-                    database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
-                    database.set(DatabaseModel.HOST_ID, HostModel.localHostId());
-                    Models.get(DatabaseModel.class).save(database);
+                    Row database = Models.get(DatabaseModel.class).find().noCache()
+                        .where(DatabaseModel.NAME.eq(words[2])).first();
+                    if (database == null) {
+                        database = Models.get(DatabaseModel.class).createEmptyRow();
+                        database.set(DatabaseModel.NAME, words[2]);
+                        database.set(DatabaseModel.ENGINE, "postgres");
+                        database.set(DatabaseModel.DB_USER, "appuser");
+                        database.set(DatabaseModel.DB_PASSWORD, "s3cret");
+                        database.set(DatabaseModel.DB_NAME, "appdb");
+                        database.set(DatabaseModel.STATUS, words.length > 3 ? words[3] : DatabaseModel.STATUS_ACTIVE);
+                        database.set(DatabaseModel.HOST_ID, HostModel.localHostId());
+                        Models.get(DatabaseModel.class).save(database);
+                    }
                     Row link = Models.get(InstanceDatabaseModel.class).createEmptyRow();
                     link.set(InstanceDatabaseModel.INSTANCE_ID, Integer.parseInt(words[1]));
                     link.set(InstanceDatabaseModel.DATABASE_ID, database.get(DatabaseModel.ID));

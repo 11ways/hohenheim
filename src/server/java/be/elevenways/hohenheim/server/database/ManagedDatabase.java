@@ -999,6 +999,33 @@ public class ManagedDatabase {
         }
 
         /**
+         * The command printing how many bytes one database holds, as the engine itself counts them: Postgres's
+         * {@code pg_database_size}, MySQL's data and index length of its tables, Mongo's data and index size
+         * ({@code dbStats}), Redis's used memory; a move between servers judges its room by it before anything stops.
+         *
+         * AIDEV-NOTE: an estimate of the dump, never its size: a dump of compressed or fragmented data differs. Each
+         * script prints the one number or fails; runs with {@link #fingerprintEnv}.
+         */
+        public List<String> sizeCommand(String rootUser, String database) {
+            return switch (this) {
+                case MONGO -> {
+                    requireLogical(rootUser, database, rootUser);
+                    yield List.of("sh", "-c", MONGO_SIZE_SCRIPT, "hohenheim-size", String.valueOf(port), rootUser,
+                        database);
+                }
+                case MYSQL -> {
+                    requireLogical(rootUser, database, rootUser);
+                    yield List.of("sh", "-c", MYSQL_SIZE_SCRIPT, "hohenheim-size", rootUser, database);
+                }
+                case POSTGRES -> {
+                    requireLogical(rootUser, database, rootUser);
+                    yield List.of("sh", "-c", POSTGRES_SIZE_SCRIPT, "hohenheim-size", rootUser, database);
+                }
+                case REDIS -> List.of("sh", "-c", REDIS_SIZE_SCRIPT, "hohenheim-size", String.valueOf(port));
+            };
+        }
+
+        /**
          * The command printing how many objects one logical database holds, or {@code absent} when it does not exist:
          * relations, routines, types, schemas, large objects, extensions, event triggers, foreign servers and
          * publications (Postgres), tables, views, routines, events and triggers (MySQL), collections (Mongo, where a
@@ -1453,6 +1480,39 @@ public class ManagedDatabase {
             + "case \"$out\" in *'# Keyspace'*) ;; *) printf '%s\\n' \"$out\" >&2; exit 1 ;; esac\n"
             + "echo hohenheim-fingerprint\n"
             + "printf '%s\\n' \"$out\" | tr -d '\\r' | sed -n 's/^\\(db[0-9]*\\):keys=\\([0-9]*\\),.*/\\1 keys=\\2/p'";
+
+        /** sh -c body; $1 port, $2 root user, $3 database. Prints the database's data and index bytes. */
+        static final String MONGO_SIZE_SCRIPT = mongoRootScript(
+            "var s = db.getSiblingDB('$3').runCommand({dbStats: 1});"
+                + " if (!s || s.ok != 1) {"
+                + " throw new Error('hohenheim: dbStats failed: ' + (s && (s.errmsg || s.code))); }"
+                + " " + mongoAnswer("Math.round(Number(s.dataSize) + Number(s.indexSize))"));
+
+        /**
+         * sh -c body; $1 root user, $2 database. Analyzes each base table, then prints the data and index bytes of the
+         * database's tables.
+         *
+         * AIDEV-NOTE: information_schema's data_length is the table's last statistics, which MySQL 8 caches for a day
+         * and InnoDB refreshes in the background: unanalyzed, a table just loaded answered one 16 KiB page. ANALYZE
+         * TABLE refreshes both and reads no row. The table names are built and quoted in SQL and reach the second
+         * client as data on stdin, as in the fingerprint script.
+         */
+        static final String MYSQL_SIZE_SCRIPT = "set -e; stmts=$(mysql -u \"$1\" -N -B -r -e \"SELECT"
+            + " CONCAT('ANALYZE TABLE \\`', REPLACE(table_schema, '\\`', '\\`\\`'), '\\`.\\`', REPLACE(table_name,"
+            + " '\\`', '\\`\\`'), '\\`;') FROM information_schema.tables WHERE table_schema = '$2' AND"
+            + " table_type = 'BASE TABLE'\"); if [ -n \"$stmts\" ]; then printf '%s\\n' \"$stmts\" | mysql -u \"$1\""
+            + " -N -B >/dev/null; fi; exec mysql -u \"$1\" -N -B -e \"SELECT COALESCE(SUM(data_length"
+            + " + index_length), 0) FROM information_schema.tables WHERE table_schema = '$2'\"";
+
+        /** sh -c body; $1 root user, $2 database. Prints the database's size in bytes. */
+        static final String POSTGRES_SIZE_SCRIPT = "exec psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -tAc"
+            + " \"SELECT pg_database_size('$2')\"";
+
+        /** sh -c body; $1 port; REDISCLI_AUTH via env. Prints the server's used memory in bytes. */
+        static final String REDIS_SIZE_SCRIPT = "out=$(redis-cli -p \"$1\" --no-auth-warning INFO memory 2>&1)"
+            + " || { printf '%s\\n' \"$out\" >&2; exit 1; }\n"
+            + "case \"$out\" in *'used_memory:'*) ;; *) printf '%s\\n' \"$out\" >&2; exit 1 ;; esac\n"
+            + "printf '%s\\n' \"$out\" | tr -d '\\r' | sed -n 's/^used_memory:\\([0-9]*\\)$/\\1/p'";
 
         /**
          * {@code sh -c} body: $1 = port, $2 = user; picks whichever shell the image has and prints the ping's ok, only

@@ -118,18 +118,26 @@ public final class DatabaseServerMoves {
             for (Landing landing : this.landings) {
                 ids.add(landing.databaseId());
             }
-            ids.sort(Comparator.naturalOrder());
-            return holdingFrom(ids, 0, work);
+            return holdingAll(ids, work);
         }
+    }
 
-        private static <T> T holdingFrom(@NonNull List<Integer> ids, int at, @NonNull Held<T> work)
-                throws IOException {
-            if (at == ids.size()) {
-                return work.run();
-            }
-            return DatabaseContentLock.exclusive(ids.get(at), InstanceOperationLock.Contention.REFUSE,
-                () -> holdingFrom(ids, at + 1, work));
+    /**
+     * Runs {@code work} holding the content lease of every one of these databases, taken in id order and refused at
+     * once ({@code database_busy}) while a dump, restore or provisioning of one runs.
+     */
+    static <T> T holdingAll(@NonNull List<Integer> databaseIds, @NonNull Held<T> work) throws IOException {
+        List<Integer> ids = new ArrayList<>(databaseIds);
+        ids.sort(Comparator.naturalOrder());
+        return holdingFrom(ids, 0, work);
+    }
+
+    private static <T> T holdingFrom(@NonNull List<Integer> ids, int at, @NonNull Held<T> work) throws IOException {
+        if (at == ids.size()) {
+            return work.run();
         }
+        return DatabaseContentLock.exclusive(ids.get(at), InstanceOperationLock.Contention.REFUSE,
+            () -> holdingFrom(ids, at + 1, work));
     }
 
     /** The credential generation each database was copied with, compared before the old copy of the app goes. */
@@ -204,10 +212,10 @@ public final class DatabaseServerMoves {
         }
     }
 
-    /** A refusal of the plan, carried out of the walk. */
-    private static final class Refused extends Exception {
+    /** A refusal of the plan, carried out of the walk; the move between servers reads its words too. */
+    static final class Refused extends Exception {
 
-        private final @NonNull Microcopy words;
+        final @NonNull Microcopy words;
 
         Refused(@NonNull Microcopy words) {
             super(null, null, false, false);
@@ -229,7 +237,14 @@ public final class DatabaseServerMoves {
         }
         List<Row> databases = InstanceDatabaseLinks.databasesOf(app);
         if (named != null) {
-            requireNamedFits(named, databases, appName, serverId);
+            List<String> sharedKinds = new ArrayList<>();
+            for (Row database : databases) {
+                if (DatabaseModel.isShared(database)
+                        && HostModel.canonicalHostId(database.get(DatabaseModel.HOST_ID)) != serverId) {
+                    sharedKinds.add(ManagedDatabase.engineOf(database).token());
+                }
+            }
+            requireNamedFits(named, sharedKinds, appName);
         }
         int owner = ApplicationReleases.linkOwnerOf(app);
         List<Landing> landings = new ArrayList<>();
@@ -239,31 +254,8 @@ public final class DatabaseServerMoves {
                 continue;   // already where the app goes
             }
             String shown = shownName(database);
-            Integer unsettled = database.get(DatabaseModel.MOVE_SERVER_ID);
-            if (unsettled != null) {
-                throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_unsettled")
-                    .withArg("database", shown).withArg("server", HostModel.nameOf(unsettled)));
-            }
-            List<String> others = new ArrayList<>();
-            for (Row user : InstanceDatabaseLinks.liveInstances(databaseId)) {
-                if (!Objects.equals(user.get(InstanceModel.ID), owner)) {
-                    others.add(InstanceModel.nameOf(user));
-                }
-            }
-            if (!others.isEmpty()) {
-                throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_attached")
-                    .withArg("name", appName).withArg("database", shown).withArg("others", String.join(", ", others)));
-            }
-            if (!DatabaseModel.STATUS_ACTIVE.equals(database.get(DatabaseModel.STATUS))) {
-                throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_not_active")
-                    .withArg("database", shown)
-                    .withArg("status", String.valueOf((Object) database.get(DatabaseModel.STATUS))));
-            }
+            requireLeavable(database, owner, appName);
             ManagedDatabase.Engine engine = ManagedDatabase.engineOf(database);
-            if (engine.restoresByRestart() && Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL))) {
-                throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_ephemeral")
-                    .withArg("database", shown).withArg("engine", engine.token()));
-            }
             if (!DatabaseModel.isShared(database)) {
                 EngineHost landing = EngineHost.dedicated(database).onServer(serverId);
                 if (DatabaseInstances.ownedOn(landing) != null) {
@@ -271,27 +263,21 @@ public final class DatabaseServerMoves {
                     throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_unsettled")
                         .withArg("database", shown).withArg("server", server));
                 }
-                Microcopy room = InstancePlacement.createRefusalOn(serverId, databaseKind(), InstanceQuota.creationBucket(),
-                    DatabaseInstances.desiredSettings(landing), false);
-                if (room != null) {
-                    throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_room")
-                        .withArg("database", shown).withArg("server", server).withArg("reason", room));
-                }
+                requireDedicatedRoom(landing, shown, server);
                 requireBackupTarget(database, shown);
                 landings.add(new Landing(databaseId, null));
                 continue;
             }
-            if (DatabaseInstances.holdOldEngines(List.of(database)).get(0)) {
-                throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_old_engine")
-                    .withArg("database", shown));
-            }
-            Row chosen = sharedServerFor(database, engine, serverId, named, shown, mayStillName);
+            requireOldEngineGone(database, shown);
+            Row chosen = sharedServerFor(engine, serverId, named, shown, mayStillName,
+                "migrate_database_server_choice");
             if (chosen == null) {
                 continue;   // the survey's "several, none named yet": the form names it
             }
             int chosenId = chosen.get(DatabaseEngineModel.ID);
             requireFreeOn(chosen, database);
-            requireUnrecordedAbsent(chosen, database, shown, server);
+            requireUnrecordedAbsent(chosen, database.get(DatabaseModel.DB_NAME), database.get(DatabaseModel.DB_USER),
+                shown, server);
             requireBackupTarget(database, shown);
             landings.add(new Landing(databaseId, chosenId));
         }
@@ -299,18 +285,71 @@ public final class DatabaseServerMoves {
     }
 
     /**
+     * The refusals of a database that cannot leave its server with its app, asked where it lives: a move of it
+     * unsettled, another live app using it, a status other than active, an ephemeral engine whose restore needs a
+     * restart it does not survive.
+     *
+     * @param owner the app that owns its links ({@link ApplicationReleases#linkOwnerOf})
+     */
+    static void requireLeavable(@NonNull Row database, int owner, @NonNull String appName) throws Refused {
+        String shown = shownName(database);
+        Integer unsettled = database.get(DatabaseModel.MOVE_SERVER_ID);
+        if (unsettled != null) {
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_unsettled")
+                .withArg("database", shown).withArg("server", HostModel.nameOf(unsettled)));
+        }
+        List<String> others = new ArrayList<>();
+        for (Row user : InstanceDatabaseLinks.liveInstances(database.get(DatabaseModel.ID))) {
+            if (!Objects.equals(user.get(InstanceModel.ID), owner)) {
+                others.add(InstanceModel.nameOf(user));
+            }
+        }
+        if (!others.isEmpty()) {
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_attached")
+                .withArg("name", appName).withArg("database", shown).withArg("others", String.join(", ", others)));
+        }
+        if (!DatabaseModel.STATUS_ACTIVE.equals(database.get(DatabaseModel.STATUS))) {
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_not_active")
+                .withArg("database", shown)
+                .withArg("status", String.valueOf((Object) database.get(DatabaseModel.STATUS))));
+        }
+        ManagedDatabase.Engine engine = ManagedDatabase.engineOf(database);
+        if (engine.restoresByRestart() && Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL))) {
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_ephemeral")
+                .withArg("database", shown).withArg("engine", engine.token()));
+        }
+    }
+
+    /** Refuses a shared database still holding the dedicated engine a move onto its shared server left. */
+    static void requireOldEngineGone(@NonNull Row database, @NonNull String shown) throws Refused {
+        if (DatabaseInstances.holdOldEngines(List.of(database)).get(0)) {
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_old_engine")
+                .withArg("database", shown));
+        }
+    }
+
+    /** Refuses a dedicated engine the landing server has no room for, in the room check's own words. */
+    static void requireDedicatedRoom(@NonNull EngineHost landing, @NonNull String shown, @NonNull String server)
+            throws Refused {
+        Microcopy room = InstancePlacement.createRefusalOn(landing.serverId(), databaseKind(),
+            InstanceQuota.creationBucket(), DatabaseInstances.desiredSettings(landing), false);
+        if (room != null) {
+            throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_room")
+                .withArg("database", shown).withArg("server", server).withArg("reason", room));
+        }
+    }
+
+    /**
      * Refuses a named shared database server that none of the app's moving shared databases is of: a name the move
      * would otherwise pass over in silence.
+     *
+     * @param sharedKinds the engine tokens of the app's shared databases that move
      */
-    private static void requireNamedFits(@NonNull Row named, @NonNull List<Row> databases, @NonNull String appName,
-                                         int serverId) throws Refused {
+    static void requireNamedFits(@NonNull Row named, @NonNull List<String> sharedKinds, @NonNull String appName)
+            throws Refused {
         Object kind = named.get(DatabaseEngineModel.ENGINE);
-        for (Row database : databases) {
-            if (DatabaseModel.isShared(database)
-                    && HostModel.canonicalHostId(database.get(DatabaseModel.HOST_ID)) != serverId
-                    && ManagedDatabase.engineOf(database).token().equals(kind)) {
-                return;
-            }
+        if (sharedKinds.contains(String.valueOf(kind))) {
+            return;
         }
         throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_server_kind")
             .withArg("engine", String.valueOf((Object) named.get(DatabaseEngineModel.NAME)))
@@ -318,7 +357,7 @@ public final class DatabaseServerMoves {
     }
 
     /** The database container kind every dedicated engine is an instance of. */
-    private static @NonNull InstanceKindHandler databaseKind() {
+    static @NonNull InstanceKindHandler databaseKind() {
         return Objects.requireNonNull(InstanceKinds.getHandler(DatabaseContainerKind.ID.toString()),
             "the database container kind");
     }
@@ -327,11 +366,12 @@ public final class DatabaseServerMoves {
      * The shared database server of the database's kind on the target: the named one when it is of that kind, else the
      * only one there.
      *
+     * @param several the words of the refusal for several there and none named, which say where the caller names one
      * @return null only when several stand there, none is named and {@code mayStillName}
      */
-    private static @Nullable Row sharedServerFor(@NonNull Row database, ManagedDatabase.@NonNull Engine engine,
-                                                 int serverId, @Nullable Row named, @NonNull String shown,
-                                                 boolean mayStillName) throws Refused {
+    static @Nullable Row sharedServerFor(ManagedDatabase.@NonNull Engine engine,
+                                         int serverId, @Nullable Row named, @NonNull String shown,
+                                         boolean mayStillName, @NonNull String several) throws Refused {
         if (named != null && engine.token().equals(named.get(DatabaseEngineModel.ENGINE))) {
             return named;
         }
@@ -354,7 +394,7 @@ public final class DatabaseServerMoves {
         for (Row candidate : candidates) {
             names.add(String.valueOf((Object) candidate.get(DatabaseEngineModel.NAME)));
         }
-        throw new Refused(HohenheimMicrocopy.VIOLATIONS.of("migrate_database_server_choice")
+        throw new Refused(HohenheimMicrocopy.VIOLATIONS.of(several)
             .withArg("database", shown).withArg("engine", engine.token()).withArg("server", server)
             .withArg("servers", String.join(", ", names)));
     }
@@ -373,11 +413,9 @@ public final class DatabaseServerMoves {
      * Refuses a database or user of the record's names that the landing server's ENGINE holds and no record describes,
      * asked of the engine itself; an engine that cannot answer refuses too.
      */
-    private void requireUnrecordedAbsent(@NonNull Row engine, @NonNull Row database, @NonNull String shown,
-                                         @NonNull String server) throws Refused {
+    void requireUnrecordedAbsent(@NonNull Row engine, @NonNull String name, @NonNull String user,
+                                 @NonNull String shown, @NonNull String server) throws Refused {
         EngineHost host = EngineHost.ofEngine(engine);
-        String name = database.get(DatabaseModel.DB_NAME);
-        String user = database.get(DatabaseModel.DB_USER);
         DatabaseService.Presence presence;
         try {
             String handle = DatabaseInstances.handleOf(host);
@@ -407,7 +445,7 @@ public final class DatabaseServerMoves {
         }
     }
 
-    private static @NonNull String shownName(@NonNull Row database) {
+    static @NonNull String shownName(@NonNull Row database) {
         return Objects.requireNonNullElse(TenantDatabases.shownName(database),
             String.valueOf((Object) database.get(DatabaseModel.NAME)));
     }

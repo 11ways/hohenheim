@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.mcp.HohenheimDataTools;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -250,7 +251,8 @@ final class AppMoveOrders {
         }
         Target target = order.target();
         Map<String, Object> receive = new LinkedHashMap<>();
-        for (String trusted : List.of("settings", "declares_volumes", "folder_bytes", "runtime_image", "half")) {
+        for (String trusted : List.of("settings", "declares_volumes", "folder_bytes", "runtime_image", "half",
+                CarriedDatabases.DATABASES, CarriedDatabases.DATABASE_BYTES, CarriedDatabases.DATABASE_SERVER)) {
             receive.put(trusted, plan.get(trusted));
         }
         receive.put("op", "receive");

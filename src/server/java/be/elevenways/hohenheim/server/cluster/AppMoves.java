@@ -13,7 +13,7 @@ import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
-import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
+import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.instance.AppLinks;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
@@ -281,6 +281,7 @@ public final class AppMoves {
                 Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(settled.answer());
                 List<String> moved = MovedSites.hostnames(MovedSites.carry(appId));
                 MovedSites.retire(appId, new LinkedHashSet<>(moved), null);
+                CarriedDatabases.leaveBehind(app);
                 instances.destroy(appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(appId);
                 Blast.log("MOVE:", name, "runs on", target, "now; it was taken out of service here. Its addresses:",
@@ -329,6 +330,7 @@ public final class AppMoves {
         private @Nullable String statusBefore;
         private @Nullable String transfer;
         private @Nullable String address;
+        private CarriedDatabases.Outgoing databases;
 
         private Run(OperationCall<Row, InstanceOperations.MoveToServerInput> call, InstanceService instances,
                     int appId, String server) {
@@ -351,6 +353,25 @@ public final class AppMoves {
                     .withArg("master", String.valueOf((Object) this.master.get(LinkedServerModel.NAME))));
             }
             requireMovable();
+            // The databases it takes along are refused and measured first, then held until it is out of service here.
+            try {
+                this.databases = CarriedDatabases.outgoing(this.app);
+            } catch (Violations refusal) {
+                throw refused(refusal.all().get(0).message());
+            }
+            try {
+                this.databases.holding(() -> {
+                    this.moveHeld(name);
+                    return null;
+                });
+            } catch (IOException failed) {
+                throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
+                    .withArg("reason", HohenheimViolations.reasonOf(failed)));
+            }
+        }
+
+        /** The move under its databases' leases: ordered there, carried over, landed, and retired here. */
+        private void moveHeld(@NonNull String name) {
             if (this.master == null) {
                 AppMoveOrders.Ordered own = AppMoveOrders.own(this.appId, this.server, this.access);
                 if (own.refusal() != null) {
@@ -360,16 +381,27 @@ public final class AppMoves {
             }
             Map<String, Object> sites = MovedSites.carry(this.appId);
             MoveKeys.Half half = MoveKeys.half();
+            long folderBytes = Objects.requireNonNullElse(InstanceVolumes.usedBytesAll(this.appId,
+                HostModel.canonicalNameOf(this.app.get(InstanceModel.HOST_ID))), 0L);
             Map<String, Object> plan = new LinkedHashMap<>();
             plan.put("server", this.server);
             plan.put("code", this.code);
             plan.put("settings", InstanceModel.settingsOf(this.app));
             plan.put("declares_volumes", InstanceVolumes.declaresAny(this.appId));
-            plan.put("folder_bytes", Objects.requireNonNullElse(InstanceVolumes.usedBytesAll(this.appId,
-                HostModel.canonicalNameOf(this.app.get(InstanceModel.HOST_ID))), 0L));
+            plan.put("folder_bytes", folderBytes);
             plan.put("runtime_image", InstanceBackups.runtimeImageOf(this.app));
             plan.put("half", half.wire());
-            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checked"));
+            plan.put(CarriedDatabases.DATABASES, this.databases.plan());
+            plan.put(CarriedDatabases.DATABASE_BYTES, this.databases.bytes());
+            plan.put(CarriedDatabases.DATABASE_SERVER, databaseServer());
+            if (this.databases.isEmpty()) {
+                this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checked"));
+            } else {
+                // The dumps are written here beside the app's folders before the archive packs them all.
+                AppMoveReceiver.requireStagingRoom(Math.addExact(folderBytes, this.databases.bytes()));
+                this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checked_databases")
+                    .withArg("size", this.databases.bytes()));
+            }
 
             // -- the master orders the other server, which checks the app may land there and mints its ticket -----
             Map<String, Object> ticket = askMaster("ticket", plan);
@@ -428,8 +460,13 @@ public final class AppMoves {
                 Map<String, Object> moved = new LinkedHashMap<>();
                 moved.put("code", this.code);
                 moved.put("sites", sites);
-                new InstanceBackups().captureForMove(this.appId, (manifest, files) ->
-                    BackupArchive.create(manifest.withMoved(moved), files, archive, keys.archive(ticket)));
+                moved.put(CarriedDatabases.DATABASE_SERVER, databaseServer());
+                Map<String, Path> dumps = this.databases.dump(folder.resolve("databases"), moved);
+                new InstanceBackups().captureForMove(this.appId, (manifest, files) -> {
+                    Map<String, Path> carried = new LinkedHashMap<>(files);
+                    carried.putAll(dumps);
+                    BackupArchive.create(manifest.withMoved(moved), carried, archive, keys.archive(ticket));
+                });
                 long size = Files.size(archive);
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_archived")
                     .withArg("size", size));
@@ -595,10 +632,16 @@ public final class AppMoves {
                     outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_certificate_kept")
                         .withArg("certificate", kept));
                 }
+                List<String> databasesKept = CarriedDatabases.leaveBehind(this.app);
                 this.instances.destroy(this.appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(this.appId);
                 outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_source_trashed")
                     .withArg("code", this.code).withArg("server", LinkedServers.ownName()));
+                if (!databasesKept.isEmpty()) {
+                    outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_databases_kept")
+                        .withArg("databases", String.join(", ", databasesKept))
+                        .withArg("server", LinkedServers.ownName()));
+                }
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_retired")
                     .withArg("server", LinkedServers.ownName()));
             } catch (RuntimeException failed) {
@@ -670,11 +713,12 @@ public final class AppMoves {
             if (AppLinks.isLinked(this.appId)) {
                 throw HohenheimViolations.instanceRefusal("migrate_app_linked", this.app, null);
             }
-            if (!InstanceDatabaseNetworks.attachedDatabaseHosts(this.app).isEmpty()) {
-                // Refused, as the other server's refusals are, before anything stops.
-                throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_database")
-                    .withArg("name", String.valueOf((Object) this.app.get(InstanceModel.NAME))));
-            }
+        }
+
+        /** @return the shared database server the caller named on the other server, null for none */
+        private @Nullable String databaseServer() {
+            String named = this.call.input() == null ? null : this.call.input().database_server();
+            return named == null || named.isBlank() ? null : named.trim();
         }
 
         /**

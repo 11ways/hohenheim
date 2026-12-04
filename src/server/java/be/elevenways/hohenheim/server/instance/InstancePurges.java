@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.BuildHookModel;
@@ -14,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
+import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.SubjectArity;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -21,12 +23,14 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.LifecycleMetadata;
 import be.elevenways.zenit.server.operation.ModelLifecycleOperations;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationTold;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.io.IOException;
 import java.util.List;
 
 /**
@@ -61,6 +65,14 @@ public final class InstancePurges {
 
     private static void purge(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
         int id = app.get(InstanceModel.ID);
+        // The databases a move to another server left with it go first: a delete for good removes them with it.
+        List<String> databases;
+        try {
+            databases = CarriedDatabases.purgeLeftBehind(app);
+        } catch (IOException kept) {
+            throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_databases_not_purged")
+                .withArg("reason", HohenheimViolations.reasonOf(kept)));
+        }
         List<String> backups = InstanceOperationHandlers.backupKeys(id);
         InstanceSnapshots snapshots = new InstanceSnapshots();
         for (Row snapshot : Models.get(InstanceSnapshotModel.class).find()
@@ -88,6 +100,10 @@ public final class InstancePurges {
         }
         OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("purged_for_good").withArg("count", removed.size())
             .withArg("folders", String.join(", ", removed)));
+        if (!databases.isEmpty()) {
+            OperationTold.tell(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_databases_purged")
+                .withArg("databases", String.join(", ", databases)));
+        }
         InstanceOperationHandlers.tellBackupsKept(backups, call.access());
     }
 }

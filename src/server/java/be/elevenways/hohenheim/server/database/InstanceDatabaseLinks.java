@@ -400,21 +400,31 @@ public final class InstanceDatabaseLinks {
     }
 
     /**
-     * Drop every attachment of one instance and remove its link networks.
+     * Drop every attachment of one instance and remove its link networks; an app a move to another server takes out of
+     * service keeps its attachments, so its databases stay with it in the trash.
      *
      * AIDEV-NOTE: called EXPLICITLY from {@code InstanceService.destroy}, because destroy
      * SOFT-deletes the instance row and a soft delete fires no remove hooks -- the
      * {@code GameDomains.deleteForInstance} precedent. Without this the rows would keep a
      * destroyed workload named in the database's in-use refusal forever, so the tenant
      * could never destroy the database either.
+     *
+     * AIDEV-NOTE: the kept links of an app that moved away (its record names where it went, InstanceModel.MOVE_TO)
+     * are what ties its databases to its leftover in the trash: its delete for good removes them
+     * (CarriedDatabases.purgeLeftBehind), a move back over it replaces them. A trashed workload is never named in the
+     * in-use refusal, so they never keep a database from its own delete.
      */
     public static void deleteForInstance(int instanceId) {
         InstanceDatabaseModel links = Models.get(InstanceDatabaseModel.class);
+        Row instance = Models.get(InstanceModel.class).find().withTrashed().noCache()
+            .where(InstanceModel.ID.eq(instanceId)).first();
         // AIDEV-NOTE: NO "no rows, nothing to do" shortcut. An instance whose links were
         // detached earlier still owns their link NETWORKS at the daemon if any detach
         // sweep ever failed, and skipping the sweep here was the last moment in the
         // record's life anything would have reclaimed them.
-        links.find().where(InstanceDatabaseModel.INSTANCE_ID.eq(instanceId)).delete();
+        if (instance == null || instance.get(InstanceModel.MOVE_TO) == null) {
+            links.find().where(InstanceDatabaseModel.INSTANCE_ID.eq(instanceId)).delete();
+        }
         // Rows gone first, then the daemon: the sweep reads the rows to decide what
         // survives, and the container is already destroyed by the time this runs.
         InstanceDatabaseNetworks.sweepFor(instanceId, true);
