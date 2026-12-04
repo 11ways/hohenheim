@@ -245,6 +245,10 @@ public final class InstanceService {
      * permissive classification. The word survives only where the deploy is RECORDED.
      */
     public @NonNull InstanceStatus deploy(int instanceId, @NonNull DeployTrigger trigger) {
+        // Before the claim on purpose: a move starting after this check holds the claim (MoveWork.waitsOut).
+        if (MoveWork.waitsOut(liveRow(instanceId), trigger)) {
+            return liveStatus(instanceId);
+        }
         return operation(instanceId, () -> deployNow(instanceId, trigger, Bring.RENEW));
     }
 
@@ -262,6 +266,10 @@ public final class InstanceService {
      * @throws Violations naming why it did not start; the workspace is then left down
      */
     public @NonNull InstanceStatus start(int instanceId, @NonNull DeployTrigger trigger) {
+        // The system's own start of an app in a move waits it out, before the claim the move holds is asked.
+        if (MoveWork.waitsOut(liveRow(instanceId), trigger)) {
+            return liveStatus(instanceId);
+        }
         return operation(instanceId, () -> {
             Row row = liveRow(instanceId);
             // An app in a move starts only as that move's step (the landing's first start).
@@ -1697,8 +1705,13 @@ public final class InstanceService {
      * {@link #restart(int, DeployTrigger)}, its deploy half bringing the workload up as {@code bring} says: a
      * restart that must run the workload anew (a container following its app's new version) is {@link Bring#RENEW},
      * refused before its halt for an app whose named volumes are not moved.
+     *
+     * @return false when the system's own restart waited out the app's move ({@link MoveWork#waitsOut}): nothing ran
      */
-    public void restart(int instanceId, @NonNull DeployTrigger trigger, @NonNull Bring bring) {
+    public boolean restart(int instanceId, @NonNull DeployTrigger trigger, @NonNull Bring bring) {
+        if (MoveWork.waitsOut(liveRow(instanceId), trigger)) {
+            return false;
+        }
         // ONE hold across both halves: another operation must not land between the stop
         // and the start and find the workload down for a reason nobody recorded.
         operation(instanceId, () -> {
@@ -1713,6 +1726,7 @@ public final class InstanceService {
             }
             return null;
         });
+        return true;
     }
 
     /**
@@ -1722,6 +1736,10 @@ public final class InstanceService {
      * @throws Violations the deploy's refusal, or the daemon's refusal of the in-place update in its words
      */
     public void applyCeilings(int instanceId) {
+        // Its deploy is the system's: an app in a move converges its stored ceilings at its next start.
+        if (MoveWork.waitsOut(liveRow(instanceId), DeployTrigger.SYSTEM)) {
+            return;
+        }
         operation(instanceId, () -> {
             Resolved resolved = resolve(instanceId);
             // Stopped between the save's commit and this apply: the next start converges the stored ceilings.

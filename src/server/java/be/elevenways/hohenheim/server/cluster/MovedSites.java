@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
@@ -17,6 +19,7 @@ import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
@@ -34,6 +37,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * What a move between servers carries of an app beside the app itself: the sites that serve it, their addresses and
@@ -58,6 +62,24 @@ final class MovedSites {
         SiteDomainModel.SITE_ID.getName(), SiteDomainModel.CERTIFICATE_ID.getName());
 
     private static final Set<String> CERTIFICATE_KEPT_HERE = Set.of("id", "created_at", "updated_at", "deleted_at");
+
+    private static final MoveWork.Coded SITES = new MoveWork.Coded(SiteModel.CODE, Models.get(SiteModel.class),
+        MovedSites::siteInTrash, site -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holder_site")
+            .withArg("name", String.valueOf((Object) site.get(SiteModel.NAME))));
+
+    private static final MoveWork.Coded ADDRESSES = new MoveWork.Coded(SiteDomainModel.CODE,
+        Models.get(SiteDomainModel.class), domain -> {
+            Row site = Models.get(SiteModel.class).find().withTrashed().noCache()
+                .where(SiteModel.ID.eq(domain.get(SiteDomainModel.SITE_ID))).first();
+            return site == null || siteInTrash(site);
+        }, domain -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holder_address")
+            .withArg("name", String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME))));
+
+    /** A certificate has no trash: a retired one is deleted for good, and only a gone one's code is taken. */
+    private static final MoveWork.Coded CERTIFICATES = new MoveWork.Coded(CertificateModel.CODE,
+        Models.get(CertificateModel.class), certificate -> false, certificate -> HohenheimMicrocopy.INSTANCE_MIGRATE
+            .of("move_server_holder_certificate").withArg("name", String.valueOf((Object) certificate.get(
+                CertificateModel.NICE_NAME))));
 
     private MovedSites() {
     }
@@ -132,27 +154,32 @@ final class MovedSites {
      * leaves the other server; the caller's transaction takes all of it back on a failure.
      *
      * @param leftoverId what an earlier move away left of this app in the trash here, null for none: its sites give
-     *                   up their slugs to the ones landing, inside the same transaction
+     *                   up their slugs to the ones landing, and it and its sites, addresses and certificates the codes
+     *                   they still hold (MoveWork.adoptCode), inside the same transaction
      * @return the names of the sites that landed without their access list or login
+     * @throws DomainRefusal (IN_USE) when another record here holds a code one of them carries, naming it
      */
     static @NonNull List<String> land(@NonNull Map<String, Object> carried, int appId, @Nullable Integer leftoverId) {
         Set<String> moved = new HashSet<>(hostnames(carried));
+        Set<Integer> leftSites = new HashSet<>();
         if (leftoverId != null) {
             // AIDEV-NOTE: a slug is unique among trashed sites too; the leftover is deleted for good once the landing
             // succeeded (AppMoveReceiver.replaceLeftover), and a landing that fails rolls this back with the rest.
             for (Row left : Models.get(SiteModel.class).find().withTrashed().noCache()
                     .where(SiteModel.INSTANCE_ID.eq(leftoverId)).all()) {
+                leftSites.add(left.get(SiteModel.ID));
                 left.set(SiteModel.SLUG, left.get(SiteModel.SLUG) + "-left-" + left.get(SiteModel.ID));
                 MoveWork.run(leftoverId, () -> Models.get(SiteModel.class).save(left));
             }
         }
+        String here = LinkedServers.ownName();
         Map<Object, Integer> certificates = new HashMap<>();
         for (Map<String, Object> wire : wires(carried, "certificates")) {
             Row row = stored(Models.get(CertificateModel.class), CertificateModel.SCHEMA, CERTIFICATE_KEPT_HERE, wire,
                 Map.of());
             certificates.put(key(wire), row.get(CertificateModel.ID));
             if (Boolean.TRUE.equals(wire.get("@moves"))) {
-                adopt(CertificateModel.CODE, Models.get(CertificateModel.class), row.get(CertificateModel.ID), wire);
+                adopt(CERTIFICATES, row.get(CertificateModel.ID), wire, here, held -> false);
             } else {
                 // A copy of a certificate that stays there too: its renewal here orders only the names served here.
                 narrow(row, CertificateCoverage.namesOf(row).stream().filter(moved::contains).toList());
@@ -164,7 +191,7 @@ final class MovedSites {
             Row row = stored(Models.get(SiteModel.class), SiteModel.SCHEMA, SITE_KEPT_HERE, wire,
                 Map.of(SiteModel.INSTANCE_ID.getName(), appId));
             sites.put(key(wire), row.get(SiteModel.ID));
-            adopt(SiteModel.CODE, Models.get(SiteModel.class), row.get(SiteModel.ID), wire);
+            adopt(SITES, row.get(SiteModel.ID), wire, here, held -> leftSites.contains(held.get(SiteModel.ID)));
             if (Boolean.TRUE.equals(wire.get("@left_behind"))) {
                 leftBehind.add(String.valueOf((Object) row.get(SiteModel.NAME)));
             }
@@ -175,7 +202,8 @@ final class MovedSites {
             keys.put(SiteDomainModel.CERTIFICATE_ID.getName(), wire.get("@certificate") == null ? null
                 : certificates.get(canonical(wire.get("@certificate"))));
             Row row = stored(Models.get(SiteDomainModel.class), SiteDomainModel.SCHEMA, DOMAIN_KEPT_HERE, wire, keys);
-            adopt(SiteDomainModel.CODE, Models.get(SiteDomainModel.class), row.get(SiteDomainModel.ID), wire);
+            adopt(ADDRESSES, row.get(SiteDomainModel.ID), wire, here,
+                held -> leftSites.contains(held.get(SiteDomainModel.SITE_ID)));
         }
         return leftBehind;
     }
@@ -284,10 +312,22 @@ final class MovedSites {
         }
     }
 
-    private static void adopt(RecordCodeBehaviour.@NonNull Allocated codes, @NonNull Model model, @NonNull Object id,
-                              @NonNull Map<String, Object> wire) {
+    /** @return whether the site is in the trash, or serves an app that is: a move away's leftover */
+    private static boolean siteInTrash(@NonNull Row site) {
+        if (SiteModel.SOFT_DELETE.isTrashed(site)) {
+            return true;
+        }
+        Integer appId = site.get(SiteModel.INSTANCE_ID);
+        Row app = appId == null ? null : Models.get(InstanceModel.class).find().withTrashed().noCache()
+            .where(InstanceModel.ID.eq(appId)).first();
+        return app != null && InstanceModel.SOFT_DELETE.isTrashed(app);
+    }
+
+    /** Adopts the code the wire carries for the stored record, taken from this app's leftover when that holds it. */
+    private static void adopt(MoveWork.@NonNull Coded kind, int id, @NonNull Map<String, Object> wire,
+                              @NonNull String here, @NonNull Predicate<Row> leftover) {
         if (wire.get("@code") instanceof String code && !code.isBlank()) {
-            codes.adopt(model, String.valueOf(id), code);
+            MoveWork.adoptCode(kind, id, code, leftover, here);
         }
     }
 

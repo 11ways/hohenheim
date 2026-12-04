@@ -520,12 +520,16 @@ final class AppMoveReceiver {
             Row leftover = leftoverOf(transfer.ticket.code);
             InstanceBackups.Restored restored = new InstanceBackups().restoreMoved(opened, work,
                 transfer.ticket.serverId, transfer.ticket.code,
-                transfer.ticket.source, appId -> {
+                transfer.ticket.source, leftover == null ? null : leftover.get(InstanceModel.ID),
+                LinkedServers.ownName(), appId -> {
                     Row app = Models.get(InstanceModel.class).findById(appId);
                     if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))
                             || !new InstanceService().resolve(appId).liveStatus().running()) {
                         throw new IllegalStateException("The moved app does not run here");
                     }
+                    // Read before the landing's transaction, which must be the last thing here that can fail: once it
+                    // committed the app has landed, and a failure after it would take a landed app back.
+                    Map<String, Object> host = hostOf(transfer.ticket.serverId);
                     // Its sites and the end of its arrival in one transaction: from here on it has landed.
                     Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
                         answer.put("left_behind", MovedSites.land(sites, appId,
@@ -535,7 +539,7 @@ final class AppMoveReceiver {
                     });
                     answer.put("landed", true);
                     answer.put("code", transfer.ticket.code);
-                    answer.putAll(hostOf(transfer.ticket.serverId));
+                    answer.putAll(host);
                 });
             if (leftover != null) {
                 answer.put("replaced", replaceLeftover(leftover, transfer.ticket.person));
@@ -546,7 +550,8 @@ final class AppMoveReceiver {
             }
             return answer;
         } finally {
-            Files.deleteIfExists(opened.zip());
+            // The transfer's folder holding it goes after the landing anyway: failing here fails no landing.
+            FileTrees.deleteQuietly(opened.zip());
         }
     }
 

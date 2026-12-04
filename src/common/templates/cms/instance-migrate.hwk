@@ -7,7 +7,6 @@
 {% declare instanceId: Integer %}
 {% declare held: Boolean = false %}
 {% declare server: String = "" %}
-{% declare heldHostForm: PageFormState = null %}
 {% declare servers: List<MoveServerView> %}
 {% declare master: String = "" %}
 {% declare sourceHost: String %}
@@ -15,6 +14,7 @@
 {% declare status: String = "" %}
 {% declare targets: List<MigrationTargetView> %}
 {% declare head: RecordHeadState = null %}
+{% declare elsewhere: Microcopy = null %}
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
@@ -38,8 +38,8 @@
                 {{ t("blocked_by_status", scope: "instance_migrate", name: instanceName, status: status) }}
             </pl-alert>
             {% /if %}
-            {% if heldHostForm != null %}
-            {% render "zenitcms:form/page-action" var:page=heldHostForm %}
+            {% if held %}
+            <p class="hh-migrate-source" data-move-host-elsewhere="1">{{ elsewhere }}</p>
             {% /if %}
         </pl-card-content>
     </pl-card>

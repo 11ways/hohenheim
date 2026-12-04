@@ -380,20 +380,23 @@ public final class ClusterHandlers {
         if (body == null) {
             return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
         }
+        // The body is read here by its shape alone; each step reads its own fields and refuses an unreadable one in
+        // words (AppMoveOrders.settle, AppMoveReceiver.receive), so a format error deeper in a move is a failure of
+        // its own, logged as one, never a 400.
         AppMoveOrders.Order order = AppMoveOrders.of(body.get("order") instanceof String id ? id : null,
             String.valueOf((Object) row.get(LinkedServerModel.ID)));
         if ("settle".equals(body.get("op"))) {
             // The master's own work for the server that asked, whose person may be long gone: as the system.
-            return new JsonResult<>(ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
-                () -> AppMoveOrders.settle(row, body)));
+            return new JsonResult<>(ExecutionIdentity.supplyDetachedAsSystem(
+                HohenheimSystemPurposes.APP_MOVE_SETTLE, () -> AppMoveOrders.settle(row, body)));
         }
         if (order == null) {
             conduit.setResponseStatus(404);
             return new JsonResult<>(Map.of("error", "no such order"));
         }
         AccessContext person = order.caller();
-        return new JsonResult<>(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
-            () -> AppMoveOrders.asked(order, body)));
+        return new JsonResult<>(ExecutionIdentity.supply(ExecutionIdentity.caller(person,
+            CallerChannel.of(person)), () -> AppMoveOrders.asked(order, body)));
     }
 
     private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, @NonNull JoinRefusal refusal) {

@@ -332,8 +332,11 @@ public final class AppImageFollowers {
 
         @Override
         public void run(@NonNull InstanceService instances, int instanceId) {
-            // Run anew on the new version: refused before its halt for an app whose named volumes are not moved.
-            instances.restart(instanceId, DeployTrigger.SYSTEM, InstanceService.Bring.RENEW);
+            // Run anew on the new version: refused before its halt for an app whose named volumes are not moved. An
+            // app in a move waits it out, still behind, and the next sweep follows it.
+            if (!instances.restart(instanceId, DeployTrigger.SYSTEM, InstanceService.Bring.RENEW)) {
+                return;
+            }
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.FOLLOWED_APP,
                 Map.of(HohenheimActivityAction.APP_KEY, appName())));
         }

@@ -173,6 +173,22 @@ public enum DeployTrigger {
     }
 
     /**
+     * Whether work on this trigger that meets an app in a move between servers is skipped quietly, to run again by its
+     * own schedule after the move; a trigger that does not is refused in words, as a person is.
+     *
+     * AIDEV-NOTE: the system's own sweeps and the next poll come again by themselves. A schedule's step does not wait:
+     * it is refused in the move's words, with no alert, so its run records that it did not run (the schedule engine
+     * has no step outcome "not now, at the next occurrence"). A person, a key, a forge's push and a build hook asked
+     * once and must hear why nothing happened.
+     */
+    public boolean waitsOutMove() {
+        return switch (this) {
+            case SYSTEM, POLL -> true;
+            case MANUAL, API, SCHEDULE, WEBHOOK, HOOK -> false;
+        };
+    }
+
+    /**
      * The trigger a STORED reason word names; an unrecognised or absent word fails closed.
      *
      * @return the named member, or {@link #LEAST_PRIVILEGED} for anything else

@@ -1,21 +1,32 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -95,6 +106,69 @@ public final class MoveWork {
         if (refused != null) {
             throw Violations.ofForm(refused);
         }
+    }
+
+    /**
+     * Whether the system's own trigger skips the app now: it is in a move outside that move's own steps, and the
+     * trigger waits a move out ({@link DeployTrigger#waitsOutMove}); said once in the log, nothing stamped on the app.
+     *
+     * AIDEV-NOTE: a skipped trigger runs again by its own schedule (a sweep, the next poll) after the move; a person's
+     * trigger and a schedule's step are refused in words instead ({@link #require}). Asked before the operation's
+     * claim on purpose: a move that starts after this check holds that claim, so the work then meets the claim (refused
+     * as any rival operation is) or, once the move stamped the app, the move's own refusal; it never runs on the app.
+     */
+    public static boolean waitsOut(@Nullable Row app, @NonNull DeployTrigger trigger) {
+        if (!trigger.waitsOutMove() || refusal(app) == null) {
+            return false;
+        }
+        Blast.log("MOVE: the", trigger.word(), "work on", app.get(InstanceModel.NAME), "waits until its move ended");
+        return true;
+    }
+
+    /**
+     * One kind of record whose code a move carries: its codes, its model, whether a record of it is in the trash
+     * (a kind without a trash answers false) and how a record of it is named in a refusal.
+     */
+    public record Coded(RecordCodeBehaviour.@NonNull Allocated codes, @NonNull Model model,
+                        @NonNull Predicate<Row> inTrash, @NonNull Function<Row, Microcopy> named) {
+    }
+
+    /**
+     * Makes {@code code} the current code of the moved record {@code id} here, in the caller's transaction, first
+     * taking it from what holds it when that is a record gone, or one in the trash that is the leftover of the same
+     * app ({@code leftover}).
+     *
+     * AIDEV-NOTE: a move away gives its codes up (AppMoves.forgetCode, MovedSites.retire); one whose give-up never ran
+     * (a stop or a failure between its retire and that) leaves them current on its leftover, and the app coming back
+     * was refused its own code ("C215 already names another record here", live 2026-12-04). A living holder is never
+     * taken from, whatever else it shares with the app: it may still serve another site.
+     *
+     * @param server this server's name, as the refusal says it
+     * @return the key the code was taken from, null when nothing here held it
+     * @throws DomainRefusal (IN_USE) naming the record that holds it here, and whether it is in the trash
+     */
+    @SuppressWarnings("unchecked")
+    public static @Nullable String adoptCode(@NonNull Coded kind, int id, @NonNull String code,
+                                             @NonNull Predicate<Row> leftover, @NonNull String server) {
+        Model model = kind.model();
+        String holder = RecordCodes.keyOfCode(model.getModelId(), code);
+        String taken = null;
+        if (holder != null && !holder.equals(String.valueOf(id))
+                && code.equalsIgnoreCase(RecordCodes.codeUnjudged(model.getModelId(), holder))) {
+            Row held = model.find().withTrashed().noCache()
+                .where(((Field<Object, ?>) model.getPrimaryKeyField()).eq(Integer.valueOf(holder))).first();
+            boolean trashed = held != null && kind.inTrash().test(held);
+            if (held != null && !(trashed && leftover.test(held))) {
+                throw new DomainRefusal(ZenitRefusalReason.IN_USE, "code " + code + " is held here by " + holder,
+                    HohenheimMicrocopy.INSTANCE_MIGRATE.of(trashed ? "move_server_code_held_trashed"
+                        : "move_server_code_held").withArg("code", code).withArg("holder", kind.named().apply(held))
+                        .withArg("server", server));
+            }
+            kind.codes().forget(model, model.getResolvedDatasource(), List.of(holder));
+            taken = holder;
+        }
+        kind.codes().adopt(model, String.valueOf(id), code);
+        return taken;
     }
 
     /**

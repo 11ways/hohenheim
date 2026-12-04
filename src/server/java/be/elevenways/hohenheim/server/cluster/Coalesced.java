@@ -4,6 +4,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Pace;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.util.Map;
@@ -32,12 +33,19 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 final class Coalesced {
 
+    /** Where this app's own frames start, the one a failure is placed by. */
+    private static final String OWN_FRAMES = "be.elevenways.hohenheim.";
+
     private final JobRunnerGroup.Member member;
+
     private final Runnable work;
     private final AtomicInteger asked = new AtomicInteger();
     private final AtomicLong numbered = new AtomicLong();
     private final AtomicLong answered = new AtomicLong();
     private final Map<Long, CompletableFuture<Void>> waiting = new ConcurrentSkipListMap<>();
+
+    /** The cause the last run failed with, null after a run that did not: a cause is logged once until it changes. */
+    private volatile @Nullable String failedWith;
 
     /**
      * @param member the runtime pool its runs start on
@@ -98,8 +106,13 @@ final class Coalesced {
             long covers = this.numbered.get();
             try {
                 this.work.run();
+                this.failedWith = null;
             } catch (RuntimeException failed) {
-                Blast.log("CLUSTER: background work failed -", failed.getClass().getSimpleName());
+                String cause = causeOf(failed);
+                if (!cause.equals(this.failedWith)) {
+                    Blast.log("CLUSTER: background work failed -", cause);
+                }
+                this.failedWith = cause;
             }
             this.answered.accumulateAndGet(covers, Math::max);
             this.waiting.entrySet().removeIf(entry -> {
@@ -110,5 +123,31 @@ final class Coalesced {
                 return true;
             });
         } while (this.asked.addAndGet(-seen) > 0);
+    }
+
+    /**
+     * @return the failure's class and the first frame of this app's own code, as one line, and its message only when
+     *         its type says the words are this app's own ({@link OwnWords})
+     */
+    private static @NonNull String causeOf(@NonNull RuntimeException failed) {
+        String frame = "";
+        for (StackTraceElement element : failed.getStackTrace()) {
+            if (element.getClassName().startsWith(OWN_FRAMES)) {
+                frame = " at " + element;
+                break;
+            }
+        }
+        String message = failed instanceof OwnWords ? failed.getMessage() : null;
+        return failed.getClass().getSimpleName() + (message == null ? "" : ": " + message) + frame;
+    }
+
+    /**
+     * A failure whose message is this app's own words, naming a call and its status, never a part of what a record
+     * holds: the only message background work logs.
+     *
+     * AIDEV-NOTE: any other exception's message may quote a document (a parser's, a database's), and nothing of a
+     * document is ever logged (ClusterRecords); a type says this once, where it is thrown.
+     */
+    interface OwnWords {
     }
 }

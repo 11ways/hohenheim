@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -61,6 +62,7 @@ import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -191,8 +193,9 @@ final class MovingApps {
         Row host = Models.get(HostModel.class).findByName(hostName);
         int id = host != null ? host.get(HostModel.ID) : HostFixtures.admittedIncusHost(hostName);
         Row admitted = Models.get(HostModel.class).findById(id);
-        if (!ipv4.equals(admitted.get(HostModel.PUBLIC_IPV4))) {
-            admitted.set(HostModel.PUBLIC_IPV4, ipv4);
+        String wanted = "none".equals(ipv4) ? null : ipv4;
+        if (!Objects.equals(wanted, admitted.get(HostModel.PUBLIC_IPV4))) {
+            admitted.set(HostModel.PUBLIC_IPV4, wanted);
             Models.get(HostModel.class).save(admitted);
         }
         return id;
@@ -232,6 +235,37 @@ final class MovingApps {
         return Models.get(InstanceModel.class).find().noCache().withTrashed().where(InstanceModel.NAME.eq(name))
             .all().stream().filter(app -> InstanceModel.SOFT_DELETE.isTrashed(app)
                 && app.get(InstanceModel.MOVE_TO) != null).count();
+    }
+
+    /**
+     * @return "moved-codes" (or "moved-keys" for {@code keys}), then the current codes (or keys) of the live app of
+     *         that name, else of the one record of it a move away left in the trash here, of its site, the site's
+     *         address and the certificate that address is served with; "none" for each that is not here
+     */
+    static @NonNull String movedCodes(@NonNull String name, boolean keys) {
+        Row app = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first();
+        if (app == null) {
+            List<Row> left = Models.get(InstanceModel.class).find().noCache().withTrashed()
+                .where(InstanceModel.NAME.eq(name)).where(InstanceModel.MOVE_TO.isNotNull()).all();
+            app = left.size() == 1 && InstanceModel.SOFT_DELETE.isTrashed(left.getFirst()) ? left.getFirst() : null;
+        }
+        String said = keys ? "moved-keys" : "moved-codes";
+        if (app == null) {
+            return said + " none";
+        }
+        Row site = Models.get(SiteModel.class).find().noCache().withTrashed()
+            .where(SiteModel.INSTANCE_ID.eq(app.get(InstanceModel.ID))).first();
+        Row domain = site == null ? null : Models.get(SiteDomainModel.class).find().noCache()
+            .where(SiteDomainModel.SITE_ID.eq(site.get(SiteModel.ID))).first();
+        Object certificate = domain == null ? null : domain.get(SiteDomainModel.CERTIFICATE_ID);
+        return said + " " + String.join(" ", codeOrKey(InstanceModel.MODEL_ID, app.get(InstanceModel.ID), keys),
+            site == null ? "none" : codeOrKey(SiteModel.MODEL_ID, site.get(SiteModel.ID), keys),
+            domain == null ? "none" : codeOrKey(SiteDomainModel.MODEL_ID, domain.get(SiteDomainModel.ID), keys),
+            certificate == null ? "none" : codeOrKey(CertificateModel.MODEL_ID, certificate, keys));
+    }
+
+    private static @NonNull String codeOrKey(@NonNull Identifier model, @NonNull Object key, boolean keys) {
+        return keys ? String.valueOf(key) : String.valueOf(RecordCodes.codeUnjudged(model, String.valueOf(key)));
     }
 
     /** @return the uid the app's folder was given on this JVM's host, "none" when it was given none */

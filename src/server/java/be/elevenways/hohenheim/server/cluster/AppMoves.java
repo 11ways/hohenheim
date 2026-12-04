@@ -382,8 +382,14 @@ public final class AppMoves {
             if (keys == null || this.address == null || targetToken == null) {
                 throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_other_build"));
             }
-            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_ordered")
-                .withArg("server", target).withArg("host", String.valueOf(ticket.get("host"))));
+            // Before anything stops: addresses the master cannot point there without the target's IPv4 are said now.
+            List<Microcopy> ordered = new ArrayList<>(List.of(HohenheimMicrocopy.INSTANCE_MIGRATE
+                .of("move_server_ordered").withArg("server", target).withArg("host", String.valueOf(ticket.get("host")))));
+            if (!MovedSites.hostnames(sites).isEmpty() && text(ticket.get("ipv4")) == null) {
+                ordered.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_target_unaddressed_warning")
+                    .withArg("server", target));
+            }
+            this.call.reportStepDone(CmsMicrocopy.sentences(ordered));
 
             Path folder;
             try {
@@ -554,8 +560,11 @@ public final class AppMoves {
                     this.call.reportStepUndone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_restarted")
                         .withArg("name", name));
                 } catch (RuntimeException restart) {
+                    // Said on the run too: it ends refused for the move's failure, the app left stopped here.
                     Blast.log("MOVE: could not start", name, "again after a failed move -",
                         HohenheimViolations.reasonOf(restart));
+                    this.call.reportStepUndone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_not_restarted")
+                        .withArg("name", name));
                 }
             }
         }

@@ -1008,11 +1008,14 @@ public final class InstanceBackups {
     }
 
     /**
-     * A move's arrival: the code the app keeps, the server it comes from, and what runs once it runs here.
+     * A move's arrival: the code the app keeps, the server it comes from, what runs once it runs here, what a move
+     * away left of it in this server's trash and this server's name.
      *
-     * @param source the controller identity of the server it comes from, stored on the record until it landed
+     * @param source   the controller identity of the server it comes from, stored on the record until it landed
+     * @param leftover the id of the app's leftover here, null for none: the code it still holds is taken over
      */
-    private record Arrival(@NonNull String code, @NonNull String source, @NonNull Landed landed) {
+    private record Arrival(@NonNull String code, @NonNull String source, @NonNull Landed landed,
+                           @Nullable Integer leftover, @NonNull String here) {
     }
 
     /**
@@ -1026,26 +1029,83 @@ public final class InstanceBackups {
      * pointing at the old one would break), and no "restored from a backup" fact is written.
      *
      * @param staging the folder the archive's plaintext was opened in; the caller removes it
-     * @param source  the controller identity of the server it comes from ({@link InstanceModel#MOVE_FROM})
+     * @param source   the controller identity of the server it comes from ({@link InstanceModel#MOVE_FROM})
+     * @param leftover the id of what a move away left of the app in this server's trash, null for none
+     * @param here     this server's name, as a refusal of its code says it
      * @throws Violations naming the refusal or the failure
      */
     public @NonNull Restored restoreMoved(BackupArchive.@NonNull Opened opened, @NonNull Path staging, int serverId,
-                                          @NonNull String code, @NonNull String source, @NonNull Landed landed) {
+                                          @NonNull String code, @NonNull String source, @Nullable Integer leftover,
+                                          @NonNull String here, @NonNull Landed landed) {
         return restoreOpened(opened, staging, opened.manifest().instanceName(), serverId, null, null, null,
-            new Arrival(code, source, landed));
+            new Arrival(code, source, landed, leftover, here));
     }
 
     /**
      * Takes back a moved app's record whose landing never finished (a restart in between): as a failed landing takes
-     * it back, its code given up.
+     * it back, its code given up, and given back to the leftover it was taken from ({@link #lenderOf}).
      *
      * @return whether nothing of it stayed
      */
     public boolean abandonArrival(int instanceId) {
         RuntimeException unfinished = new IllegalStateException("the landing of a moved app never finished");
+        String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(instanceId));
+        String lender = code == null ? null : lenderOf(instanceId);
         MoveWork.run(instanceId, () -> abandonRestore(instanceId, unfinished));
-        forgetArrival(instanceId);
+        endArrival(instanceId, code, lender, unfinished);
         return unfinished.getSuppressed().length == 0;
+    }
+
+    /**
+     * Ends an arrival that never landed, after its record was taken back: the code and marks it held here given up
+     * ({@link #forgetArrival}) and the code given back to the leftover it was taken from, which then holds it as it
+     * did before the landing; what fails here is added to {@code failure}, never put in its place.
+     *
+     * @param code   the app's code, null when the record held none
+     * @param lender the key of the leftover the landing took the code from, null for none
+     */
+    private static void endArrival(int instanceId, @Nullable String code, @Nullable String lender,
+                                   @NonNull RuntimeException failure) {
+        try {
+            forgetArrival(instanceId);
+            if (code != null && lender != null) {
+                InstanceModel.CODE.adopt(Models.get(InstanceModel.class), lender, code);
+            }
+        } catch (RuntimeException unended) {
+            failure.addSuppressed(unended);
+            Blast.log("MOVE: the arrival", instanceId, "that never landed was not ended cleanly -",
+                unended.getMessage());
+        }
+    }
+
+    /**
+     * Finds the leftover an unfinished landing took its code from: the one record a move away left of the arrival's
+     * app in this server's trash that holds no code now.
+     *
+     * AIDEV-NOTE: found by the app's name: no column of the arrival names it, and core reads back only the record a
+     * code's spelling named last (RecordCodes.keyOfCode), which is the arrival once its code is given up. A leftover
+     * that gave its code up at its own move away gets it back too, as harmless: the next landing takes it again. Two
+     * such leftovers of the name answer none, and the code stays given up: a retry still lands, its adopt passing
+     * over an earlier spelling.
+     *
+     * @return its key; null unless exactly one such record is here
+     */
+    private static @Nullable String lenderOf(int arrivalId) {
+        Model instances = Models.get(InstanceModel.class);
+        Row arrival = instances.find().withTrashed().noCache().where(InstanceModel.ID.eq(arrivalId)).first();
+        if (arrival == null) {
+            return null;
+        }
+        List<String> keys = new ArrayList<>();
+        for (Row left : instances.find().withTrashed().noCache()
+                .where(InstanceModel.NAME.eq(arrival.get(InstanceModel.NAME)))
+                .where(InstanceModel.MOVE_TO.isNotNull()).all()) {
+            if (InstanceModel.SOFT_DELETE.isTrashed(left) && !left.get(InstanceModel.ID).equals(arrivalId)) {
+                keys.add(String.valueOf((Object) left.get(InstanceModel.ID)));
+            }
+        }
+        keys.removeAll(RecordCodes.codesUnjudged(InstanceModel.MODEL_ID, keys).keySet());
+        return keys.size() == 1 ? keys.getFirst() : null;
     }
 
     /**
@@ -1222,6 +1282,7 @@ public final class InstanceBackups {
         if (tenant != null) {
             record.set(InstanceModel.ENVIRONMENT_ID, tenant.environmentId());
         }
+        String[] taken = {null};
         // No game address, deliberately: the same name on this copy would take the players from the original
         // (GameAddresses); the operator points it here on the copy's Configuration when that is what they want.
         if (moved == null) {
@@ -1232,10 +1293,14 @@ public final class InstanceBackups {
             record.set(InstanceModel.MOVE_FROM, moved.source());
             record.set(InstanceModel.MOVED_FROM, moved.source());
             Model instances = Models.get(InstanceModel.class);
+            MoveWork.Coded apps = new MoveWork.Coded(InstanceModel.CODE, instances,
+                InstanceModel.SOFT_DELETE::isTrashed,
+                app -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holder_app")
+                    .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));
             instances.getResolvedDatasource().withTransaction(transaction -> {
                 instances.save(record);
-                InstanceModel.CODE.adopt(instances, String.valueOf((Object) record.get(InstanceModel.ID)),
-                    moved.code());
+                taken[0] = MoveWork.adoptCode(apps, record.get(InstanceModel.ID), moved.code(),
+                    app -> app.get(InstanceModel.ID).equals(moved.leftover()), moved.here());
             });
         }
         int newId = record.get(InstanceModel.ID);
@@ -1255,7 +1320,7 @@ public final class InstanceBackups {
             } catch (RuntimeException failed) {
                 abandonRestore(newId, failed);
                 if (moved != null) {
-                    forgetArrival(newId);
+                    endArrival(newId, moved.code(), taken[0], failed);
                 }
                 throw failed;
             }

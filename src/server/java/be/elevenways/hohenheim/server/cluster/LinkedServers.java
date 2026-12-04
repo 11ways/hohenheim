@@ -823,7 +823,7 @@ public final class LinkedServers {
      * The call failed: the first failure of a run is stamped at once, and the run alerts once when it has lasted
      * {@link Alerts#DOWN_AFTER}, or at once for a failure that stops all sending.
      */
-    private static void failed(@NonNull Row row, @NonNull LinkFailure failure) {
+    static void failed(@NonNull Row row, @NonNull LinkFailure failure) {
         Instant now = Now.instant();
         Instant failingSince = row.get(LinkedServerModel.FAILING_SINCE);
         Instant since = failingSince == null ? now : failingSince;

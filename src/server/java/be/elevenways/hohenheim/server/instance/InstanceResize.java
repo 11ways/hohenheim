@@ -162,6 +162,9 @@ public final class InstanceResize {
         HandlerSupport.inBackground(() -> ExecutionIdentity.runAsSystem(
             HohenheimSystemPurposes.INSTANCE_RESIZE, () -> {
             try {
+                // AIDEV-NOTE: an app in a move waits both out (MoveWork.waitsOut) and nothing retries them, which is
+                // right: the move stopped the app, and each end of it starts it by a deploy that reads the stored
+                // settings (the landing's first start there, the take-back's start here), applying the saved change.
                 InstanceService service = new InstanceService();
                 switch (apply) {
                     case NONE -> { }

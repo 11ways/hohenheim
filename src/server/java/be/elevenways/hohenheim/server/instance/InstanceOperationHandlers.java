@@ -741,6 +741,7 @@ public final class InstanceOperationHandlers {
     private static @NonNull PowerResult restart(@NonNull OperationCall<Row, Void> call) {
         int instanceId = instanceId(call);
         DeployTrigger trigger = triggerOf(call.surface());
+        // No surface's trigger waits a move out (DeployTrigger.waitsOutMove): a move refuses this, never a success.
         new InstanceService().restart(instanceId, trigger);
         return new PowerResult(InstanceService.poweredStatus(instanceId), trigger.word(), false);
     }
@@ -972,6 +973,11 @@ public final class InstanceOperationHandlers {
             instance = key == null ? null : Models.get(InstanceModel.class).findById(Integer.parseInt(key));
         } catch (NumberFormatException notAnId) {
             // The name below falls back to the key.
+        }
+        // An app in a move between servers is an expected state, never a failure to alert: the schedule's next fire
+        // backs it up wherever it then runs.
+        if (MoveWork.refusal(instance) != null) {
+            return;
         }
         String name = instance != null ? instance.get(InstanceModel.NAME) : "#" + key;
         Microcopy subject = HohenheimMicrocopy.ALERT.of("instance_backup_failed_subject")

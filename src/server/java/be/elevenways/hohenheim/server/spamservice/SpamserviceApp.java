@@ -169,6 +169,7 @@ public final class SpamserviceApp {
         STARTS.offer(() -> {
             try {
                 ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SPAM_SERVICE, (AccessContext system) -> {
+                    // An app in a move waits it out: the move's own end starts it (there, or here again).
                     new InstanceService().start(appId, DeployTrigger.SYSTEM);
                     return null;
                 });

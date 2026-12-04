@@ -75,6 +75,8 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.code.CodeBlockModel;
 import be.elevenways.zenit.common.orm.code.CodeBlocks;
 import be.elevenways.zenit.common.orm.code.CodeWant;
+import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.zenit.common.orm.code.RecordCodeKinds;
 import be.elevenways.zenit.common.orm.code.RecordCodeModel;
 import be.elevenways.zenit.common.orm.history.ActionModel;
 import be.elevenways.zenit.common.orm.history.HistoryText;
@@ -1119,6 +1121,34 @@ final class ForkedHohenheim implements AutoCloseable {
                     AppMoves.LOSE_LAND_ANSWER.set(words[1]);
                     yield "ok";
                 }
+                // "hold-code MODEL KEY CODE": CODE stops naming what holds it here and names the record KEY, or
+                // nothing for KEY "none", as a give-up that never ran, or another record taking it, leaves it.
+                case "hold-code" -> {
+                    Model model = Objects.requireNonNull(Models.get(model(words[1])), "a model of this server");
+                    RecordCodeBehaviour.Allocated codes = (RecordCodeBehaviour.Allocated) RecordCodeKinds.of(
+                        model(words[1]));
+                    String holder = RecordCodes.keyOfCode(model(words[1]), words[3]);
+                    if (holder != null && words[3].equalsIgnoreCase(RecordCodes.codeUnjudged(model(words[1]),
+                            holder))) {
+                        codes.forget(model, model.getResolvedDatasource(), List.of(holder));
+                    }
+                    if (!"none".equals(words[2])) {
+                        codes.adopt(model, words[2], words[3]);
+                    }
+                    yield "ok";
+                }
+                // "fail-start on|off": from "on", every start on the fake runtime here fails.
+                case "fail-start" -> {
+                    FakeNativeDaemons.DURING_START.set("on".equals(words[1]) ? () -> {
+                        throw new IllegalStateException("the daemon refused the start");
+                    } : null);
+                    yield "ok";
+                }
+                // "moved-codes NAME": "moved-codes <app> <site> <address> <certificate>", the current codes of the
+                // live app of that name, else of what a move away left of it in the trash, and of its site, address
+                // and certificate here; "moved-keys NAME" the same records' keys.
+                case "moved-codes" -> MovingApps.movedCodes(words[1], false);
+                case "moved-keys" -> MovingApps.movedCodes(words[1], true);
                 // "settled CODE SOURCE": how this server answers the server of controller identity SOURCE asking how
                 // the move of the app CODE to it stands: "settled <state>".
                 case "settled" -> "settled " + AppMoveReceiver.settled(words[1], words[2]).get("state");

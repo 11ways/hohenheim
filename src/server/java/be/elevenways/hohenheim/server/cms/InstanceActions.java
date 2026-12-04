@@ -520,6 +520,9 @@ final class InstanceActions {
             .build();
     }
 
+    /** The label of the held app's move action, which its Move tab's line names too. */
+    static final Microcopy HELD_MIGRATE_LABEL = HohenheimMicrocopy.INSTANCE.of("migrate");
+
     /**
      * Move host on a linked server's app: the migrate operation placed on its page, its destination chosen in the
      * dialog from the hosts this server keeps of that server (core HeldChoices draws the host entry), and that server
@@ -533,7 +536,7 @@ final class InstanceActions {
         return PanelAction.<Row, Integer>places(InstanceOperations.MIGRATE, ActionPlacement.ROW,
                 (request, host) -> CmsActionResult.refreshWithToast(
                     InstanceMigratePage.migratedToast(request.subject(), hostName(request.subject(), host))))
-            .label(HohenheimMicrocopy.INSTANCE.of("migrate"))
+            .label(HELD_MIGRATE_LABEL)
             .icon(Icon.of("truck-fast"))
             .inlineOnRecord(false)
             .inlineInRow(false)

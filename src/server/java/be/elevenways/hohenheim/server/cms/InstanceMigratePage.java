@@ -52,10 +52,12 @@ import java.util.Map;
  * {@code InstanceMigrations.migrateTo} refuse everyone else by name. Placement is an operator authority, so the
  * delegated surface never carries this page ({@link InstanceParts#manage()} does not list it).
  *
- * AIDEV-NOTE: a linked server's app opens it too ({@link #servesHeld}): its host card offers the migrate form without a
- * preset, its host chosen from the hosts this server keeps of that server (core HeldChoices), since this server's
- * survey reads this server's hosts alone. The server card is drawn on a master only: a managed server's own panel
- * says the move is asked from its master's, which alone orders the server the app lands on (cluster AppMoveOrders).
+ * AIDEV-NOTE: a linked server's app opens it too ({@link #servesHeld}): its host card says in one line that a move
+ * between that server's hosts is made on that server's own panel, and offers no form: this tab's migrate form carries
+ * its host hidden per surveyed row (transport), and this server's survey reads this server's hosts alone, so a form
+ * here drew no host and could not work (seen on the real master 2026-12-04). The server card is drawn on a master
+ * only: a managed server's own panel says the move is asked from its master's, which alone orders the server the app
+ * lands on (cluster AppMoveOrders).
  */
 public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
 
@@ -86,7 +88,7 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
                     : HostModel.nameOf(serverId))))
         .confirmation(COLD_MOVE)
         // The destination is the row's own; the dialog names it beside the source, so a move is confirmed for
-        // exactly the two hosts it involves. A linked server's app chooses its host in the form itself.
+        // exactly the two hosts it involves.
         .confirmationBody((instance, input) -> {
             if (instance instanceof HeldRow) {
                 return HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_confirm_held").withArg("name",
@@ -162,12 +164,14 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
         vars.put("instanceName", name);
         vars.put("instanceId", instanceId);
         vars.put("held", held);
-        vars.put("server", serverOf(instance));
+        String server = serverOf(instance);
+        vars.put("server", server);
+        vars.put("elsewhere", held ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("to_another_host_elsewhere")
+            .withArg("server", server).withArg("action", InstanceActions.HELD_MIGRATE_LABEL) : null);
         vars.put("sourceHost", held ? "" : HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)));
         vars.put("operable", operable);
         vars.put("status", instance.get(InstanceModel.STATUS));
         vars.put("targets", held || !operable ? List.of() : this.targetsFor(request, instance, operable));
-        vars.put("heldHostForm", held && operable ? this.formFor(request, instance, MIGRATE, Map.of()) : null);
         vars.put("servers", this.serversFor(request, instance, operable));
         String master = AppMoves.masterName();
         vars.put("master", master == null ? "" : master);

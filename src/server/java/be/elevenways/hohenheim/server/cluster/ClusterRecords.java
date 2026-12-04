@@ -40,14 +40,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * the minute check after a good status answer; it always runs in the background, outside any transaction, holding
  * the server's own lease ({@link #SYNC_LEASES}) so two processes over one database never sync one server at once, and
  * coalesced per server in this process ({@link Coalesced}): a nudge during a sync causes exactly one more after it.
- * A server that does not answer is not retried: the minute check heals it.
+ * A server that does not answer is not retried: the minute check heals it. A sync call it does not answer is the
+ * link's state, stamped as the minute check stamps it and said once per run of failures, never an error of the sync.
  *
  * AIDEV-NOTE: what is kept of the outcome lives on the linked server's row: IN_STEP_SINCE (set when a sync leaves every
  * kind in step after none was, cleared once a kind went back), WENT_BACK (the kinds whose generation went below the
  * kept one: that server's database was restored; core applies nothing for them until the link is removed),
  * RESTORED_AT (the one restored alert's compare-and-set mark) and SKIPPED (the kinds one build shares and the other
  * does not). A kind the far end kept changing during every transfer is left for the next round and changes none of
- * them. Nothing of a document is ever logged: a failed sync is logged by its exception's class alone.
+ * them. Nothing of a document is ever logged: a failed sync is logged by its exception's class and first frame here,
+ * with its message only where its type says the words are its own (LinkWire's), once per cause (Coalesced).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -173,8 +175,18 @@ public final class ClusterRecords {
             if (LinkedServers.stopsSending(server)) {
                 return;
             }
-            PeerSync outcome = PeerRecords.sync(peerKey(server), new LinkWire(server.get(LinkedServerModel.BASE_URL),
-                server.get(LinkedServerModel.LINK_KEY)));
+            PeerSync outcome;
+            try {
+                outcome = PeerRecords.sync(peerKey(server), new LinkWire(server.get(LinkedServerModel.BASE_URL),
+                    server.get(LinkedServerModel.LINK_KEY)));
+            } catch (LinkWire.Unanswered silent) {
+                if (server.get(LinkedServerModel.FAILING_SINCE) == null) {
+                    Blast.log("CLUSTER:", server.get(LinkedServerModel.NAME), "did not answer a sync -",
+                        silent.getMessage(), "; its minute check takes it");
+                }
+                LinkedServers.failed(server, silent.failure());
+                return;
+            }
             if (LinkedServers.byId(id) == null) {
                 // Removed while the sync transferred: what it applied goes with the row.
                 forget(id);

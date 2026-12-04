@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.server.peer.PeerWire;
 import be.elevenways.zenit.server.peer.SharedRow;
@@ -16,9 +17,10 @@ import java.util.Map;
  * How a master asks a server it manages for its shared rows: the generations and rows calls over the link's one
  * fetcher, presenting the key the master holds for that server.
  *
- * AIDEV-NOTE: a call that fails or answers something unreadable throws an IllegalStateException naming the call and
- * its HTTP status only, never a part of the answer (a rows answer carries every secret of its kind); the sync that
- * asked ends there and the next one starts over.
+ * AIDEV-NOTE: a call that fails or answers something unreadable throws a {@link Failed} naming the call and its HTTP
+ * status only, never a part of the answer (a rows answer carries every secret of its kind), so its words are the one
+ * message background work logs (Coalesced.OwnWords); the sync that asked ends there and the next one starts over. A
+ * call nobody answered throws {@link Unanswered}, which the sync takes as the server's state, never as a failure.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -75,14 +77,37 @@ final class LinkWire implements PeerWire {
     private static @NonNull Map<String, Object> answered(@NonNull String call, LinkCalls.@NonNull Answer answer) {
         return switch (answer) {
             case LinkCalls.Answered answered when answered.status() == 200 -> answered.body();
-            case LinkCalls.Answered answered -> throw new IllegalStateException("The managed server refused the "
-                + call + " call (HTTP " + answered.status() + ")");
-            case LinkCalls.Failed failed -> throw new IllegalStateException("The managed server did not answer the "
-                + call + " call (" + failed.failure().token() + ")");
+            case LinkCalls.Answered answered -> throw new Failed("The managed server refused the " + call
+                + " call (HTTP " + answered.status() + ")");
+            case LinkCalls.Failed failed -> throw new Unanswered(call, failed.failure());
         };
     }
 
-    private static @NonNull IllegalStateException unreadable(@NonNull String call) {
-        return new IllegalStateException("The managed server answered the " + call + " call unreadably");
+    private static @NonNull Failed unreadable(@NonNull String call) {
+        return new Failed("The managed server answered the " + call + " call unreadably");
+    }
+
+    /** A call the managed server refused or answered unreadably, in words naming the call alone. */
+    static class Failed extends IllegalStateException implements Coalesced.OwnWords {
+
+        private Failed(@NonNull String words) {
+            super(words);
+        }
+    }
+
+    /** A call the managed server did not answer: what core's sync ends on, and the link's state it tells. */
+    static final class Unanswered extends Failed {
+
+        private final transient LinkFailure failure;
+
+        private Unanswered(@NonNull String call, @NonNull LinkFailure failure) {
+            super("The managed server did not answer the " + call + " call (" + failure.token() + ")");
+            this.failure = failure;
+        }
+
+        /** @return why it was not answered */
+        @NonNull LinkFailure failure() {
+            return this.failure;
+        }
     }
 }

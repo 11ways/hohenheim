@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -32,6 +33,7 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -46,6 +48,7 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
@@ -65,8 +68,10 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.peer.CodeHomes;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.peer.PeerRecords;
+import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.CommittedWrites;
+import be.elevenways.zenit.test.support.LogLines;
 import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.OutboundTlsStub;
 import be.elevenways.zenit.test.support.ServedApp;
@@ -95,6 +100,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -359,6 +365,19 @@ class AppMoveJourneyTest {
             .contains(name + " runs here").doesNotContain(InstanceOperations.MOVE_TO_SERVER.id().getPath());
         assertThat(moveRow(page, "lagaffe")).as("step 2: a silent server says why")
             .contains("lagaffe does not answer now.").doesNotContain(InstanceOperations.MOVE_TO_SERVER.id().getPath());
+        // The host card alone, from its title: the record's head above it carries the app's own actions.
+        String hostCard = page.substring(page.indexOf("To another host of " + from.name()),
+            page.indexOf("data-move-servers"));
+        if (from == ROBBEDOES) {
+            assertThat(hostCard).as("step 2: its own app's host card").doesNotContain("data-move-host-elsewhere");
+        } else {
+            assertThat(hostCard).as("step 2: a linked server's app: the line names where its host move is placed")
+                .contains("To move it to another host of " + from.name() + ", use Move in the More menu at the top"
+                    + " of this page.").doesNotContain(InstanceOperations.MIGRATE.id().getPath());
+            assertThat(page.substring(0, page.indexOf("To another host of " + from.name())))
+                .as("step 2: the record's head offers that placed action")
+                .contains(InstanceOperations.MIGRATE.id().getPath());
+        }
 
         // 3. The master's tool moves it: app_move to another Hohenheim answers a run's code, which its assistant
         //    follows to its end.
@@ -462,7 +481,12 @@ class AppMoveJourneyTest {
      * An app moves there, back, and there again: each server it comes back to holds what its earlier move away left
      * in the trash, whose address is the app's own, and replaces it once the app landed. After every leg the app runs
      * with its file and variables on the server it went to alone, which alone serves its address and holds no
-     * leftover, the server it left keeps exactly one in its trash, and the master's record points at it.
+     * leftover, the server it left keeps exactly one in its trash, and the master's record points at it. Before the
+     * second leg Kuifje's leftover holds its codes again, as a move away whose give-up never ran leaves them, and
+     * another living site's address holds the app's address code: that landing fails after its sites landed and
+     * gives every code back, the app runs on Haddock again; freed, the next try takes the leftover's codes over. The
+     * last goes to a Haddock whose public IPv4 is not set: the run says before anything stops that its addresses need
+     * pointing by hand, and the record stays.
      */
     @Test
     void anAppMovesThereAndBackAndThereAgain() throws Exception {
@@ -476,47 +500,132 @@ class AppMoveJourneyTest {
         settleLinked();
         McpHttpSession assistant = assistant();
         List<Server> legs = List.of(KUIFJE, HADDOCK, KUIFJE, HADDOCK);
-        for (int leg = 1; leg < legs.size(); leg++) {
-            Server from = legs.get(leg - 1);
-            Server to = legs.get(leg);
-            String step = "leg " + leg + " (" + from.name() + " to " + to.name() + ")";
-            // N. The master's tool moves it; from the second leg on, the server it goes to replaced its leftover.
-            McpHttpSession.Answer moved = assistant.call("app_move", Map.of("code", code, "to", "hohenheim",
-                InstanceOperations.TARGET_SERVER.getName(), to.name()));
-            assertThat(moved.error()).as(step + ": " + moved.text()).isFalse();
-            Matcher runCode = RUN_CODE.matcher(moved.text());
-            assertThat(runCode.find()).as(step + ": a run").isTrue();
-            String run = McpCalls.followed(assistant, runCode.group(), step).text();
-            assertThat(run).as(step + ": the run, what the two servers said:\n%s", moveLines())
-                .contains("status: succeeded");
-            if (leg > 1) {
-                assertThat(run).as(step + ": its leftover replaced").contains("The copy " + to.name()
-                    + " kept in its trash from an earlier move away was deleted for good");
-            }
-            Place source = place(from);
-            Place target = place(to);
-            String landed = after("holds ", target.ask("holds " + name)).split(" ")[0];
-            assertThat(target.ask("volume-file " + landed + " " + MovingApps.FILE)).as(step + ": its file")
-                .isEqualTo("volume-file shop " + name);
-            assertThat(target.ask("variables " + landed)).as(step + ": its variables")
-                .isEqualTo("variables " + MovingApps.VARIABLE + "=token-of-" + name);
-            assertThat(target.ask("serves " + hostname)).as(step + ": served there")
-                .startsWith("serves " + name + "-site ");
-            assertThat(source.ask("serves " + hostname)).as(step + ": served no more where it was")
-                .startsWith("serves none");
-            for (Server elsewhere : List.of(ROBBEDOES, KUIFJE, HADDOCK)) {
-                if (elsewhere != to) {
-                    assertThat(place(elsewhere).ask("holds " + name)).as(step + ": no live record on %s",
-                        elsewhere.name()).isEqualTo("holds none");
+        String carried = null;
+        try {
+            for (int leg = 1; leg < legs.size(); leg++) {
+                Server from = legs.get(leg - 1);
+                Server to = legs.get(leg);
+                String step = "leg " + leg + " (" + from.name() + " to " + to.name() + ")";
+                boolean unaddressed = leg == 3;
+                // N. The last leg goes to a Haddock without a public IPv4.
+                if (unaddressed) {
+                    assertThat(haddock.ask("hosting " + HADDOCK_FAKE_HOST + " none " + HADDOCK_UID))
+                        .startsWith("hosting ");
                 }
+                if (leg == 2) {
+                    cutLandingAfterItsSites(assistant, name, hostname, code, carried);
+                }
+                // N. The master's tool moves it; from the second leg on, the server it goes to replaced its leftover.
+                McpHttpSession.Answer moved = assistant.call("app_move", Map.of("code", code, "to", "hohenheim",
+                    InstanceOperations.TARGET_SERVER.getName(), to.name()));
+                assertThat(moved.error()).as(step + ": " + moved.text()).isFalse();
+                Matcher runCode = RUN_CODE.matcher(moved.text());
+                assertThat(runCode.find()).as(step + ": a run").isTrue();
+                String run = McpCalls.followed(assistant, runCode.group(), step).text();
+                assertThat(run).as(step + ": the run, what the two servers said:\n%s", moveLines())
+                    .contains("status: succeeded");
+                if (leg > 1) {
+                    assertThat(run).as(step + ": its leftover replaced").contains("The copy " + to.name()
+                        + " kept in its trash from an earlier move away was deleted for good");
+                }
+                String warned = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_server_target_unaddressed_warning").withArg("server", to.name()));
+                if (unaddressed) {
+                    assertThat(run).as(step + ": said before anything stopped")
+                        .contains("step 2: Ask the other server (done): " + to.name() + " takes it on " + to.host())
+                        .contains(warned);
+                    assertThat(run.indexOf(warned)).as(step + ": in step 2, before the stop")
+                        .isLessThan(run.indexOf("step 3: "));
+                } else {
+                    assertThat(run).as(step + ": no warning").doesNotContain(warned);
+                }
+                Place source = place(from);
+                Place target = place(to);
+                String landed = after("holds ", target.ask("holds " + name)).split(" ")[0];
+                assertThat(target.ask("volume-file " + landed + " " + MovingApps.FILE)).as(step + ": its file")
+                    .isEqualTo("volume-file shop " + name);
+                assertThat(target.ask("variables " + landed)).as(step + ": its variables")
+                    .isEqualTo("variables " + MovingApps.VARIABLE + "=token-of-" + name);
+                assertThat(target.ask("serves " + hostname)).as(step + ": served there")
+                    .startsWith("serves " + name + "-site ");
+                assertThat(source.ask("serves " + hostname)).as(step + ": served no more where it was")
+                    .startsWith("serves none");
+                for (Server elsewhere : List.of(ROBBEDOES, KUIFJE, HADDOCK)) {
+                    if (elsewhere != to) {
+                        assertThat(place(elsewhere).ask("holds " + name)).as(step + ": no live record on %s",
+                            elsewhere.name()).isEqualTo("holds none");
+                    }
+                }
+                assertThat(source.ask("leftovers " + name)).as(step + ": one leftover where it was")
+                    .isEqualTo("leftovers 1");
+                assertThat(target.ask("leftovers " + name)).as(step + ": none where it runs")
+                    .isEqualTo("leftovers 0");
+                // The codes travel with it: back on Kuifje, they name what arrived, not what the first leg kept.
+                String codes = target.ask("moved-codes " + name);
+                assertThat(codes).as(step + ": its codes").doesNotContain("none").startsWith("moved-codes " + code);
+                if (carried != null) {
+                    assertThat(codes).as(step + ": the same codes as where it was").isEqualTo(carried);
+                }
+                carried = codes;
+                assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
+                    .where(DnsRecordModel.ID.eq(record)).first().get(DnsRecordModel.VALUE))
+                    .as(step + ": the master's record").isEqualTo(unaddressed ? from.ip() : to.ip());
+                settleLinked();
             }
-            assertThat(source.ask("leftovers " + name)).as(step + ": one leftover where it was")
-                .isEqualTo("leftovers 1");
-            assertThat(target.ask("leftovers " + name)).as(step + ": none where it runs").isEqualTo("leftovers 0");
-            assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
-                .first().get(DnsRecordModel.VALUE)).as(step + ": the master's record").isEqualTo(to.ip());
-            settleLinked();
+        } finally {
+            haddock.ask("hosting " + HADDOCK_FAKE_HOST + " " + HADDOCK_IP + " " + HADDOCK_UID);
         }
+    }
+
+    /**
+     * The second leg's cut: Kuifje's leftover holds its own and its site's codes again, a living site's address there
+     * holds the app's address code, and the move back fails after its sites landed: in the words of that holder, the
+     * app running on Haddock again, the leftover holding its codes as before. The address code is freed after.
+     *
+     * @param carried the app's codes where it runs, "moved-codes APP SITE ADDRESS CERTIFICATE"
+     */
+    private static void cutLandingAfterItsSites(McpHttpSession assistant, String name, String hostname, String code,
+                                                String carried) throws Exception {
+        String[] codes = after("moved-codes ", carried).split(" ");
+        String[] left = after("moved-keys ", kuifje.ask("moved-keys " + name)).split(" ");
+        String holderSite = after("site ", kuifje.ask("site " + name + "-holder"));
+        String holderName = "holder-" + hostname;
+        String holderAddress = after("address ", kuifje.ask("address " + holderSite + " " + holderName));
+        try {
+            // a. The leftover holds its codes again; the living address the app's address code.
+            assertThat(kuifje.ask("hold-code " + InstanceModel.MODEL_ID + " " + left[0] + " " + codes[0]))
+                .isEqualTo("ok");
+            assertThat(kuifje.ask("hold-code " + SiteModel.MODEL_ID + " " + left[1] + " " + codes[1]))
+                .isEqualTo("ok");
+            assertThat(kuifje.ask("hold-code " + SiteDomainModel.MODEL_ID + " " + holderAddress + " " + codes[2]))
+                .isEqualTo("ok");
+
+            // b. The move back is refused in the holder's words, after its sites landed there.
+            McpHttpSession.Answer moved = assistant.call("app_move", Map.of("code", code, "to", "hohenheim",
+                InstanceOperations.TARGET_SERVER.getName(), KUIFJE.name()));
+            assertThat(moved.error()).as("cut: " + moved.text()).isFalse();
+            Matcher runCode = RUN_CODE.matcher(moved.text());
+            assertThat(runCode.find()).as("cut: a run").isTrue();
+            String run = McpCalls.followed(assistant, runCode.group(), "cut").text();
+            assertThat(run).as("cut: the run, what the two servers said:\n%s", moveLines())
+                .contains("status: " + OperationRunStatus.REFUSED.storageKey())
+                .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_code_held")
+                    .withArg("code", codes[2]).withArg("holder", HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_server_holder_address").withArg("name", holderName))
+                    .withArg("server", KUIFJE.name())));
+
+            // c. The app runs on Haddock again; Kuifje's leftover holds its own and its site's codes as before.
+            assertThat(haddock.ask("holds " + name)).as("cut: it runs on Haddock again")
+                .startsWith("holds ").isNotEqualTo("holds none");
+            assertThat(kuifje.ask("holds " + name)).as("cut: no live record on Kuifje").isEqualTo("holds none");
+            assertThat(kuifje.ask("moved-codes " + name)).as("cut: the leftover's codes")
+                .startsWith("moved-codes " + codes[0] + " " + codes[1] + " ");
+        } finally {
+            // d. The address code is free again; the holder goes.
+            assertThat(kuifje.ask("hold-code " + SiteDomainModel.MODEL_ID + " none " + codes[2])).isEqualTo("ok");
+            kuifje.ask("unsite " + holderSite);
+        }
+        settleLinked();
     }
 
     /** How a move fails before the app runs on the other server, each a row of the failures table. */
@@ -532,7 +641,13 @@ class AppMoveJourneyTest {
         /** What arrived differs from what was sent. */
         CHECKSUM_MISMATCHES(ROBBEDOES),
         /** The app does not start on the other server. */
-        START_FAILS(ROBBEDOES);
+        START_FAILS(ROBBEDOES),
+        /** The app does not start on the other server, nor on Kuifje again: the run says it stays stopped there. */
+        TAKE_BACK_FAILS(ROBBEDOES),
+        /** The app's code names another app living on the other server. */
+        CODE_HELD(ROBBEDOES),
+        /** The app's code names another app in the other server's trash, no leftover of this one. */
+        CODE_HELD_TRASHED(ROBBEDOES);
 
         /** The server the move goes to. */
         final Server to;
@@ -597,12 +712,34 @@ class AppMoveJourneyTest {
                     };
                     expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checksum"));
                 }
-                case START_FAILS -> {
+                case START_FAILS, TAKE_BACK_FAILS -> {
                     FakeNativeDaemons.DURING_START.set(() -> {
                         throw new IllegalStateException("the daemon refused the start");
                     });
+                    if (failure == Failure.TAKE_BACK_FAILS) {
+                        assertThat(kuifje.ask("fail-start on")).isEqualTo("ok");
+                    }
                     expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
                         .withArg("reason", "the daemon refused the start"));
+                }
+                case CODE_HELD, CODE_HELD_TRASHED -> {
+                    planted = Models.get(InstanceModel.class).createEmptyRow();
+                    planted.set(InstanceModel.NAME, name + "-holder");
+                    planted.set(InstanceModel.KIND, FakeNativeDaemons.nativeKind().toString());
+                    planted.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "fake/image")));
+                    planted.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+                    Models.get(InstanceModel.class).save(planted);
+                    InstanceModel.CODE.adopt(Models.get(InstanceModel.class),
+                        String.valueOf((Object) planted.get(InstanceModel.ID)), code);
+                    boolean trashed = failure == Failure.CODE_HELD_TRASHED;
+                    if (trashed) {
+                        Models.get(InstanceModel.class).delete(planted);
+                    }
+                    expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of(trashed
+                            ? "move_server_code_held_trashed" : "move_server_code_held").withArg("code", code)
+                        .withArg("holder", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holder_app")
+                            .withArg("name", name + "-holder"))
+                        .withArg("server", ROBBEDOES.name()));
                 }
                 default -> throw new IllegalStateException("an unknown failure " + failure);
             }
@@ -620,19 +757,35 @@ class AppMoveJourneyTest {
             if (failure == Failure.DATABASE) {
                 assertThat(String.join(" | ", steps)).as("step 2: nothing stopped").doesNotContain("is stopped");
             }
+            if (failure == Failure.START_FAILS || failure == Failure.TAKE_BACK_FAILS) {
+                String backHere = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
+                    failure == Failure.START_FAILS ? "move_server_restarted" : "move_server_not_restarted")
+                    .withArg("name", name));
+                assertThat(List.of(steps)).as("step 2: whether it runs on Kuifje again").contains(backHere);
+            }
         } finally {
             assertThat(target.ask("break-parts off")).isEqualTo("ok");
+            assertThat(kuifje.ask("fail-start off")).isEqualTo("ok");
             AppMoveReceiver.checkpointReceived = file -> {
             };
             FakeNativeDaemons.DURING_START.set(null);
             if (planted != null) {
-                HardDeletes.byId(Models.get(InstanceModel.class), planted.get(InstanceModel.ID));
+                Model instances = Models.get(InstanceModel.class);
+                InstanceModel.CODE.forget(instances, instances.getResolvedDatasource(),
+                    List.of(String.valueOf((Object) planted.get(InstanceModel.ID))));
+                HardDeletes.byId(instances, planted.get(InstanceModel.ID));
             }
         }
 
-        // 3. Kuifje's app runs on Kuifje as it did, its file and address with it.
-        assertThat(kuifje.ask("started " + appKey)).as("step 3: it runs on Kuifje again")
-            .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
+        // 3. Kuifje's app runs on Kuifje as it did, its file and address with it; one whose start there failed stays
+        //    stopped, said in step 2.
+        if (failure == Failure.TAKE_BACK_FAILS) {
+            assertThat(kuifje.ask("started " + appKey)).as("step 3: stopped on Kuifje")
+                .doesNotStartWith("started " + InstanceModel.STATUS_RUNNING + " ");
+        } else {
+            assertThat(kuifje.ask("started " + appKey)).as("step 3: it runs on Kuifje again")
+                .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
+        }
         assertThat(kuifje.ask("volume-file " + appKey + " " + MovingApps.FILE)).as("step 3: its file")
             .isEqualTo("volume-file shop " + name);
         assertThat(kuifje.ask("serves " + hostname)).as("step 3: its address")
@@ -1068,6 +1221,149 @@ class AppMoveJourneyTest {
         }
     }
 
+    /** The system's own work on an app, each a column of the waiting table. */
+    enum Work {
+        /** A start the system asks (a crash's bring-back, the spam service's app). */
+        SYSTEM_START(true),
+        /** A start a record schedule's step asks: refused, so the step's run says it did not run. */
+        SCHEDULED_START(false),
+        /** A deploy the scheduled check of a source asks for a new commit. */
+        POLLED_DEPLOY(true),
+        /** A restart the system asks (a container following its app's new version, a saved resize). */
+        SYSTEM_RESTART(true),
+        /** Saved memory and cpu ceilings brought to the workload. */
+        CEILINGS(true);
+
+        /** Whether it waits a move out quietly; else it is refused in the move's words. */
+        final boolean waits;
+
+        Work(boolean waits) {
+            this.waits = waits;
+        }
+    }
+
+    /** While an app moves, the system's own work waits it out: a row per work and side. */
+    enum Waits {
+        SYSTEM_START_LEAVING(Work.SYSTEM_START, Side.LEAVING),
+        SCHEDULED_START_LEAVING(Work.SCHEDULED_START, Side.LEAVING),
+        POLLED_DEPLOY_LEAVING(Work.POLLED_DEPLOY, Side.LEAVING),
+        SYSTEM_RESTART_LEAVING(Work.SYSTEM_RESTART, Side.LEAVING),
+        CEILINGS_LEAVING(Work.CEILINGS, Side.LEAVING),
+        SYSTEM_START_ARRIVING(Work.SYSTEM_START, Side.ARRIVING),
+        SCHEDULED_START_ARRIVING(Work.SCHEDULED_START, Side.ARRIVING),
+        POLLED_DEPLOY_ARRIVING(Work.POLLED_DEPLOY, Side.ARRIVING),
+        SYSTEM_RESTART_ARRIVING(Work.SYSTEM_RESTART, Side.ARRIVING),
+        CEILINGS_ARRIVING(Work.CEILINGS, Side.ARRIVING);
+
+        final Work work;
+        final Side side;
+
+        Waits(Work work, Side side) {
+            this.work = work;
+            this.side = side;
+        }
+    }
+
+    /**
+     * The system's own work that meets an app in a move is skipped quietly, on the server it leaves and on the one it
+     * lands on alike: nothing is refused, nothing changes on the app, no alert is raised; a schedule's step is refused
+     * in the move's words instead, with no alert either, so its run records that it did not run. Once the move ended,
+     * the same work runs.
+     */
+    @ParameterizedTest
+    @EnumSource(Waits.class)
+    void theSystemsOwnWorkWaitsOutAMove(Waits row) throws Exception {
+        String name = "waits-" + row.name().toLowerCase().replace('_', '-');
+        MADE.add(name);
+        String appKey = after("app ", place(ROBBEDOES).ask("moving-app " + name + " " + MASTER_IP + " " + name + "."
+            + ZONE)).split(" ")[0];
+        int appId = Integer.parseInt(appKey);
+        // 1. The app runs, stopped first for a start, and is in a move on the row's side.
+        if (row.work == Work.SYSTEM_START || row.work == Work.SCHEDULED_START) {
+            instanceAsked(InstanceOperations.STOP, appKey);
+        }
+        String before = place(ROBBEDOES).ask("started " + appKey);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+            .assign(row.side == Side.LEAVING ? InstanceModel.MOVE_TO : InstanceModel.MOVE_FROM, tokenOf(KUIFJE))
+            .assign(InstanceModel.MOVE_TO_NAME, row.side == Side.LEAVING ? "Kuifje" : (Object) null).updateAll();
+        try {
+            // 2. The work is asked: it ends without a refusal, or a schedule's in the move's words; the app is as it
+            //    was, no alert about it.
+            String expected = row.work.waits ? "ran" : MovingApps.english(row.side == Side.LEAVING
+                ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moving").withArg("name", name)
+                    .withArg("server", "Kuifje")
+                : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_arriving").withArg("name", name));
+            assertThat(systemWork(row.work, appId)).as("step 2: how it ended").isEqualTo(expected);
+            assertThat(place(ROBBEDOES).ask("started " + appKey)).as("step 2: the app as it was").isEqualTo(before);
+            assertThat(Models.get(NotificationInboxModel.class).find().noCache()
+                .where(NotificationInboxModel.REPEAT_KEY.like("%" + Alerts.about(InstanceModel.MODEL_ID, appKey)))
+                .first()).as("step 2: no alert").isNull();
+        } finally {
+            Models.get(InstanceModel.class).find().withTrashed().where(InstanceModel.ID.eq(appId))
+                .assign(InstanceModel.MOVE_TO, (Object) null).assign(InstanceModel.MOVE_TO_NAME, (Object) null)
+                .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
+        }
+
+        // 3. The move ended: the same work runs, and the app runs.
+        assertThat(systemWork(row.work, appId)).as("step 3: how it ended").isEqualTo("ran");
+        assertThat(place(ROBBEDOES).ask("started " + appKey)).as("step 3: it ran")
+            .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
+    }
+
+    /** @return "ran" once the system did the work the row names to the master's app, else its refusal's words */
+    private static String systemWork(Work work, int appId) {
+        InstanceService instances = new InstanceService();
+        try {
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.INSTANCE_RESIZE, () -> {
+                switch (work) {
+                    case SYSTEM_START -> instances.start(appId, DeployTrigger.SYSTEM);
+                    case SCHEDULED_START -> instances.start(appId, DeployTrigger.SCHEDULE);
+                    case POLLED_DEPLOY -> instances.deploy(appId, DeployTrigger.POLL);
+                    case SYSTEM_RESTART -> instances.restart(appId, DeployTrigger.SYSTEM);
+                    case CEILINGS -> instances.applyCeilings(appId);
+                }
+            });
+            return "ran";
+        } catch (DomainRefusal | Violations refused) {
+            return wordsOf(refused);
+        }
+    }
+
+    /**
+     * A managed server that does not answer a sync is the link's state, never a failure of the master's background
+     * work: two syncs asked of it stamp it failing and say so once, naming the call it did not answer.
+     */
+    @Test
+    void aServerThatDoesNotAnswerASyncIsItsStateNeverAnError() throws Exception {
+        UUID silent = plant("lagaffe-sync", "https://lagaffe-sync.cluster.test");
+        List<String> lines = new CopyOnWriteArrayList<>();
+        LogLines.captureInto(lines);
+        try {
+            // 1. Its sync is asked twice, as two nudges ask it.
+            ClusterRecords.request(silent);
+            ClusterRecords.request(silent);
+            assertThat(ClusterRecords.awaitAsked(Duration.ofSeconds(60))).as("step 1: answered").isTrue();
+            awaitSyncs();
+        } finally {
+            BlastLog.setLogSink(null);
+        }
+        try {
+            // 2. No background work failed; the server's silence is said once, naming the call.
+            assertThat(lines).as("step 2: no failure").noneMatch(line -> line.contains("background work failed"));
+            // Said at most once: none when a minute check of it stamped it failing first.
+            assertThat(lines.stream().filter(line -> line.contains("lagaffe-sync did not answer a sync")).toList())
+                .as("step 2: said once: %s", lines).hasSizeLessThanOrEqualTo(1)
+                .allMatch(line -> line.contains("generations call"));
+            // 3. The link says it does not answer, as its minute check would.
+            assertThat((String) Models.get(LinkedServerModel.class).find().noCache()
+                .where(LinkedServerModel.ID.eq(silent)).first().get(LinkedServerModel.LAST_FAILURE))
+                .as("step 3: stamped").isNotNull();
+        } finally {
+            ClusterRecords.forget(silent);
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(silent)).delete();
+        }
+    }
+
     /** What a move's order is asked, each a row of the orders table. */
     enum Asked {
         /** A carried call that writes but is no move: no order is made, so nothing can be asked under one. */
@@ -1186,19 +1482,9 @@ class AppMoveJourneyTest {
     @EnumSource(Presented.class)
     void aTicketOpensOneTransferOfItsAppFromItsServerInItsLife(Presented presented) throws Exception {
         // 1. The master mints a ticket for app MV1 from server "source-server", as the master orders a move to it.
-        MoveKeys.Half source = MoveKeys.half();
-        Map<String, Object> plan = new LinkedHashMap<>();
-        plan.put("code", "MV1");
-        plan.put("name", "move-ticket-" + presented.name().toLowerCase());
-        plan.put("kind", FakeNativeDaemons.nativeKind().toString());
-        plan.put("source", "source-server");
-        plan.put("half", source.wire());
-        plan.put("settings", Map.of("image", "fake/image"));
-        Map<String, Object> minted = AppMoveReceiver.receive(plan, TenantConduits.operator());
-        assertThat(minted).as("step 1: minted").containsKey("ticket").doesNotContainKey("refusal");
-        String ticket = String.valueOf(minted.get("ticket"));
-        MoveKeys.Derived keys = MoveKeys.derive(source.own(), String.valueOf(minted.get("half")), ticket);
-        assertThat(keys).as("step 1: the keys agree").isNotNull();
+        Minted minted = mint("move-ticket-" + presented.name().toLowerCase());
+        String ticket = minted.ticket();
+        MoveKeys.Derived keys = minted.keys();
 
         // 2. Presented as the row says, the open is refused by name and opens no transfer.
         String code = presented == Presented.OTHER_APP ? "MV2" : "MV1";
@@ -1208,7 +1494,7 @@ class AppMoveJourneyTest {
         open.put("source", from);
         open.put("size", 1024L);
         open.put("proof", presented == Presented.WRONG_PROOF
-            ? MoveKeys.derive(MoveKeys.half().own(), String.valueOf(minted.get("half")), ticket)
+            ? MoveKeys.derive(MoveKeys.half().own(), minted.half(), ticket)
                 .proof(AppMoveReceiver.openProof(ticket, code, from, 1024L))
             : keys.proof(AppMoveReceiver.openProof(ticket, code, from, 1024L)));
         String credential = presented == Presented.MISSING ? null : ticket;
@@ -1232,6 +1518,116 @@ class AppMoveJourneyTest {
                 if (transfer.find()) {
                     post(ClusterEndpoints.MOVE_ABORT, transfer.group(1), Map.of());
                 }
+            }
+        }
+    }
+
+    /** A ticket the master minted for app MV1 from "source-server": its text, the target's half and the keys. */
+    private record Minted(String ticket, String half, MoveKeys.Derived keys) {
+    }
+
+    /** @return a ticket the master minted for app MV1 of that name from server "source-server" */
+    private static Minted mint(String name) {
+        MoveKeys.Half source = MoveKeys.half();
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("code", "MV1");
+        plan.put("name", name);
+        plan.put("kind", FakeNativeDaemons.nativeKind().toString());
+        plan.put("source", "source-server");
+        plan.put("half", source.wire());
+        plan.put("settings", Map.of("image", "fake/image"));
+        Map<String, Object> minted = AppMoveReceiver.receive(plan, TenantConduits.operator());
+        assertThat(minted).as("minted").containsKey("ticket").doesNotContainKey("refusal");
+        String ticket = String.valueOf(minted.get("ticket"));
+        MoveKeys.Derived keys = MoveKeys.derive(source.own(), String.valueOf(minted.get("half")), ticket);
+        assertThat(keys).as("the keys agree").isNotNull();
+        return new Minted(ticket, String.valueOf(minted.get("half")), keys);
+    }
+
+    /** An endpoint of a move between servers and a body it cannot read, each a row of the malformed table. */
+    enum Malformed {
+        OPEN_TEXT(ClusterEndpoints.MOVE_OPEN, "not json", 400, "body"),
+        OPEN_ARRAY(ClusterEndpoints.MOVE_OPEN, "[1, 2]", 400, "body"),
+        OPEN_FIELDS(ClusterEndpoints.MOVE_OPEN, "{\"code\": 5, \"size\": \"big\"}", 400, "body"),
+        PART_TEXT(ClusterEndpoints.MOVE_PART, "not json", 400, "body"),
+        PART_FIELDS(ClusterEndpoints.MOVE_PART, "{\"offset\": \"x\", \"data\": \"%%\"}", 400, "part"),
+        LAND_TEXT(ClusterEndpoints.MOVE_LAND, "not json", 400, "body"),
+        /** An abort reads no body: it aborts. */
+        ABORT_TEXT(ClusterEndpoints.MOVE_ABORT, "not json", 200, null),
+        MOVE_TEXT(ClusterEndpoints.MOVE, "not json", 400, null),
+        /** Read as a settle of no app this build knows: refused in words, as another build's is. */
+        MOVE_FIELDS(ClusterEndpoints.MOVE, "{\"op\": \"settle\", \"code\": 7}", 200, "refusal"),
+        SETTLE_TEXT(ClusterEndpoints.MOVE_SETTLE, "not json", 400, null),
+        SETTLE_FIELDS(ClusterEndpoints.MOVE_SETTLE, "{\"code\": 7}", 400, null);
+
+        final Endpoint<?> endpoint;
+        final String body;
+        final int status;
+        final String names;
+
+        Malformed(Endpoint<?> endpoint, String body, int status, String names) {
+            this.endpoint = endpoint;
+            this.body = body;
+            this.status = status;
+            this.names = names;
+        }
+    }
+
+    /**
+     * Every endpoint of a move between servers answers a body it cannot read with its clean refusal, never a failure
+     * of its own: the transfer endpoints on the server an app lands on, the master's order endpoint and a managed
+     * server's settle endpoint.
+     */
+    @ParameterizedTest
+    @EnumSource(Malformed.class)
+    void aMoveEndpointRefusesABodyItCannotRead(Malformed row) throws Exception {
+        // 1. The credential the endpoint asks: an open transfer's, a ticket, the key a managed server presents its
+        //    master (a planted one's) or the master's key to Kuifje.
+        Endpoint<?> endpoint = row.endpoint;
+        String credential;
+        int port = APP.port();
+        String transfer = null;
+        UUID planted = null;
+        if (endpoint == ClusterEndpoints.MOVE) {
+            planted = plant("lagaffe-move-" + row.name().toLowerCase(), "https://lagaffe-move.cluster.test");
+            credential = SecureTokens.randomToken(32);
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(planted))
+                .assign(LinkedServerModel.LINK_KEY_DIGEST, LinkedServers.digestOf(credential)).updateAll();
+        } else if (endpoint == ClusterEndpoints.MOVE_SETTLE) {
+            credential = String.valueOf((Object) kuifjeLink().get(LinkedServerModel.LINK_KEY));
+            port = kuifje.port();
+        } else {
+            Minted minted = mint("move-malformed-" + row.name().toLowerCase());
+            credential = minted.ticket();
+            if (endpoint != ClusterEndpoints.MOVE_OPEN) {
+                Map<String, Object> open = new LinkedHashMap<>();
+                open.put("code", "MV1");
+                open.put("source", "source-server");
+                open.put("size", 1024L);
+                open.put("proof", minted.keys().proof(AppMoveReceiver.openProof(minted.ticket(), "MV1",
+                    "source-server", 1024L)));
+                HttpResponse<String> opened = post(ClusterEndpoints.MOVE_OPEN, minted.ticket(), open);
+                assertThat(opened.statusCode()).as("step 1: opened (%s)", opened.body()).isEqualTo(200);
+                Matcher found = Pattern.compile("\"transfer\"\\s*:\\s*\"([^\"]+)\"").matcher(opened.body());
+                assertThat(found.find()).as("step 1: its transfer").isTrue();
+                transfer = found.group(1);
+                credential = transfer;
+            }
+        }
+        try {
+            // 2. The body it cannot read is refused cleanly, by name where the endpoint names its refusals.
+            HttpResponse<String> answered = postText(port, endpoint, credential, row.body);
+            assertThat(answered.statusCode()).as("step 2: %s", answered.body()).isEqualTo(row.status);
+            if (row.names != null) {
+                assertThat(answered.body()).as("step 2: by name").contains("\"" + row.names + "\"");
+            }
+        } finally {
+            if (transfer != null) {
+                post(ClusterEndpoints.MOVE_ABORT, transfer, Map.of());
+            }
+            if (planted != null) {
+                ClusterRecords.forget(planted);
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(planted)).delete();
             }
         }
     }
@@ -1321,11 +1717,19 @@ class AppMoveJourneyTest {
                 return null;
             });
             return "written";
-        } catch (Violations refused) {
-            return refused.isEmpty() ? "refused" : MovingApps.english(refused.all().getFirst().message());
-        } catch (DomainRefusal refused) {
-            return refused.words() == null ? "refused" : MovingApps.english(refused.words());
+        } catch (DomainRefusal | Violations refused) {
+            return wordsOf(refused);
         }
+    }
+
+    /** @return the English words of a refusal, "refused" when it carries none */
+    private static String wordsOf(RuntimeException refused) {
+        Microcopy words = switch (refused) {
+            case DomainRefusal domain -> domain.words();
+            case Violations violations -> violations.isEmpty() ? null : violations.all().getFirst().message();
+            default -> throw refused;
+        };
+        return words == null ? "refused" : MovingApps.english(words);
     }
 
     /** @return the server's controller identity, as the master's link knows it */
@@ -1396,10 +1800,8 @@ class AppMoveJourneyTest {
         Long runId;
         try {
             runId = asked.call();
-        } catch (DomainRefusal refused) {
-            return refused.words() == null ? "refused" : MovingApps.english(refused.words());
-        } catch (Violations refused) {
-            return refused.isEmpty() ? "refused" : MovingApps.english(refused.all().getFirst().message());
+        } catch (DomainRefusal | Violations refused) {
+            return wordsOf(refused);
         }
         if (runId == null) {
             return "done";
@@ -1417,9 +1819,15 @@ class AppMoveJourneyTest {
      */
     private static HttpResponse<String> post(Endpoint<?> endpoint, String credential, Map<String, Object> body)
             throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + APP.port()
+        return postText(APP.port(), endpoint, credential, Zenit.DRY.toJson(body));
+    }
+
+    /** @return the answer to {@code body} posted as JSON to the endpoint on the plain port, as {@link #post} does */
+    private static HttpResponse<String> postText(int port, Endpoint<?> endpoint, String credential, String body)
+            throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
                 + endpoint.toUrl())).header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(Zenit.DRY.toJson(body)));
+            .POST(HttpRequest.BodyPublishers.ofString(body));
         if (credential != null) {
             request.header("Authorization", "Bearer " + credential);
         }
