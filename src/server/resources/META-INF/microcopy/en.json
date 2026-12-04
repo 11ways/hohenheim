@@ -20624,6 +20624,7 @@
   "dump_restore_in_place_confirm_generic": {"text": "A fresh backup of the database is taken first; then its contents are replaced with this backup.", "scope": "database_dump"},
   "dump_restore_in_place_confirm": {"text": "A fresh backup of {$name} is taken first; then its contents are replaced with the backup from {$at}.", "scope": "database_dump"},
   "dump_restored_in_place": {"text": "Restored {$name}; the backup taken just before is the one from {$before}", "scope": "database_dump"},
+  "dump_restore_client_said": {"text": "{$done}. The database's own client ended with: {$said}", "scope": "database_dump"},
   "dump_restore_file": {"text": "Restore a dump file", "scope": "database_dump"},
   "dump_restore_file_fetch_step": {"text": "Bring the dump in", "scope": "database_dump"},
   "dump_restore_file_fetched": {"text": "The dump is in and readable", "scope": "database_dump"},

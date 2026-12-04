@@ -196,7 +196,8 @@ public final class DumpTargetFixture implements AutoCloseable {
         }
 
         @Override
-        public void restoreFromFile(String name, Path source, InstanceOperationLock.@NonNull Contention contention)
+        public @NonNull String restoreFromFile(String name, Path source,
+                                               InstanceOperationLock.@NonNull Contention contention)
                 throws IOException {
             requireLocked(name);
             this.loadPermissions.add(PosixFilePermissions.toString(Files.getPosixFilePermissions(source)) + " in "
@@ -205,7 +206,11 @@ public final class DumpTargetFixture implements AutoCloseable {
                 throw new IOException("psql exited 3: ERROR: relation \"things\" already exists");
             }
             this.loaded.add(name + ": " + Files.readString(source));
+            return name.startsWith("talking") ? CLIENT_SAID : "";
         }
+
+        /** What the scripted client of a database named "talking..." ends its load with. */
+        public static final String CLIENT_SAID = "3 document(s) restored successfully. 1 document(s) failed to restore.";
 
         @Override
         public ManagedDatabase.Connection provisionInserted(@NonNull Row created) throws IOException {

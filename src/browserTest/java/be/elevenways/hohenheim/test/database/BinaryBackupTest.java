@@ -129,7 +129,9 @@ class BinaryBackupTest {
                 "appuser", "secret123", "sitedb", true);
             mongo(docker, EngineHandles.of(elsewhere), "db.getSiblingDB('sitedb').pages.insertMany([{ n: 1 }, { n: 2 }])");
             Path foreign = service.backupToFile(elsewhere, dir, "foreign");
-            service.restoreFromFile(name, foreign);
+            assertThat(service.restoreFromFile(name, foreign))
+                .as("mongorestore's own count of what it restored and what failed comes back with the restore")
+                .endsWith("2 document(s) restored successfully. 0 document(s) failed to restore.");
 
             DockerClient.ExecResult landed = docker.exec(container, List.of(
                 "mongosh", "--username", "appuser", "--password", "secret123",

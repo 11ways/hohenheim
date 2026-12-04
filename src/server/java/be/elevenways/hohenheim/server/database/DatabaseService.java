@@ -1621,9 +1621,11 @@ public class DatabaseService extends DatasourceScoped {
     /**
      * Restore a dump file (text or binary) into a persisted database by name; refused at once while another dump or
      * restore of it, or another operation on its engine instance, runs.
+     *
+     * @return the closing line of the engine's client ({@link ManagedDatabase#restoreFromFile}), empty when it said none
      */
-    public void restoreFromFile(String name, Path source) throws IOException {
-        restoreFromFile(name, source, InstanceOperationLock.Contention.REFUSE);
+    public @NonNull String restoreFromFile(String name, Path source) throws IOException {
+        return restoreFromFile(name, source, InstanceOperationLock.Contention.REFUSE);
     }
 
     /**
@@ -1633,27 +1635,26 @@ public class DatabaseService extends DatasourceScoped {
      * user; a SHARED record's load runs as the record's own login where the engine allows it, so what the dump creates
      * is the tenant's and nothing it says reaches another tenant's database.
      */
-    public void restoreFromFile(String name, Path source, InstanceOperationLock.@NonNull Contention contention)
-            throws IOException {
+    public @NonNull String restoreFromFile(String name, Path source,
+                                           InstanceOperationLock.@NonNull Contention contention) throws IOException {
         // No `restore` capability exists: an uploaded dump is arbitrary SQL a tenant may have written and no
         // delegated surface offers it, so this stays an operator act. A tenant-originated call is refused outright
         // rather than silently allowed.
         Row row = requireWith(name, null);
-        DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
-                contention, (current, host) -> {
-            loadInto(current, host, source);
-            return null;
-        }));
+        return DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
+                contention, (current, host) -> loadInto(current, host, source)));
     }
 
     /**
      * The load of {@link #restoreFromFile} into one host of the record, for a caller already holding the record's
      * content lease: the restore lane's body, which a move of the database with its app runs into the host it made
      * on the new server before the record names that server.
+     *
+     * @return the closing line of the engine's client, empty when it said none
      */
-    void loadInto(@NonNull Row current, @NonNull EngineHost host, @NonNull Path source) throws IOException {
+    @NonNull String loadInto(@NonNull Row current, @NonNull EngineHost host, @NonNull Path source) throws IOException {
         EngineHost.Load load = host.loadInto(current);
-        managedFor(host.serverId()).restoreFromFile(handleOf(current, host), host.engine(),
+        return managedFor(host.serverId()).restoreFromFile(handleOf(current, host), host.engine(),
             load.user(), load.password(), current.get(DatabaseModel.DB_NAME), source, load.ownerRole());
     }
 

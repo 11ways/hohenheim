@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.instance.ConsoleEpisodes;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.hohenheim.server.util.Http11;
@@ -1769,15 +1770,18 @@ public class ManagedDatabase {
      * @param ownerRole the role that must own what the restore creates (a shared record's
      *                  user), or null to restore as {@code user}; see
      *                  {@link Engine#restoreFromStdinCommand}
+     * @return the last line the engine's client wrote on its error stream, cut after {@link #CLIENT_SAID_CHARS}
+     *     (mongorestore's count of restored and failed documents, the last notice of psql or mysql); empty when it
+     *     wrote none, and for Redis, which loads no dump through a client
      * @throws UnsupportedOperationException for an ephemeral Redis (its tmpfs data dir is wiped
      *                                       by the restart the restore requires)
      */
-    public void restoreFromFile(String handle, Engine engine, String user, String password,
-                                String database, Path source, @Nullable String ownerRole)
+    public @NonNull String restoreFromFile(String handle, Engine engine, String user, String password,
+                                           String database, Path source, @Nullable String ownerRole)
             throws IOException {
         if (engine == Engine.REDIS) {
             restoreRedis(handle, user, password, database, source);
-            return;
+            return "";
         }
         // Resolve the command first so an unsupported engine fails before any byte moves.
         List<String> command = engine.restoreFromStdinCommand(user, database, Files.size(source),
@@ -1790,7 +1794,23 @@ public class ManagedDatabase {
             throw new IOException("Database restore of '" + handle + "' failed (exit "
                 + result.exitCode() + "): " + result.stderr().trim());
         }
+        // AIDEV-NOTE: a client that exits 0 may still have loaded less than the dump holds (mongorestore names what
+        // failed and exits 0), so its closing line travels to whoever shows the restore, never only to a log.
+        String said = ConsoleEpisodes.lastLines(result.stderr(), 1);
+        if (said == null) {
+            return "";
+        }
+        if (said.length() <= CLIENT_SAID_CHARS) {
+            return said;
+        }
+        // Never between the two halves of one character.
+        int cut = Character.isHighSurrogate(said.charAt(CLIENT_SAID_CHARS - 1)) ? CLIENT_SAID_CHARS - 1
+            : CLIENT_SAID_CHARS;
+        return said.substring(0, cut) + "...";
     }
+
+    /** How much of a client's closing line a restore hands on, before the dots that say it was cut. */
+    static final int CLIENT_SAID_CHARS = 300;
 
     /**
      * @return the one database the dump's archive holds, null when it names none

@@ -20624,6 +20624,7 @@
   "dump_restore_in_place_confirm_generic": {"text": "Eerst wordt een verse back-up van de database gemaakt; daarna wordt de inhoud vervangen door deze back-up.", "scope": "database_dump"},
   "dump_restore_in_place_confirm": {"text": "Eerst wordt een verse back-up van {$name} gemaakt; daarna wordt de inhoud vervangen door de back-up van {$at}.", "scope": "database_dump"},
   "dump_restored_in_place": {"text": "{$name} hersteld; de back-up van net ervoor is die van {$before}", "scope": "database_dump"},
+  "dump_restore_client_said": {"text": "{$done}. De eigen client van de database sloot af met: {$said}", "scope": "database_dump"},
   "dump_restore_file": {"text": "Een dumpbestand herstellen", "scope": "database_dump"},
   "dump_restore_file_fetch_step": {"text": "De dump binnenhalen", "scope": "database_dump"},
   "dump_restore_file_fetched": {"text": "De dump is binnen en leesbaar", "scope": "database_dump"},

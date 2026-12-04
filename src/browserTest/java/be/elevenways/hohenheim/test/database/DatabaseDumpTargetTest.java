@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -547,7 +548,11 @@ class DatabaseDumpTargetTest {
 
             // 2. In place: a fresh dump first, then the load, under the lock, from an owner-only file in an
             //    owner-only directory.
-            Row before = DatabaseRestores.restoreInPlace(service, dumpId);
+            DatabaseRestores.Restored restored = DatabaseRestores.restoreInPlace(service, dumpId);
+            Row before = restored.record();
+            Microcopy done = HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place");
+            assertThat(restored.line(done)).as("step 2: a client that said nothing adds nothing to the run's line")
+                .isSameAs(done);
             assertThat((Integer) before.get(DatabaseDumpModel.ID)).as("step 2: the pre-restore dump is newer")
                 .isGreaterThan(dumpId);
             assertThat((String) before.get(DatabaseDumpModel.STATUS)).isEqualTo(BackupStatus.COMPLETE.key());
@@ -558,14 +563,25 @@ class DatabaseDumpTargetTest {
 
             // 3. The Restore tab's upload, as restore_database_from_file runs it, is the same in-place restore: its own
             //    fresh dump first, then the load.
-            Row beforeUpload = restoreUpload(service, "lockshop", "CREATE TABLE uploaded (x integer);\n");
+            Row beforeUpload = restoreUpload(service, "lockshop", "CREATE TABLE uploaded (x integer);\n").record();
             assertThat((Integer) beforeUpload.get(DatabaseDumpModel.ID)).as("step 3: the upload dumped first")
                 .isGreaterThan((Integer) before.get(DatabaseDumpModel.ID));
             assertThat(service.loaded()).as("step 3: then loaded the upload")
                 .endsWith("lockshop: CREATE TABLE uploaded (x integer);\n");
 
+            // 3a. What the engine's client ended its load with is in the line the restore's run shows: a client can
+            //     exit 0 having loaded less than the dump holds.
+            DumpTargetFixture.databaseRow("talkingshop", DatabaseModel.ENGINE_POSTGRES);
+            Microcopy told = restoreUpload(service, "talkingshop", "CREATE TABLE said (x integer);\n").line(done);
+            assertThat(told.key()).as("step 3a: the done line is followed by the client's").isEqualTo(
+                "dump_restore_client_said");
+            assertThat(List.of(told.args().get("done"), told.args().get("said")))
+                .as("step 3a: with the done line and the client's own words")
+                .containsExactly(done, DumpTargetFixture.Scripted.CLIENT_SAID);
+
             // 3b. An upload that creates or connects to a database of its own (pg_dump --create, pg_dumpall) is
             //     refused by name before the pre-restore dump, and nothing is loaded.
+            List<String> loadedBefore = service.loaded();
             int dumpsBefore = DatabaseBackups.stored(lockshop.get(DatabaseModel.ID)).size();
             for (String header : List.of("CREATE DATABASE appdb WITH TEMPLATE = template0 ENCODING = 'UTF8';\n",
                     "SET default_transaction_read_only = off;\n\\connect template1\n")) {
@@ -579,7 +595,7 @@ class DatabaseDumpTargetTest {
             }
             assertThat(DatabaseBackups.stored(lockshop.get(DatabaseModel.ID))).as("step 3b: no pre-restore dump")
                 .hasSize(dumpsBefore);
-            assertThat(service.loaded()).as("step 3b: nothing loaded").hasSize(2);
+            assertThat(service.loaded()).as("step 3b: nothing loaded").isEqualTo(loadedBefore);
 
             // 3b2. A Mongo database takes a mongodump archive of ONE database: a file that is no archive, and an
             //      archive of a whole server (real mongodump 100.20.1 output), are refused by name before the
@@ -602,7 +618,7 @@ class DatabaseDumpTargetTest {
                     });
             assertThat(DatabaseBackups.stored(mongoshop.get(DatabaseModel.ID))).as("step 3b2: no pre-restore dump")
                 .isEmpty();
-            assertThat(service.loaded()).as("step 3b2: nothing loaded").hasSize(2);
+            assertThat(service.loaded()).as("step 3b2: nothing loaded").isEqualTo(loadedBefore);
 
             // 3c. An ephemeral database whose engine restores by restart is refused before its pre-restore dump.
             Row ephemeral = DumpTargetFixture.databaseRow("ephemeralredis", DatabaseModel.ENGINE_REDIS);
@@ -642,8 +658,8 @@ class DatabaseDumpTargetTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, previousRetention);
             Models.get(DatabaseDumpModel.class).find().delete();
             Models.get(DatabaseModel.class).find()
-                .where(DatabaseModel.NAME.in(List.of("lockshop", "halfwaypg", "halfwaymy", "ephemeralredis",
-                    "mongoshop")))
+                .where(DatabaseModel.NAME.in(List.of("lockshop", "talkingshop", "halfwaypg", "halfwaymy",
+                    "ephemeralredis", "mongoshop")))
                 .delete();
         }
     }
@@ -674,7 +690,7 @@ class DatabaseDumpTargetTest {
 
             // 3. A name another record holds is refused by the create itself, and that record survives with what it
             //    holds: the cleanup acts on the record this restore created, never on the name.
-            Row copy = DatabaseRestores.restoreToNew(service, dumpId, "fresh-copy");
+            Row copy = DatabaseRestores.restoreToNew(service, dumpId, "fresh-copy").record();
             assertThat(service.loaded()).as("step 3 anchor: the first copy was loaded")
                 .containsExactly("fresh-copy: " + DumpTargetFixture.DUMP_SQL + "1);\n");
             for (String taken : List.of("fresh-copy", "newsource")) {
@@ -855,11 +871,13 @@ class DatabaseDumpTargetTest {
      * The Restore tab's upload as {@code restore_database_from_file}'s handler restores it: staged in a directory of
      * its own, which the restore removes with it.
      */
-    private static Row restoreUpload(DatabaseService service, String name, String sql) throws IOException {
+    private static DatabaseRestores.Restored restoreUpload(DatabaseService service, String name, String sql)
+            throws IOException {
         return restoreUpload(service, name, sql.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static Row restoreUpload(DatabaseService service, String name, byte[] content) throws IOException {
+    private static DatabaseRestores.Restored restoreUpload(DatabaseService service, String name, byte[] content)
+            throws IOException {
         Path staged = DatabaseBackups.stagingDirectory("upload-").resolve("upload.sql");
         Files.write(staged, content);
         Row database = Objects.requireNonNull(Models.get(DatabaseModel.class).findByName(name), name);

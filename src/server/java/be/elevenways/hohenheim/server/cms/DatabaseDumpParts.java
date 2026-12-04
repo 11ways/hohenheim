@@ -207,22 +207,24 @@ public final class DatabaseDumpParts {
             .availability(Availability.batch((dumps, access) -> DatabaseRestores.newDatabaseRefusals(dumps)))
             .handle(call -> {
                 String name = Objects.requireNonNull(call.input(), "the restore names its database").name();
-                Row created = DatabaseRestores.restoreToNew(new DatabaseService(),
+                DatabaseRestores.Restored restored = DatabaseRestores.restoreToNew(new DatabaseService(),
                     call.subject().get(DatabaseDumpModel.ID), Objects.requireNonNullElse(name, ""));
+                Row created = restored.record();
                 call.attachSubject(DATABASE, created);
-                call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_new")
-                    .withArg("name", TenantDatabases.shownName(created)));
+                call.reportStepDone(restored.line(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_new")
+                    .withArg("name", TenantDatabases.shownName(created))));
                 return created.get(DatabaseModel.ID);
             });
         OperationHandlers.attach(RESTORE_IN_PLACE)
             .applies(dump -> DatabaseDumpModel.isRestorable(dump)
                 && dump.get(DatabaseDumpModel.DATABASE_ID) != null)
             .handle(call -> {
-                Row before = DatabaseRestores.restoreInPlace(new DatabaseService(),
+                DatabaseRestores.Restored restored = DatabaseRestores.restoreInPlace(new DatabaseService(),
                     call.subject().get(DatabaseDumpModel.ID));
-                call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
+                Row before = restored.record();
+                call.reportStepDone(restored.line(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
                     .withArg("name", PageShownNames.ofDump(call.subject()))
-                    .withArg("before", taken(before)));
+                    .withArg("before", taken(before))));
                 return before.get(DatabaseDumpModel.ID);
             });
         // The Restore tab's own preconditions (it serves, a dump of it can be stored), then a dump or restore of it
@@ -234,12 +236,15 @@ public final class DatabaseDumpParts {
                 DatabaseRestores.OutsideDump dump = staged != null ? new DatabaseRestores.OutsideDump.Staged(staged)
                     : treeFile(Objects.requireNonNull(call.input(), "the restore names its file"));
                 Row database = call.subject();
-                Row before = DatabaseRestores.restoreOutsideInPlace(new DatabaseService(), database, dump,
+                DatabaseRestores.Restored restored = DatabaseRestores.restoreOutsideInPlace(new DatabaseService(),
+                    database, dump,
                     () -> call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_file_fetched")));
-                Microcopy restored = HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
-                    .withArg("name", TenantDatabases.shownName(database)).withArg("before", taken(before));
-                call.reportStepDone(restored);
-                call.reportOutcome(restored);
+                Row before = restored.record();
+                // The run is all an assistant following it reads: its outcome carries the client's line too.
+                Microcopy words = restored.line(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
+                    .withArg("name", TenantDatabases.shownName(database)).withArg("before", taken(before)));
+                call.reportStepDone(words);
+                call.reportOutcome(words);
                 return before.get(DatabaseDumpModel.ID);
             });
         // A row still uploading is its upload's to settle: deleting it would orphan the artifact the upload commits.

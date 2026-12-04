@@ -91,7 +91,7 @@ class DatabaseDumpRestoreLiveTest {
                 .isEqualTo("7\n8");
 
             // 3. Restore into a new database: same kind and image, the dumped rows, and the source untouched.
-            Row created = DatabaseRestores.restoreToNew(service, dumpId, copy);
+            Row created = DatabaseRestores.restoreToNew(service, dumpId, copy).record();
             assertThat((String) created.get(DatabaseModel.ENGINE)).isEqualTo(DatabaseModel.ENGINE_POSTGRES);
             assertThat((String) created.get(DatabaseModel.IMAGE)).as("step 3: the dump's own version")
                 .isEqualTo(PG_IMAGE);
@@ -112,7 +112,7 @@ class DatabaseDumpRestoreLiveTest {
                 .as("step 3b: and still holds its rows").isEqualTo("7");
 
             // 4. Restore in place: a fresh dump first, then the dumped rows back.
-            Row before = DatabaseRestores.restoreInPlace(service, dumpId);
+            Row before = DatabaseRestores.restoreInPlace(service, dumpId).record();
             assertThat((Integer) before.get(DatabaseDumpModel.ID)).as("step 4: the pre-restore dump is newer")
                 .isGreaterThan(dumpId);
             assertThat((String) before.get(DatabaseDumpModel.STATUS)).isEqualTo(BackupStatus.COMPLETE.key());

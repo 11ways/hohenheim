@@ -83,17 +83,34 @@ public final class DatabaseRestores {
     }
 
     /**
+     * What a restore left: the new database's record for a restore into a new one, the pre-restore dump's row for a
+     * restore in place.
+     *
+     * @param clientSaid the closing line of the engine's client ({@link ManagedDatabase#restoreFromFile}), empty when
+     *                   it said none
+     */
+    public record Restored(@NonNull Row record, @NonNull String clientSaid) {
+
+        /** @return {@code done}, followed by the client's closing line when it said one */
+        public @NonNull Microcopy line(@NonNull Microcopy done) {
+            return this.clientSaid.isEmpty() ? done : HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_client_said")
+                .withArg("done", done).withArg("said", this.clientSaid);
+        }
+    }
+
+    /**
      * Creates a new dedicated database {@code newName} of the dump's engine and image, on the source's host (this
      * one when the source is gone), and loads the dump into it; a failed provision or load destroys the record this
      * call created.
      *
-     * @return the new database's record
+     * @return the new database's record, with what the engine's client said
      * @throws Violations    {@code database_name_taken} when a record holds the name; nothing is created or removed
      * @throws DomainRefusal {@code database_dump_unusable} when the dump is not complete, missing or tampered with;
      *                       {@code database_dump_whole_server} for a dump of more than one database;
      *                       {@code database_restore_failed} when the failed restore's database could not be removed
      */
-    public static @NonNull Row restoreToNew(@NonNull DatabaseService service, int dumpId, @NonNull String newName) {
+    public static @NonNull Restored restoreToNew(@NonNull DatabaseService service, int dumpId,
+                                                 @NonNull String newName) {
         DatabaseModel.requireValidName(DatabaseModel.NAME.getName(), newName);
         Row dump = requireDump(dumpId);
         ManagedDatabase.Engine engine = engineOf(dump);
@@ -117,12 +134,10 @@ public final class DatabaseRestores {
                 Row created = Objects.requireNonNull(Models.get(DatabaseModel.class).findById(createdId),
                     "the database the restore created");
                 // Under the new database's own content lock: no dump of it may capture the half-loaded state.
-                DatabaseContentLock.exclusive(createdId, InstanceOperationLock.Contention.REFUSE, () -> {
-                    load(service, dump, created, plain);
-                    return null;
-                });
+                String said = DatabaseContentLock.exclusive(createdId, InstanceOperationLock.Contention.REFUSE,
+                    () -> load(service, dump, created, plain));
                 Blast.log("RESTORE: dump", dumpId, "restored into new database", newName);
-                return created;
+                return new Restored(created, said);
             } catch (IOException | RuntimeException failed) {
                 removeHalfRestored(service, createdId, newName, failed);
                 throw failed;
@@ -197,14 +212,14 @@ public final class DatabaseRestores {
      * Restores the stored dump into the database it was taken from, after storing a fresh dump of that database (the
      * pre-restore backup, which the confirmation names) so the restore can itself be undone.
      *
-     * @return the pre-restore dump's row
+     * @return the pre-restore dump's row, with what the engine's client said
      * @throws DomainRefusal {@code database_dump_source_gone}, {@code database_dump_kind_mismatch},
      *                       {@code database_busy}, {@code database_dump_unusable} or
      *                       {@code database_dump_whole_server}, each before anything is dumped or overwritten;
      *                       {@code database_restore_failed} when the load failed after the pre-restore dump
      * @throws UnsupportedOperationException for an ephemeral database its engine cannot restore; nothing was dumped
      */
-    public static @NonNull Row restoreInPlace(@NonNull DatabaseService service, int dumpId) {
+    public static @NonNull Restored restoreInPlace(@NonNull DatabaseService service, int dumpId) {
         Row dump = requireDump(dumpId);
         Row database = sourceOf(dump);
         if (database == null) {
@@ -216,9 +231,9 @@ public final class DatabaseRestores {
         try {
             Path directory = workDirectory(dumpId);
             work = directory;
-            Row before = replace(service, database, () -> fetch(dump, directory));
+            Restored restored = replace(service, database, () -> fetch(dump, directory));
             Blast.log("RESTORE: dump", dumpId, "restored in place into", database.get(DatabaseModel.NAME));
-            return before;
+            return restored;
         } catch (IOException failed) {
             throw new UncheckedIOException(failed);
         } finally {
@@ -254,7 +269,7 @@ public final class DatabaseRestores {
      * two bytes, never by its name.
      *
      * @param fetched told once the dump is staged and readable, before the pre-restore dump
-     * @return the pre-restore dump's row
+     * @return the pre-restore dump's row, with what the engine's client said
      * @throws DomainRefusal {@code database_dump_unusable} naming why the dump was not staged (over the cap, no room,
      *                       not a gzip stream it claims to be); {@code database_busy} or
      *                       {@code database_dump_whole_server} before anything was dumped;
@@ -263,8 +278,8 @@ public final class DatabaseRestores {
      * @throws UnsupportedOperationException for an ephemeral database its engine cannot restore; nothing was dumped
      * @throws Violations    the file manager's refusal of the file (missing, not a file, not readable by the caller)
      */
-    public static @NonNull Row restoreOutsideInPlace(@NonNull DatabaseService service, @NonNull Row database,
-                                                     @NonNull OutsideDump dump, @NonNull Runnable fetched) {
+    public static @NonNull Restored restoreOutsideInPlace(@NonNull DatabaseService service, @NonNull Row database,
+                                                          @NonNull OutsideDump dump, @NonNull Runnable fetched) {
         String name = database.get(DatabaseModel.NAME);
         Path work = null;
         try {
@@ -377,12 +392,13 @@ public final class DatabaseRestores {
      * THE in-place restore: under the database's content lock, the dump to load ({@code plaintext}, fetched only once
      * the lock is held), its whole-server check, a fresh dump of the database, then the load.
      *
-     * @return the pre-restore dump's row
+     * @return the pre-restore dump's row, with what the engine's client said
      * @throws IOException when the pre-restore dump fails; nothing was loaded
      * @throws DomainRefusal {@code database_restore_failed} naming what the failed load left
      */
-    private static @NonNull Row replace(@NonNull DatabaseService service, @NonNull Row database,
-                                        DatabaseService.@NonNull ThrowingSupplier<Path> plaintext) throws IOException {
+    private static @NonNull Restored replace(@NonNull DatabaseService service, @NonNull Row database,
+                                             DatabaseService.@NonNull ThrowingSupplier<Path> plaintext)
+            throws IOException {
         String name = database.get(DatabaseModel.NAME);
         ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE));
         if (engine != null && engine.restoresByRestart()
@@ -397,7 +413,7 @@ public final class DatabaseRestores {
             }
             Row before = DatabaseBackups.backUp(service, name, refuse);
             try {
-                service.restoreFromFile(name, plain, refuse);
+                return new Restored(before, service.restoreFromFile(name, plain, refuse));
             } catch (UnsupportedOperationException | Violations refused) {
                 // Refused before a byte moved (a redis without a persistent data volume, the engine instance's claim
                 // held by another operation): the database is as it was, and the pre-restore dump stays stored.
@@ -405,7 +421,6 @@ public final class DatabaseRestores {
             } catch (IOException | RuntimeException failed) {
                 throw restoreFailed(database, before, failed);
             }
-            return before;
         });
     }
 
@@ -488,12 +503,15 @@ public final class DatabaseRestores {
     /**
      * Loads a verified dump into a database of the same kind through the one restore lane.
      *
+     * @return the closing line of the engine's client, empty when it said none
      * @throws DomainRefusal {@code database_dump_kind_mismatch} for a database of another engine
      */
-    static void load(@NonNull DatabaseService service, @NonNull Row dump, @NonNull Row database, @NonNull Path plain) {
+    static @NonNull String load(@NonNull DatabaseService service, @NonNull Row dump, @NonNull Row database,
+                                @NonNull Path plain) {
         requireSameKind(dump, database);
         try {
-            service.restoreFromFile(database.get(DatabaseModel.NAME), plain, InstanceOperationLock.Contention.REFUSE);
+            return service.restoreFromFile(database.get(DatabaseModel.NAME), plain,
+                InstanceOperationLock.Contention.REFUSE);
         } catch (IOException failed) {
             throw new UncheckedIOException(failed);
         }
