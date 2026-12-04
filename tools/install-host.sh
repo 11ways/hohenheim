@@ -948,7 +948,7 @@ MIN_OWNER_UID=100000
 MAX_OWNER_UID=4294967294
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=7
+HELPER_VERSION=8
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -1517,10 +1517,11 @@ case "$verb" in
         ;;
     smart-health)
         # Read only: the SMART verdict of every whole disk, which smartctl gives root alone; a drive asleep is not
-        # woken, and smartctl's exit status follows each answer. The line below is PrivilegedHelper.SMART_HEALTH_LINES,
+        # woken, and smartctl's exit status follows each answer. An NVMe drive is asked for its health log as JSON
+        # too, after an @@parts line. The line below is PrivilegedHelper.SMART_HEALTH_LINES,
         # the very text a root controller runs itself (PrivilegedHelperDriftTest binds the two).
         [ $# -eq 0 ] || usage
-        if command -v smartctl >/dev/null 2>&1; then lsblk -dn -o NAME,TYPE | while read -r n t; do [ "$t" = disk ] || continue; case "$n" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo "== $n"; s=0; smartctl -n standby -H "/dev/$n" 2>&1 || s=$?; echo "@@exit $s"; done; else echo 'missing smartctl'; fi
+        if command -v smartctl >/dev/null 2>&1; then lsblk -dn -o NAME,TYPE | while read -r n t; do [ "$t" = disk ] || continue; case "$n" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo "== $n"; s=0; a=''; case "$n" in nvme*) a='-A -j'; echo '@@parts' ;; esac; smartctl -n standby -H $a "/dev/$n" 2>&1 || s=$?; echo "@@exit $s"; done; else echo 'missing smartctl'; fi
         ;;
     *)
         usage

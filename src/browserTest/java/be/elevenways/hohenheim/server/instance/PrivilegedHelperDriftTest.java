@@ -92,7 +92,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("7 7005c393f94b20cadba4d2d2b97d865eb91f0bfd791f190ea0ed945dac03992e");
+            .isEqualTo("8 9e40f20ceaaceb5b2b0003d7efa332d93c924602eca5628da47dc4919cffdb89");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).

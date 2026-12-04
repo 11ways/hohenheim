@@ -189,7 +189,8 @@ public final class HostStorage {
                 for (StorageDevice device : answer.devices()) {
                     StorageDevice was = stored.get(device.key());
                     devices.add(device.state() == StorageHealth.NOT_KNOWN && was != null && device.reason() != null
-                        ? was.keptFor(device.reason(), device.tool(), readAt) : device);
+                        ? was.keptFor(device.reason(), device.tool(), readAt)
+                        : device.state() == StorageHealth.NOT_KNOWN ? device : source.since(device, was));
                 }
                 continue;
             }
@@ -249,16 +250,16 @@ public final class HostStorage {
         String host = String.valueOf((Object) server.get(HostModel.NAME));
         Object id = server.get(HostModel.ID);
         Set<String> listed = new HashSet<>();
-        for (StorageDevice device : devices) {
-            listed.add(device.key());
-            if (device.judgedNow()) {
-                judge(latches, host, id, device);
-            }
-        }
         Map<String, StorageDevice> named = new HashMap<>();
         if (before != null) {
             for (StorageDevice device : before.devices()) {
                 named.put(device.key(), device);
+            }
+        }
+        for (StorageDevice device : devices) {
+            listed.add(device.key());
+            if (device.judgedNow()) {
+                judge(latches, host, id, device, named.get(device.key()));
             }
         }
         for (StorageHealthSource source : StorageHealthSources.REGISTRY) {
@@ -293,9 +294,12 @@ public final class HostStorage {
         }
     }
 
-    /** Moves one device's latch to the state judged now. */
+    /**
+     * Moves one device's latch to the state judged now; leaving trouble judged by another rule than the trouble was
+     * ({@link StorageHealthSource#recovers}) is stored and announces nothing.
+     */
     private static void judge(HostAlerts.@NonNull Latches latches, @NonNull String host, @NonNull Object id,
-                              @NonNull StorageDevice device) {
+                              @NonNull StorageDevice device, @Nullable StorageDevice before) {
         StorageHealthSource source = StorageHealthSources.REGISTRY.get(device.source());
         if (source == null) {
             return;
@@ -307,7 +311,8 @@ public final class HostStorage {
             () -> new HostAlerts.Alarm(source.troubled(), HohenheimMicrocopy.ALERT.of("storage_trouble_subject")
                 .withArg("device", device.label()).withArg("host", host).withArg("state", device.state().label()),
                 body),
-            () -> new HostAlerts.Alarm(source.recovered(), HohenheimMicrocopy.ALERT.of("storage_recovered_subject")
-                .withArg("device", device.label()).withArg("host", host), body));
+            !source.recovers(device, before) ? null : () -> new HostAlerts.Alarm(source.recovered(),
+                HohenheimMicrocopy.ALERT.of("storage_recovered_subject").withArg("device", device.label())
+                    .withArg("host", host), body));
     }
 }

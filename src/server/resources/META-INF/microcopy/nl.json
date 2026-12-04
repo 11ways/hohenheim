@@ -23295,6 +23295,34 @@
     "text": "geen nieuwere meting",
     "scope": "storage_health"
   },
+  "reason_no_log": {
+    "text": "smartctl gaf geen gezondheidslogboek voor de schijf, zoals een smartctl ouder dan 7.0",
+    "scope": "storage_health"
+  },
+  "drive_log": {
+    "text": "{$words}. Reserve {$spare :percent}, alarm bij {$threshold :percent}. Slijtage {$wear :percent}",
+    "scope": "storage_health"
+  },
+  "drive_log_errors_new": {
+    "text": ".match {$new :integer}\none {{{$words}, 1 meer dan bij de eerste meting}}\n* {{{$words}, {$new :integer} meer dan bij de eerste meting}}",
+    "scope": "storage_health"
+  },
+  "drive_log_read_only": {
+    "text": "{$words}. De schijf heeft zichzelf alleen-lezen gemaakt",
+    "scope": "storage_health"
+  },
+  "drive_log_backup_failed": {
+    "text": "{$words}. De beveiliging tegen stroomverlies faalde",
+    "scope": "storage_health"
+  },
+  "drive_log_other_warning": {
+    "text": "{$words}. Het gezondheidslogboek meldt een waarschuwing die Hohenheim niet kent",
+    "scope": "storage_health"
+  },
+  "drive_log_hot": {
+    "text": "{$words}. Temperatuur boven de waarschuwingsgrens",
+    "scope": "storage_health"
+  },
   "storage_vanished": {
     "text": "Een pool, array of bestandssysteem niet meer gemeld",
     "scope": "notification_event"

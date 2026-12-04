@@ -79,4 +79,23 @@ public interface StorageHealthSource {
      *         suspended ZFS pool hangs {@code zpool status} itself), null for one whose silence judges nothing
      */
     @Nullable StorageHealth whenSilent();
+
+    /**
+     * @param now    a device this source judged now
+     * @param before what was stored of it before, null for a device never read
+     * @return the device as what it was before changes its judgement (an NVMe drive whose media errors grew); the
+     *         device itself for a source whose judgement needs no history
+     */
+    default @NonNull StorageDevice since(@NonNull StorageDevice now, @Nullable StorageDevice before) {
+        return now;
+    }
+
+    /**
+     * @return whether a device leaving trouble now is a recovery to announce: false when it is judged by another rule
+     *         than the trouble was, so the trouble was never the device's (an NVMe drive once judged by smartctl's
+     *         overall word)
+     */
+    default boolean recovers(@NonNull StorageDevice now, @Nullable StorageDevice before) {
+        return true;
+    }
 }

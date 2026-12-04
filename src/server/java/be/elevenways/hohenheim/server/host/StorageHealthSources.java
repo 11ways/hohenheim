@@ -9,6 +9,7 @@ import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.registry.Registry;
+import be.elevenways.zenit.common.Zenit;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -411,6 +412,11 @@ public final class StorageHealthSources {
      * ({@code -n standby}) and keeps the state it was last judged in. The disks are listed without root first, so a
      * host whose helper is missing or too old still names each drive, as not known and why. A zram, ram, nbd or zd (a
      * ZFS volume) device is no drive.
+     *
+     * AIDEV-NOTE: an NVMe drive is asked for its health log as JSON too ({@link #PARTS} before its answer, helper 8 and
+     * later) and judged by the log's parts alone ({@link StorageDevice.HealthLog}): smartctl's FAILED and exit bit 3
+     * follow any warning bit, so a worn drive says FAILED for good. An answer without the marker (a helper 7) is
+     * judged by the word as before; one with it and no log is not known ({@link NotKnown#NO_LOG}), never failing.
      */
     static final class SmartDrives implements StorageHealthSource {
 
@@ -418,6 +424,12 @@ public final class StorageHealthSources {
 
         /** What the helper's lines print after each drive's answer: smartctl's exit status. */
         static final String EXIT = "@@exit ";
+
+        /** What the helper's lines print before the answer of a drive asked for its NVMe health log as JSON. */
+        static final String PARTS = "@@parts";
+
+        /** The object of smartctl's JSON holding an NVMe drive's SMART/Health Information log. */
+        private static final String LOG = "nvme_smart_health_information_log";
 
         private static final Pattern NOT_A_DRIVE = Pattern.compile("^(zram|ram|nbd|zd)\\d+$");
 
@@ -493,23 +505,36 @@ public final class StorageHealthSources {
             return Answer.of(drives);
         }
 
-        /** @return the drive as its {@code smartctl -n standby -H} answer and exit status judge it */
+        /**
+         * @return the drive as its {@code smartctl -n standby -H} answer and exit status judge it, or, for an answer
+         *         asked for its NVMe health log, as that log's parts judge it
+         */
         private static @NonNull StorageDevice verdict(@NonNull String disk, @NonNull String answer) {
             Integer exit = null;
             String said = null;
+            boolean parts = false;
+            StringBuilder json = new StringBuilder();
             for (String line : linesOf(answer)) {
                 int colon = line.indexOf(':');
                 if (line.startsWith(EXIT)) {
                     String status = line.substring(EXIT.length()).trim();
                     exit = status.matches("\\d{1,3}") ? Integer.valueOf(status) : null;
-                } else if (colon > 0 && (line.startsWith("SMART overall-health self-assessment test result")
-                        || line.startsWith("SMART Health Status"))) {
-                    said = line.substring(colon + 1).trim();
+                } else if (line.equals(PARTS)) {
+                    parts = true;
+                } else {
+                    json.append(line).append('\n');
+                    if (colon > 0 && (line.startsWith("SMART overall-health self-assessment test result")
+                            || line.startsWith("SMART Health Status"))) {
+                        said = line.substring(colon + 1).trim();
+                    }
                 }
             }
             int bits = exit == null ? 0 : exit;
             if (ASLEEP.matcher(answer).find()) {
                 return StorageDevice.notKnown(ID, disk, NotKnown.ASLEEP, null);
+            }
+            if (parts) {
+                return logVerdict(disk, json.toString(), bits);
             }
             if ((bits & (FAILING | PREFAIL_AT_THRESHOLD)) != 0) {
                 return StorageDevice.judged(ID, disk, StorageHealth.FAILING, null, null);
@@ -525,6 +550,48 @@ public final class StorageHealthSources {
             }
             return StorageDevice.judged(ID, disk, "PASSED".equals(said) || "OK".equals(said)
                 ? StorageHealth.HEALTHY : StorageHealth.FAILING, null, null);
+        }
+
+        /**
+         * @return the NVMe drive as the parts of its health log in smartctl's JSON judge it, accepted at the media
+         *         errors it has now ({@link #since} keeps an earlier count); not known when there is no such log
+         */
+        private static @NonNull StorageDevice logVerdict(@NonNull String disk, @NonNull String json, int bits) {
+            Object document;
+            try {
+                document = Zenit.DRY.parseJsonTree(json);
+            } catch (RuntimeException unreadable) {
+                document = null;
+            }
+            if (!(document instanceof Map<?, ?> read) || !(read.get(LOG) instanceof Map<?, ?> log)
+                    || !(log.get("critical_warning") instanceof Number warning)
+                    || !(log.get("available_spare") instanceof Number spare)
+                    || !(log.get("available_spare_threshold") instanceof Number threshold)
+                    || !(log.get("percentage_used") instanceof Number used)
+                    || !(log.get("media_errors") instanceof Number errors)) {
+                return StorageDevice.notKnown(ID, disk, (bits & CANNOT_OPEN) != 0 ? NotKnown.NO_OPEN : NotKnown.NO_LOG,
+                    null);
+            }
+            return StorageDevice.ofLog(ID, disk, errors.longValue(), new StorageDevice.HealthLog(spare.intValue(),
+                threshold.intValue(), used.intValue(), warning.intValue(), errors.longValue()));
+        }
+
+        /** An NVMe drive keeps the media errors it was accepted at, lowered when its count falls. */
+        @Override
+        public @NonNull StorageDevice since(@NonNull StorageDevice now, @Nullable StorageDevice before) {
+            StorageDevice.HealthLog log = now.log();
+            if (log == null || now.name() == null || now.errors() == null) {
+                return now;
+            }
+            StorageDevice.HealthLog was = before == null ? null : before.log();
+            long accepted = was == null ? log.accepted() : Math.min(was.accepted(), now.errors());
+            return StorageDevice.ofLog(ID, now.name(), now.errors(), log.acceptedAt(accepted));
+        }
+
+        /** A drive judged by its health log after it was judged by smartctl's word did not recover: it was rejudged. */
+        @Override
+        public boolean recovers(@NonNull StorageDevice now, @Nullable StorageDevice before) {
+            return now.log() == null || before != null && before.log() != null;
         }
     }
 }

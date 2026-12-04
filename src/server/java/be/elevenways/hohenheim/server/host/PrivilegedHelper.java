@@ -50,7 +50,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 7;
+    public static final int VERSION = 8;
 
     /**
      * The lowest helper version that keeps folders on more than one storage area: it confines each verb's path to the
@@ -75,17 +75,20 @@ public final class PrivilegedHelper {
 
     /**
      * The lines the helper's {@code smart-health} arm runs, the very text a root shell runs itself: smartctl asked with
-     * {@code -n standby}, so a drive asleep is not woken, and its exit status printed after each drive's answer.
+     * {@code -n standby}, so a drive asleep is not woken, and its exit status printed after each drive's answer. An
+     * NVMe drive is asked for its health log as JSON in the same one read ({@code -A -j}), after a marker line.
      *
      * AIDEV-NOTE: ONE text in two places, the controller's root lane and the helper's arm in install-host.sh;
      * {@code PrivilegedHelperDriftTest} binds the arm to this constant. POSIX and {@code set -eu} safe, as the helper
      * runs under {@code set -euo pipefail}: a failing smartctl ends in its status line, never in the helper's exit.
+     * Every other drive is asked exactly as helper 7 asked it ({@code $a} is empty and splits into nothing).
      */
     public static final String SMART_HEALTH_LINES = "if command -v smartctl >/dev/null 2>&1; then"
         + " lsblk -dn -o NAME,TYPE | while read -r n t; do [ \"$t\" = disk ] || continue;"
-        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; s=0;"
-        + " smartctl -n standby -H \"/dev/$n\" 2>&1 || s=$?; echo \"" + StorageHealthSources.SmartDrives.EXIT + "$s\";"
-        + " done; else echo '" + StorageHealthSources.MISSING + "smartctl'; fi";
+        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; s=0; a='';"
+        + " case \"$n\" in nvme*) a='-A -j'; echo '" + StorageHealthSources.SmartDrives.PARTS + "' ;; esac;"
+        + " smartctl -n standby -H $a \"/dev/$n\" 2>&1 || s=$?; echo \"" + StorageHealthSources.SmartDrives.EXIT
+        + "$s\"; done; else echo '" + StorageHealthSources.MISSING + "smartctl'; fi";
 
     /** The helper's verbs; the token is the first argument it is called with. */
     public enum Verb {
@@ -150,6 +153,8 @@ public final class PrivilegedHelper {
          * status, never waking a drive asleep ({@link #SMART_HEALTH_LINES}), or {@code missing smartctl}. A read of
          * health only: a helper older than it leaves the drives' health not known and lacks nothing an operation needs,
          * so it never counts towards {@link #needed} (since 7: version 6 woke sleeping drives and dropped the status).
+         * Version 8 also asks an NVMe drive for its health log; a helper 7 is still asked, and its NVMe answers are
+         * judged by smartctl's word as before, until the server's page has its helper brought level.
          */
         SMART_HEALTH("smart-health", 7, false, true);
 

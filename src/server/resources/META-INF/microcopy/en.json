@@ -23295,6 +23295,34 @@
     "text": "no newer reading",
     "scope": "storage_health"
   },
+  "reason_no_log": {
+    "text": "smartctl gave no health log for the drive, such as a smartctl older than 7.0",
+    "scope": "storage_health"
+  },
+  "drive_log": {
+    "text": "{$words}. Spare {$spare :percent}, alert at {$threshold :percent}. Wear {$wear :percent}",
+    "scope": "storage_health"
+  },
+  "drive_log_errors_new": {
+    "text": ".match {$new :integer}\none {{{$words}, 1 more than when first read}}\n* {{{$words}, {$new :integer} more than when first read}}",
+    "scope": "storage_health"
+  },
+  "drive_log_read_only": {
+    "text": "{$words}. The drive made itself read-only",
+    "scope": "storage_health"
+  },
+  "drive_log_backup_failed": {
+    "text": "{$words}. Its power-loss protection failed",
+    "scope": "storage_health"
+  },
+  "drive_log_other_warning": {
+    "text": "{$words}. Its health log raises a warning Hohenheim does not know",
+    "scope": "storage_health"
+  },
+  "drive_log_hot": {
+    "text": "{$words}. Temperature above its warning threshold",
+    "scope": "storage_health"
+  },
   "storage_vanished": {
     "text": "A pool, array or filesystem no longer reported",
     "scope": "notification_event"

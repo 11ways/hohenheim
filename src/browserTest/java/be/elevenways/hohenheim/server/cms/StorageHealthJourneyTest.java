@@ -54,9 +54,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * is.
  *
  * AIDEV-NOTE: the ZFS, md and SMART rows are composed in the documented formats (OpenZFS {@code zpool status -p},
- * {@code /proc/mdstat}, smartmontools 7 {@code smartctl -n standby -H} with its exit status); the rows marked "as read
- * on" are real output of a real machine. The test servers carry btrfs only, so StorageHealthLiveTest proves the read
- * itself against a real machine.
+ * {@code /proc/mdstat}, smartmontools 7 {@code smartctl -n standby -H} with its exit status, and for an NVMe drive
+ * its {@code -H -A -j} JSON as smartmontools' nvmeprint.cpp writes it); the rows marked "as read on" are real output
+ * of a real machine. No NVMe output of a real machine is here yet. The test servers carry btrfs only, so
+ * StorageHealthLiveTest proves the read itself against a real machine.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -371,6 +372,61 @@ class StorageHealthJourneyTest {
             Arguments.of("smart: a pre-failure attribute at its threshold (bit 4) is failing", StorageHealthSources.SMART,
                 "disk sda\n== sda\nSMART overall-health self-assessment test result: PASSED\n@@exit 16\n", 0,
                 List.of("sda failing")),
+            Arguments.of("smart: a worn NVMe that says FAILED (reliability flag, wear 104%) with its spare above its"
+                    + " threshold is healthy", StorageHealthSources.SMART,
+                "disk nvme0n1\n" + nvme(0x04, 100, 10, 104, 0), 0, List.of("nvme0n1 healthy errors=0")),
+            Arguments.of("smart: an NVMe whose spare is at its threshold is failing", StorageHealthSources.SMART,
+                "disk nvme0n1\n" + nvme(0x01, 10, 10, 30, 0), 0, List.of("nvme0n1 failing errors=0")),
+            Arguments.of("smart: an NVMe with its spare above its threshold and no warning is healthy, worn or not",
+                StorageHealthSources.SMART, "disk nvme0n1\n" + nvme(0, 11, 10, 140, 0), 0,
+                List.of("nvme0n1 healthy errors=0")),
+            Arguments.of("smart: a read-only NVMe (warning bit 3) is failing", StorageHealthSources.SMART,
+                "disk nvme0n1\n" + nvme(0x08, 100, 10, 2, 0), 0, List.of("nvme0n1 failing errors=0")),
+            Arguments.of("smart: an NVMe whose power-loss protection failed (warning bit 4) is failing",
+                StorageHealthSources.SMART, "disk nvme0n1\n" + nvme(0x10, 100, 10, 2, 0), 0,
+                List.of("nvme0n1 failing errors=0")),
+            Arguments.of("smart: a warning bit this build does not know (bit 5) fails closed",
+                StorageHealthSources.SMART, "disk nvme0n1\n" + nvme(0x20, 100, 10, 2, 0), 0,
+                List.of("nvme0n1 failing errors=0")),
+            Arguments.of("smart: the reliability flag alone, unworn, is healthy", StorageHealthSources.SMART,
+                "disk nvme0n1\n" + nvme(0x04, 100, 10, 20, 0), 0, List.of("nvme0n1 healthy errors=0")),
+            Arguments.of("smart: a temperature warning (bit 1) is said and judges nothing", StorageHealthSources.SMART,
+                "disk nvme0n1\n" + nvme(0x02, 100, 10, 20, 0), 0, List.of("nvme0n1 healthy errors=0")),
+            Arguments.of("smart: media errors on the first reading alert nobody", StorageHealthSources.SMART,
+                "disk nvme0n1\n" + nvme(0x04, 100, 10, 104, 7), 0, List.of("nvme0n1 healthy errors=7")),
+            Arguments.of("smart: a smartctl older than 7.0 has no JSON, so the NVMe is not known, never failing",
+                StorageHealthSources.SMART, """
+                disk nvme0n1
+                == nvme0n1
+                @@parts
+                smartctl 6.6 2016-05-31 r4324 [x86_64-linux-4.19.0-27-amd64] (local build)
+                Copyright (C) 2002-16, Bruce Allen, Christian Franke, www.smartmontools.org
+
+                =======> UNRECOGNIZED OPTION: j
+
+                Use smartctl -h to get a usage summary
+
+                @@exit 1
+                """, 0, List.of("nvme0n1 not_known no_log")),
+            Arguments.of("smart: an NVMe whose health log cannot be read is not known, its FAILED word ignored",
+                StorageHealthSources.SMART, """
+                disk nvme0n1
+                == nvme0n1
+                @@parts
+                {
+                  "json_format_version": [1, 0],
+                  "smartctl": {"version": [7, 3], "exit_status": 4,
+                    "messages": [{"string": "Read NVMe SMART/Health Information failed: NVMe Status 0x4002",
+                      "severity": "error"}]},
+                  "device": {"name": "/dev/nvme0n1", "type": "nvme", "protocol": "NVMe"},
+                  "smart_status": {"passed": false, "nvme": {"value": 4}}
+                }
+                @@exit 12
+                """, 0, List.of("nvme0n1 not_known no_log")),
+            Arguments.of("smart: an NVMe asked for its log while asleep is not known as asleep",
+                StorageHealthSources.SMART, "disk nvme0n1\n== nvme0n1\n@@parts\n{\"smartctl\": {\"exit_status\": 2,"
+                    + " \"messages\": [{\"string\": \"Device is in STANDBY mode, exit(2)\", \"severity\":"
+                    + " \"information\"}]}}\n@@exit 2\n", 0, List.of("nvme0n1 not_known asleep")),
             Arguments.of("smart: asleep, an unknown USB bridge, a drive that cannot be opened and no verdict",
                 StorageHealthSources.SMART, """
                 disk sda
@@ -588,21 +644,82 @@ class StorageHealthJourneyTest {
                         + " of uitgetrokken, of is niet meer aangekoppeld" + OPEN);
                 assertThat(rows(id)).as("step 10: its row is gone").containsExactly("Drive sda: Healthy");
 
-                // 11. A reading that grew old keeps its trouble, with when it was read, and claims no health.
+                // 11. A worn NVMe read by a helper 7 is judged by smartctl's FAILED, latched failing and mailed, as
+                //     today. The first reading of its health log (helper 8) judges it healthy: spare above its
+                //     threshold, wear 104% and one media error said as quiet facts. Its latch moves to healthy with
+                //     no mail (no recovery from a trouble that was never its own) and no item.
+                FakeTransport.reset();
+                heartbeat(zfs("no pools available\n", 0), smart(sdaAnd("== nvme0n1\n=== START OF SMART DATA SECTION"
+                    + " ===\nSMART overall-health self-assessment test result: FAILED!\n- NVM subsystem reliability"
+                    + " has been degraded\n@@exit 8\n")));
+                assertThat(mails()).as("step 11: by the word, failing and mailed, as a helper 7 judges it")
+                    .containsExactly(ADDRESS + " | Schijf nvme0n1 op " + HOST + ": Faalt | Faalt" + OPEN);
+                FakeTransport.reset();
+                heartbeat(zfs("no pools available\n", 0), smart(sdaAnd(nvme(0x04, 100, 10, 104, 1))));
+                assertThat(mails()).as("step 11: rejudged by its log, no mail").isEmpty();
+                assertThat(items()).as("step 11: no item").isEmpty();
+                assertThat(rows(id)).as("step 11: the facts in the row")
+                    .containsExactly("Drive sda: Healthy", "Drive nvme0n1: Healthy, 1 error counted. Spare 100%,"
+                        + " alert at 10%. Wear 104%");
+                List<Row> latch = Models.get(HostAlertLatchModel.class).find().noCache()
+                    .where(HostAlertLatchModel.SERVER_ID.eq(id))
+                    .and(HostAlertLatchModel.SUBJECT.eq(StorageHealthSources.SMART.id() + "/nvme0n1")).all();
+                assertThat(latch).as("step 11: one latch for the drive").hasSize(1);
+                assertThat((Object) latch.get(0).get(HostAlertLatchModel.JUDGED)).as("step 11: it says healthy")
+                    .isEqualTo("healthy");
+
+                // 12. Its media errors grow from 1 to 3: failing, one mail and an item saying how many are new.
+                heartbeat(zfs("no pools available\n", 0), smart(sdaAnd(nvme(0x04, 100, 10, 104, 3))));
+                String grown = "Failing, 3 errors counted, 2 more than when first read. Spare 100%, alert at 10%."
+                    + " Wear 104%";
+                assertThat(items()).as("step 12: an error item with the facts")
+                    .containsExactly("error Drive nvme0n1 on " + HOST + " needs attention | " + grown
+                        + " -> /admin/hosts/" + id + "/open");
+                List<String> grownMails = mails();
+                assertThat(grownMails).as("step 12: one mail").hasSize(1);
+                assertThat(grownMails.get(0)).as("step 12: saying how many are new")
+                    .startsWith(ADDRESS + " | Schijf nvme0n1 op " + HOST + ": Faalt | Faalt, 3 fouten geteld, 2 meer"
+                        + " dan bij de eerste meting. Reserve 100");
+
+                // 13. The count stands at 3: it stays failing (the errors it was accepted at are 1), nothing mailed.
+                FakeTransport.reset();
+                heartbeat(zfs("no pools available\n", 0), smart(sdaAnd(nvme(0x04, 100, 10, 104, 3))));
+                assertThat(mails()).as("step 13: nothing more mailed").isEmpty();
+                assertThat(rows(id)).as("step 13: still failing").containsExactly("Drive sda: Healthy",
+                    "Drive nvme0n1: " + grown);
+
+                // 14. The count falls to 0 (another drive in its slot): healthy, accepted at 0, and this recovery,
+                //     judged by the log both ways, is mailed.
+                heartbeat(zfs("no pools available\n", 0), smart(sdaAnd(nvme(0, 100, 10, 0, 0))));
+                List<String> recovered = mails();
+                assertThat(recovered).as("step 14: one recovery mail").hasSize(1);
+                assertThat(recovered.get(0)).as("step 14: with the facts")
+                    .startsWith(ADDRESS + " | Schijf nvme0n1 op " + HOST + " is weer gezond | Gezond. Reserve 100");
+                assertThat(rows(id)).as("step 14: healthy again").containsExactly("Drive sda: Healthy",
+                    "Drive nvme0n1: Healthy. Spare 100%, alert at 10%. Wear 0%");
+
+                // 15. A reading that grew old keeps its trouble, with when it was read, and claims no health; a
+                //     read-only NVMe that is also hot says both.
                 List<String> stale = new ArrayList<>();
                 for (WidgetFact fact : HostOverviewState.storageFacts(new HostStorage.Reading(List.of(
                         StorageDevice.judged(StorageHealthSources.ZFS.id(), "tank", StorageHealth.HEALTHY, 0L, null),
                         StorageDevice.judged(StorageHealthSources.SMART.id(), "sdb", StorageHealth.FAILING, null,
-                            null)), Instant.parse("2026-12-01T10:00:00Z"), false), ENGLISH,
+                            null),
+                        StorageDevice.ofLog(StorageHealthSources.SMART.id(), "nvme1n1", 0,
+                            new StorageDevice.HealthLog(100, 10, 5, 0x0A, 0))), Instant.parse("2026-12-01T10:00:00Z"),
+                        false), ENGLISH,
                         Zenit.getMessageResolver())) {
                     stale.add(fact.label() + ": " + fact.value());
                 }
-                assertThat(stale.get(0)).as("step 11: no health from an old reading")
+                assertThat(stale.get(0)).as("step 15: no health from an old reading")
                     .startsWith("ZFS pool tank: Not known: no newer reading; last read ");
-                assertThat(stale.get(1)).as("step 11: the trouble stays")
+                assertThat(stale.get(1)).as("step 15: the trouble stays")
                     .startsWith("Drive sdb: Failing, as last read ").endsWith("; not read now: no newer reading");
+                assertThat(stale.get(2)).as("step 15: a read-only, hot NVMe in words")
+                    .startsWith("Drive nvme1n1: Failing. Spare 100%, alert at 10%. Wear 5%. The drive made itself"
+                        + " read-only. Temperature above its warning threshold, as last read ");
 
-                // 12. The disk passes the full threshold: one mail, again none while it stays, one more when it turns
+                // 16. The disk passes the full threshold: one mail, again none while it stays, one more when it turns
                 //     critical, and one when it has room again.
                 FakeTransport.reset();
                 HostProbe.recordSuccess(HOST, null, new DiskSpace(100 * GIB, 12 * GIB), null, null);
@@ -613,16 +730,16 @@ class StorageHealthJourneyTest {
                 for (OutgoingMessage sent : FakeTransport.sent()) {
                     subjects.add(sent.messageAs(MailEnvelope.class).getSubject());
                 }
-                assertThat(subjects).as("step 12: full, critical, roomy: three mails").hasSize(3);
-                assertThat(subjects.get(0)).as("step 12: full").startsWith("De schijf van " + HOST + " is voor 88");
-                assertThat(subjects.get(1)).as("step 12: critical").startsWith("De schijf van " + HOST + " is voor 97");
-                assertThat(subjects.get(2)).as("step 12: room again").isEqualTo("De schijf van " + HOST
+                assertThat(subjects).as("step 16: full, critical, roomy: three mails").hasSize(3);
+                assertThat(subjects.get(0)).as("step 16: full").startsWith("De schijf van " + HOST + " is voor 88");
+                assertThat(subjects.get(1)).as("step 16: critical").startsWith("De schijf van " + HOST + " is voor 97");
+                assertThat(subjects.get(2)).as("step 16: room again").isEqualTo("De schijf van " + HOST
                     + " heeft weer ruimte");
 
-                // 13. The server's removal takes its latches with it.
+                // 17. The server's removal takes its latches with it.
                 HardDeletes.row(hosts, host);
                 assertThat(Models.get(HostAlertLatchModel.class).find().noCache()
-                    .where(HostAlertLatchModel.SERVER_ID.eq(id)).all()).as("step 13: no latch outlives its server")
+                    .where(HostAlertLatchModel.SERVER_ID.eq(id)).all()).as("step 17: no latch outlives its server")
                     .isEmpty();
             } finally {
                 Notifications.install(null);
@@ -656,6 +773,40 @@ class StorageHealthJourneyTest {
     /** @return what the SMART lines print for drive sda: its answer, then smartctl's exit status */
     private static String drive(String answer, int exit) {
         return "disk sda\n== sda\n" + answer + "\n@@exit " + exit + "\n";
+    }
+
+    /** @return what the SMART lines print for drive sda, healthy, and then nvme0n1 as {@code nvmeAnswer} says */
+    private static String sdaAnd(String nvmeAnswer) {
+        return "disk sda\ndisk nvme0n1\n== sda\nSMART Health Status: OK\n@@exit 0\n" + nvmeAnswer;
+    }
+
+    /**
+     * @return what the SMART lines of a helper 8 print for nvme0n1: the parts marker, smartctl 7.4's
+     *         {@code -H -A -j} answer composed in its documented JSON (smartmontools nvmeprint.cpp), and its exit
+     *         status, bit 3 for any warning bit as smartctl sets it
+     */
+    private static String nvme(int warning, int spare, int threshold, int used, long errors) {
+        int exit = warning != 0 ? 8 : 0;
+        return "== nvme0n1\n@@parts\n" + """
+            {
+              "json_format_version": [1, 0],
+              "smartctl": {"version": [7, 4], "exit_status": %d},
+              "device": {"name": "/dev/nvme0n1", "info_name": "/dev/nvme0n1", "type": "nvme", "protocol": "NVMe"},
+              "smart_status": {"passed": %s, "nvme": {"value": %d}},
+              "nvme_smart_health_information_log": {
+                "critical_warning": %d,
+                "temperature": 41,
+                "available_spare": %d,
+                "available_spare_threshold": %d,
+                "percentage_used": %d,
+                "data_units_read": 812345678,
+                "data_units_written": 923456789,
+                "media_errors": %d,
+                "num_err_log_entries": 12
+              }
+            }
+            """.formatted(exit, warning == 0, warning, warning, spare, threshold, used, errors) + "@@exit " + exit
+            + "\n";
     }
 
     /** @return the whole read's output: every source's part (an absent one printing nothing), and its end */

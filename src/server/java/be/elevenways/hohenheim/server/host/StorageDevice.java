@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.value.Percent;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -31,12 +32,108 @@ import java.util.Objects;
  * @param reason     why it is not known, or why a held or source-wide state was not read now; null when it was
  * @param tool       the tool a {@link NotKnown#TOOL_MISSING} reason names
  * @param heldFrom   when the state it holds was read, null for a state this reading judged
+ * @param log        the parts of an NVMe drive's health log it is judged by, null for a device judged otherwise; kept
+ *                   while it is not read, so the media errors it was accepted at survive a drive asleep
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record StorageDevice(@NonNull Identifier source, @Nullable String name, @NonNull StorageHealth state,
                             @Nullable Long errors, @Nullable Instant scrubbedAt, @Nullable NotKnown reason,
-                            @Nullable String tool, @Nullable Instant heldFrom) {
+                            @Nullable String tool, @Nullable Instant heldFrom, @Nullable HealthLog log) {
+
+    /**
+     * The parts of an NVMe drive's SMART/Health Information log (log page 2) it is judged by, never its overall word.
+     *
+     * AIDEV-NOTE: the wear ({@link #used}, which passes 100) and the reliability flag (warning bit 2, which a worn
+     * drive raises) judge nothing: the spare against its threshold, a read-only drive, any other warning and media
+     * errors that grow do (Jelle and Hetzner, 2026-12-04). smartctl calls such a drive FAILED and sets its exit bit 3
+     * from any warning bit; neither is read once these parts are. A warning bit the NVMe specification added later
+     * fails closed. The temperature warning (bit 1) is said and judges nothing.
+     *
+     * @param spare     Available Spare, in percent
+     * @param threshold Available Spare Threshold, in percent
+     * @param used      Percentage Used, the wear
+     * @param warning   the Critical Warning bits
+     * @param accepted  the media error count the drive was accepted at: the first one read, lowered when the count
+     *                  falls (another drive in its slot); a count above it judges the drive failing
+     */
+    public record HealthLog(int spare, int threshold, int used, int warning, long accepted) {
+
+        /** Critical Warning bit 1: a temperature is past its threshold. */
+        private static final int HOT = 1 << 1;
+
+        /** Critical Warning bit 2: the reliability degraded, which wear alone raises. */
+        private static final int WORN = 1 << 2;
+
+        /** Critical Warning bit 3: the drive made itself read-only. */
+        private static final int READ_ONLY = 1 << 3;
+
+        /** Critical Warning bit 4: the volatile memory backup (its power-loss protection) failed. */
+        private static final int BACKUP_FAILED = 1 << 4;
+
+        /** The bits that are said in words of their own; bit 0 (spare below threshold) is said by the figures. */
+        private static final int SAID = 1 | HOT | WORN | READ_ONLY | BACKUP_FAILED;
+
+        /** @return the health these parts and {@code errors} media errors judge */
+        public @NonNull StorageHealth health(long errors) {
+            return this.spare <= this.threshold || (this.warning & ~(HOT | WORN)) != 0 || errors > this.accepted
+                ? StorageHealth.FAILING : StorageHealth.HEALTHY;
+        }
+
+        /** @return the same parts, accepted at {@code count} media errors */
+        public @NonNull HealthLog acceptedAt(long count) {
+            return new HealthLog(this.spare, this.threshold, this.used, this.warning, count);
+        }
+
+        /** @return {@code words} followed by the spare, the wear, the errors new since accepted and every warning */
+        @NonNull Microcopy said(@NonNull Microcopy words, @Nullable Long errors) {
+            Microcopy said = words;
+            if (errors != null && errors > this.accepted) {
+                said = HohenheimMicrocopy.STORAGE_HEALTH.of("drive_log_errors_new").withArg("words", said)
+                    .withArg("new", errors - this.accepted);
+            }
+            said = HohenheimMicrocopy.STORAGE_HEALTH.of("drive_log").withArg("words", said)
+                .withArg("spare", Percent.of(this.spare)).withArg("threshold", Percent.of(this.threshold))
+                .withArg("wear", Percent.of(this.used));
+            if ((this.warning & READ_ONLY) != 0) {
+                said = HohenheimMicrocopy.STORAGE_HEALTH.of("drive_log_read_only").withArg("words", said);
+            }
+            if ((this.warning & BACKUP_FAILED) != 0) {
+                said = HohenheimMicrocopy.STORAGE_HEALTH.of("drive_log_backup_failed").withArg("words", said);
+            }
+            if ((this.warning & ~SAID) != 0) {
+                said = HohenheimMicrocopy.STORAGE_HEALTH.of("drive_log_other_warning").withArg("words", said);
+            }
+            if ((this.warning & HOT) != 0) {
+                said = HohenheimMicrocopy.STORAGE_HEALTH.of("drive_log_hot").withArg("words", said);
+            }
+            return said;
+        }
+
+        /** @return the parts as the host record stores them */
+        @NonNull Map<String, Object> toMap() {
+            Map<String, Object> stored = new LinkedHashMap<>();
+            stored.put("spare", this.spare);
+            stored.put("threshold", this.threshold);
+            stored.put("used", this.used);
+            stored.put("warning", this.warning);
+            stored.put("accepted", this.accepted);
+            return stored;
+        }
+
+        /** @return the parts a stored value holds, null for none or one missing a part */
+        static @Nullable HealthLog fromStored(@Nullable Object raw) {
+            if (!(raw instanceof Map<?, ?> stored) || !(stored.get("spare") instanceof Number spare)
+                    || !(stored.get("threshold") instanceof Number threshold)
+                    || !(stored.get("used") instanceof Number used)
+                    || !(stored.get("warning") instanceof Number warning)
+                    || !(stored.get("accepted") instanceof Number accepted)) {
+                return null;
+            }
+            return new HealthLog(spare.intValue(), threshold.intValue(), used.intValue(), warning.intValue(),
+                accepted.longValue());
+        }
+    }
 
     /** Why a device's health was not read now. */
     public enum NotKnown {
@@ -71,6 +168,9 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         /** {@code smartctl} could not ask it, such as behind a USB bridge it does not know (exit status bit 0). */
         NOT_RUN,
 
+        /** smartctl was asked for an NVMe drive's health log and gave none (one older than 7.0 has no JSON). */
+        NO_LOG,
+
         /** The host's last reading is older than the facts' freshness bound. */
         STALE;
 
@@ -83,8 +183,8 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         public boolean keepsJudgement() {
             return switch (this) {
                 case ASLEEP -> true;
-                case TOOL_MISSING, HELPER, NO_VERDICT, UNREPORTED, TIMEOUT, UNREADABLE, DENIED, NO_OPEN, NOT_RUN,
-                     STALE -> false;
+                case TOOL_MISSING, HELPER, NO_VERDICT, UNREPORTED, TIMEOUT, UNREADABLE, DENIED, NO_OPEN, NO_LOG,
+                     NOT_RUN, STALE -> false;
             };
         }
 
@@ -108,19 +208,25 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
     public static @NonNull StorageDevice judged(@NonNull Identifier source, @Nullable String name,
                                                 @NonNull StorageHealth state, @Nullable Long errors,
                                                 @Nullable Instant scrubbedAt) {
-        return new StorageDevice(source, name, state, errors, scrubbedAt, null, null, null);
+        return new StorageDevice(source, name, state, errors, scrubbedAt, null, null, null, null);
+    }
+
+    /** @return an NVMe drive judged by the parts of its health log and its media error count */
+    public static @NonNull StorageDevice ofLog(@NonNull Identifier source, @NonNull String name, long errors,
+                                               @NonNull HealthLog log) {
+        return new StorageDevice(source, name, log.health(errors), errors, null, null, null, null, log);
     }
 
     /** @return a device whose health is not known, and why */
     public static @NonNull StorageDevice notKnown(@NonNull Identifier source, @Nullable String name,
                                                   @NonNull NotKnown reason, @Nullable String tool) {
-        return new StorageDevice(source, name, StorageHealth.NOT_KNOWN, null, null, reason, tool, null);
+        return new StorageDevice(source, name, StorageHealth.NOT_KNOWN, null, null, reason, tool, null, null);
     }
 
     /** @return the source as a whole judged in {@code state} for {@code reason}: a pool source that went silent */
     public static @NonNull StorageDevice sourceWide(@NonNull Identifier source, @NonNull StorageHealth state,
                                                     @NonNull NotKnown reason) {
-        return new StorageDevice(source, null, state, null, null, reason, null, null);
+        return new StorageDevice(source, null, state, null, null, reason, null, null, null);
     }
 
     /**
@@ -132,10 +238,10 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         Instant read = this.heldFrom != null ? this.heldFrom : readAt;
         if (this.state != StorageHealth.NOT_KNOWN && (this.state.severity() != null || why.keepsJudgement())) {
             return new StorageDevice(this.source, this.name, this.state, this.errors, this.scrubbedAt, why, whyTool,
-                read);
+                read, this.log);
         }
         return new StorageDevice(this.source, this.name, StorageHealth.NOT_KNOWN, null, null, why, whyTool,
-            this.state == StorageHealth.NOT_KNOWN ? this.heldFrom : read);
+            this.state == StorageHealth.NOT_KNOWN ? this.heldFrom : read, this.log);
     }
 
     /** @return whether this reading judged it now, so its state moves the alerts' latch */
@@ -177,6 +283,9 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         if (this.scrubbedAt != null) {
             words = words.withArg("scrubbed", this.scrubbedAt);
         }
+        if (this.log != null) {
+            words = this.log.said(words, this.errors);
+        }
         if (this.heldFrom != null) {
             return HohenheimMicrocopy.STORAGE_HEALTH.of("held").withArg("words", words).withArg("read", this.heldFrom)
                 .withArg("reason", this.reasonWords(this.reason != null ? this.reason : NotKnown.STALE));
@@ -201,6 +310,7 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         stored.put("reason", this.reason != null ? this.reason.token() : null);
         stored.put("tool", this.tool);
         stored.put("held_from", this.heldFrom != null ? this.heldFrom.toString() : null);
+        stored.put("log", this.log != null ? this.log.toMap() : null);
         return stored;
     }
 
@@ -217,7 +327,7 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
             errors instanceof Number count ? count.longValue() : null, instantOf(stored.get("scrubbed_at")),
             NotKnown.ofToken(Objects.toString(stored.get("reason"), null)),
             stored.get("tool") != null ? String.valueOf(stored.get("tool")) : null,
-            instantOf(stored.get("held_from")));
+            instantOf(stored.get("held_from")), HealthLog.fromStored(stored.get("log")));
     }
 
     private static @Nullable Instant instantOf(@Nullable Object raw) {
