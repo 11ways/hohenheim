@@ -99,9 +99,79 @@ public final class DatabaseInstances {
 
     // -- lookups --------------------------------------------------------------
 
-    /** The engine instance owned by one host record, or null before it has one. */
+    /**
+     * The engine instance owned by one host record: the newest on the host's own server, else its only one anywhere.
+     *
+     * AIDEV-NOTE: the server comes first since a database moves with its app (DatabaseServerMoves): for the length of
+     * the move its record owns its engine on the old server and the one the move made on the new server, and the
+     * record's own server is the one that serves until the switch. The fallback to another server fails CLOSED: it
+     * answers only an owner with ONE instance, never one of two, and only for a host on its owner's own stored server,
+     * never a host a move pointed at another server ({@link EngineHost#onServer}); so no exec, power verb, destroy or
+     * environment write meant for one copy of a database in a move can reach the other's engine, even once the copy
+     * it named is gone.
+     */
     public static @Nullable Row ownedBy(@NonNull EngineHost host) {
-        return OwnedInstances.soleOwnedBy(host.ownerModel(), host.ownerId());
+        List<Row> owned = OwnedInstances.ownedBy(host.ownerModel(), host.ownerId());
+        Row on = onServer(owned, host.serverId());
+        if (on != null || owned.size() != 1) {
+            return on;
+        }
+        return host.serverId() == storedServerOf(host.ownerModel(), host.ownerId()) ? owned.get(0) : null;
+    }
+
+    /**
+     * {@link #ownedBy} for a database record or a database server by its id, judged by its own stored server: what a
+     * write to its engine instance (its folder's size limit, its volume move) and a read of it resolve.
+     *
+     * @param model {@code DatabaseModel} or {@code DatabaseEngineModel}
+     * @return null when it owns none, or several and none on its server
+     */
+    public static @Nullable Row ownedByRecord(@NonNull Identifier model, int ownerId) {
+        return chosen(OwnedInstances.ownedBy(model, ownerId), storedServerOf(model, ownerId));
+    }
+
+    /** @return the canonical server a database record or database server stores, the local one when it stores none */
+    private static int storedServerOf(@NonNull Identifier model, int ownerId) {
+        Object server;
+        if (DatabaseModel.MODEL_ID.equals(model)) {
+            Row database = Models.get(DatabaseModel.class).findById(ownerId);
+            server = database == null ? null : database.get(DatabaseModel.HOST_ID);
+        } else if (DatabaseEngineModel.MODEL_ID.equals(model)) {
+            Row engine = Models.get(DatabaseEngineModel.class).findById(ownerId);
+            server = engine == null ? null : engine.get(DatabaseEngineModel.HOST_ID);
+        } else {
+            throw new IllegalArgumentException("No database tier owner model: " + model);
+        }
+        return HostModel.canonicalHostId((Integer) server);
+    }
+
+    /** @return the newest of these instances (newest first) on the server, else the only one, else null */
+    private static @Nullable Row chosen(@NonNull List<Row> owned, int serverId) {
+        Row on = onServer(owned, serverId);
+        return on != null || owned.size() != 1 ? on : owned.get(0);
+    }
+
+    /** The newest engine instance a host record owns on the host's own server, or null when it owns none there. */
+    public static @Nullable Row ownedOn(@NonNull EngineHost host) {
+        return onServer(OwnedInstances.ownedBy(host.ownerModel(), host.ownerId()), host.serverId());
+    }
+
+    /** @return the first of these instances (newest first) running on the server, null when none does */
+    private static @Nullable Row onServer(@NonNull List<Row> owned, int serverId) {
+        if (owned.isEmpty()) {
+            return null;
+        }
+        List<Integer> stored = new ArrayList<>();
+        for (Row instance : owned) {
+            stored.add(instance.get(InstanceModel.HOST_ID));
+        }
+        Map<Integer, Integer> canonical = HostModel.canonicalHostIds(stored);
+        for (Row instance : owned) {
+            if (canonical.get((Integer) instance.get(InstanceModel.HOST_ID)) == serverId) {
+                return instance;
+            }
+        }
+        return null;
     }
 
     /**
@@ -173,9 +243,9 @@ public final class DatabaseInstances {
 
     /**
      * THE resolution behind {@link #ownedAmong} and the database verdicts: the newest live instance each placement's
-     * owner owns (one grouped read per owner model), then ONE read of the servers for both the placements' stored
-     * hosts and those instances' own hosts; a placement that does not resolve ({@link
-     * EngineHost.Placement#resolves}) keeps no instance.
+     * owner owns on the placement's own server, else its only one anywhere (one grouped read per owner model, see
+     * {@link #ownedBy}), then ONE read of the servers for both the placements' stored hosts and those instances' own;
+     * a placement that does not resolve ({@link EngineHost.Placement#resolves}) keeps no instance.
      *
      * @param placements a key (a database or engine id) to its host's placement
      */
@@ -185,23 +255,36 @@ public final class DatabaseInstances {
             byModel.computeIfAbsent(placement.owner().model(), model -> new LinkedHashSet<>())
                 .add(placement.owner().id());
         }
-        Map<Identifier, Map<Integer, Row>> owned = new HashMap<>();
-        byModel.forEach((model, ids) -> owned.put(model, OwnedInstances.soleOwnedAmong(model, ids)));
-        Map<Integer, Row> candidates = new HashMap<>();
+        Map<Identifier, Map<Integer, List<Row>>> owned = new HashMap<>();
+        byModel.forEach((model, ids) -> owned.put(model, OwnedInstances.allOwnedAmong(model, ids)));
         List<Integer> serverIds = new ArrayList<>();
         placements.forEach((key, placement) -> {
             serverIds.add(placement.serverId());
-            Row instance = owned.get(placement.owner().model()).get(placement.owner().id());
-            if (instance != null) {
-                candidates.put(key, instance);
+            for (Row instance : owned.get(placement.owner().model()).getOrDefault(placement.owner().id(), List.of())) {
                 serverIds.add(instance.get(InstanceModel.HOST_ID));
             }
         });
         Map<Integer, Row> servers = serverIds.isEmpty() ? new HashMap<>() : HostModel.hostsByStoredId(serverIds);
         Map<Integer, Row> instances = new HashMap<>();
-        candidates.forEach((key, instance) -> {
-            if (placements.get(key).resolves(servers)) {
-                instances.put(key, instance);
+        placements.forEach((key, placement) -> {
+            List<Row> candidates = owned.get(placement.owner().model())
+                .getOrDefault(placement.owner().id(), List.of());
+            if (candidates.isEmpty() || !placement.resolves(servers)) {
+                return;
+            }
+            Row home = servers.get(placement.serverId());
+            // The only instance when the home server holds none, never one of several (see ownedBy).
+            Row chosen = candidates.size() == 1 ? candidates.get(0) : null;
+            for (Row candidate : candidates) {
+                Row server = servers.get((Integer) candidate.get(InstanceModel.HOST_ID));
+                if (home != null && server != null
+                        && Objects.equals(home.get(HostModel.ID), server.get(HostModel.ID))) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+            if (chosen != null) {
+                instances.put(key, chosen);
             }
         });
         return new Serving(instances, servers);
@@ -387,7 +470,7 @@ public final class DatabaseInstances {
      */
     private static int reserveEngineRow(@NonNull EngineHost host, boolean carriesNamedVolume) throws Exception {
         return OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(), () -> {
-            Row instance = ownedBy(host);
+            Row instance = ownedOn(host);
             Object kept = null;
             if (instance == null) {
                 instance = Models.get(InstanceModel.class).createEmptyRow();

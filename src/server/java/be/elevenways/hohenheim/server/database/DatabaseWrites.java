@@ -157,6 +157,8 @@ public final class DatabaseWrites {
         DatabaseService service = new DatabaseService();
         ProvisionedRecords.resize(Models.get(DatabaseModel.class), existing, merged, DATABASE_CEILINGS,
             (row, limits) -> {
+                // A database in a move, a dump or a restore is busy: its engine is recreated by nothing else meanwhile.
+                DatabaseContentLock.requireIdleOrHeldHere(row.get(DatabaseModel.ID));
                 // A change recreates its engine, which no deploy does while its data sits on a named volume: refused
                 // in words, naming the move, before anything of it is written.
                 ContainerVolumeMoves.requireOwnedMoved(DatabaseModel.MODEL_ID, row.get(DatabaseModel.ID));

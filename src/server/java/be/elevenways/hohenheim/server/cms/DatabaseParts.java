@@ -607,6 +607,9 @@ public final class DatabaseParts {
         List<Row> databases = Models.get(DatabaseModel.class).find()
             .where(DatabaseModel.ID.in(idsOf(keys))).all();
         Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofDatabases(databases);
+        // Each dedicated database's own engine as its server resolves it, read once for the page (a database in a move
+        // with its app owns one engine on each server).
+        Map<Integer, Row> serving = DatabaseInstances.ownedAmong(databases);
         for (Row database : databases) {
             int id = database.get(DatabaseModel.ID);
             List<RecordReadLines.Line> said = new ArrayList<>();
@@ -614,8 +617,7 @@ public final class DatabaseParts {
             Microcopy move = movable ? ContainerVolumeMoves.toMove(DatabaseModel.MODEL_ID, id) : null;
             if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
                 access.text(move)));
-            Row engine = DatabaseModel.isShared(database) ? null
-                : OwnedInstances.soleOwnedBy(DatabaseModel.MODEL_ID, id);
+            Row engine = DatabaseModel.isShared(database) ? null : serving.get(id);
             if (engine != null) said.addAll(engineLines(engine, access));
             lines.put(String.valueOf(id), said);
         }

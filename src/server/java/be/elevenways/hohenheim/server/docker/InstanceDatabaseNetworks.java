@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -107,15 +108,8 @@ public final class InstanceDatabaseNetworks {
      * @return each attached database's name and the canonical id of the host it runs on
      */
     public static @NonNull Map<String, Integer> attachedDatabaseHosts(@NonNull Row instance) {
-        List<Integer> databaseIds = new ArrayList<>();
-        for (Row link : Models.get(InstanceDatabaseModel.class).findByInstanceId(
-                ApplicationReleases.linkOwnerOf(instance))) {
-            Integer databaseId = link.get(InstanceDatabaseModel.DATABASE_ID);
-            if (databaseId != null) databaseIds.add(databaseId);
-        }
         Map<String, Integer> hosts = new LinkedHashMap<>();
-        if (databaseIds.isEmpty()) return hosts;
-        for (Row database : Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.in(databaseIds)).all()) {
+        for (Row database : InstanceDatabaseLinks.databasesOf(instance)) {
             hosts.put(database.get(DatabaseModel.NAME), HostModel.canonicalHostId(database.get(DatabaseModel.HOST_ID)));
         }
         return hosts;

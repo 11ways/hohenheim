@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.instance.MigrationTargetView;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
+import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -52,19 +54,31 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
         HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_here"), HohenheimMicrocopy.INSTANCE_MIGRATE.of("cold_note"),
         ActionStyle.DESTRUCTIVE);
 
+    /** The words after a move: with databases, that a backup of each was taken first. */
+    static @NonNull Microcopy migratedToast(@NonNull Row instance, @NonNull String host) {
+        return HohenheimMicrocopy.INSTANCE.of(InstanceDatabaseLinks.databasesOf(instance).isEmpty() ? "migrated_toast"
+                : "migrated_toast_databases")
+            .withArg("name", instance.get(InstanceModel.NAME))
+            .withArg("host", host);
+    }
+
     /** The migrate operation over this tab's own record, its destination carried hidden per row. */
     private static final PanelAction<Row> MIGRATE = PanelAction.<Row, Integer>places(InstanceOperations.MIGRATE,
             ActionPlacement.PAGE, (request, serverId) -> CmsActionResult.refreshWithToast(
-                HohenheimMicrocopy.INSTANCE.of("migrated_toast")
-                    .withArg("name", request.subject().get(InstanceModel.NAME))
-                    .withArg("host", HostModel.nameOf(serverId))))
+                migratedToast(request.subject(), HostModel.nameOf(serverId))))
         .confirmation(COLD_MOVE)
         // The destination is the row's own; the dialog names it beside the source, so a move is confirmed for
         // exactly the two hosts it involves.
-        .confirmationBody((instance, input) -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_confirm")
-            .withArg("name", instance.get(InstanceModel.NAME))
-            .withArg("from", HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)))
-            .withArg("to", HostModel.nameOf(destination(input))))
+        .confirmationBody((instance, input) -> {
+            int to = destination(input);
+            List<String> databases = DatabaseServerMoves.movingNames(instance, to);
+            return HohenheimMicrocopy.INSTANCE_MIGRATE.of(databases.isEmpty() ? "migrate_confirm"
+                    : "migrate_confirm_databases")
+                .withArg("name", instance.get(InstanceModel.NAME))
+                .withArg("from", HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)))
+                .withArg("to", HostModel.nameOf(to))
+                .withArg("databases", String.join(", ", databases));
+        })
         .transport(InstanceOperations.TARGET_HOST.name())
         .selectedByRoute(instance -> String.valueOf((Object) instance.get(InstanceModel.ID)))
         .build();

@@ -108,11 +108,12 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             String appCode = McpCalls.code(InstanceModel.MODEL_ID, appId, operator);
             String betaCode = McpCalls.code(HostModel.MODEL_ID, betaId, operator);
 
-            // 2. The move is refused by name while the app uses a database on its old host, and nothing moved.
+            // 2. The database moves with the app, so a host that cannot hold it refuses the move by the database's name
+            //    before anything stops, and nothing moved.
             McpHttpSession.Answer refused = admin.call("app_move", Map.of("code", appCode, "host", betaCode));
             assertThat(refused.error()).as("step 2: " + refused.text()).isTrue();
             assertThat(refused.text()).as("step 2: the database is named").contains(PREFIX + "db-" + tag)
-                .contains("Detach the database first");
+                .contains("cannot move with the app");
             assertThat((Integer) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.HOST_ID))
                 .as("step 2: the app stayed").isEqualTo(HostModel.localHostId());
 
@@ -121,7 +122,7 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer detached = admin.call("delete", Map.of("code", linkCode));
             assertThat(detached.error()).as("step 3: " + detached.text()).isFalse();
             assertThat(admin.call("app_move", Map.of("code", appCode, "host", betaCode)).text())
-                .as("step 3: no database holds the app back").doesNotContain("Detach the database first");
+                .as("step 3: no database holds the app back").doesNotContain("cannot move with the app");
 
             // 4. A database's move routes by cleanup_only: no earlier move left an engine to remove.
             String databaseCode = McpCalls.code(DatabaseModel.MODEL_ID, databaseId, operator);

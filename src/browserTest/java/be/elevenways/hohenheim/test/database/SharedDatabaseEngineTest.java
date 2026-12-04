@@ -548,8 +548,8 @@ class SharedDatabaseEngineTest {
             .as("step 3: the fingerprint needs no user at all")
             .endsWith(String.valueOf(mongo.port()), "root", "tenantdb");
 
-        // 4. Every engine that CAN share answers all three; redis refuses all three by
-        //    name rather than producing a command that would do the wrong thing.
+        // 4. Every engine that CAN share answers all three; redis refuses the two logical ones by
+        //    name rather than producing a command that would do the wrong thing, and fingerprints its keyspace.
         for (ManagedDatabase.Engine engine : ManagedDatabase.Engine.values()) {
             if (engine.supportsLogicalDatabases()) {
                 assertThat(engine.createLogicalCommand("root", "tenantdb", "tenantuser"))
@@ -564,9 +564,10 @@ class SharedDatabaseEngineTest {
             assertThatThrownBy(() -> engine.dropLogicalCommand("root", "tenantdb", "u", true))
                 .as("step 4 (%s): refuses to drop one", engine)
                 .isInstanceOf(UnsupportedOperationException.class);
-            assertThatThrownBy(() -> engine.fingerprintCommand("root", "tenantdb"))
-                .as("step 4 (%s): and refuses to fingerprint one", engine)
-                .isInstanceOf(UnsupportedOperationException.class);
+            assertThat(engine.fingerprintCommand("root", "tenantdb"))
+                .as("step 4 (%s): and fingerprints every logical database's key count, the move with an app's check",
+                    engine)
+                .startsWith("sh", "-c").endsWith("hohenheim-fingerprint", String.valueOf(engine.port()));
         }
 
         // 5. A value that could break out of the script is refused at command BUILD time
@@ -670,6 +671,64 @@ class SharedDatabaseEngineTest {
                 .as("step 3 (%s): the script authenticates as root inside it", script.getKey())
                 .contains("auth('root'");
         }
+    }
+
+    /**
+     * A move's content fingerprint, as a shell really runs each engine's script against stub clients: a stage that
+     * fails fails the whole script (never a shorter fingerprint that two empty copies would share), and an empty
+     * database still answers its header line, so the move can tell "nothing at all" from "no tables".
+     */
+    @Test
+    void aFingerprintScriptFailsWithAnyStageAndAnswersItsHeaderForAnEmptyDatabase(@TempDir Path dir)
+            throws Exception {
+        Path bin = Files.createDirectories(dir.resolve("bin"));
+        String stub = "#!/bin/sh\n"
+            + "printf '%s\\n' \"${0##*/} $*\" >> \"$HH_STUB_LOG/argv\"\n"
+            + "cat > /dev/null\n"
+            + "case \"$HH_STUB_MODE\" in\n"
+            + "  fail) echo 'stub: refused' >&2; exit 1 ;;\n"
+            + "  noauth) echo 'NOAUTH Authentication required.'; exit 0 ;;\n"
+            + "esac\n"
+            + "case \"${0##*/} $*\" in\n"
+            + "  *schemata*) echo 1 ;;\n"
+            + "  redis-cli*) printf '# Keyspace\\r\\n' ;;\n"
+            + "  mongosh*) echo 'hohenheim-answer collections=0  md5=d41d'; echo hohenheim-ok ;;\n"
+            + "esac\n";
+        for (String client : List.of("psql", "mysql", "mongosh", "redis-cli")) {
+            Path file = bin.resolve(client);
+            Files.writeString(file, stub);
+            assertThat(file.toFile().setExecutable(true)).as("anchor: the %s stub is executable", client).isTrue();
+        }
+        String path = bin + ":/usr/local/bin:/usr/bin:/bin";
+        Map<ManagedDatabase.Engine, String> empty = Map.of(ManagedDatabase.Engine.POSTGRES, "hohenheim-fingerprint",
+            ManagedDatabase.Engine.MYSQL, "hohenheim-fingerprint", ManagedDatabase.Engine.REDIS,
+            "hohenheim-fingerprint", ManagedDatabase.Engine.MONGO, "collections=0  md5=d41d");
+        for (ManagedDatabase.Engine engine : ManagedDatabase.Engine.values()) {
+            List<String> command = engine.fingerprintCommand("root", "tenantdb");
+            List<String> env = engine.fingerprintEnv("root-secret-0001");
+
+            // 1. Its first client fails: the script fails with it.
+            Path failed = Files.createDirectories(dir.resolve("fail-" + engine.token()));
+            ProcessOutcome refused = runShell(path, failed, null, command, env, Map.of("HH_STUB_MODE", "fail"));
+            assertThat(refused.exitCode()).as("step 1 (%s): a failing stage fails the fingerprint: %s", engine,
+                refused.describe()).isNotZero();
+
+            // 2. An empty database: the script runs to its end and answers its header, never nothing.
+            Path answered = Files.createDirectories(dir.resolve("empty-" + engine.token()));
+            ProcessOutcome header = runShell(path, answered, null, command, env, Map.of());
+            assertThat(header.exitCode()).as("step 2 (%s): an empty database fingerprints: %s", engine,
+                header.describe()).isZero();
+            assertThat(header.stdout().text().trim()).as("step 2 (%s): as its header line", engine)
+                .isEqualTo(empty.get(engine));
+        }
+
+        // 3. Redis answers an error reply with exit 0: a reply without the keyspace section fails the fingerprint.
+        Path noauth = Files.createDirectories(dir.resolve("noauth"));
+        ProcessOutcome unauthorized = runShell(path, noauth, null,
+            ManagedDatabase.Engine.REDIS.fingerprintCommand("root", "0"),
+            ManagedDatabase.Engine.REDIS.fingerprintEnv("root-secret-0001"), Map.of("HH_STUB_MODE", "noauth"));
+        assertThat(unauthorized.exitCode()).as("step 3: an error reply is no fingerprint: %s",
+            unauthorized.describe()).isNotZero();
     }
 
     /** Runs {@code command} with only the stub clients on its PATH, logging their argv and stdin under {@code log}. */

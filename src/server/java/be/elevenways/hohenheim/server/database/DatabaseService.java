@@ -29,8 +29,6 @@ import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
-import be.elevenways.hohenheim.server.notification.Alerts;
-import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.hohenheim.server.util.DatasourceScoped;
@@ -160,7 +158,7 @@ public class DatabaseService extends DatasourceScoped {
      * THE container handle serving a record, or a named failure: every exec-driven
      * operation (backup, restore, logical-database work) needs the serving instance.
      */
-    private String handleOf(Row row, EngineHost host) throws IOException {
+    String handleOf(Row row, EngineHost host) throws IOException {
         String handle = query(() -> DatabaseInstances.handleOf(host));
         if (handle == null) {
             throw new IOException("Managed database '" + row.get(DatabaseModel.NAME)
@@ -344,7 +342,7 @@ public class DatabaseService extends DatasourceScoped {
      * AIDEV-NOTE: logical DDL gets the long-operation bound: DROP DATABASE of a large database (and CREATE from a big
      * template) can outlast the client's request deadline, and a cut-off drop leaves the record kept as destroy_failed.
      */
-    private void runLogical(EngineHost host, String handle, List<String> command,
+    void runLogical(EngineHost host, String handle, List<String> command,
                             List<String> env, String what) throws IOException {
         DockerClient.ExecResult result = new HostService().clientFor(host.serverId()).exec(handle, command, env,
             DockerClient.LONG_OP_TIMEOUT_MS);
@@ -405,6 +403,8 @@ public class DatabaseService extends DatasourceScoped {
      * @throws IOException naming why, redacted
      */
     public void changePassword(int recordId, @NonNull String password) throws IOException {
+        // A database in a move, a dump or a restore is busy: its password is no one else's to change meanwhile.
+        DatabaseContentLock.requireIdleOrHeldHere(recordId);
         Row row = requireRecord(recordId);
         if (DatabaseModel.isShared(row)) {
             Integer engineId = row.get(DatabaseModel.ENGINE_ID);
@@ -1490,7 +1490,7 @@ public class DatabaseService extends DatasourceScoped {
      * shared record with a pending password is settled under its engine's lock, the one its changes hold, and only
      * then works unlocked.
      */
-    private <T> T underCredentialClaim(@NonNull Row row, InstanceOperationLock.@NonNull Contention contention,
+    <T> T underCredentialClaim(@NonNull Row row, InstanceOperationLock.@NonNull Contention contention,
                                        @NonNull CredentialWork<T> work) throws IOException {
         Integer recordId = row.get(DatabaseModel.ID);
         Row instance = DatabaseModel.isShared(row) || recordId == null ? null
@@ -1525,7 +1525,7 @@ public class DatabaseService extends DatasourceScoped {
 
     /** Work on a record with the host serving it, read under {@link #underCredentialClaim}. */
     @FunctionalInterface
-    private interface CredentialWork<T> {
+    interface CredentialWork<T> {
         T run(@NonNull Row row, @NonNull EngineHost host) throws IOException;
     }
 
@@ -1554,7 +1554,7 @@ public class DatabaseService extends DatasourceScoped {
      *
      * @throws IllegalStateException when the calling thread does not hold the record's {@link DatabaseContentLock}
      */
-    private Path dumpToFile(Row current, EngineHost host, Path directory, String baseName) throws IOException {
+    Path dumpToFile(Row current, EngineHost host, Path directory, String baseName) throws IOException {
         Integer recordId = current.get(DatabaseModel.ID);
         if (recordId == null || !DatabaseContentLock.isHeldHere(recordId)) {
             throw new IllegalStateException("Managed database " + current.get(DatabaseModel.NAME)
@@ -1641,11 +1641,20 @@ public class DatabaseService extends DatasourceScoped {
         Row row = requireWith(name, null);
         DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
                 contention, (current, host) -> {
-            EngineHost.Load load = host.loadInto(current);
-            managedFor(host.serverId()).restoreFromFile(handleOf(current, host), host.engine(),
-                load.user(), load.password(), current.get(DatabaseModel.DB_NAME), source, load.ownerRole());
+            loadInto(current, host, source);
             return null;
         }));
+    }
+
+    /**
+     * The load of {@link #restoreFromFile} into one host of the record, for a caller already holding the record's
+     * content lease: the restore lane's body, which a move of the database with its app runs into the host it made
+     * on the new server before the record names that server.
+     */
+    void loadInto(@NonNull Row current, @NonNull EngineHost host, @NonNull Path source) throws IOException {
+        EngineHost.Load load = host.loadInto(current);
+        managedFor(host.serverId()).restoreFromFile(handleOf(current, host), host.engine(),
+            load.user(), load.password(), current.get(DatabaseModel.DB_NAME), source, load.ownerRole());
     }
 
     /**
@@ -1874,6 +1883,8 @@ public class DatabaseService extends DatasourceScoped {
             throw new IOException("No managed database named '" + name + "'");
         }
         int recordId = row.get(DatabaseModel.ID);
+        // Busy with another move, a dump or a restore: refused before the record is touched.
+        DatabaseContentLock.requireIdle(recordId);
         Microcopy refusal = query(() -> moveRefusal(row));
         if (refusal != null) {
             // The KEY, not a re-spelled sentence: this is the last-line guard on a
@@ -1890,6 +1901,8 @@ public class DatabaseService extends DatasourceScoped {
         int claimed = query(() -> model().find()
             .where(DatabaseModel.ID.eq(recordId))
             .where(DatabaseModel.STATUS.eq(DatabaseModel.STATUS_ACTIVE))
+            // A copy an earlier move left is retired before another move stamps the record.
+            .where(DatabaseModel.MOVE_SERVER_ID.isNull())
             .where(Criteria.or(DatabaseModel.PLACEMENT.isNull(),
                 DatabaseModel.PLACEMENT.ne(DatabaseModel.PLACEMENT_SHARED)))
             .assign(DatabaseModel.STATUS, DatabaseModel.STATUS_PROVISIONING)
@@ -1933,115 +1946,84 @@ public class DatabaseService extends DatasourceScoped {
                 stopped.add(instanceId);
             }
 
-            // 2-5. Under the content lease and then the credential claim: dump, land on the shared engine, verify,
-            //      switch the record. The lease keeps a backup or restore of the record from running beside the move's
-            //      dump and load, and refuses the move at once while one runs; the claim queues as a password change's.
+            // 2-6. Under the content lease and then the credential claim: dump, land on the shared engine, verify,
+            //      switch the record; then, still under the lease, the old dedicated engine is retired. The lease keeps
+            //      a backup or restore of the record from running beside the move, and refuses the move at once while one
+            //      runs; the claim queues as a password change's.
             Path backupRoot = Path.of(Zenit.SETTINGS_VALUES.getValue(
                 HohenheimSettings.Database.BACKUP_PATH));
-            Moved moved = DatabaseContentLock.exclusive(recordId, InstanceOperationLock.Contention.REFUSE,
-                () -> underCredentialClaim(row, InstanceOperationLock.Contention.QUEUE, (current, old) -> {
-                String storedUser = current.get(DatabaseModel.DB_USER);
-                String password = current.get(DatabaseModel.DB_PASSWORD);
-                String database = current.get(DatabaseModel.DB_NAME);
-                query(() -> {
-                    requireLogicalIdentifiers(storedUser, password, database);
-                    return null;
-                });
-
-                // 2. Dump the dedicated engine; the file is the rollback.
-                Path dump = dumpToFile(current, old, backupRoot.resolve("moves").resolve(name), UtcStamp.now());
-                String before = fingerprint(old, handleOf(current, old), database);
-
-                // 3. The shared engine, up. Its reservation may exceed the host budget by what
-                //    the dedicated container below is about to give back: a full host must not
-                //    refuse the engine for the very memory this move frees.
-                Row oldInstance = query(() -> DatabaseInstances.ownedBy(old));
-                long releasing = oldInstance == null ? 0
-                    : InstanceCapacity.bookedOfInstance(oldInstance.get(InstanceModel.ID));
-                Row engineRow = InstanceCapacity.withPendingRelease(serverId, releasing,
-                    () -> query(() -> DatabaseEngines.findOrCreateShared(serverId, engine,
-                        current.get(DatabaseModel.IMAGE))));
-                int engineId = engineRow.get(DatabaseEngineModel.ID);
-                targetEngine[0] = engineId;
-                // The logical USER must be unique on the engine: MySQL and Postgres users are
-                // engine-global, so a dedicated record's "app" landing beside another
-                // record's "app" would re-credential that record and reach both databases
-                // (observed 2026-09-02, the two WordPress records on robbedoes). A taken user
-                // is renamed to the database name, which the name check above keeps unique.
-                String user = query(() -> isLogicalUserTaken(engineId, storedUser, recordId))
-                    ? database : storedUser;
-                if (!user.equals(storedUser)) {
-                    Blast.log("DB-MOVE:", name, "renames its user", storedUser, "to", user,
-                        "- another record on the engine already owns that user");
-                }
-                scoped(() -> {
-                    DatabaseEngines.ensureRunning(engineId);
-                    return null;
-                });
-                EngineHost target = scoped(() -> EngineHost.ofEngine(DatabaseEngines.require(engineId)));
-                String targetHandle = handleOf(current, target);
-
-                // 4. Logical database + user, restore, verify. A logical database already holding anything is
-                //    refused first: the dump carries --clean, so loading it there would replace what is there.
-                boolean created = requireLogicalEmpty(target, targetHandle, database);
-                try {
-                    runLogical(target, targetHandle, engine.createLogicalCommand(target.rootUser(),
-                        database, user), engine.logicalEnv(target.rootPassword(), password),
-                        "create logical database '" + database + "'");
-                    managedFor(serverId).restoreFromFile(targetHandle, engine, target.rootUser(),
-                        target.rootPassword(), database, dump, user);
-                    String after = fingerprint(target, targetHandle, database);
-                    if (!before.equals(after)) {
-                        throw new IOException("Content fingerprint differs after the restore into engine '"
-                            + target.name() + "' (dedicated: " + before + "; shared: " + after
-                            + "); nothing was switched");
-                    }
-                    requireOwnedBy(target, targetHandle, database, user);
-
-                    // 5. Switch the record; a password change waiting on the claim now finds it shared.
-                    exec(() -> {
-                        Row fresh = model().findById(recordId);
-                        fresh.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED);
-                        fresh.set(DatabaseModel.ENGINE_ID, engineId);
-                        fresh.set(DatabaseModel.DB_USER, user);
-                        fresh.set(DatabaseModel.MEMORY_LIMIT_MB, null);
-                        fresh.set(DatabaseModel.CPU_LIMIT, null);
-                        fresh.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
-                        fresh.set(DatabaseModel.FAILURE_REASON, null);
-                        model().save(fresh);
+            Moved moved = DatabaseContentLock.exclusive(recordId, InstanceOperationLock.Contention.REFUSE, () -> {
+                Moved landed = underCredentialClaim(row, InstanceOperationLock.Contention.QUEUE, (current, old) -> {
+                    String storedUser = current.get(DatabaseModel.DB_USER);
+                    String password = current.get(DatabaseModel.DB_PASSWORD);
+                    String database = current.get(DatabaseModel.DB_NAME);
+                    query(() -> {
+                        requireLogicalIdentifiers(storedUser, password, database);
+                        return null;
                     });
-                } catch (IOException | RuntimeException | Error failed) {
-                    if (created) {
-                        dropMoveTarget(target, targetHandle, database, user, failed);
+
+                    // 2. Dump the dedicated engine; the file is the rollback.
+                    Path dump = dumpToFile(current, old, backupRoot.resolve("moves").resolve(name), UtcStamp.now());
+                    String before = fingerprint(old, handleOf(current, old), database);
+
+                    // 3. The shared engine, up. Its reservation may exceed the host budget by what
+                    //    the dedicated container below is about to give back: a full host must not
+                    //    refuse the engine for the very memory this move frees.
+                    Row oldInstance = query(() -> DatabaseInstances.ownedBy(old));
+                    long releasing = oldInstance == null ? 0
+                        : InstanceCapacity.bookedOfInstance(oldInstance.get(InstanceModel.ID));
+                    Row engineRow = InstanceCapacity.withPendingRelease(serverId, releasing,
+                        () -> query(() -> DatabaseEngines.findOrCreateShared(serverId, engine,
+                            current.get(DatabaseModel.IMAGE))));
+                    int engineId = engineRow.get(DatabaseEngineModel.ID);
+                    targetEngine[0] = engineId;
+                    // The logical USER must be unique on the engine: MySQL and Postgres users are
+                    // engine-global, so a dedicated record's "app" landing beside another
+                    // record's "app" would re-credential that record and reach both databases
+                    // (observed 2026-09-02, the two WordPress records on robbedoes). A taken user
+                    // is renamed to the database name, which the name check above keeps unique.
+                    String user = query(() -> isLogicalUserTaken(engineId, storedUser, recordId))
+                        ? database : storedUser;
+                    if (!user.equals(storedUser)) {
+                        Blast.log("DB-MOVE:", name, "renames its user", storedUser, "to", user,
+                            "- another record on the engine already owns that user");
                     }
-                    throw failed;
-                }
-                return new Moved(old, target, dump);
-            }));
-            EngineHost old = moved.old();
+                    scoped(() -> {
+                        DatabaseEngines.ensureRunning(engineId);
+                        return null;
+                    });
+                    EngineHost target = scoped(() -> EngineHost.ofEngine(DatabaseEngines.require(engineId)));
+
+                    // 4-5. Land it (a name or user already there is refused, never taken over), then switch the record,
+                    //      stamping its old dedicated engine as the copy this move still retires; a password change
+                    //      waiting on the claim then finds it shared.
+                    landLogical(current, target, user, dump, before, MadeFact.IN_PROCESS, () -> {
+                        exec(() -> {
+                            Row fresh = model().findById(recordId);
+                            fresh.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED);
+                            fresh.set(DatabaseModel.ENGINE_ID, engineId);
+                            fresh.set(DatabaseModel.DB_USER, user);
+                            fresh.set(DatabaseModel.MEMORY_LIMIT_MB, null);
+                            fresh.set(DatabaseModel.CPU_LIMIT, null);
+                            fresh.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+                            fresh.set(DatabaseModel.FAILURE_REASON, null);
+                            fresh.set(DatabaseModel.MOVE_SERVER_ID, serverId);
+                            fresh.set(DatabaseModel.MOVE_ENGINE_ID, null);
+                            model().save(fresh);
+                        });
+                        return null;
+                    });
+                    return new Moved(old, target, dump);
+                });
+                // 6. The old dedicated engine, its data folder KEPT, as a move with an app retires an old copy: the stamp
+                //    stays until it is gone, and the operator is alerted by name when it cannot be removed.
+                new DatabaseServerMoves(this).retire(requireRecord(recordId));
+                return landed;
+            });
             EngineHost target = moved.target();
             Path dump = moved.dump();
 
-            // 6. The old instance, the networks, the consumers.
-            try {
-                scoped(() -> {
-                    DatabaseInstances.destroyFor(old, false);
-                    return null;
-                });
-            } catch (IOException e) {
-                // The switch stands (the shared copy is verified); the old container
-                // still runs and still holds its port, memory booking and data. A log
-                // line is not visibility: the operator is ALERTED, by name.
-                String leftover = query(() -> ConsoleRedaction.reasonOf(DatabaseModel.MODEL_ID, recordId, e));
-                Blast.log("DB-MOVE: the old dedicated engine of", name,
-                    "could not be destroyed after the move -", leftover);
-                Alerts.trySend(NotificationEvents.DATABASE_MOVE_LEFTOVER, Alerts.about(DatabaseModel.MODEL_ID, name),
-                    HohenheimMicrocopy.ALERT.of("database_move_leftover_subject")
-                        .withArg("name", name),
-                    HohenheimMicrocopy.ALERT.of("database_move_leftover_body")
-                        .withArg("name", name).withArg("engine", target.name())
-                        .withArg("reason", leftover));
-            }
+            // 7. The networks, the consumers.
             query(() -> InstanceDatabaseNetworks.reattachForDatabase(recordId));
             for (int instanceId : stopped) {
                 exec(() -> new InstanceService().deploy(instanceId));
@@ -2217,11 +2199,18 @@ public class DatabaseService extends DatasourceScoped {
         return holderOf(engineId, DatabaseModel.DB_USER, user, excludeRecordId) != null;
     }
 
-    /** @return the other record on the engine whose {@code field} equals {@code value}, or null */
+    /**
+     * @return the other record on the engine whose {@code field} equals {@code value}, or null; a record a move is
+     *         landing on the engine, or whose old copy a move left there, holds its names there too
+     */
     private static @Nullable Row holderOf(int engineId, @NonNull StringField field,
                                           @Nullable String value, @Nullable Integer excludeRecordId) {
-        return value == null ? null
-            : holderAmong(DatabaseEngines.databasesOn(engineId), field, value, excludeRecordId);
+        if (value == null) {
+            return null;
+        }
+        Row holder = holderAmong(DatabaseEngines.databasesOn(engineId), field, value, excludeRecordId);
+        return holder != null ? holder : holderAmong(Models.get(DatabaseModel.class).find()
+            .where(DatabaseModel.MOVE_ENGINE_ID.eq(engineId)).all(), field, value, excludeRecordId);
     }
 
     /** @return the first of these records on one engine, other than the excluded one, holding this value */
@@ -2278,63 +2267,163 @@ public class DatabaseService extends DatasourceScoped {
      *
      * AIDEV-NOTE: the long-operation bound: the fingerprint reads every row of every table, twice per move.
      */
-    private String fingerprint(EngineHost host, String handle, String database) throws IOException {
+    String fingerprint(EngineHost host, String handle, String database) throws IOException {
         DockerClient.ExecResult result = new HostService().clientFor(host.serverId()).exec(handle,
             host.engine().fingerprintCommand(host.rootUser(), database),
-            host.engine().logicalEnv(host.rootPassword(), null), DockerClient.LONG_OP_TIMEOUT_MS);
+            host.engine().fingerprintEnv(host.rootPassword()), DockerClient.LONG_OP_TIMEOUT_MS);
         if (result.exitCode() != 0) {
             throw new IOException("Could not fingerprint '" + database + "' on engine '"
                 + host.name() + "' (exit " + result.exitCode() + "): " + result.stderr().trim());
         }
-        return result.stdout().trim();
+        // Every script prints a header line before its first table, so nothing at all is a stage that never ran.
+        String fingerprint = result.stdout().trim();
+        if (fingerprint.isEmpty()) {
+            throw new IOException("Fingerprint of '" + database + "' on engine '" + host.name()
+                + "' came back empty; nothing was switched");
+        }
+        return fingerprint;
     }
 
     /**
-     * Refuses a logical database that already exists on the engine holding any object, so a move never loads over
-     * contents of its own; an absent or empty one passes.
+     * Refuses a logical database of the name or a user of the name that already exists on the engine: a move never
+     * touches a name it did not make, so it neither loads over such a database nor re-credentials such a user.
      *
-     * AIDEV-NOTE: fail CLOSED: a probe that exits non-zero or prints anything but a count or {@code absent} refuses as
-     * well. Such a database is what a destroy that kept the data leaves behind under a name no record describes.
+     * AIDEV-NOTE: fail CLOSED: a probe that exits non-zero or answers anything but two counts refuses as well.
      *
-     * @return whether the database was absent, so the move that creates it may drop it again when it fails
-     * @throws IOException naming the database, the engine and what it holds; nothing was switched
+     * @throws IOException naming the engine and the names; nothing was switched
      */
-    private boolean requireLogicalEmpty(EngineHost host, String handle, String database) throws IOException {
+    void requireLogicalAbsent(EngineHost host, String handle, String database, String user) throws IOException {
+        Presence presence = logicalPresence(host, handle, database, user);
+        if (presence.database() || presence.user()) {
+            throw new IOException("Logical database '" + database + "' or user '" + user + "' already exists on"
+                + " engine '" + host.name() + "' and no move made it; a move never touches a name it did not make,"
+                + " so nothing was switched (remove or rename it on the engine first)");
+        }
+    }
+
+    /** Whether a logical database and a user of these names exist on an engine. */
+    record Presence(boolean database, boolean user) {
+    }
+
+    /**
+     * @return whether the engine holds a logical database and a user of these names
+     * @throws IOException when the engine does not answer two counts
+     */
+    Presence logicalPresence(EngineHost host, String handle, String database, String user) throws IOException {
         DockerClient.ExecResult result = new HostService().clientFor(host.serverId()).exec(handle,
-            host.engine().logicalObjectsCommand(host.rootUser(), database),
+            host.engine().logicalPresenceCommand(host.rootUser(), database, user),
             host.engine().logicalEnv(host.rootPassword(), null));
         String answer = result.stdout().trim();
-        if (result.exitCode() == 0 && "absent".equals(answer)) {
-            return true;
-        }
-        if (result.exitCode() != 0 || !answer.matches("[0-9]+")) {
-            throw new IOException("Could not tell whether logical database '" + database + "' on engine '"
-                + host.name() + "' is empty (exit " + result.exitCode() + "): "
+        if (result.exitCode() != 0 || !answer.matches("[0-9]+ [0-9]+")) {
+            throw new IOException("Could not tell whether logical database '" + database + "' or user '" + user
+                + "' exists on engine '" + host.name() + "' (exit " + result.exitCode() + "): "
                 + (result.stderr() + " " + answer).trim() + "; nothing was switched");
         }
-        if (!"0".equals(answer.replaceFirst("^0+(?=.)", ""))) {
-            throw new IOException("Logical database '" + database + "' already exists on engine '" + host.name()
-                + "' holding " + answer + " objects; a move never loads over existing contents, so nothing was"
-                + " switched (remove or rename that database on the engine first)");
-        }
-        return false;
+        String[] counts = answer.split(" ");
+        return new Presence(!"0".equals(counts[0]), !"0".equals(counts[1]));
     }
 
     /**
-     * Drops the logical database and user a failed move created on its target engine, so a retry finds it absent.
-     *
-     * AIDEV-NOTE: only for a database the move's own probe found ABSENT: one that already existed (empty) is never
-     * dropped, whatever the failed load left in it. A drop that fails is logged and suppressed onto the move's own
-     * failure, which stays the one thrown; the record is still dedicated, so the leftover blocks only a retry.
+     * What a move records of the logical database and user it makes on a shared engine, so a rollback, a settle or
+     * the move's own failure only ever drops what this move made.
      */
-    private void dropMoveTarget(EngineHost target, String handle, String database, String user, Throwable failed) {
+    interface MadeFact {
+
+        /** A move that drops what it made in process only: nothing outlives a failure of it to settle later. */
+        MadeFact IN_PROCESS = new MadeFact() {
+            @Override
+            public void made() {
+            }
+
+            @Override
+            public void dropped() {
+            }
+        };
+
+        /** Records, once the names are known absent and before the create runs, that this move makes them. */
+        void made() throws IOException;
+
+        /** Withdraws that record once what was made is dropped again. */
+        void dropped() throws IOException;
+    }
+
+    /**
+     * Lands a moving database as a logical database and user on a shared engine: THE create-load-compare-own of both
+     * moves (onto a shared engine, and with an app to another server). A name or user already there is refused,
+     * then both are made under the engine's lock, the dump is loaded, the content fingerprint compared and the
+     * ownership checked, and {@code verified} (the caller's switch) runs last.
+     *
+     * AIDEV-NOTE: the move never touches a name it did not make. The absent probe, the made fact and the create run
+     * under the engine's lock, the one every provisioning re-credential of that engine holds, so no create of this
+     * Hohenheim lands between the probe and the create. Whatever fails after the made fact drops exactly what was
+     * made (IF EXISTS) and withdraws the fact; a drop that fails keeps the fact for the caller's settle.
+     *
+     * @param user   the logical user to make, the record's own unless another record on the engine holds it
+     * @param before the fingerprint of the copy the dump came from
+     * @throws IOException naming the step that failed; nothing was switched
+     */
+    void landLogical(@NonNull Row current, @NonNull EngineHost target, @NonNull String user, @NonNull Path dump,
+                     @NonNull String before, @NonNull MadeFact fact, @NonNull ThrowingSupplier<?> verified)
+            throws IOException {
+        String database = current.get(DatabaseModel.DB_NAME);
+        String password = current.get(DatabaseModel.DB_PASSWORD);
+        Integer recordId = current.get(DatabaseModel.ID);
+        String handle = handleOf(current, target);
+        DatabaseEngines.underLock(target.ownerId(), () -> {
+            query(() -> {
+                requireLogicalFree(target.ownerId(), database, user, recordId);
+                return null;
+            });
+            requireLogicalAbsent(target, handle, database, user);
+            fact.made();
+            try {
+                runLogical(target, handle, target.engine().createLogicalCommand(target.rootUser(), database, user),
+                    target.engine().logicalEnv(target.rootPassword(), password),
+                    "create logical database '" + database + "'");
+            } catch (IOException | RuntimeException | Error failed) {
+                dropMade(target, handle, database, user, fact, failed);
+                throw failed;
+            }
+            return null;
+        });
         try {
-            runLogical(target, handle, target.engine().dropLogicalCommand(target.rootUser(), database, user, true),
-                target.engine().logicalEnv(target.rootPassword(), null),
-                "drop logical database '" + database + "' the failed move created");
+            EngineHost.Load load = target.loadAs(user, password);
+            managedFor(target.serverId()).restoreFromFile(handle, target.engine(), load.user(), load.password(),
+                database, dump, load.ownerRole());
+            String after = fingerprint(target, handle, database);
+            if (!before.equals(after)) {
+                throw new IOException("Content fingerprint of '" + database + "' differs after the load into engine '"
+                    + target.name() + "' (before: " + before + "; after: " + after + "); nothing was switched");
+            }
+            requireOwnedBy(target, handle, database, user);
+            verified.get();
+        } catch (IOException | RuntimeException | Error failed) {
+            dropMade(target, handle, database, user, fact, failed);
+            throw failed;
+        }
+    }
+
+    /**
+     * Drops a logical database and its user with their data, IF they exist: what a move made and gives up, or the old
+     * copy a move left; the caller holds the fact that names it.
+     */
+    void dropLogical(EngineHost host, String handle, String database, String user, String why) throws IOException {
+        runLogical(host, handle, host.engine().dropLogicalCommand(host.rootUser(), database, user, true),
+            host.engine().logicalEnv(host.rootPassword(), null), "drop logical database '" + database + "' " + why);
+    }
+
+    /**
+     * Drops what a failed landing made and withdraws its made fact; a drop that fails is logged and suppressed onto the
+     * landing's own failure, which stays the one thrown, and the fact stays for the caller's settle.
+     */
+    private void dropMade(EngineHost target, String handle, String database, String user, MadeFact fact,
+                          Throwable failed) {
+        try {
+            dropLogical(target, handle, database, user, "the failed move made");
+            fact.dropped();
         } catch (IOException | RuntimeException dropFailed) {
             failed.addSuppressed(dropFailed);
-            Blast.log("DB-MOVE: could not drop the logical database", database, "the failed move created on engine",
+            Blast.log("DB-MOVE: could not drop the logical database", database, "the failed move made on engine",
                 target.name(), "-", query(() -> ConsoleRedaction.reasonOf(target.ownerModel(), target.ownerId(),
                     dropFailed)));
         }
@@ -2351,7 +2440,7 @@ public class DatabaseService extends DatasourceScoped {
      *
      * @throws IOException naming the count; nothing was switched
      */
-    private void requireOwnedBy(EngineHost host, String handle, String database, String user)
+    void requireOwnedBy(EngineHost host, String handle, String database, String user)
             throws IOException {
         List<String> command = host.engine().foreignOwnershipCommand(host.rootUser(), database, user);
         if (command == null) {

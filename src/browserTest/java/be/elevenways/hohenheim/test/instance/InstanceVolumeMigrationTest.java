@@ -6,6 +6,9 @@ import be.elevenways.hohenheim.model.InstanceLinkModel;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -460,6 +463,164 @@ class InstanceVolumeMigrationTest {
         });
     }
 
+    /**
+     * An app's databases move with it, so every reason one cannot is asked before anything stops: on the survey (where
+     * a destination with several shared database servers stays eligible, its form names one) and at submit, the app
+     * left running on its source with nothing made on the destination. The copy itself runs against real engines in
+     * AppMoveWithDatabasesLiveTest.
+     */
+    @Test
+    void theDatabasesMoveWithTheAppAndEveryReasonTheyCannotRefusesBeforeAnythingStops() {
+        Db.run(datasource, () -> {
+            int src = HostFixtures.admittedIncusHost("dbmv-src");
+            int dst = HostFixtures.admittedIncusHost("dbmv-dst");
+            InstanceService service = new InstanceService();
+            int app = volumeInstance("dbmv-app", src);
+            int other = volumeInstance("dbmv-other", src);
+            String handle = FakeNativeDaemons.handleOf(app);
+            service.deploy(app);
+            Runnable untouched = () -> {
+                assertThat(FakeNativeDaemons.daemonOf(src).get(handle).running)
+                    .as("the refused app was never stopped").isTrue();
+                assertThat(FakeNativeDaemons.daemonOf(dst).containsKey(handle))
+                    .as("and nothing landed on the destination").isFalse();
+                assertThat(Models.get(DatabaseModel.class).find().where(DatabaseModel.MOVE_SERVER_ID.eq(dst)).count())
+                    .as("and no database was stamped as moving there").isZero();
+            };
+
+            // 1. A dedicated database another app also uses cannot go with one of them: named, with the other app.
+            int own = database("dbmv-own", DatabaseModel.ENGINE_POSTGRES, src, null, "owndb", "ownuser");
+            Row ownLink = link(app, own);
+            Row otherLink = link(other, own);
+            assertThat(destinationFor(app, dst).refusal().key())
+                .as("step 1: the survey names the shared use").isEqualTo("migrate_database_attached");
+            assertRefusal(() -> migrations().migrateTo(app, dst), "migrate_database_attached",
+                "step 1: and the move refuses it");
+            untouched.run();
+
+            // 2. Used by this app alone, a dedicated database needs room for its own engine on the destination: the
+            //    create gate's verdict, named with the database: here that an Incus host runs no database container.
+            Models.get(InstanceDatabaseModel.class).delete(otherLink);
+            assertRefusal(() -> migrations().migrateTo(app, dst), "migrate_database_room",
+                "step 2: a dedicated database the destination cannot host refuses the move");
+            untouched.run();
+            Models.get(InstanceDatabaseModel.class).delete(ownLink);
+
+            // 3. A Redis that keeps nothing has nothing to carry: refused, never started empty on the new host.
+            int cache = database("dbmv-cache", DatabaseModel.ENGINE_REDIS, src, null, "0", "default");
+            Row cacheRow = Models.get(DatabaseModel.class).findById(cache);
+            cacheRow.set(DatabaseModel.EPHEMERAL, true);
+            Models.get(DatabaseModel.class).save(cacheRow);
+            Row cacheLink = link(app, cache);
+            assertRefusal(() -> migrations().migrateTo(app, dst), "migrate_database_ephemeral",
+                "step 3: an ephemeral Redis refuses the move by name");
+            untouched.run();
+            Models.get(InstanceDatabaseModel.class).delete(cacheLink);
+
+            // 4. A shared database lands on the destination's shared server of its kind; with none there, the move
+            //    says to create one, on the survey and at submit.
+            int oldServer = engine("dbmv-pg-src", src);
+            int shared = database("dbmv-shared", DatabaseModel.ENGINE_POSTGRES, src, oldServer, "appdb", "appuser");
+            Row sharedLink = link(app, shared);
+            InstanceMigrations.Destination none = destinationFor(app, dst);
+            assertThat(none.refusal().key())
+                .as("step 4: the survey says the destination has no shared postgres server")
+                .isEqualTo("migrate_database_no_server");
+            assertRefusal(() -> migrations().migrateTo(app, dst), "migrate_database_no_server",
+                "step 4: and the move refuses the same way");
+            untouched.run();
+
+            // 5. With two there, the survey offers the destination (its form names one) and a move naming none, or a
+            //    server elsewhere, is refused.
+            int first = engine("dbmv-pg-a", dst);
+            int second = engine("dbmv-pg-b", dst);
+            InstanceMigrations.Destination two = destinationFor(app, dst);
+            assertThat(two.eligible())
+                .withFailMessage("step 5: two shared servers leave the destination eligible; refusal was '%s'",
+                    two.refusal())
+                .isTrue();
+            assertRefusal(() -> migrations().migrateTo(app, dst), "migrate_database_server_choice",
+                "step 5: a move naming none of the two is refused");
+            assertRefusal(() -> migrations().migrateTo(app, dst, oldServer), "migrate_database_server_elsewhere",
+                "step 5: and so is one naming the server it now lives on");
+            untouched.run();
+
+            // 6. The named server already holding the database's name, then its user, refuses the move naming which.
+            int holder = database("dbmv-holder", DatabaseModel.ENGINE_POSTGRES, dst, first, "appdb", "otheruser");
+            assertRefusal(() -> migrations().migrateTo(app, dst, first), "database_logical_name_taken",
+                "step 6: the name taken on the named server refuses the move");
+            Row holderRow = Models.get(DatabaseModel.class).findById(holder);
+            holderRow.set(DatabaseModel.DB_NAME, "otherdb");
+            holderRow.set(DatabaseModel.DB_USER, "appuser");
+            Models.get(DatabaseModel.class).save(holderRow);
+            assertRefusal(() -> migrations().migrateTo(app, dst, first), "database_logical_user_taken",
+                "step 6: and so does its user");
+            untouched.run();
+
+            // 7. A database that is not active is not moved either.
+            Row sharedRow = Models.get(DatabaseModel.class).findById(shared);
+            sharedRow.set(DatabaseModel.STATUS, DatabaseModel.STATUS_FAILED);
+            Models.get(DatabaseModel.class).save(sharedRow);
+            assertRefusal(() -> migrations().migrateTo(app, dst, second), "migrate_database_not_active",
+                "step 7: a failed database refuses the move");
+            untouched.run();
+
+            // 8. A named shared database server of a kind none of the app's moving shared databases is (a MySQL
+            //    server for its postgres database) is refused naming it and why, never passed over in silence.
+            Row mysqlServer = Models.get(DatabaseEngineModel.class).findById(engine("dbmv-my", dst));
+            mysqlServer.set(DatabaseEngineModel.ENGINE, DatabaseModel.ENGINE_MYSQL);
+            Models.get(DatabaseEngineModel.class).save(mysqlServer);
+            assertRefusal(() -> migrations().migrateTo(app, dst, mysqlServer.get(DatabaseEngineModel.ID)),
+                "migrate_database_server_kind", "step 8: a named server of another kind refuses the move");
+            untouched.run();
+
+            Models.get(InstanceDatabaseModel.class).delete(sharedLink);
+            service.destroy(app);
+            service.destroy(other);
+        });
+    }
+
+    /** A database record of this engine on this server, shared on {@code engineId} when given. */
+    private static int database(String name, String engine, int serverId, Integer engineId, String dbName,
+                                String user) {
+        Row row = Models.get(DatabaseModel.class).createEmptyRow();
+        row.set(DatabaseModel.NAME, name);
+        row.set(DatabaseModel.ENGINE, engine);
+        row.set(DatabaseModel.DB_NAME, dbName);
+        row.set(DatabaseModel.DB_USER, user);
+        row.set(DatabaseModel.DB_PASSWORD, "dbmv-pw");
+        row.set(DatabaseModel.HOST_ID, serverId);
+        if (engineId != null) {
+            row.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED);
+            row.set(DatabaseModel.ENGINE_ID, engineId);
+        }
+        row.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        Models.get(DatabaseModel.class).save(row);
+        return row.get(DatabaseModel.ID);
+    }
+
+    /** A shared postgres database server on this server, its row only. */
+    private static int engine(String name, int serverId) {
+        Row row = Models.get(DatabaseEngineModel.class).createEmptyRow();
+        row.set(DatabaseEngineModel.NAME, name);
+        row.set(DatabaseEngineModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+        row.set(DatabaseEngineModel.IMAGE, "postgres:16");
+        row.set(DatabaseEngineModel.HOST_ID, serverId);
+        row.set(DatabaseEngineModel.ROOT_USER, "root");
+        row.set(DatabaseEngineModel.ROOT_PASSWORD, "dbmv-root-pw");
+        row.set(DatabaseEngineModel.MEMORY_LIMIT_MB, 1024);
+        row.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+        Models.get(DatabaseEngineModel.class).save(row);
+        return row.get(DatabaseEngineModel.ID);
+    }
+
+    private static Row link(int instanceId, int databaseId) {
+        Row row = Models.get(InstanceDatabaseModel.class).createEmptyRow();
+        row.set(InstanceDatabaseModel.INSTANCE_ID, instanceId);
+        row.set(InstanceDatabaseModel.DATABASE_ID, databaseId);
+        Models.get(InstanceDatabaseModel.class).save(row);
+        return row;
+    }
     /** The survey row for one destination host, which must exist in the survey. */
     private static InstanceMigrations.Destination destinationFor(int instanceId,
                                                                  int serverId) {

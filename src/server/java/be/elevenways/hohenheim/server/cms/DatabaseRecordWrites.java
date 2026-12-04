@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.instance.InstanceAttachmentOperations;
 import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -200,7 +201,11 @@ public final class DatabaseRecordWrites {
         if (!sent.contains(name)) return () -> { };
         Integer megabytes = input.get(name) instanceof Number given ? given.intValue() : null;
         Long bytes = VolumeOperations.quotaBytes(megabytes);
-        Row engine = OwnedInstances.soleOwnedBy(model, recordId);
+        if (DatabaseModel.MODEL_ID.equals(model)) {
+            // A database in a move, a dump or a restore is busy: its folder is no one else's to change meanwhile.
+            DatabaseContentLock.requireIdleOrHeldHere(recordId);
+        }
+        Row engine = DatabaseInstances.ownedByRecord(model, recordId);
         Row folder = engine == null ? null : InstanceVolumes.declaredFor(engine.get(InstanceModel.ID)).stream()
             .filter(volume -> DatabaseContainerKind.DATA_FOLDER.equals(volume.get(InstanceVolumeModel.NAME)))
             .findFirst().orElse(null);

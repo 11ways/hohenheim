@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.database;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.zenit.common.orm.model.DoomedRows;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -10,6 +11,7 @@ import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
 import be.elevenways.hohenheim.server.orm.PendingDeletes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -97,6 +99,20 @@ public final class InstanceDatabaseLinks {
             PendingDeletes.deleteDependents(Models.get(InstanceDatabaseModel.class),
                 InstanceDatabaseModel.DATABASE, context);
         });
+        // A link that newly names a database is refused while the database is in a move, a dump or a restore
+        // (database_busy): an app attached during its move would join a copy that is about to stop serving.
+        // AIDEV-NOTE: the deploy's own stamp (stampDeployed) is a hook-free update and never reaches this.
+        InstanceDatabaseModel.SCHEMA.addBeforeValidateHook(context -> {
+            Row row = context.getRow();
+            if (row == null) {
+                return;
+            }
+            Row stored = StoredRows.of(Models.get(InstanceDatabaseModel.class), row);
+            Integer named = row.afterWrite(InstanceDatabaseModel.DATABASE_ID, stored);
+            if (named != null && (stored == null || !named.equals(stored.get(InstanceDatabaseModel.DATABASE_ID)))) {
+                DatabaseContentLock.requireIdleOrHeldHere(named);
+            }
+        });
     }
 
     /**
@@ -123,6 +139,32 @@ public final class InstanceDatabaseLinks {
         throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_in_use")
             .withArg("name", database != null ? String.valueOf(TenantDatabases.shownName(database)) : "")
             .withArg("workloads", String.join(", ", names)));
+    }
+
+    /** The databases attached to the app, in link order (an application's are its own, whichever release serves). */
+    public static @NonNull List<Row> databasesOf(@NonNull Row app) {
+        List<Integer> ids = new ArrayList<>();
+        for (Row link : Models.get(InstanceDatabaseModel.class).findByInstanceId(ApplicationReleases.linkOwnerOf(app))) {
+            Integer databaseId = link.get(InstanceDatabaseModel.DATABASE_ID);
+            if (databaseId != null) {
+                ids.add(databaseId);
+            }
+        }
+        List<Row> databases = new ArrayList<>();
+        if (ids.isEmpty()) {
+            return databases;
+        }
+        Map<Integer, Row> byId = new HashMap<>();
+        for (Row database : Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.in(ids)).all()) {
+            byId.put(database.get(DatabaseModel.ID), database);
+        }
+        for (Integer id : ids) {
+            Row database = byId.get(id);
+            if (database != null) {
+                databases.add(database);
+            }
+        }
+        return databases;
     }
 
     /**

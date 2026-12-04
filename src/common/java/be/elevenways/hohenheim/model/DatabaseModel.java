@@ -325,6 +325,21 @@ public class DatabaseModel extends Model {
         .help(HohenheimMicrocopy.HELP.of("database_dumps_kept"))
         .build());
 
+    /**
+     * The server this database is being moved to with its app (null: no move under way): stamped before the move
+     * makes anything on that server, cleared by the switch or the rollback that ends it (DatabaseServerMoves).
+     */
+    public static final IntegerField MOVE_SERVER_ID = SCHEMA.addField(IntegerField.builder().name("move_server_id")
+        .nullable(true)
+        .filterable(false)
+        .build());
+
+    /** The shared database server a move of a SHARED database lands on (null: none, or a dedicated database). */
+    public static final IntegerField MOVE_ENGINE_ID = SCHEMA.addField(IntegerField.builder().name("move_engine_id")
+        .nullable(true)
+        .filterable(false)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

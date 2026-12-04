@@ -759,7 +759,7 @@ public final class InstanceOperationHandlers {
             throw Violations.ofField(InstanceOperations.TARGET_HOST.name(), null,
                 HohenheimMicrocopy.VIOLATIONS.of("migrate_target_required"));
         }
-        new InstanceMigrations().migrateTo(instanceId(call), target);
+        new InstanceMigrations().migrateTo(instanceId(call), target, input.database_server());
         return target;
     }
 

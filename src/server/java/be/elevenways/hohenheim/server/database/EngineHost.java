@@ -230,12 +230,22 @@ public record EngineHost(@NonNull Identifier ownerModel, int ownerId, @NonNull S
      * session is undone by the dump's own RESET ROLE).
      */
     public @NonNull Load loadInto(@NonNull Row database) {
-        String recordUser = Objects.toString(database.get(DatabaseModel.DB_USER), "");
+        return loadAs(Objects.toString(database.get(DatabaseModel.DB_USER), ""),
+            Objects.toString(database.get(DatabaseModel.DB_PASSWORD), ""));
+    }
+
+    /** {@link #loadInto} for a database whose user and password are these: a move landing it under a renamed user. */
+    public @NonNull Load loadAs(@NonNull String user, @NonNull String password) {
         if (!this.shared) {
             return new Load(this.rootUser, this.rootPassword, null);
         }
-        return this.engine.loadsAsOwner()
-            ? new Load(recordUser, Objects.toString(database.get(DatabaseModel.DB_PASSWORD), ""), null)
-            : new Load(this.rootUser, this.rootPassword, recordUser);
+        return this.engine.loadsAsOwner() ? new Load(user, password, null)
+            : new Load(this.rootUser, this.rootPassword, user);
+    }
+
+    /** This host as it would run on another server: what a move of its database with its app lands there. */
+    public @NonNull EngineHost onServer(int targetServerId) {
+        return new EngineHost(this.ownerModel, this.ownerId, this.name, this.engine, this.image, this.ephemeral,
+            this.rootUser, this.rootPassword, this.initDatabase, targetServerId, this.limits, this.shared);
     }
 }

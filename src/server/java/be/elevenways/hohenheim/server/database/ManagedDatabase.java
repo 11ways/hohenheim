@@ -958,19 +958,43 @@ public class ManagedDatabase {
          * The command printing a CONTENT fingerprint of one database: equal output on two
          * engines of the same kind means equal data. Mongo's {@code dbHash} (per-collection
          * md5 plus the database md5), MySQL's {@code CHECKSUM TABLE} per table, Postgres a
-         * per-table row count plus an md5 over the ordered row texts.
+         * per-table row count plus an md5 over the ordered row texts, Redis the key count of
+         * every logical database ({@code INFO keyspace}).
+         *
+         * AIDEV-NOTE: every script fails when any of its stages fails and never prints nothing: a header line leads
+         * the answer, so an empty database still prints one, and a stage that failed (a pipe's first client, a
+         * dbHash that answered ok:0, a redis-cli that took an error reply) exits non-zero. A failing first stage
+         * used to print nothing, and two nothings compared equal.
+         *
+         * AIDEV-NOTE: Redis's is a COUNT, not a digest: keys per logical database, since DEBUG DIGEST is off by
+         * default since Redis 7 ({@code enable-debug-command no}). It runs with {@link #fingerprintEnv}, Redis having
+         * no logical databases and so no {@link #logicalEnv}.
          */
         public List<String> fingerprintCommand(String rootUser, String database) {
-            requireLogical(rootUser, database, rootUser);
             return switch (this) {
-                case MONGO -> List.of("sh", "-c", MONGO_FINGERPRINT_SCRIPT, "hohenheim-fingerprint",
-                    String.valueOf(port), rootUser, database);
-                case MYSQL -> List.of("sh", "-c", MYSQL_FINGERPRINT_SCRIPT, "hohenheim-fingerprint",
-                    rootUser, database);
-                case POSTGRES -> List.of("sh", "-c", POSTGRES_FINGERPRINT_SCRIPT,
-                    "hohenheim-fingerprint", rootUser, database);
-                case REDIS -> throw noLogical();
+                case MONGO -> {
+                    requireLogical(rootUser, database, rootUser);
+                    yield List.of("sh", "-c", MONGO_FINGERPRINT_SCRIPT, "hohenheim-fingerprint",
+                        String.valueOf(port), rootUser, database);
+                }
+                case MYSQL -> {
+                    requireLogical(rootUser, database, rootUser);
+                    yield List.of("sh", "-c", MYSQL_FINGERPRINT_SCRIPT, "hohenheim-fingerprint",
+                        rootUser, database);
+                }
+                case POSTGRES -> {
+                    requireLogical(rootUser, database, rootUser);
+                    yield List.of("sh", "-c", POSTGRES_FINGERPRINT_SCRIPT,
+                        "hohenheim-fingerprint", rootUser, database);
+                }
+                case REDIS -> List.of("sh", "-c", REDIS_FINGERPRINT_SCRIPT, "hohenheim-fingerprint",
+                    String.valueOf(port));
             };
+        }
+
+        /** The environment {@link #fingerprintCommand} runs with: the engine root's password as its client reads it. */
+        public List<String> fingerprintEnv(String rootPassword) {
+            return rootEnv(rootPassword);
         }
 
         /**
@@ -987,6 +1011,24 @@ public class ManagedDatabase {
                 case MYSQL -> List.of("sh", "-c", MYSQL_OBJECTS_SCRIPT, "hohenheim-objects", rootUser, database);
                 case POSTGRES -> List.of("sh", "-c", POSTGRES_OBJECTS_SCRIPT, "hohenheim-objects", rootUser,
                     database);
+                case REDIS -> throw noLogical();
+            };
+        }
+
+        /**
+         * The command printing whether a logical database of the name and a user of the name exist on the engine, as
+         * two counts ({@code 0 0}: neither): what a move asks before it makes either, since it never touches a name it
+         * did not make.
+         */
+        public List<String> logicalPresenceCommand(String rootUser, String database, String user) {
+            requireLogical(rootUser, database, user);
+            return switch (this) {
+                case MONGO -> List.of("sh", "-c", MONGO_PRESENCE_SCRIPT, "hohenheim-presence",
+                    String.valueOf(port), rootUser, database, user);
+                case MYSQL -> List.of("sh", "-c", MYSQL_PRESENCE_SCRIPT, "hohenheim-presence", rootUser, database,
+                    user);
+                case POSTGRES -> List.of("sh", "-c", POSTGRES_PRESENCE_SCRIPT, "hohenheim-presence", rootUser,
+                    database, user);
                 case REDIS -> throw noLogical();
             };
         }
@@ -1140,14 +1182,28 @@ public class ManagedDatabase {
         /** sh -c body; $1 port, $2 root user, $3 database. */
         static final String MONGO_FINGERPRINT_SCRIPT = mongoRootScript(
             "var r = db.getSiblingDB('$3').runCommand({dbHash: 1});"
+            + " if (!r || r.ok != 1 || typeof r.md5 !== 'string') {"
+            + " throw new Error('hohenheim: dbHash failed: ' + (r && (r.errmsg || r.code))); }"
             + " var names = Object.keys(r.collections || {}).sort(); var out = [];"
             + " for (var i = 0; i < names.length; i++) { out.push(names[i] + '=' + r.collections[names[i]]); }"
-            + " " + mongoAnswer("out.join(' ') + ' md5=' + r.md5"));
+            + " " + mongoAnswer("'collections=' + names.length + ' ' + out.join(' ') + ' md5=' + r.md5"));
 
         /** sh -c body; $1 port, $2 root user, $3 database. Prints how many collections the database holds. */
         static final String MONGO_OBJECTS_SCRIPT = mongoRootScript(
             "var names = db.getSiblingDB('$3').getCollectionNames(); "
                 + mongoAnswer("(names.length ? names.length : 'absent')"));
+
+        /**
+         * sh -c body; $1 port, $2 root user, $3 database, $4 user. Prints whether the database is listed and whether
+         * it holds the user, as two counts.
+         */
+        static final String MONGO_PRESENCE_SCRIPT = mongoRootScript(
+            "var listed = db.adminCommand({listDatabases: 1, nameOnly: true});"
+                + " if (!listed || listed.ok != 1) { throw new Error('hohenheim: listDatabases failed'); }"
+                + " var found = 0; for (var i = 0; i < listed.databases.length; i++) {"
+                + " if (listed.databases[i].name === '$3') { found = 1; } }"
+                + " var user = db.getSiblingDB('$3').getUser('$4') ? 1 : 0; "
+                + mongoAnswer("found + ' ' + user"));
 
         /** sh -c body; $1 port, $2 root user (the record's own on a dedicated engine); the new password via env. */
         static final String MONGO_ROTATE_SCRIPT = mongoRootScript(
@@ -1224,7 +1280,8 @@ public class ManagedDatabase {
             + " \"DROP DATABASE IF EXISTS \\`$2\\`;\"; fi";
 
         /**
-         * sh -c body; $1 root user, $2 database. One CHECKSUM TABLE line per base table.
+         * sh -c body; $1 root user, $2 database. A header line, then one CHECKSUM TABLE line per base table; a database
+         * that does not exist fails.
          *
          * AIDEV-NOTE: the table names are TENANT-CONTROLLED and this runs as root. They
          * never pass through the shell: SQL builds the CHECKSUM statements with every
@@ -1233,12 +1290,14 @@ public class ManagedDatabase {
          * word and then into the SQL text, so a table name was a root-level injection, and
          * a name with a space broke the fingerprint.
          */
-        static final String MYSQL_FINGERPRINT_SCRIPT = "set -e; stmts=$(mysql -u \"$1\" -N -B -r -e \"SELECT"
+        static final String MYSQL_FINGERPRINT_SCRIPT = "set -e; [ \"$(mysql -u \"$1\" -N -B -e \"SELECT COUNT(*) FROM"
+            + " information_schema.schemata WHERE schema_name = '$2'\")\" = 1 ] || { echo \"hohenheim: no database"
+            + " $2\" >&2; exit 1; }; stmts=$(mysql -u \"$1\" -N -B -r -e \"SELECT"
             + " CONCAT('CHECKSUM TABLE \\`',"
             + " REPLACE(table_schema, '\\`', '\\`\\`'), '\\`.\\`', REPLACE(table_name, '\\`',"
             + " '\\`\\`'), '\\`;') FROM information_schema.tables WHERE table_schema = '$2' AND"
-            + " table_type = 'BASE TABLE' ORDER BY table_name\"); printf '%s\\n' \"$stmts\" | mysql -u"
-            + " \"$1\" -N -B";
+            + " table_type = 'BASE TABLE' ORDER BY table_name\"); echo hohenheim-fingerprint;"
+            + " if [ -n \"$stmts\" ]; then printf '%s\\n' \"$stmts\" | mysql -u \"$1\" -N -B; fi";
 
         /**
          * sh -c body; $1 root user, $2 database. Prints how many tables and views, routines, events and triggers it
@@ -1250,6 +1309,11 @@ public class ManagedDatabase {
             + " information_schema.routines WHERE routine_schema = '$2') + (SELECT COUNT(*) FROM"
             + " information_schema.events WHERE event_schema = '$2') + (SELECT COUNT(*) FROM"
             + " information_schema.triggers WHERE trigger_schema = '$2'))\"";
+
+        /** sh -c body; $1 root user, $2 database, $3 user. Prints how many databases and users carry the names. */
+        static final String MYSQL_PRESENCE_SCRIPT = "exec mysql -u \"$1\" -N -B -e \"SELECT CONCAT((SELECT COUNT(*)"
+            + " FROM information_schema.schemata WHERE schema_name = '$2'), ' ', (SELECT COUNT(*) FROM mysql.user"
+            + " WHERE User = '$3'))\"";
 
         /**
          * sh -c body; $1 root user, $2 database, $3 user. Prints how many views, routines,
@@ -1336,15 +1400,19 @@ public class ManagedDatabase {
             + " \"DO \\$\\$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = '$3')"
             + " THEN ALTER ROLE \\\"$3\\\" NOLOGIN; END IF; END \\$\\$;\"; fi";
 
-        /** sh -c body; $1 root user, $2 database. One "table count md5" line per table. */
+        /**
+         * sh -c body; $1 root user, $2 database. A header line, then one "table count md5" line per table; the listing
+         * is read whole first, so a failing listing fails the script instead of feeding the second client nothing.
+         */
         static final String POSTGRES_FINGERPRINT_SCRIPT = "set -e;"
-            + " psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tA -c"
+            + " stmts=$(psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tA -c"
             + " \"SELECT format('SELECT %L || '' '' || count(*) || '' '' ||"
             + " coalesce(md5(string_agg(t::text, ''|'' ORDER BY t::text)), ''empty'') FROM %I.%I t',"
             + " c.relname, n.nspname, c.relname) FROM pg_class c JOIN pg_namespace n"
             + " ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname NOT IN"
-            + " ('pg_catalog', 'information_schema') ORDER BY 1\""
-            + " | psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tA";
+            + " ('pg_catalog', 'information_schema') ORDER BY 1\"); echo hohenheim-fingerprint;"
+            + " if [ -n \"$stmts\" ]; then printf '%s\\n' \"$stmts\" | psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tA;"
+            + " fi";
 
         /**
          * sh -c body; $1 root user, $2 database. Prints how many objects of its own the database holds beyond what a
@@ -1366,6 +1434,24 @@ public class ManagedDatabase {
             + " + (SELECT count(*) FROM pg_event_trigger)"
             + " + (SELECT count(*) FROM pg_foreign_server)"
             + " + (SELECT count(*) FROM pg_publication)\"; fi";
+
+        /** sh -c body; $1 root user, $2 database, $3 user. Prints how many databases and roles carry the names. */
+        static final String POSTGRES_PRESENCE_SCRIPT = "exec psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -tAc"
+            + " \"SELECT (SELECT count(*) FROM pg_database WHERE datname = '$2') || ' ' || (SELECT count(*) FROM"
+            + " pg_roles WHERE rolname = '$3')\"";
+
+        /**
+         * sh -c body; $1 port; REDISCLI_AUTH via env. A header line, then one "dbN keys=K" line per logical database
+         * holding keys.
+         *
+         * AIDEV-NOTE: redis-cli exits zero on an error reply (NOAUTH), so the one success is a reply carrying the
+         * keyspace section.
+         */
+        static final String REDIS_FINGERPRINT_SCRIPT = "out=$(redis-cli -p \"$1\" --no-auth-warning INFO keyspace 2>&1)"
+            + " || { printf '%s\\n' \"$out\" >&2; exit 1; }\n"
+            + "case \"$out\" in *'# Keyspace'*) ;; *) printf '%s\\n' \"$out\" >&2; exit 1 ;; esac\n"
+            + "echo hohenheim-fingerprint\n"
+            + "printf '%s\\n' \"$out\" | tr -d '\\r' | sed -n 's/^\\(db[0-9]*\\):keys=\\([0-9]*\\),.*/\\1 keys=\\2/p'";
 
         /**
          * {@code sh -c} body: $1 = port, $2 = user; picks whichever shell the image has and prints the ping's ok, only

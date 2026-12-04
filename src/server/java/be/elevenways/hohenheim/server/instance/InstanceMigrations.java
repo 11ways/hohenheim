@@ -4,13 +4,15 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
-import be.elevenways.hohenheim.server.docker.InstanceDatabaseNetworks;
+import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
+import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
@@ -82,7 +84,8 @@ public final class InstanceMigrations {
 
     /**
      * Test seam: invoked with a step name after each daemon-side milestone
-     * ("stopped", "exported", "imported", "source_destroyed", "source_removed", "flipped"). A hook that
+     * ("stopped", "databases_copied", "databases_switched", "exported", "imported", "source_destroyed",
+     * "source_removed", "flipped", "databases_retired"). A hook that
      * throws an {@link Error} simulates a controller killed at that point -- it escapes
      * the failure net (IOException and RuntimeException, since a named refusal can land
      * mid-window), so no in-process settle runs and the record is left exactly as a dead
@@ -97,6 +100,9 @@ public final class InstanceMigrations {
     }
 
     private final @NonNull CapacityCheck capacity;
+
+    /** The database service every database of a moving app is dumped, landed and retired through. */
+    private final @NonNull DatabaseService databaseService = new DatabaseService();
 
     public InstanceMigrations() {
         this(new InstanceService(), step -> {});
@@ -144,7 +150,6 @@ public final class InstanceMigrations {
     public @NonNull List<Destination> destinationsFor(int instanceId) {
         Resolved resolved = this.instances.resolve(instanceId);
         boolean sourceTransportable = hasTransport(resolved.runtime());
-        Map<String, Integer> databaseHosts = InstanceDatabaseNetworks.attachedDatabaseHosts(resolved.row());
         List<Destination> destinations = new ArrayList<>();
         for (Row server : Models.get(HostModel.class).find().all()) {
             Integer serverId = server.get(HostModel.ID);
@@ -152,7 +157,7 @@ public final class InstanceMigrations {
                 continue;
             }
             String name = String.valueOf((Object) server.get(HostModel.NAME));
-            Microcopy refusal = refusalFor(serverId, name, resolved, sourceTransportable, databaseHosts);
+            Microcopy refusal = refusalFor(serverId, name, resolved, sourceTransportable);
             Long budget = InstanceCapacity.budgetMbOf(server);
             destinations.add(new Destination(serverId, name, refusal == null, refusal,
                 Math.clamp(InstanceCapacity.bookedMbOn(serverId), 0, Integer.MAX_VALUE),
@@ -170,11 +175,10 @@ public final class InstanceMigrations {
      * is a NAMED reason beside every ineligible destination -- an empty eligible list
      * with no reason is exactly the illegible surface the Incus-only refusal never was.
      */
-    private static @Nullable Microcopy refusalFor(int serverId,
-                                                  @NonNull String name,
-                                                  @NonNull Resolved resolved,
-                                                  boolean sourceTransportable,
-                                                  @NonNull Map<String, Integer> databaseHosts) {
+    private @Nullable Microcopy refusalFor(int serverId,
+                                           @NonNull String name,
+                                           @NonNull Resolved resolved,
+                                           boolean sourceTransportable) {
         // A container that takes its image from an app first: no host but its app's can run it, whatever it offers.
         Microcopy followsApp = followsAppRefusal(resolved);
         if (followsApp != null) {
@@ -218,25 +222,9 @@ public final class InstanceMigrations {
         if (resolved.spec().publication() != null) {
             return HohenheimViolations.instanceRefusalText("migrate_publication_present", resolved.row(), null);
         }
-        return databaseRefusal(resolved, databaseHosts, serverId);
-    }
-
-    /**
-     * An attached database stays on its host and its link network on that host's daemon: an app moved away from it
-     * could never deploy, so the move is refused by name until the database is detached.
-     *
-     * @param databaseHosts the app's attached databases by name, each with its host
-     *     ({@link InstanceDatabaseNetworks#attachedDatabaseHosts})
-     */
-    private static @Nullable Microcopy databaseRefusal(@NonNull Resolved resolved,
-                                                       @NonNull Map<String, Integer> databaseHosts, int serverId) {
-        for (Map.Entry<String, Integer> database : databaseHosts.entrySet()) {
-            if (database.getValue() != serverId) {
-                return HohenheimMicrocopy.VIOLATIONS.of("migrate_database_attached")
-                    .withArg("name", resolved.row().get(InstanceModel.NAME)).withArg("database", database.getKey());
-            }
-        }
-        return null;
+        // The databases move with the app; a server with several shared database servers of a kind is no refusal
+        // here, since the move's form names the one.
+        return new DatabaseServerMoves(this.databaseService).refusal(resolved.row(), serverId, null, true);
     }
 
     /**
@@ -288,17 +276,28 @@ public final class InstanceMigrations {
      * @throws Violations naming the refusal or failure
      */
     public void migrateTo(int instanceId, int targetServerId) {
+        migrateTo(instanceId, targetServerId, null);
+    }
+
+    /**
+     * {@link #migrateTo(int, int)} with the app's databases: each moves with it (DatabaseServerMoves), a shared one
+     * onto the target's shared database server of its kind, the named one where the target has several.
+     *
+     * @param databaseServerId the target's shared database server the caller named, null for none
+     * @throws Violations naming the refusal or failure
+     */
+    public void migrateTo(int instanceId, int targetServerId, @Nullable Integer databaseServerId) {
         // Operator-only for the same reason restore-to-new is: this lane bypasses the
         // tenant creation funnel and decides placement -- both operator authorities.
         if (TenantWrites.isTenantOriginated()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("migrate_operator_only"));
         }
         this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
-            () -> migrateToLocked(instanceId, targetServerId));
+            () -> migrateToLocked(instanceId, targetServerId, databaseServerId));
     }
 
     /** {@link #migrateTo}'s body; the caller holds the instance's operation lock. */
-    private void migrateToLocked(int instanceId, int targetServerId) {
+    private void migrateToLocked(int instanceId, int targetServerId, @Nullable Integer databaseServerId) {
         Resolved resolved = this.instances.resolve(instanceId);
         // A destination may create the workload from its spec.
         resolved.requireImage();
@@ -362,11 +361,33 @@ public final class InstanceMigrations {
         if (resolved.spec().publication() != null) {
             throw HohenheimViolations.instanceRefusal("migrate_publication_present", resolved.row(), null);
         }
-        Microcopy database = databaseRefusal(resolved, InstanceDatabaseNetworks.attachedDatabaseHosts(resolved.row()),
-            targetServerId);
-        if (database != null) {
-            throw Violations.ofForm(database);
+        // Every database moves with the app: each refusal (another app uses it, no shared database server of its kind
+        // there, a name or user taken there or held by its engine unrecorded, no room for a dedicated one, nowhere to
+        // back it up) is asked here, before anything stops, and its content lease is taken before the stop too, so a
+        // database busy with a dump, restore or another move refuses the move.
+        DatabaseServerMoves databases = new DatabaseServerMoves(this.databaseService);
+        DatabaseServerMoves.Plan plan = databases.plan(resolved.row(), targetServerId, databaseServerId);
+        try {
+            plan.holding(() -> {
+                moveHeld(instanceId, targetServerId, resolved, targetName, targetRuntime, transport, databases, plan);
+                return null;
+            });
+        } catch (IOException unexpected) {
+            // moveHeld turns every failure of its own into a refusal; only the leases' IOException signature is left.
+            throw HohenheimViolations.instanceRefusal("instance_migrate_failed", resolved.row(), unexpected);
         }
+    }
+
+    /**
+     * {@link #migrateToLocked} past every refusal, holding the leases of the databases that move with the app: the
+     * window, the copy and the handoff.
+     */
+    private void moveHeld(int instanceId, int targetServerId, @NonNull Resolved resolved, @NonNull String targetName,
+                          @NonNull InstanceRuntime targetRuntime, @NonNull Transport transport,
+                          @NonNull DatabaseServerMoves databases, DatabaseServerMoves.@NonNull Plan plan) {
+        // The plan asked again under its leases: what changed since (an app attached, a name made on the target)
+        // refuses before anything stops.
+        databases.requireCurrent(plan, resolved.row());
 
         String handle = resolved.spec().handle();
         boolean wasRunning = resolved.liveStatus().running();
@@ -438,6 +459,14 @@ public final class InstanceMigrations {
             resolved.runtime().stop(handle, 10);
             PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
             this.checkpoint.accept("stopped");
+            // The databases first: fingerprinted, backed up, made on the destination, loaded and fingerprinted there
+            // while the app is stopped; what this makes there is stamped on each record, so the settle below removes it
+            // on a failure.
+            databases.copyAll(plan);
+            this.checkpoint.accept("databases_copied");
+            // Switched to their new copies before the app lands there: its deploy joins only its own server's databases.
+            DatabaseServerMoves.switchAll(resolved.row(), targetServerId);
+            this.checkpoint.accept("databases_switched");
 
             Files.createDirectories(staging);
             long size = transport.exportFromSource(staging);
@@ -473,6 +502,8 @@ public final class InstanceMigrations {
                 throw new IOException("Import of '" + handle + "' on '" + targetName
                     + "' was accepted but the destination daemon holds no such workload");
             }
+            // The last refusal while the source still holds the app: a password changed while its database copied.
+            databases.requireUnchanged(plan);
 
             resolved.runtime().destroy(handle);
             if (resolved.liveStatus().state() != ContainerState.ABSENT) {
@@ -489,6 +520,7 @@ public final class InstanceMigrations {
             // migration BACK would merge-restore over the stale copy.
             removeRemnants(resolved.runtime(), resolved, sourceName, targetName);
             this.checkpoint.accept("source_removed");
+            // The databases' old copies stay until the app's start on the new server was attempted (below).
 
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetServerId,
@@ -526,8 +558,14 @@ public final class InstanceMigrations {
         Blast.log("MIGRATE: moved", handle, "from",
             HostModel.nameOf(resolved.serverId()), "to", targetName);
         recordMigration(instanceId, HostModel.nameOf(resolved.serverId()), targetName);
-        if (wasRunning) {
-            TenantWrites.inAuthorizedOperation(() -> this.instances.deploy(instanceId));
+        try {
+            if (wasRunning) {
+                TenantWrites.inAuthorizedOperation(() -> this.instances.deploy(instanceId));
+            }
+        } finally {
+            // LAST: the old copies of the databases go only once the app's start on the new server was attempted.
+            databases.retireAll(resolved.row(), targetServerId);
+            this.checkpoint.accept("databases_retired");
         }
     }
 
@@ -627,9 +665,6 @@ public final class InstanceMigrations {
         List<Row> stuck = Models.get(InstanceModel.class).find()
             .where(InstanceModel.STATUS.eq(InstanceModel.STATUS_MIGRATING))
             .all();
-        if (stuck.isEmpty()) {
-            return;
-        }
         InstanceMigrations migrations = new InstanceMigrations();
         for (Row row : stuck) {
             int id = row.get(InstanceModel.ID);
@@ -659,6 +694,20 @@ public final class InstanceMigrations {
                 }
             } catch (RuntimeException error) {
                 Blast.log("MIGRATE: settling interrupted migration of", id,
+                    "failed:", error.getMessage());
+            }
+        }
+        // The databases' old copies a stamp still names past its window (a controller killed after the handoff, a
+        // removal that failed, an engine change killed before its old engine went), each under the borrowed lease of
+        // the server that copy is on.
+        DatabaseServerMoves databases = new DatabaseServerMoves(migrations.databaseService);
+        for (Row database : DatabaseServerMoves.leftBehind()) {
+            int oldServer = HostModel.canonicalHostId(database.get(DatabaseModel.MOVE_SERVER_ID));
+            try {
+                BootSettle.underBorrowedHostLease(migrations.instances.leases(), oldServer,
+                    () -> databases.retireLeftBehind(database));
+            } catch (RuntimeException error) {
+                Blast.log("MIGRATE: retiring the old copy of database", database.get(DatabaseModel.NAME),
                     "failed:", error.getMessage());
             }
         }
@@ -716,6 +765,11 @@ public final class InstanceMigrations {
                     + " destination copy on", targetName, ":", undeletable.getMessage());
                 return false;
             }
+            // The databases the window copied go back to their old copies; what it made on the destination goes, as
+            // the app's copy did.
+            if (!new DatabaseServerMoves(this.databaseService).rollBackAll(row, targetId)) {
+                return false;
+            }
             releaseClaimsOn(instanceId, targetId);
             InstanceOperationGuard.clearMigration(this.instances.leases(), instanceId,
                 resolved.serverId(), targetId,
@@ -737,15 +791,22 @@ public final class InstanceMigrations {
                 return false;
             }
             releaseClaimsOn(instanceId, resolved.serverId());
+            // The databases were copied and checked before the source copy went: they finish their switch with the
+            // record, and their old copies are retired last, once the record is handed over.
+            DatabaseServerMoves.switchAll(row, targetId);
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetId,
                 InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row));
+            new DatabaseServerMoves(this.databaseService).retireAll(row, targetId);
             Blast.log("MIGRATE: completed interrupted migration of", handle,
                 "onto", targetName);
             return true;
         }
         // Neither daemon holds an attributable copy: loud, never silent. The record stays
-        // where it is, so the window's destination booking goes back like a rollback's.
+        // where it is, so the window's destination booking goes back like a rollback's, and so do its databases.
+        if (!new DatabaseServerMoves(this.databaseService).rollBackAll(row, targetId)) {
+            return false;
+        }
         releaseClaimsOn(instanceId, targetId);
         InstanceOperationGuard.clearMigration(this.instances.leases(), instanceId,
             resolved.serverId(), targetId,

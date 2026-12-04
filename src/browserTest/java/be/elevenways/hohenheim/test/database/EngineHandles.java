@@ -64,13 +64,18 @@ public final class EngineHandles {
      * @return the engine container handle the instance runs under
      */
     public static String plant(int databaseId, String name, String engineToken, String status) {
+        return plant(databaseId, name, engineToken, status, HostModel.localHostId());
+    }
+
+    /** {@link #plant} on this server: the engine of a database that lives, or is landing, on another host. */
+    public static String plant(int databaseId, String name, String engineToken, String status, int hostId) {
         try {
             return OwnedInstances.inScope(DatabaseInstances.SOURCE, DatabaseModel.MODEL_ID,
                 databaseId, () -> {
                     Row row = Models.get(InstanceModel.class).createEmptyRow();
                     row.set(InstanceModel.NAME, "db-" + name);
                     row.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
-                    row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+                    row.set(InstanceModel.HOST_ID, hostId);
                     row.set(InstanceModel.STATUS, status);
                     row.set(InstanceModel.SETTINGS, Map.of("engine", engineToken,
                         "ephemeral", true));
@@ -107,6 +112,11 @@ public final class EngineHandles {
      */
     public static String plantEngine(int engineId, String name, String engineToken,
                                      String status) {
+        return plantEngine(engineId, name, engineToken, status, HostModel.localHostId());
+    }
+
+    /** {@link #plantEngine} on this server: a shared database server of another host. */
+    public static String plantEngine(int engineId, String name, String engineToken, String status, int hostId) {
         try {
             return OwnedInstances.inScope(DatabaseEngines.SOURCE, DatabaseEngineModel.MODEL_ID,
                 engineId, () -> {
@@ -117,7 +127,7 @@ public final class EngineHandles {
                     Row row = Models.get(InstanceModel.class).createEmptyRow();
                     row.set(InstanceModel.NAME, "dbengine-" + name);
                     row.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
-                    row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+                    row.set(InstanceModel.HOST_ID, hostId);
                     row.set(InstanceModel.STATUS, status);
                     row.set(InstanceModel.SETTINGS, settings);
                     Models.get(InstanceModel.class).save(row);

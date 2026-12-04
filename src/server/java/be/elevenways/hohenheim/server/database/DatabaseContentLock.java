@@ -75,6 +75,18 @@ public final class DatabaseContentLock {
         }
     }
 
+    /**
+     * {@link #requireIdle}, passed by the thread holding the lease: what a write that must not run beside a dump,
+     * restore or move of the database asks, when the work holding the lease may make it itself.
+     *
+     * @throws DomainRefusal {@code database_busy} while another thread or a rival controller holds the lease
+     */
+    public static void requireIdleOrHeldHere(int databaseId) {
+        if (!isHeldHere(databaseId)) {
+            requireIdle(databaseId);
+        }
+    }
+
     /** @return whether the calling thread holds the database's content lease; what a dump or restore lane asserts */
     public static boolean isHeldHere(int databaseId) {
         return leases().heldBy(KEYS.key(databaseId), Thread.currentThread()) != null;

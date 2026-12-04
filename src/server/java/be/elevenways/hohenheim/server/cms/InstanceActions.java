@@ -531,9 +531,8 @@ final class InstanceActions {
      */
     private static @NonNull PanelAction<Row> heldMigrateAction() {
         return PanelAction.<Row, Integer>places(InstanceOperations.MIGRATE, ActionPlacement.ROW,
-                (request, host) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.INSTANCE.of("migrated_toast")
-                    .withArg("name", request.subject().get(InstanceModel.NAME))
-                    .withArg("host", hostName(request.subject(), host))))
+                (request, host) -> CmsActionResult.refreshWithToast(
+                    InstanceMigratePage.migratedToast(request.subject(), hostName(request.subject(), host))))
             .label(HohenheimMicrocopy.INSTANCE.of("migrate"))
             .icon(Icon.of("truck-fast"))
             .inlineOnRecord(false)

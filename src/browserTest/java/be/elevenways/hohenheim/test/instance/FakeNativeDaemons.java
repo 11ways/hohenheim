@@ -965,9 +965,15 @@ public final class FakeNativeDaemons {
         static final IntegerField STOP_GRACE = SETTINGS_SCHEMA.addField(InstanceKindFields.stopGrace());
 
         static void register() {
+            // Each kind on its own: a warm host's registry can hold one of them without the others (the volume kinds
+            // were found missing beside a registered native kind, 2026-12-04), and one check for all left them out.
             if (InstanceKinds.getHandler(ID.toString()) == null) {
                 InstanceKinds.register(new FakeNativeKind());
+            }
+            if (InstanceKinds.getHandler(FakeVolumeKind.ID.toString()) == null) {
                 InstanceKinds.register(new FakeVolumeKind());
+            }
+            if (InstanceKinds.getHandler(FakeVolumeSnapshotKind.ID.toString()) == null) {
                 InstanceKinds.register(new FakeVolumeSnapshotKind());
             }
         }

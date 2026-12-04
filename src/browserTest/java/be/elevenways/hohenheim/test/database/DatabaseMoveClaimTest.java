@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.database;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -20,6 +21,7 @@ import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
@@ -31,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 /**
@@ -93,10 +96,10 @@ class DatabaseMoveClaimTest {
     }
 
     /**
-     * A move and a password change of one dedicated database run one after the other, whichever came first: each
-     * holds the engine instance's claim while it works with the password. A move asked for during a change waits
-     * for it and then dumps, fingerprints and would create the shared user with the NEW password, never the one it
-     * read when it claimed the record; a change asked for during a move waits until the move ended.
+     * A move and a password change of one dedicated database never run side by side: a move asked for during a change
+     * waits for the engine instance's claim the change holds, then dumps, fingerprints and would create the shared user
+     * with the NEW password, never the one it read when it claimed the record; a change asked for during a move is
+     * refused busy (the move holds the database) and runs once the move ended.
      */
     @Test
     void aMoveAndAPasswordChangeOfOneDedicatedDatabaseRunOneAfterTheOther() throws Exception {
@@ -163,7 +166,8 @@ class DatabaseMoveClaimTest {
             assertThat((String) afterMove.get(DatabaseModel.STATUS)).as("step 2: and active")
                 .isEqualTo(DatabaseModel.STATUS_ACTIVE);
 
-            // 3. A move sits in its fingerprint, past the dump; a change asked for now waits for the move's claim.
+            // 3. A move sits in its fingerprint, past the dump, holding the database: a change asked for now is
+            //    refused busy and runs nothing in the engine.
             CountDownLatch moveInEngine = new CountDownLatch(1);
             CountDownLatch releaseMove = new CountDownLatch(1);
             daemon.duringNextExec(() -> {
@@ -177,23 +181,18 @@ class DatabaseMoveClaimTest {
                 });
                 assertThat(moveInEngine.await(30, TimeUnit.SECONDS))
                     .as("step 3 anchor: the move reached its fingerprint").isTrue();
-                Racers.Running<Object> changing = racers.start("the change", () -> {
-                    service.changePassword(recordId, NEWER_PASSWORD);
-                    return null;
-                });
-                Poll.until("step 3: the change queued on the claim, or ended", Duration.ofSeconds(10),
-                    () -> claims.isQueued(engineInstance, changing.thread()) || !changing.isRunning());
+                assertThat(catchThrowable(() -> service.changePassword(recordId, NEWER_PASSWORD)))
+                    .as("step 3: the change is refused busy")
+                    .isInstanceOfSatisfying(DomainRefusal.class,
+                        refusal -> assertThat(refusal.is(HohenheimRefusalReason.DATABASE_BUSY)).isTrue());
                 assertThat(daemon.execsOn(handle)).as("step 3: the change ran nothing in the engine").hasSize(5);
-                assertThat(claims.isQueued(engineInstance, changing.thread()))
-                    .as("step 3: it waits for the move's claim").isTrue();
 
                 // 4. The move ends (its fingerprint refused); then the change rotates the engine it still has.
                 releaseMove.countDown();
                 assertThat(moving.await(Duration.ofSeconds(30)).failure())
                     .as("step 4: the move ended at its refused fingerprint").isInstanceOf(IOException.class);
-                assertThat(changing.await(Duration.ofSeconds(30)).failure()).as("step 4: then the change succeeded")
-                    .isNull();
             }
+            service.changePassword(recordId, NEWER_PASSWORD);
             List<FakeDockerDaemon.Exec> serialized = daemon.execsOn(handle);
             assertThat(serialized).as("step 4: the move's dump and fingerprint, then the change").hasSize(6);
             assertThat(serialized.get(5).command()).as("step 4: the change came last")
@@ -210,8 +209,9 @@ class DatabaseMoveClaimTest {
 
     /**
      * A move that fails after it created the logical database on the shared engine drops that database again, so a
-     * retry is not refused by what the failed load left; a logical database that already existed there is never
-     * dropped. The fake engine cannot take a restore's stdin, so each move fails in its load, past the create.
+     * retry is not refused by what the failed load left; a logical database that already existed there is refused by
+     * name and never touched. The fake engine answers the ownership check with no count, so each move fails past its
+     * load.
      */
     @Test
     void aFailedMoveDropsTheLogicalDatabaseItCreatedAndNeverOneThatExisted() throws Exception {
@@ -238,18 +238,18 @@ class DatabaseMoveClaimTest {
                 InstanceModel.STATUS_RUNNING);
             daemon.seedRunning(shared);
             ManagedDatabase.Engine postgres = ManagedDatabase.Engine.POSTGRES;
-            List<String> objects = postgres.logicalObjectsCommand("root", "landdb");
+            List<String> presence = postgres.logicalPresenceCommand("root", "landdb", "app");
             List<String> drop = postgres.dropLogicalCommand("root", "landdb", "app", true);
 
-            // 1. The dump, the fingerprint, then the shared engine's probe answers that landdb is absent: the move
-            //    creates it, its load fails, and it drops the database it created, as the engine's root.
-            daemon.duringNextExec(() -> daemon.duringNextExec(() -> daemon.answerNextExec("absent")));
-            assertThatThrownBy(() -> service.moveToSharedEngine(LANDING)).as("step 1: the move failed in its load")
+            // 1. The shared engine's probe answers that neither landdb nor app exists: the move creates them, fails
+            //    after its load, and drops the database it created, as the engine's root.
+            daemon.answerCommand(shared, presence, 0, "0 0", "");
+            assertThatThrownBy(() -> service.moveToSharedEngine(LANDING)).as("step 1: the move failed past its load")
                 .isInstanceOf(IOException.class);
             List<FakeDockerDaemon.Exec> first = daemon.execsOn(shared);
             assertThat(first).extracting(FakeDockerDaemon.Exec::command)
                 .as("step 1: the probe, the create, and the drop of what it created last")
-                .startsWith(objects, postgres.createLogicalCommand("root", "landdb", "app"))
+                .startsWith(presence, postgres.createLogicalCommand("root", "landdb", "app"))
                 .endsWith(drop);
             assertThat(first.get(first.size() - 1).env()).as("step 1: the drop runs as the engine's root")
                 .isEqualTo(postgres.logicalEnv(ROOT_PASSWORD, null));
@@ -259,15 +259,15 @@ class DatabaseMoveClaimTest {
             assertThat((String) afterFailure.get(DatabaseModel.STATUS)).as("step 1: and active")
                 .isEqualTo(DatabaseModel.STATUS_ACTIVE);
 
-            // 2. NEGATIVE CONTROL: a landdb that already existed (empty) when the move probed is never dropped.
-            daemon.duringNextExec(() -> daemon.duringNextExec(() -> daemon.answerNextExec("0")));
-            assertThatThrownBy(() -> service.moveToSharedEngine(LANDING)).as("step 2: the retry failed in its load")
-                .isInstanceOf(IOException.class);
+            // 2. NEGATIVE CONTROL: a landdb that already exists when the move probes refuses the move by name; nothing
+            //    is created on the engine and nothing dropped.
+            daemon.answerCommand(shared, presence, 0, "1 0", "");
+            assertThatThrownBy(() -> service.moveToSharedEngine(LANDING)).as("step 2: the retry is refused")
+                .isInstanceOf(IOException.class).hasMessageContaining("already exists");
             List<FakeDockerDaemon.Exec> all = daemon.execsOn(shared);
             List<FakeDockerDaemon.Exec> second = all.subList(first.size(), all.size());
             assertThat(second).extracting(FakeDockerDaemon.Exec::command)
-                .as("step 2: the retry probed and created, and dropped nothing").startsWith(objects)
-                .doesNotContain(drop);
+                .as("step 2: the retry only probed").containsExactly(presence);
         } finally {
             DockerClient.overrideLocalTransportForTest(null);
             daemon.close();

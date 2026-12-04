@@ -219,6 +219,20 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** Consumed by the next exec start: run once the engine took the command, before the daemon answers. */
     private volatile @Nullable Runnable duringNextExec;
 
+    /** What an exec of one command answers until the test says otherwise; the latest that matches wins. */
+    private record CommandAnswer(@Nullable String handle, @NonNull List<String> command, @NonNull ExecAnswer answer) {
+    }
+
+    /** Every standing command answer, in the order they were given. */
+    private final List<CommandAnswer> commandAnswers = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** What one exec read on its stdin: the container, the command and every byte it was handed. */
+    public record Stdin(@NonNull String handle, @NonNull List<String> command, byte @NonNull [] bytes) {
+    }
+
+    /** Every stdin an exec was handed, in the order the execs ended. */
+    private final List<Stdin> stdins = Collections.synchronizedList(new ArrayList<>());
+
     /** A one-shot (a container created through the daemon API, not the runtime face): what its start answers. */
     private record OneShotAnswer(int exitCode, @NonNull String output, boolean hangs) {
     }
@@ -749,6 +763,40 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
      */
     public void duringNextExec(@NonNull Runnable work) {
         this.duringNextExec = work;
+    }
+
+    /**
+     * Every exec of exactly this command (in this container, or any when {@code handle} is null) answers so until
+     * {@link #clearCommandAnswers}: an engine whose answer to one probe the test decides. A one-shot answer of
+     * {@link #refuseNextExec} or {@link #answerNextExec} goes first.
+     */
+    public void answerCommand(@Nullable String handle, @NonNull List<String> command, int exitCode,
+                              @NonNull String stdout, @NonNull String stderr) {
+        this.commandAnswers.add(new CommandAnswer(handle, List.copyOf(command), new ExecAnswer(exitCode, stdout,
+            stderr)));
+    }
+
+    /** Forgets every {@link #answerCommand}. */
+    public void clearCommandAnswers() {
+        this.commandAnswers.clear();
+    }
+
+    /** Every stdin a load exec was handed, in order. */
+    public @NonNull List<Stdin> stdins() {
+        synchronized (this.stdins) {
+            return List.copyOf(this.stdins);
+        }
+    }
+
+    private @Nullable ExecAnswer commandAnswerFor(@NonNull Exec exec) {
+        for (int at = this.commandAnswers.size() - 1; at >= 0; at--) {
+            CommandAnswer standing = this.commandAnswers.get(at);
+            if ((standing.handle() == null || standing.handle().equals(exec.handle()))
+                    && standing.command().equals(exec.command())) {
+                return standing.answer();
+            }
+        }
+        return null;
     }
 
     /** Every exec started inside one container, in order. */
@@ -1364,7 +1412,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     /**
      * The streaming face, for an exec whose output is streamed (a database dump): it answers what {@link #roundTrip}
-     * answers the same exec start, from a buffer. Any other stream is unhandled.
+     * answers the same exec start, from a buffer. A load fed on stdin ({@code ManagedDatabase.Engine
+     * .restoreFromStdinCommand}, whose fifth word is the byte count its {@code head -c} takes) answers once that many
+     * bytes arrived, as the real client exits only then; what it read is kept for {@link #stdins}. Any other stream is
+     * unhandled.
      */
     @Override
     public @NonNull DockerStreamConnection openStream(byte @NonNull [] request, long connectTimeoutMs)
@@ -1374,6 +1425,10 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         String target = parts.length > 1 ? parts[1] : "/";
         if (!"POST".equals(parts[0]) || !target.startsWith("/exec/") || !target.endsWith("/start")) {
             throw new IOException("FakeDockerDaemon: unhandled stream " + parts[0] + " " + target);
+        }
+        Exec load = this.createdExecs.get(target.substring("/exec/".length(), target.length() - "/start".length()));
+        if (load != null && load.command().size() > 4 && "hohenheim-restore".equals(load.command().get(3))) {
+            return loadStream(load, Long.parseLong(load.command().get(4)), request, connectTimeoutMs);
         }
         ByteArrayInputStream answer = new ByteArrayInputStream(roundTrip(request, connectTimeoutMs));
         return new DockerStreamConnection() {
@@ -1392,6 +1447,92 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             @Override
             public void close() {
                 this.closed = true;
+            }
+
+            @Override
+            public boolean isReleased() {
+                return this.closed;
+            }
+
+            @Override
+            public @NonNull String diagnostics() {
+                return "";
+            }
+        };
+    }
+
+    /**
+     * The stream of a load fed on stdin: the daemon's answer head at once, as a real daemon starts the exec, and its
+     * output once {@code size} bytes arrived, as the client exits only then.
+     */
+    private @NonNull DockerStreamConnection loadStream(@NonNull Exec load, long size, byte @NonNull [] request,
+                                                       long connectTimeoutMs) {
+        java.io.ByteArrayOutputStream received = new java.io.ByteArrayOutputStream();
+        return new DockerStreamConnection() {
+            private volatile boolean closed;
+            private byte @Nullable [] response;
+            private int headEnd;
+            private int position;
+            private boolean recorded;
+
+            @Override
+            public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+                synchronized (received) {
+                    if (this.response == null) {
+                        this.response = roundTrip(request, connectTimeoutMs);
+                        String whole = new String(this.response, StandardCharsets.ISO_8859_1);
+                        this.headEnd = whole.indexOf("\r\n\r\n") + 4;
+                    }
+                    if (this.position >= this.headEnd) {
+                        awaitStdin();
+                    }
+                    int limit = this.position < this.headEnd ? this.headEnd : this.response.length;
+                    if (this.position >= limit) {
+                        return -1;
+                    }
+                    int count = Math.min(length, limit - this.position);
+                    System.arraycopy(this.response, this.position, buffer, offset, count);
+                    this.position += count;
+                    return count;
+                }
+            }
+
+            /** Waits, holding {@code received}'s monitor, until the load's bytes all arrived, then records them. */
+            private void awaitStdin() throws IOException {
+                long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                while (received.size() < size && !this.closed) {
+                    long left = until - System.nanoTime();
+                    if (left <= 0) {
+                        throw new IOException("FakeDockerDaemon: the load took " + received.size() + " of its "
+                            + size + " bytes");
+                    }
+                    try {
+                        received.wait(Math.max(1, left / 1_000_000));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("FakeDockerDaemon: interrupted waiting for stdin", interrupted);
+                    }
+                }
+                if (!this.recorded) {
+                    this.recorded = true;
+                    stdins.add(new Stdin(load.handle(), load.command(), received.toByteArray()));
+                }
+            }
+
+            @Override
+            public void write(byte @NonNull [] data) {
+                synchronized (received) {
+                    received.writeBytes(data);
+                    received.notifyAll();
+                }
+            }
+
+            @Override
+            public void close() {
+                this.closed = true;
+                synchronized (received) {
+                    received.notifyAll();
+                }
             }
 
             @Override
@@ -1611,8 +1752,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             if (exec == null) {
                 return json(404, Map.of("message", "No such exec instance: " + id));
             }
+            ExecAnswer standing = commandAnswerFor(exec);
             ExecAnswer answer = this.nextExecAnswer != null ? this.nextExecAnswer
-                : new ExecAnswer(0, "hohenheim-ok", "");
+                : standing != null ? standing : new ExecAnswer(0, "hohenheim-ok", "");
             this.nextExecAnswer = null;
             this.execs.add(exec);
             this.execExits.put(id, answer.exitCode());

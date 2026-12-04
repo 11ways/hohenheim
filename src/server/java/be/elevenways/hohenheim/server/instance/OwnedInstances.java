@@ -528,4 +528,17 @@ public final class OwnedInstances {
     public static boolean mayClearPlacement(@NonNull AccessContext viewer) {
         return HohenheimAccess.isAdmin(viewer);
     }
+
+    /**
+     * Every live instance each of many records of one product model owns, newest first, in one grouped read: what a
+     * caller choosing among an owner's instances (the database tier's serving one, by its server) reads.
+     *
+     * @return record id to its live instances, newest first; a record that owns none is absent
+     */
+    public static @NonNull Map<Integer, List<Row>> allOwnedAmong(@NonNull Identifier model,
+                                                                 @NonNull Collection<Integer> recordIds) {
+        return KeyedRows.byAsked(Models.get(InstanceModel.class).find()
+            .where(InstanceModel.GENERATED_FOR_MODEL.eq(model.toString()))
+            .orderBy(InstanceModel.ID, SortOrder.DESC), InstanceModel.GENERATED_FOR_ID, recordIds);
+    }
 }

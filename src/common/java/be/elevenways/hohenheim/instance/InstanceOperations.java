@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.KeptFromAssistants;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -584,6 +585,13 @@ public final class InstanceOperations {
         HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_host_help"), HostModel.MODEL_ID, true);
 
     /**
+     * The shared database server on the destination that takes the app's shared databases of its kind, by its code;
+     * needed only where the destination holds several of that kind.
+     */
+    public static final FormEntry DATABASE_SERVER = OperationForms.recordId("database_server",
+        HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate_database_server_help"), DatabaseEngineModel.MODEL_ID, false);
+
+    /**
      * The cold move of one instance to another host: what the migrate tab places, once per destination row, and a
      * linked server's app page places with its own hosts to choose from.
      *
@@ -601,15 +609,16 @@ public final class InstanceOperations {
             .icon(Icon.of("truck-fast"))
             .one(INSTANCE)
             .gate(HohenheimSources.OPERATOR)
-            .input(OperationInput.of(FormSpec.builder().add(TARGET_HOST).build(), MigrateInput.class,
-                values -> new MigrateInput(RawValues.positiveInt(values.get(TARGET_HOST.name())))))
+            .input(OperationInput.of(FormSpec.builder().add(TARGET_HOST).add(DATABASE_SERVER).build(),
+                MigrateInput.class, values -> new MigrateInput(RawValues.positiveInt(values.get(TARGET_HOST.name())),
+                    RawValues.positiveInt(values.get(DATABASE_SERVER.name())))))
             .result(Integer.class)
             .command(COMMAND_FACET)
             .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
-    /** The migration's input: the destination host. */
-    public record MigrateInput(@Nullable Integer host) {
+    /** The migration's input: the destination host and, where it holds several, its shared database server. */
+    public record MigrateInput(@Nullable Integer host, @Nullable Integer database_server) {
     }
 
     /**

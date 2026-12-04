@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -96,7 +97,7 @@ public final class ContainerVolumeMoves {
      * @throws Violations naming the record by its code and the move
      */
     public static void requireOwnedMoved(@NonNull Identifier ownerModel, int ownerId) {
-        Row engine = OwnedInstances.soleOwnedBy(ownerModel, ownerId);
+        Row engine = DatabaseInstances.ownedByRecord(ownerModel, ownerId);
         if (engine != null && unmoved(engine)) {
             throw notMoved(engine, String.valueOf(ownerId), namedOf(engine).keySet());
         }
@@ -171,7 +172,7 @@ public final class ContainerVolumeMoves {
      */
     public static @Nullable Microcopy toMove(@NonNull Identifier ownerModel, int ownerId) {
         Row engine = InstanceModel.MODEL_ID.equals(ownerModel) ? Models.get(InstanceModel.class).findById(ownerId)
-            : OwnedInstances.soleOwnedBy(ownerModel, ownerId);
+            : DatabaseInstances.ownedByRecord(ownerModel, ownerId);
         Map<String, InstanceKindHandler.NamedVolume> named = engine == null ? Map.of() : namedOf(engine);
         if (named.isEmpty()) {
             return null;
@@ -192,7 +193,7 @@ public final class ContainerVolumeMoves {
      * @throws Violations {@code unknown_instance} when it owns no engine
      */
     public InstanceOperations.@NonNull VolumesMoved moveOwned(@NonNull Identifier ownerModel, int ownerId) {
-        Row engine = OwnedInstances.soleOwnedBy(ownerModel, ownerId);
+        Row engine = DatabaseInstances.ownedByRecord(ownerModel, ownerId);
         Integer engineId = engine == null ? null : engine.get(InstanceModel.ID);
         if (engineId == null) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("unknown_instance"));
@@ -202,7 +203,7 @@ public final class ContainerVolumeMoves {
 
     /** @return whether the database server or database owns an engine still keeping named volumes */
     public static boolean ownedUnmoved(@NonNull Identifier ownerModel, int ownerId) {
-        Row engine = OwnedInstances.soleOwnedBy(ownerModel, ownerId);
+        Row engine = DatabaseInstances.ownedByRecord(ownerModel, ownerId);
         return engine != null && unmoved(engine);
     }
 
