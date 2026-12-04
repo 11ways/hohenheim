@@ -368,3 +368,8 @@ table migration:be.elevenways.hohenheim@2026_12_03_000001
   class be.elevenways.hohenheim.migration.M019_SharedSnapshots
   name shared_snapshots
   op data:birth hohenheim:instance_snapshot generation@1
+table migration:be.elevenways.hohenheim@2026_12_04_000001
+  checksum d2221b11ebb98b03f6ea0052b6f2620b45c45584ebc9c8782557517ef8850f9f
+  class be.elevenways.hohenheim.migration.M020_FirstAreaOfEveryServer
+  name first_area_of_every_server
+  op data:every server stored without a first storage area gets one@1

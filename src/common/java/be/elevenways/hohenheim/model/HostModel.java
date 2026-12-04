@@ -537,6 +537,30 @@ public class HostModel extends Model {
             }
         });
         SCHEMA.addBeforeValidateHook(HostModel::clearAcknowledgementOnPostureChange);
+        // AIDEV-NOTE: a server's first storage area is made in the save that creates the server, HERE and not by a
+        // boot module: the installer's offline --check-local-host creates the local row before any boot, where no
+        // module's hook exists (Merlina's fresh install of 2026-12-03 kept a server without an area, and the hook
+        // answers a create only, so no later save made one). A read never makes it (StorageAreas).
+        SCHEMA.addAfterSaveHook(HostModel::plantFirstArea);
+    }
+
+    /** Gives a server just created its first storage area, its volume root not yet probed. */
+    private static void plantFirstArea(@NonNull SaveToDatasource context) {
+        Row server = context.getRow();
+        Integer id = server == null ? null : server.get(ID);
+        if (!context.isCreate() || id == null) {
+            return;
+        }
+        StorageAreaModel areas = Models.get(StorageAreaModel.class);
+        if (areas.firstOf(id) != null) {
+            return;
+        }
+        Row first = areas.createEmptyRow();
+        first.set(StorageAreaModel.HOST_ID, id);
+        first.set(StorageAreaModel.PLANTING_KEY, StorageAreaModel.FIRST);
+        first.set(StorageAreaModel.KIND, VolumeBackend.UNCHECKED.token());
+        first.set(StorageAreaModel.VOLUME_ROOT, true);
+        areas.save(first);
     }
 
     /**

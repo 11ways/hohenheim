@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.migration.M015_FolderFirstFill;
 import be.elevenways.hohenheim.migration.M016_SpamServiceAtAnAddress;
 import be.elevenways.hohenheim.migration.M017_AppLinks;
 import be.elevenways.hohenheim.migration.M018_StorageAreas;
+import be.elevenways.hohenheim.migration.M019_SharedSnapshots;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -357,7 +358,7 @@ class MigrationIntegrityTest {
             M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
             M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
-            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new);
+            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new);
 
         // 1. Build the whole schema with no stream but core's and zenit-auth's baselines beside it.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess()).as("step 1: the schema builds")
@@ -368,6 +369,7 @@ class MigrationIntegrityTest {
         // 2. Rolling the chain back is refused up front at the baseline, and every table survives it, the published
         //    migrations' own included: no down() ran.
         assertThatThrownBy(() -> new MigrationRunner(datasource, chain).rollback(List.of(
+                MigrationKey.of(new M019_SharedSnapshots()),
                 MigrationKey.of(new M018_StorageAreas()), MigrationKey.of(new M017_AppLinks()),
                 MigrationKey.of(new M016_SpamServiceAtAnAddress()),
                 MigrationKey.of(new M015_FolderFirstFill()),
@@ -401,8 +403,9 @@ class MigrationIntegrityTest {
             M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
             M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
-            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new);
-        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M018_StorageAreas()),
+            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new);
+        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M019_SharedSnapshots()),
+            MigrationKey.of(new M018_StorageAreas()),
             MigrationKey.of(new M017_AppLinks()),
             MigrationKey.of(new M016_SpamServiceAtAnAddress()),
             MigrationKey.of(new M015_FolderFirstFill()),
@@ -509,8 +512,8 @@ class MigrationIntegrityTest {
             .isNotEmpty()
             .allSatisfy(entry -> assertThat(entry).endsWith(" stream=" + HohenheimMigration.STREAM));
         assertThat(found)
-            .as("step 1: and the stream is the published baseline and its published successors through M018, then"
-                + " the open M019; a new one is appended here")
+            .as("step 1: and the stream is the published baseline and its published successors through M019, then"
+                + " the open M020; a new one is appended here")
             .containsExactly("M001_HohenheimBaseline stream=" + HohenheimMigration.STREAM,
                 "M002_AfterBaseline stream=" + HohenheimMigration.STREAM,
                 "M003_CertificateSigningRequests stream=" + HohenheimMigration.STREAM,
@@ -529,7 +532,8 @@ class MigrationIntegrityTest {
                 "M016_SpamServiceAtAnAddress stream=" + HohenheimMigration.STREAM,
                 "M017_AppLinks stream=" + HohenheimMigration.STREAM,
                 "M018_StorageAreas stream=" + HohenheimMigration.STREAM,
-                "M019_SharedSnapshots stream=" + HohenheimMigration.STREAM);
+                "M019_SharedSnapshots stream=" + HohenheimMigration.STREAM,
+                "M020_FirstAreaOfEveryServer stream=" + HohenheimMigration.STREAM);
 
         // 2. The deployed high-water mark. Every migration at or below DEPLOYED_THROUGH is
         //    APPLIED somewhere, so its structural checksum is recorded in that install's

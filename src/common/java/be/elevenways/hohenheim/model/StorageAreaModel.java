@@ -41,10 +41,11 @@ import java.util.Map;
  * by every check, never chosen (VolumeBackend's note). A linked master keeps a record of a server's areas: a person
  * registers them, and the master's page of a server and its folders' area ids read them there.
  *
- * AIDEV-NOTE: the first area is made with its server (M018 for every server before areas, StorageAreas' create hook
- * after), never by a read. It is PLANTED: no typed name and the key {@link #FIRST}, so every reader reads its default
- * name in their own language until an operator renames it (PlantedNames); every other area carries the name it was
- * registered under. Its root stays empty until its first probe stores the evidence of the volume root setting.
+ * AIDEV-NOTE: the first area is made with its server (HostModel's create hook; M018 for every server before areas,
+ * M020 for a server an offline command stored before that hook lived in the model), never by a read. It is PLANTED:
+ * no typed name and the key {@link #FIRST}, so every reader reads its default name in their own language until an
+ * operator renames it (PlantedNames); every other area carries the name it was registered under. Its root stays empty
+ * until its first probe stores the evidence of the volume root setting.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

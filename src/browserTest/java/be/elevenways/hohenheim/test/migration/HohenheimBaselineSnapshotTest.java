@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.migration.M015_FolderFirstFill;
 import be.elevenways.hohenheim.migration.M016_SpamServiceAtAnAddress;
 import be.elevenways.hohenheim.migration.M017_AppLinks;
 import be.elevenways.hohenheim.migration.M018_StorageAreas;
+import be.elevenways.hohenheim.migration.M019_SharedSnapshots;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -77,8 +78,10 @@ class HohenheimBaselineSnapshotTest {
             M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
             M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
-            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new);
+            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new);
         new MigrationRunner(datasource, migrations).migrate().requireSuccess();
+        new MigrationRunner(datasource, migrations)
+            .rollback(MigrationKey.of(new M019_SharedSnapshots())).requireSuccess();
         new MigrationRunner(datasource, migrations)
             .rollback(MigrationKey.of(new M018_StorageAreas())).requireSuccess();
         new MigrationRunner(datasource, migrations)

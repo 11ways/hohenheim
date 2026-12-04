@@ -6,10 +6,10 @@ import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
- * The schema changes after M018_StorageAreas, which is published, so every later need goes into this one file.
+ * The schema changes after M018_StorageAreas: the shared snapshots' generation.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane of the round adds its own block to up() and down(), kept
- * separable, and down() undoes the blocks in the reverse order. Shared snapshots (lane hh-u8, 2026-12-03): an app's
+ * AIDEV-NOTE: PUBLISHED and frozen (applied by every install of origin efb253d11; HohenheimMigration's doc); a later
+ * need goes into the open migration. Shared snapshots (lane hh-u8, 2026-12-03): an app's
  * snapshots are data of the app and hold no secret, so a linked master keeps them (docs/cluster.md); their
  * generation is born here, which asks the migration to run outside one transaction and after core's baseline. Nothing
  * stored changes.

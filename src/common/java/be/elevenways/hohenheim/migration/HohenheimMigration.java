@@ -10,6 +10,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * AIDEV-NOTE: zenit chains every stream in version order (a115be18), so a migration declares
  * only its cross-stream edges, never its predecessor. The stream starts with ONE baseline, M001_HohenheimBaseline,
  * which squashed 001..019 on 2026-10-21 and is published (kuifje, robbedoes). The last published version is
+ * M019_SharedSnapshots (applied by every install of origin efb253d11: feeny, robbedoes and kuifje, and merlina's
+ * fresh install of 2026-12-03; pinned with the digest its unchanged code computes), after
  * M018_StorageAreas (the coordinator's word of 2026-12-03: applied on daystrom at 04:17; pinned with the digest its
  * origin code computes), after
  * M017_AppLinks (the coordinator's word of 2026-12-02: the live servers apply it that night with an urgent fix from
@@ -23,7 +25,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * day's join), after M011_SharedRowsRetakenWithoutSecrets, which two test servers applied with
  * M010_GamePagesAndProjects on 2026-11-29 (M009_StorageChoices, Jelle's approval of 2026-11-28, starfleet applied on
  * 2026-11-28 12:52); robbedoes and kuifje still hold M001 to M008 and apply the rest at their next deploy.
- * M019_SharedSnapshots is the one open migration (it carries the shared-snapshots block; other lanes add their own).
+ * M020_FirstAreaOfEveryServer is the one open migration (it carries the first-areas block; other lanes add their own).
  * MigrationIntegrityTest pins the list and that a migration at or below MigrationIntegrityTest.DEPLOYED_THROUGH is
  * never edited: a deploy that applies a new open migration raises PUBLISHED and pins it in the same commit, or the
  * open migration stays editable while installs already recorded it.
@@ -37,9 +39,9 @@ public abstract class HohenheimMigration extends Migration {
     @NonNull
     public static final String STREAM = "be.elevenways.hohenheim";
 
-    /** The version a Hohenheim host recorded last (M018, published by the coordinator's word of 2026-12-03). */
+    /** The version a Hohenheim host recorded last (M019, applied by the installs of origin efb253d11). */
     @NonNull
-    public static final String PUBLISHED = "2026_12_02_000004";
+    public static final String PUBLISHED = "2026_12_03_000001";
 
     protected HohenheimMigration(@NonNull String version, @NonNull String name) {
         super(version, name);

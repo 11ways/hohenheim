@@ -41,9 +41,10 @@ import java.util.regex.Pattern;
  * now (a host move carried it) reads as that server's FIRST area, which is where the move's restore put it, so a path
  * is never derived from another server's area.
  *
- * AIDEV-NOTE: a read never writes. A server's first area is made with the server ({@link #install}'s create hook, and
- * M018 for every server before areas); a read of a server without one fails closed instead of making it (a write on
- * a read made a shared-kind change a linked master then synced while a page was counting its reads).
+ * AIDEV-NOTE: a read never writes. A server's first area is made with the server (HostModel's create hook, which
+ * every lane that saves a server runs; M018 and M020 for the servers stored without it); a read of a server without
+ * one fails closed instead of making it (a write on a read made a shared-kind change a linked master then synced
+ * while a page was counting its reads).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -53,29 +54,7 @@ public final class StorageAreas {
     /** A root an area may have: a plain absolute path, no {@code .} or {@code ..} component, no trailing slash. */
     private static final Pattern PLAIN_ROOT = Pattern.compile("(/[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,127}){1,16}");
 
-    private static boolean installed;
     private StorageAreas() {
-    }
-
-    /** Makes every server's first area in the same save that creates the server; idempotent. */
-    public static synchronized void install() {
-        if (installed) {
-            return;
-        }
-        installed = true;
-        HostModel.SCHEMA.addAfterSaveHook(context -> {
-            Row server = context.getRow();
-            Integer id = server == null ? null : server.get(HostModel.ID);
-            if (context.isCreate() && id != null && Models.get(StorageAreaModel.class).firstOf(id) == null) {
-                StorageAreaModel model = Models.get(StorageAreaModel.class);
-                Row first = model.createEmptyRow();
-                first.set(StorageAreaModel.HOST_ID, id);
-                first.set(StorageAreaModel.PLANTING_KEY, StorageAreaModel.FIRST);
-                first.set(StorageAreaModel.KIND, VolumeBackend.UNCHECKED.token());
-                first.set(StorageAreaModel.VOLUME_ROOT, true);
-                model.save(first);
-            }
-        });
     }
 
     /**
@@ -113,7 +92,7 @@ public final class StorageAreas {
      * The server's first area: its volume root, of the kind its last probe found.
      *
      * @throws IllegalStateException for a server that has none, which only a writer bypassing the server's model
-     *                               leaves (its create hook and M018 make one for every server)
+     *                               leaves (the model's create hook and M018 make one for every server)
      */
     public static @NonNull Area first(@NonNull Row server) {
         Integer hostId = server.get(HostModel.ID);

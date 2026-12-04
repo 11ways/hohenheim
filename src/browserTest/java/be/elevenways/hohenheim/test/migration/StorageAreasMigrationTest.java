@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.migration;
 
 import be.elevenways.hohenheim.migration.M018_StorageAreas;
+import be.elevenways.hohenheim.migration.M020_FirstAreaOfEveryServer;
 import be.elevenways.zenit.common.orm.migration.MigrationKey;
 import be.elevenways.zenit.server.orm.SqliteDatasource;
 import be.elevenways.zenit.server.orm.migration.MigrationRunner;
@@ -13,10 +14,12 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * M018 on an install that kept its storage on the server row: every server's volume root becomes its first storage
- * area under its planted default name, of the kind the probe found (none probed yet for a server never probed), every
- * folder names the area of its owner's server, the server row's volume columns go, and the rollback gives them back
- * from the first areas.
+ * The migrations that give a server its first storage area, on installs as they stood. M018 on one that kept its
+ * storage on the server row: every server's volume root becomes its first storage area under its planted default
+ * name, of the kind the probe found (none probed yet for a server never probed), every folder names the area of its
+ * owner's server, the server row's volume columns go, and the rollback gives them back from the first areas. M020 on a
+ * fresh install whose offline first check stored the local server without an area: that server gets one, a server
+ * with its own keeps it, and a replay adds none.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -99,6 +102,67 @@ class StorageAreasMigrationTest {
         } finally {
             datasource.close();
         }
+    }
+
+    @Test
+    void aServerStoredWithoutAFirstAreaGetsOneAndAReplayAddsNone() throws Exception {
+        String version = new M020_FirstAreaOfEveryServer().getVersion();
+        File db = File.createTempFile("hohenheim-first-areas", ".db");
+        db.delete();
+        db.deleteOnExit();
+
+        // 1. A fresh install of origin efb253d11 holds M001 to M019. Its installer's offline --check-local-host stored
+        //    the local server before any boot, so no area was made for it; a server added in the panel has its own.
+        InstallsAt.migrateBelow(db.toPath(), version);
+        SqliteDatasource datasource = new SqliteDatasource(TestSqliteFiles.url(db.toPath()));
+        try {
+            datasource.rawUpdate("INSERT INTO servers (id, name) VALUES (1, 'local')");
+            datasource.rawUpdate("INSERT INTO servers (id, name) VALUES (2, 'far')");
+            datasource.rawUpdate("INSERT INTO storage_areas (host_id, root, kind, kind_detail, volume_root,"
+                + " planting_key) VALUES (2, '/data/volumes', 'hohenheim:btrfs', 'path=/data fstype=btrfs', 1,"
+                + " 'first')");
+            long before = areaGeneration(datasource);
+
+            // 2. The upgrade applies M020: the local server gets a first area, unprobed, under the planted default
+            //    name; the other server's area is untouched; the areas' generation moves once.
+            InstallsAt.Upgrade upgrade = InstallsAt.upgradeTo(datasource, version);
+            assertThat(upgrade.applied()).as("step 2: the upgrade applies M020 and its successors")
+                .isEqualTo(1 + upgrade.later());
+            assertThat(firstAreas(datasource)).as("step 2: one first area per server")
+                .containsExactly("1 null hohenheim:unchecked null first=true name=null planted=first",
+                    "2 /data/volumes hohenheim:btrfs path=/data fstype=btrfs first=true name=null planted=first");
+            assertThat(areaGeneration(datasource)).as("step 2: the areas' generation moved once")
+                .isEqualTo(before + 1);
+
+            // 3. Its rollback runs no step and leaves the areas; the replay finds every server with its own and
+            //    writes nothing, so the generation stands.
+            new MigrationRunner(datasource).rollback(List.of(MigrationKey.of(new M020_FirstAreaOfEveryServer())))
+                .requireSuccess();
+            assertThat(firstAreas(datasource)).as("step 3: the rollback leaves both areas").hasSize(2);
+            InstallsAt.upgradeTo(datasource, version);
+            assertThat(firstAreas(datasource)).as("step 3: the replay adds none")
+                .containsExactly("1 null hohenheim:unchecked null first=true name=null planted=first",
+                    "2 /data/volumes hohenheim:btrfs path=/data fstype=btrfs first=true name=null planted=first");
+            assertThat(areaGeneration(datasource)).as("step 3: and the generation stands").isEqualTo(before + 1);
+        } finally {
+            datasource.close();
+        }
+    }
+
+    /** @return every storage area as "host root kind detail first=.. name=.. planted=..", by server */
+    private static List<String> firstAreas(SqliteDatasource datasource) {
+        return datasource.rawQuery("SELECT host_id, root, kind, kind_detail, volume_root, name, planting_key"
+                + " FROM storage_areas ORDER BY host_id").stream()
+            .map(row -> row.get("host_id") + " " + row.get("root") + " " + row.get("kind") + " "
+                + row.get("kind_detail") + " first=" + truthy(row.get("volume_root")) + " name="
+                + row.get("name") + " planted=" + row.get("planting_key"))
+            .toList();
+    }
+
+    /** @return the stored generation of the storage areas' shared kind */
+    private static long areaGeneration(SqliteDatasource datasource) {
+        return ((Number) datasource.rawQuery("SELECT generation FROM zenit_model_generations"
+            + " WHERE tracked_model = 'hohenheim:storage_area'").get(0).get("generation")).longValue();
     }
 
     private static List<String> columns(SqliteDatasource datasource, String table) {

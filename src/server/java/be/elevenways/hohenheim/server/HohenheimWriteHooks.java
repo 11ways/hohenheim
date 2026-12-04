@@ -39,7 +39,6 @@ import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.quota.ChargedModel;
 import be.elevenways.zenit.common.ZenitModule;
-import be.elevenways.hohenheim.server.host.StorageAreas;
 
 /**
  * The one owner of every model-funnel write hook: secret normalization (site
@@ -125,8 +124,6 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A live dev tunnel authorizes through its site's token and wildcard domain: every committed site or domain
         // write asks such tunnels again at once (its access change), instead of at their next periodic check.
         SiteAccessChanges.install();
-        // A server's first storage area is made in the save that creates the server, so no read ever makes it.
-        StorageAreas.install();
         // A dyndns credential dies with its record, on every delete lane -- AFTER
         // TenantWrites so an unauthorized record delete refuses first.
         DynamicDnsService.installCredentialCascade();
