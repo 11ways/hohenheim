@@ -8,13 +8,17 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.source.GitProviders;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.Tree;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.orm.command.CommandPayloads;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -22,6 +26,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Map;
 import java.util.Set;
 
@@ -50,7 +55,11 @@ final class MovedConnections {
      */
     private static final Set<String> KEPT_HERE = Set.of("id", "created_at", "updated_at",
         GitProviderModel.HOME_TOKEN.getName(), GitProviderModel.HOME_NAME.getName(),
-        GitProviderModel.HELD_BY.getName(), GitProviderModel.LANDED_WITH.getName());
+        GitProviderModel.HELD_BY.getName(), GitProviderModel.LANDED_WITH.getName(),
+        GitProviderModel.HOME_VERSION.getName(), GitProviderModel.HOME_DELETED_AT.getName());
+
+    /** What a home's version of a connection is a keyed digest under: its own key, which no other server holds. */
+    private static final String VERSION_PURPOSE = "hohenheim git connection version";
 
     private static final MoveWork.Coded CODED = new MoveWork.Coded(GitProviderModel.CODE,
         Models.get(GitProviderModel.class), connection -> false, connection -> HohenheimMicrocopy.INSTANCE_MIGRATE
@@ -103,9 +112,13 @@ final class MovedConnections {
         // Its reach travels as its home gives it, never as the rank of the person moving it.
         wire.put(GitProviderModel.TARGET_TRUSTED.getName(),
             OperatorTrustedWrites.carriedMark(GitProviderModel.class, connection));
+        boolean held = GitProviderModel.held(connection);
+        // The home's version of what it carries, computed by the home alone; a copy passes on the version it holds.
+        String version = held ? connection.get(GitProviderModel.HOME_VERSION)
+            : CommandPayloads.keyedDigests(VERSION_PURPOSE, Zenit.DRY.stringify(wire)).getFirst();
         wire.put("@key", providerId);
         wire.put("@code", code);
-        boolean held = GitProviderModel.held(connection);
+        wire.put("@version", version);
         wire.put("@home", held ? connection.get(GitProviderModel.HOME_TOKEN) : ControllerIdentity.token());
         wire.put("@home_name", held ? connection.get(GitProviderModel.HOME_NAME) : LinkedServers.ownName());
         return wire;
@@ -215,17 +228,76 @@ final class MovedConnections {
         boolean own = ControllerIdentity.token().equals(home);
         if (found != null && (own ? !GitProviderModel.held(found)
                 : String.valueOf(home).equals(found.get(GitProviderModel.HOME_TOKEN)))) {
+            // A copy that holds another version of its home's, or one its home had said it deleted, takes it whole.
+            if (!own && (found.get(GitProviderModel.HOME_DELETED_AT) != null
+                    || !Objects.equals(found.get(GitProviderModel.HOME_VERSION), wire.get("@version")))) {
+                MovedSites.storedInto(found, model, GitProviderModel.SCHEMA, KEPT_HERE, wire,
+                    copyKeys(wire, found.get(GitProviderModel.LANDED_WITH)));
+            }
             return found.get(GitProviderModel.ID);
         }
         // A connection whose home is this server comes home as its own; any other is held as a copy.
-        Map<String, Object> keys = new LinkedHashMap<>();
-        keys.put(GitProviderModel.HOME_TOKEN.getName(), own ? null : home);
-        keys.put(GitProviderModel.HOME_NAME.getName(), own ? null : wire.get("@home_name"));
-        keys.put(GitProviderModel.LANDED_WITH.getName(), landedWith);
+        Map<String, Object> keys = own ? new LinkedHashMap<>() : copyKeys(wire, landedWith);
+        if (own) {
+            keys.put(GitProviderModel.HOME_TOKEN.getName(), null);
+            keys.put(GitProviderModel.HOME_NAME.getName(), null);
+            keys.put(GitProviderModel.LANDED_WITH.getName(), landedWith);
+        }
         Row copy = MovedSites.stored(model, GitProviderModel.SCHEMA, KEPT_HERE, wire, keys);
         int id = copy.get(GitProviderModel.ID);
         MoveWork.adoptCode(CODED, id, code, connection -> false, LinkedServers.ownName());
         return id;
+    }
+
+    /** @return what a copy keeps of its own beside the wire's values: its home, its version and its landing */
+    private static @NonNull Map<String, Object> copyKeys(@NonNull Map<String, Object> wire,
+                                                         @Nullable Integer landedWith) {
+        Map<String, Object> keys = new LinkedHashMap<>();
+        keys.put(GitProviderModel.HOME_TOKEN.getName(), wire.get("@home"));
+        keys.put(GitProviderModel.HOME_NAME.getName(), wire.get("@home_name"));
+        keys.put(GitProviderModel.LANDED_WITH.getName(), landedWith);
+        keys.put(GitProviderModel.HOME_VERSION.getName(), wire.get("@version"));
+        keys.put(GitProviderModel.HOME_DELETED_AT.getName(), null);
+        return keys;
+    }
+
+    /**
+     * Marks the copy {@code id} as one its home deleted: its secrets wiped, so nothing builds from it any more, and the
+     * time its home said so, which every build refuses in words (GitProviders.clientFor).
+     */
+    static void markDeleted(int id) {
+        ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () -> {
+            var copy = Models.get(GitProviderModel.class).find().where(GitProviderModel.ID.eq(id))
+                .and(GitProviderModel.HOME_TOKEN.isNotNull())
+                .assign(GitProviderModel.HOME_DELETED_AT, Now.instant());
+            for (Field<?, ?> field : GitProviderModel.SCHEMA.getFields().values()) {
+                if (field.isSecret()) {
+                    copy = copy.assign(field, (Object) null);
+                }
+            }
+            return copy.updateAll();
+        });
+    }
+
+    /**
+     * THE one rule of a holder: it keeps a copy while something here names it. Removes every copy this server holds
+     * that no live app and no app template names (GitProviders.appsNaming), and tells each home it lets go of it.
+     *
+     * AIDEV-NOTE: a copy a landing is still making (landed_with) is that landing's to keep or take back, and a copy
+     * changed less than a hand-over's life ago (ConnectionHandOvers.LIFE) may belong to a write still on its way: the
+     * write that brought it names it once it saves, and one refused leaves it to the next check.
+     */
+    static void dropUnheld() {
+        ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () -> {
+            List<Integer> held = new ArrayList<>();
+            for (Row copy : Models.get(GitProviderModel.class).find().noCache()
+                    .where(GitProviderModel.HOME_TOKEN.isNotNull()).and(GitProviderModel.LANDED_WITH.isNull())
+                    .and(GitProviderModel.UPDATED_AT.lt(Now.instant().minus(ConnectionHandOvers.LIFE))).all()) {
+                held.add(copy.get(GitProviderModel.ID));
+            }
+            dropUnused(held, null);
+            return null;
+        });
     }
 
     /**
@@ -263,6 +335,27 @@ final class MovedConnections {
     }
 
     /**
+     * Tells the homes of the connections the app {@code appId}, which landed on another server, builds from that the
+     * server it went to (InstanceModel.MOVE_TO, kept on the record in the trash) holds them now, so they renew it
+     * there too; a home that does not hear it keeps that server out of its held_by.
+     */
+    static void passedOn(int appId) {
+        Row app = ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () ->
+            Models.get(InstanceModel.class).find().withTrashed().noCache().where(InstanceModel.ID.eq(appId)).first());
+        Object to = app == null ? null : app.get(InstanceModel.MOVE_TO);
+        List<Integer> named = app == null ? List.of() : namedBy(app);
+        if (to == null || named.isEmpty()) {
+            return;
+        }
+        Model model = Models.get(GitProviderModel.class);
+        List<String> codes = List.copyOf(GitProviderModel.CODE.keptFor(model, model.getResolvedDatasource(),
+            named.stream().map(String::valueOf).toList()).values());
+        if (!codes.isEmpty()) {
+            ConnectionHandOvers.passed(codes, String.valueOf(to));
+        }
+    }
+
+    /**
      * Makes every copy this server holds of a connection whose home is {@code home} (any home, for null) this server's
      * own: its link to that home ended, so its apps keep building from what it holds.
      *
@@ -275,7 +368,8 @@ final class MovedConnections {
                 held = held.and(GitProviderModel.HOME_TOKEN.eq(home));
             }
             return held.assign(GitProviderModel.HOME_TOKEN, (Object) null)
-                .assign(GitProviderModel.HOME_NAME, (Object) null).updateAll();
+                .assign(GitProviderModel.HOME_NAME, (Object) null)
+                .assign(GitProviderModel.HOME_VERSION, (Object) null).updateAll();
         });
     }
 
@@ -285,9 +379,22 @@ final class MovedConnections {
         }
         Model model = Models.get(GitProviderModel.class);
         ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES, () -> {
+            List<String> codes = new ArrayList<>();
+            for (Row copy : model.find().noCache().where(GitProviderModel.ID.in(ids))
+                    .and(GitProviderModel.HOME_TOKEN.isNotNull()).all()) {
+                String code = RecordCodes.codeUnjudged(GitProviderModel.MODEL_ID,
+                    String.valueOf((Object) copy.get(GitProviderModel.ID)));
+                if (code != null) {
+                    codes.add(code);
+                }
+            }
             model.find().where(GitProviderModel.ID.in(ids)).delete();
             GitProviderModel.CODE.forget(model, model.getResolvedDatasource(),
                 ids.stream().map(String::valueOf).toList());
+            // The homes' held_by follows, once the removal committed: a home that is silent keeps a name too many.
+            if (!codes.isEmpty()) {
+                model.getResolvedDatasource().afterCommit(() -> ConnectionHandOvers.letGo(codes));
+            }
             return null;
         });
     }

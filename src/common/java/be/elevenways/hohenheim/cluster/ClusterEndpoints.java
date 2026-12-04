@@ -232,6 +232,20 @@ public final class ClusterEndpoints {
         .rateLimit(TOOL_LIMIT)
         .build();
 
+    /**
+     * A master asks this server, as the home of a Git connection, to hand it again to a holder whose version is not
+     * its own any more or to drop a holder that let go of its copy, or, as a holder, to renew its copies now
+     * (ConnectionHandOvers): only its master may.
+     */
+    public static final Endpoint<Object> CONNECTION_RENEW = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_connection_renew"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("connection")
+            .addDelimiter().addStatic("renew").build())
+        .authenticatesItself()
+        .rateLimit(TOOL_LIMIT)
+        .build();
+
     private static Endpoint<Object> moveStep(String step) {
         return Endpoint.<Object>builder()
             .identifier(HohenheimIds.id("cluster_move_" + step))

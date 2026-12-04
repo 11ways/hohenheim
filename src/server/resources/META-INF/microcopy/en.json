@@ -23874,5 +23874,10 @@
   "preview_disk_pool_add": [{"text": "Preview adding drives", "scope": "hohenheim"}, {"text": "{$actor} previewed adding drives to a pool on {$subject}", "scope": "hohenheim", "target": "happened"}],
   "preview_disk_pool_add_description": {"text": "Shows what a disk pool gains now and once grown when drives are added, and how it grows; nothing is touched.", "scope": "hohenheim"},
   "add_disk_pool_drives": [{"text": "Add drives to a pool", "scope": "hohenheim"}, {"text": "{$actor} added drives to a pool on {$subject}", "scope": "hohenheim", "target": "happened"}],
-  "add_disk_pool_drives_description": {"text": "Erases the new drives and grows the pool over them: new parts built, each built part moved aside and made anew wider, the filesystem grown last.", "scope": "hohenheim"}
+  "add_disk_pool_drives_description": {"text": "Erases the new drives and grows the pool over them: new parts built, each built part moved aside and made anew wider, the filesystem grown last.", "scope": "hohenheim"},
+  "git_connection_bring_not_from_home": {"text": "Git connection {$code} was sent by a server that is not {$server}, which holds it; nothing was changed", "scope": "violations"},
+  "git_connection_renew_not_holder": {"text": "{$server} never handed Git connection {$code} to this server, so it does not hand it again", "scope": "violations"},
+  "git_connection_deleted_at_home": {"text": "Git connection {$name} ({$code}) was deleted on {$server}, so nothing builds from it here any more; give this app another connection", "scope": "violations"},
+  "used_on_column": {"text": "Used on", "scope": "git_provider"},
+  "used_on": {"text": "Used on: {$servers}", "scope": "git_provider"}
 }

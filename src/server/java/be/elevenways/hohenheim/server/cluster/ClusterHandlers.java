@@ -174,6 +174,21 @@ public final class ClusterHandlers {
         ClusterEndpoints.MOVE_ABORT.setHandler(AppMoveReceiver::abort);
         ClusterEndpoints.CONNECTION.setHandler(ClusterHandlers::connection);
         ClusterEndpoints.CONNECTION_HAND.setHandler(ConnectionHandOvers::hand);
+        // The master asks this server, as a Git connection's home, to renew or drop a holder, or, as a holder, to renew
+        // its copies now: as this server's own work, only for its master.
+        ClusterEndpoints.CONNECTION_RENEW.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
+            Map<String, Object> body = bodyOf(conduit);
+            if (body == null) {
+                return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+            }
+            if ("check".equals(body.get("op"))) {
+                ConnectionHandOvers.renewSoon();
+                return new JsonResult<>(Map.of("checking", true));
+            }
+            return new JsonResult<>(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES,
+                () -> ConnectionHandOvers.holdersOp(body.get("op")) ? ConnectionHandOvers.holders(body)
+                    : ConnectionHandOvers.renew(body)));
+        }));
         // The master asks how a move to this server stands and has what never landed taken back (AppMoveReceiver), or
         // has the addresses of an app that landed repointed in the zones this server is the primary of.
         ClusterEndpoints.MOVE_SETTLE.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
@@ -414,7 +429,9 @@ public final class ClusterHandlers {
 
     /**
      * A server this one manages asks for a Git connection to be handed to it, under the order of the carried write it
-     * runs (ConnectionHandOvers): as the person that write speaks for; 404 for an order this one did not give it.
+     * runs (ConnectionHandOvers): as the person that write speaks for; 404 for an order this one did not give it, or
+     * one already spent on that connection. A renewal of a copy it holds, or its letting go of one, is its own work
+     * and needs no order: the home hands a renewal only to a server it handed the connection to.
      */
     private static @NonNull ActionResult<Object> connection(@NonNull Conduit conduit) {
         Row row = LinkedServers.byKey(keyOf(conduit));
@@ -425,8 +442,14 @@ public final class ClusterHandlers {
             return refusal(conduit, ZenitRefusalReason.FORBIDDEN);
         }
         Map<String, Object> body = bodyOf(conduit);
+        if (body != null && ("renew".equals(body.get("op")) || ConnectionHandOvers.holdersOp(body.get("op")))) {
+            return new JsonResult<>(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES,
+                () -> "renew".equals(body.get("op")) ? ConnectionHandOvers.renewAsked(row, body)
+                    : ConnectionHandOvers.holdersAsked(row, body)));
+        }
         ConnectionHandOvers.Order order = body == null ? null : ConnectionHandOvers.of(
-            body.get("order") instanceof String id ? id : null, String.valueOf((Object) row.get(LinkedServerModel.ID)));
+            body.get("order") instanceof String id ? id : null, String.valueOf((Object) row.get(LinkedServerModel.ID)),
+            body.get("code"));
         if (order == null) {
             conduit.setResponseStatus(404);
             return new JsonResult<>(Map.of("error", "no such order"));

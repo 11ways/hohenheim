@@ -184,6 +184,23 @@ public class GitProviderModel extends Model {
     public static final IntegerField LANDED_WITH = SCHEMA.addField(IntegerField.builder().name("landed_with")
         .filterable(false).build());
 
+    /**
+     * What a copy holds of its home's connection: the home's version of it (a keyed digest only the home computes, of
+     * every value it stores and the reach it gives), null for a connection made here.
+     *
+     * AIDEV-NOTE: a holder asks its home, through its master, whether the version it holds is still the home's; a
+     * different one is handed over again whole, so a new key, a rename, a changed reach or grant reach every holder.
+     */
+    public static final StringField HOME_VERSION = SCHEMA.addField(StringField.builder().name("home_version")
+        .filterable(false).build());
+
+    /**
+     * When the home of this copy answered that it deleted the connection; null while it holds it. Its secrets are
+     * wiped then, and every build from it refuses in words (GitProviders.clientFor).
+     */
+    public static final DateTimeField HOME_DELETED_AT = SCHEMA.addField(DateTimeField.builder()
+        .name("home_deleted_at").build());
+
     /** @return the connections this server is the home of: every row but the copies it holds */
     public static @NonNull Criteria own() {
         return HOME_TOKEN.isNull();

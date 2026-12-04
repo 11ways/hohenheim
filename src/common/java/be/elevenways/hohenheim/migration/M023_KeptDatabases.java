@@ -51,6 +51,8 @@ import java.util.List;
  * A disk pool lives (lane px-pool, wave N3, 2026-12-04): a pool's health (disk_pools.health) and per part the UUID its
  * array is made with and what the last look found of its members (disk_pool_parts.array_uuid, member_state), three
  * nullable columns added after the pool's tables were born; down() drops them before everything else.
+ * What a copy holds of its home's connection (lane px-git, C1d, 2026-12-04): the home's version of it
+ * (git_providers.home_version) and when its home answered it deleted it (home_deleted_at), two nullable columns.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -205,10 +207,20 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.addColumn("array_uuid", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
             table.addColumn("member_state", ColumnType.TEXT, column -> column.nullable(true));
         });
+        // What a copy holds of its home's connection: its version, and when its home deleted it (C1d).
+        builder.alterTable("git_providers", table -> {
+            table.addColumn("home_version", ColumnType.STRING, column -> column.nullable(true).maxLength(128));
+            table.addColumn("home_deleted_at", ColumnType.DATETIME, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // What a copy holds of its home's connection (C1d).
+        builder.alterTable("git_providers", table -> {
+            table.dropColumn("home_deleted_at");
+            table.dropColumn("home_version");
+        });
         // A disk pool lives (lane px-pool, wave N3).
         builder.alterTable("disk_pool_parts", table -> {
             table.dropColumn("member_state");

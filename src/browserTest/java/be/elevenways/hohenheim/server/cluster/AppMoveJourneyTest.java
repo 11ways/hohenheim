@@ -29,6 +29,10 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.source.GitProviders;
+import be.elevenways.hohenheim.source.GitConnectionPicks;
+import be.elevenways.hohenheim.source.GitProviderRefField;
+import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.DnsFixtures;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -52,6 +56,10 @@ import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.edit.EditContext;
+import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
+import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.edit.submit.SubmittedValueCoercion;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
@@ -113,6 +121,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -845,9 +854,115 @@ class AppMoveJourneyTest {
             assertThat(onHaddock.text()).as("step 6: no key in the answer").doesNotContain("PRIVATE KEY");
             assertThat(place(ROBBEDOES).ask("git-held-by " + master[1])).as("step 6: the master recorded Haddock")
                 .isEqualTo("git-held-by 1");
+
+            // 7. A carried write's order brings only the Git connections that write names, each once: one the call
+            //    did not name, or the same one asked again, is no order, and a write naming none carries none.
+            Row haddockLink = Objects.requireNonNull(LinkedServers.byId(UUID.fromString(peerOf(HADDOCK))));
+            String install = String.valueOf((Object) haddockLink.get(LinkedServerModel.ID));
+            AccessContext operator = TenantConduits.operator();
+            String ordered = ConnectionHandOvers.orderFor(haddockLink, new PeerCalls.Call(ConnectionHandOvers.SURFACE,
+                Map.of("code", site[1], "git_connection", master[1]), operator, true));
+            assertThat(ConnectionHandOvers.of(ordered, install, git)).as("step 7: not named by the call").isNull();
+            assertThat(ConnectionHandOvers.of(ordered, install, master[1])).as("step 7: the one it named").isNotNull();
+            assertThat(ConnectionHandOvers.of(ordered, install, master[1])).as("step 7: once").isNull();
+            assertThat(ConnectionHandOvers.orderFor(haddockLink, new PeerCalls.Call(ConnectionHandOvers.SURFACE,
+                Map.of("code", site[1], "repository", MovingApps.REPOSITORY), operator, true)))
+                .as("step 7: a write naming no connection carries no order").isNull();
+
+            // 8. A hand-over lands only from the home the master names: a connection sealed by Haddock (which holds a
+            //    copy of the master's) is refused in words when the master names Robbedoes as its home.
+            Map<String, Object> named = Map.of("home", "Robbedoes", "home_token", ControllerIdentity.token());
+            assertThat(MovingApps.english(Objects.requireNonNull(ConnectionHandOvers.notFromHome(master[1],
+                Map.of("@code", master[1], "@home", haddockLink.get(LinkedServerModel.REMOTE_TOKEN)), named))))
+                .as("step 8: from another server").isEqualTo(MovingApps.english(HohenheimMicrocopy.VIOLATIONS
+                    .of("git_connection_bring_not_from_home").withArg("code", master[1])
+                    .withArg("server", "Robbedoes")));
+            assertThat(ConnectionHandOvers.notFromHome(master[1], Map.of("@code", master[1], "@home",
+                ControllerIdentity.token()), named)).as("step 8: from its home").isNull();
+
+            // 9. Kuifje gives its connection a new key and name: the master's copy holds both at its next renewal,
+            //    with its home's reach; the key is in no record the master keeps of Kuifje.
+            String newKey = after("git-key ", kuifje.ask("git-rekey " + git + " pick-kuifje-renamed"));
+            assertThat(newKey).as("step 9: a new key").isNotEqualTo(key);
+            settleLinked();
+            ConnectionHandOvers.renewHeld();
+            assertThat(place(ROBBEDOES).ask("git-key " + git)).as("step 9: the new key")
+                .isEqualTo("git-key " + newKey);
+            assertThat(place(ROBBEDOES).ask("git-access pick-master-site")).as("step 9: built with the new key")
+                .isEqualTo("git-access " + newKey);
+            assertThat((String) heldRow(git).get(GitProviderModel.NAME)).as("step 9: the new name")
+                .isEqualTo("pick-kuifje-renamed");
+            assertThat(place(ROBBEDOES).ask("git-reach " + git)).as("step 9: still its home's reach")
+                .isEqualTo("git-reach public");
+            assertThat(PeerRecords.byCodes(peer, List.of(git))).as("step 9: kept without its key")
+                .singleElement().satisfies(kept -> assertThat(kept.document()).doesNotContain("PRIVATE KEY"));
+
+            // 10. Kuifje deletes it: at its next renewal the master's copy is marked so, its key wiped, its app's
+            //     source pick says so in words and its builds refuse in them.
+            assertThat(kuifje.ask("git-delete " + git)).isEqualTo("ok");
+            ConnectionHandOvers.renewHeld();
+            String deletedWords = MovingApps.english(HohenheimMicrocopy.VIOLATIONS.of("git_connection_deleted_at_home")
+                .withArg("name", "pick-kuifje-renamed").withArg("code", git).withArg("server", "Kuifje"));
+            assertThat(MovingApps.english(Objects.requireNonNull(GitProviders.deletedAtHome(heldRow(git)))))
+                .as("step 10: the copy says so").isEqualTo(deletedWords);
+            Row app = Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.NAME.eq("pick-master-site")).first();
+            assertThat(MovingApps.english(Objects.requireNonNull(GitConnectionPicks.SEAM.require()
+                .note(Objects.requireNonNull(app))))).as("step 10: on the app").isEqualTo(deletedWords);
+            assertThat(place(ROBBEDOES).ask("git-access pick-master-site")).as("step 10: its builds refuse")
+                .isEqualTo("git-access refused Violations");
+            assertThat(place(ROBBEDOES).ask("git-key " + git)).as("step 10: its key wiped").isEqualTo("git-key none");
+
+            // 11. "Used on": the master's own connection names Haddock, the server it handed it to.
+            Row masterConnection = Models.get(GitProviderModel.class).find().noCache()
+                .where(GitProviderModel.ID.eq(Integer.valueOf(master[0]))).first();
+            assertThat(LinkedServers.namesOf(Objects.requireNonNull(masterConnection).get(GitProviderModel.HELD_BY)))
+                .as("step 11: used on Haddock").containsExactly("Haddock");
+
+            // 12. The source pick of the master's own apps offers the cluster's connections it does not hold by their
+            //     code, Kuifje's under Kuifje's name; picking one brings it here through the same hand-over, and the
+            //     pick stores the copy's own row, offered by that row from then on.
+            String[] formGit = after("git-connection ", kuifje.ask("git-connection pick-form-git")).split(" ");
+            settleLinked();
+            EditContext admin = EditContext.of(operator);
+            Select<?> pick = (Select<?>) FieldFormEntryRegistry.INSTANCE.deriveEntry(
+                GitProviderRefField.builder(GitSourceSchema.PROVIDER_ID).build());
+            assertThat(pick.options().resolve(admin)).as("step 12: offered by its code")
+                .filteredOn(option -> formGit[1].equals(option.value())).singleElement()
+                .satisfies(option -> assertThat(MovingApps.english(Objects.requireNonNull(option.group())))
+                    .isEqualTo("Kuifje"));
+            Object picked = SubmittedValueCoercion.coerceEntryOrThrow(pick, formGit[1], admin);
+            String heldForm = place(ROBBEDOES).ask("git-held " + formGit[1]);
+            assertThat(heldForm).as("step 12: brought from Kuifje").endsWith(" Kuifje");
+            assertThat(picked).as("step 12: the copy's own row").isEqualTo(Integer.valueOf(heldForm.split(" ")[1]));
+            assertThat(pick.options().resolve(admin)).as("step 12: no longer offered by its code")
+                .noneMatch(option -> formGit[1].equals(option.value()));
+            assertThat(kuifje.ask("git-held-by " + formGit[1])).as("step 12: Kuifje recorded the master")
+                .isEqualTo("git-held-by 1");
+
+            // 13. A copy nothing names is removed where it is held, and its home's held_by follows: the copy the pick
+            //     brought, which no app or template names, is gone once a hand-over's life passed.
+            Now.setOffset(ConnectionHandOvers.LIFE.plusMinutes(1));
+            try {
+                ConnectionHandOvers.renewHeld();
+            } finally {
+                Now.setOffset(Duration.ZERO);
+            }
+            assertThat(place(ROBBEDOES).ask("git-held " + formGit[1])).as("step 13: removed")
+                .isEqualTo("git-held none");
+            assertThat(kuifje.ask("git-held-by " + formGit[1])).as("step 13: Kuifje's held_by followed")
+                .isEqualTo("git-held-by 0");
+            assertThat(place(ROBBEDOES).ask("git-held " + git)).as("step 13: a copy an app names stays")
+                .endsWith(" Kuifje");
         } finally {
             settleLinked();
         }
+    }
+
+    /** @return the connection or copy the master stores under the code */
+    private static Row heldRow(String code) {
+        return Objects.requireNonNull(Models.get(GitProviderModel.class).find().noCache().where(GitProviderModel.ID.eq(
+            Integer.valueOf(Objects.requireNonNull(RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code))))).first());
     }
 
     /** @return the text of the run the master's tool started to move the app {@code code} to {@code to} */

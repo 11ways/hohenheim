@@ -244,9 +244,34 @@ home's reach and `shared` flag, its secrets encrypted by the holder's keyring, a
 connection's `held_by`. Refused in words before anything changes: the home does not answer ("Kuifje holds Git
 connection G5 and does not answer now; nothing was changed"), the master does not answer, the person may not use it,
 the code names nothing, or a write on a managed server's own panel or tools (no master's order: "give it to this app
-through Robbedoes"). Not built yet: the panel's source picker offering the cluster's connections, passing a changed
-key or a delete from the home to every holder, removing a copy nothing uses any more after a template or app that
-named it goes, and "Used on" on the master's connection pages.
+through Robbedoes"). The order a carried write runs under brings only the Git connections that write names, each
+once, while it lasts (ten minutes). The holder lands a hand-over only once its master's answer names the server that
+sealed it (the home's controller identity, sealed with the connection and taken from the master's own link row):
+anything else is refused ("Git connection G5 was sent by a server that is not Kuifje, which holds it").
+
+The source pick of an app (its form) is the same pick: on the master it offers, to a person the master carries to
+its servers (an administrator), the connections of every server it manages that it does not hold itself, by their
+code under that server's name, beside its own connections and copies; picking one brings it through the same
+hand-over when the form is saved, and the app stores the copy's own row (`GitProviderRefField` translates a posted
+code, `GitConnectionPicks`). A managed server's own pick offers its own connections and copies alone. The master
+draws no form of a linked server's app (only its overview opens), so a linked server's app is given a connection by
+the tool.
+
+A change at the home reaches every holder. A copy keeps the home's version of the connection (`home_version`, a
+digest keyed with the home's own key over every value it stores and the reach it gives); every minute check, and at
+once when the master's sync of the home took a changed Git connection (or one of the master's own changed), each
+holder asks its home, through its master, whether its version is still the home's: a new key or token, a rename, a
+changed reach or grant is handed over again whole the same sealed way, to a holder `held_by` names alone. A
+connection deleted at its home is answered as deleted: the copy's secrets are wiped, `home_deleted_at` is set, its
+app's source pick says "Git connection deploy (G5) was deleted on Kuifje, so nothing builds from it here any more;
+give this app another connection" and every build refuses in those words. A move passing a connection on tells its
+home which server holds it now. The master's Git connections list and record page say where each of its own
+connections is used ("Used on: Merlina, Feeny", from `held_by`).
+
+A holder keeps a copy while something there names it: at every minute check a copy no live app and no app template
+names (`GitProviders.appsNaming`), changed longer ago than a hand-over's life and not made by a landing still under
+way, is removed, and its home drops the holder from `held_by` (a write refused after it brought a copy, an app that
+went, a template deleted).
 
 ## What the master is told of how things are doing
 

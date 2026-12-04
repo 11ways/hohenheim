@@ -1108,6 +1108,10 @@ final class ForkedHohenheim implements AutoCloseable {
                 case "git-key" -> MovingApps.gitKey(words[1]);
                 // "git-held-by CODE": how many servers this home handed that connection to (MovingApps.gitHeldBy).
                 case "git-held-by" -> MovingApps.gitHeldBy(words[1]);
+                // "git-rekey CODE NAME": the operator gives that connection a new key and name here (MovingApps).
+                case "git-rekey" -> MovingApps.gitRekey(words[1], words[2]);
+                // "git-delete CODE": that connection deleted here, by the system: "ok".
+                case "git-delete" -> MovingApps.gitDelete(words[1]);
                 // "on-image ID NAME": the app's record here runs inside the runtime image named NAME: "ok".
                 case "on-image" -> {
                     Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(Integer.parseInt(words[1])))

@@ -23874,5 +23874,10 @@
   "preview_disk_pool_add": [{"text": "Voorbeeld van schijven toevoegen", "scope": "hohenheim"}, {"text": "{$actor} bekeek het toevoegen van schijven aan een pool op {$subject}", "scope": "hohenheim", "target": "happened"}],
   "preview_disk_pool_add_description": {"text": "Toont wat een schijfpool nu en na het groeien wint als er schijven bijkomen, en hoe ze groeit; er wordt niets aangeraakt.", "scope": "hohenheim"},
   "add_disk_pool_drives": [{"text": "Schijven aan een pool toevoegen", "scope": "hohenheim"}, {"text": "{$actor} voegde schijven toe aan een pool op {$subject}", "scope": "hohenheim", "target": "happened"}],
-  "add_disk_pool_drives_description": {"text": "Wist de nieuwe schijven en laat de pool erover groeien: nieuwe delen gebouwd, elk gebouwd deel opzij gezet en breder opnieuw gemaakt, het bestandssysteem als laatste vergroot.", "scope": "hohenheim"}
+  "add_disk_pool_drives_description": {"text": "Wist de nieuwe schijven en laat de pool erover groeien: nieuwe delen gebouwd, elk gebouwd deel opzij gezet en breder opnieuw gemaakt, het bestandssysteem als laatste vergroot.", "scope": "hohenheim"},
+  "git_connection_bring_not_from_home": {"text": "Git-verbinding {$code} werd verstuurd door een server die niet {$server} is, waar ze thuishoort; er werd niets gewijzigd", "scope": "violations"},
+  "git_connection_renew_not_holder": {"text": "{$server} heeft Git-verbinding {$code} nooit aan deze server gegeven, dus geeft ze die niet opnieuw", "scope": "violations"},
+  "git_connection_deleted_at_home": {"text": "Git-verbinding {$name} ({$code}) werd verwijderd op {$server}, dus hier bouwt niets er nog uit; geef deze app een andere verbinding", "scope": "violations"},
+  "used_on_column": {"text": "Gebruikt op", "scope": "git_provider"},
+  "used_on": {"text": "Gebruikt op: {$servers}", "scope": "git_provider"}
 }

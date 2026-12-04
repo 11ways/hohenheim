@@ -175,8 +175,9 @@ public final class OperatorTrustedWrites {
     }
 
     /**
-     * Runs a move's landing: a record it creates keeps the mark it carries ({@link #carriedMark}), never one its
-     * writer's rank would give; a record carrying none lands unmarked.
+     * Runs a move's landing, or a renewal of a copy from its home: a record it creates, or saves writing its mark,
+     * keeps the mark it carries ({@link #carriedMark}), never one its writer's rank would give; a record carrying none
+     * lands unmarked.
      */
     public static <T> T landing(@NonNull Supplier<T> landing) {
         Boolean outer = LANDING.get();
@@ -219,7 +220,8 @@ public final class OperatorTrustedWrites {
             }
         }
         boolean storedMark = stored != null && Boolean.TRUE.equals(stored.get(guarded.mark()));
-        boolean carriedHere = stored == null && LANDING.get() != null;
+        // Inside a landing, a create keeps the mark it carries, and so does a renewal of a copy writing it.
+        boolean carriedHere = LANDING.get() != null && (stored == null || row.isWritten(guarded.mark()));
         row.set(guarded.mark(), carriedHere ? Boolean.TRUE.equals(row.get(guarded.mark()))
             : markAfter(systemTier, carried, changed, storedMark));
     }

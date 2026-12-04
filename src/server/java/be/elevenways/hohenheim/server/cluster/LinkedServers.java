@@ -21,11 +21,13 @@ import be.elevenways.protoblast.common.async.AsyncFailures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording.RecentDay;
+import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
+import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.lease.Lease;
@@ -37,6 +39,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.routing.RateLimitPolicy;
+import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.text.Texts;
@@ -55,6 +58,7 @@ import java.net.URISyntaxException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -242,6 +246,42 @@ public final class LinkedServers {
     public static @NonNull List<Row> all() {
         return Models.get(LinkedServerModel.class).find().noCache().orderBy(LinkedServerModel.NAME, SortOrder.ASC)
             .orderBy(LinkedServerModel.ID, SortOrder.ASC).all();
+    }
+
+    /** The names of this server and the servers it is linked to, by controller identity, read once per request. */
+    private static final IdentifierKey<Map<String, String>> NAMES = IdentifierKey.of("hohenheim", "cluster_names");
+
+    /**
+     * @return the names of the servers the controller identities name, in their order and each once: this server's
+     *         own and each linked server's as its link names it, read once per request; an identity no link names any
+     *         more is left out
+     */
+    public static @NonNull List<String> namesOf(@Nullable List<String> tokens) {
+        if (tokens == null || tokens.isEmpty()) {
+            return List.of();
+        }
+        Conduit conduit = RouteScope.currentConduit();
+        Map<String, String> names = conduit == null ? names() : conduit.memo(NAMES, LinkedServers::names);
+        List<String> named = new ArrayList<>();
+        for (String token : tokens) {
+            String name = names.get(token);
+            if (name != null && !named.contains(name)) {
+                named.add(name);
+            }
+        }
+        return named;
+    }
+
+    private static @NonNull Map<String, String> names() {
+        Map<String, String> names = new HashMap<>();
+        names.put(ControllerIdentity.token(), ownName());
+        for (Row server : all()) {
+            Object token = server.get(LinkedServerModel.REMOTE_TOKEN);
+            if (token != null) {
+                names.put(String.valueOf(token), String.valueOf((Object) server.get(LinkedServerModel.NAME)));
+            }
+        }
+        return Map.copyOf(names);
     }
 
     /**
@@ -697,6 +737,14 @@ public final class LinkedServers {
         for (CompletableFuture<Boolean> check : checks) {
             if (check.join()) {
                 asked++;
+            }
+        }
+        if (!checks.isEmpty()) {
+            // The copies of Git connections held here follow their homes: renewed, or marked deleted, at each check.
+            try {
+                ConnectionHandOvers.renewHeld();
+            } catch (RuntimeException failed) {
+                Blast.log("CLUSTER: the held Git connections could not be renewed -", failed.getClass().getSimpleName());
             }
         }
         return asked;

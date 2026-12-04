@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cluster;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -203,6 +204,7 @@ public final class ClusterRecords {
         List<String> wentBack = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         boolean moving = false;
+        boolean connections = false;
         for (PeerSync.ModelSync model : outcome.models()) {
             switch (model.outcome()) {
                 case WENT_BACK -> wentBack.add(model.model().toString());
@@ -215,6 +217,12 @@ public final class ClusterRecords {
                 case TAKEN, UNCHANGED -> {
                 }
             }
+            // A changed Git connection of that server reaches every holder of it at once (ConnectionHandOvers).
+            connections |= model.outcome() == PeerSync.Outcome.TAKEN
+                && GitProviderModel.MODEL_ID.equals(model.model());
+        }
+        if (connections) {
+            ConnectionHandOvers.changed();
         }
         Instant now = Now.instant();
         Instant inStepSince = server.get(LinkedServerModel.IN_STEP_SINCE);

@@ -232,6 +232,16 @@ final class LinkCalls {
 
     /**
      * @param key the key this server presents to the server it manages
+     * @return the answer of the managed server at {@code baseUrl} to its master asking it, as a Git connection's home,
+     *         to renew a holder's copy or drop a holder, or, as a holder, to renew its copies now; it waits a tool
+     *         call's deadline, the home's hand-over in it
+     */
+    static @NonNull Answer renewal(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
+        return send(request(baseUrl, ClusterEndpoints.CONNECTION_RENEW, body, key), toolFetcher());
+    }
+
+    /**
+     * @param key the key this server presents to the server it manages
      * @return the answer of the managed server at {@code baseUrl} to its master's round of checks from outside: what
      *         it saw, after asking every target at once; it waits a tool call's deadline, past the asks' own
      */

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.source.GitProviderKinds;
 import be.elevenways.hohenheim.source.GitProviderOperations;
 import be.elevenways.hohenheim.source.GitProviderOperations.ConnectionTest;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * The git provider entries' shared parts, and the admin provider resource and its /manage twin built from them.
@@ -55,9 +57,12 @@ public final class GitProviderParts {
     private GitProviderParts() {
     }
 
+    /** The admin list's "Used on" column: the servers its home handed the connection to. */
+    private static final String USED_ON_COLUMN = "used_on";
+
     /** @return the admin provider resource: every provider, and the SHARED switch */
     public static @NonNull PanelResource<Row> admin() {
-        FormSpec form = connectionForm()
+        FormSpec form = connectionForm(true)
             .add(GitProviderModel.SHARED)
             .build();
         TableSpec<Row> table = TableSpec.<Row>builder()
@@ -65,18 +70,33 @@ public final class GitProviderParts {
             .column(ColumnSpec.fromField(GitProviderModel.KIND).filterable().build())
             .column(ColumnSpec.fromField(GitProviderModel.BASE_URL).copyable().build())
             .column(ColumnSpec.fromField(GitProviderModel.SHARED).filterable().build())
+            .column(ColumnSpec.virtual(USED_ON_COLUMN, HohenheimMicrocopy.GIT_PROVIDER.of("used_on_column")).build())
             .column(ColumnSpec.fromField(GitProviderModel.CREATED_AT).build())
             .build();
-        return entry(HohenheimIds.id("git_provider"), table, form, GitProviderParts::operatorWords)
+        return entry(HohenheimIds.id("git_provider"), table, form, GitProviderParts::operatorWords,
+                list -> list.computed(Objects.requireNonNull(table.column(USED_ON_COLUMN)),
+                    (row, request) -> usedOnNames(row)))
             .writes(ResourceMutations.rows().create().update().delete(GitConnectionWrites.DELETE)
                 .beforeSave(GitConnectionWrites::generateKey).build())
             .tabs(ResourceTabs.<Row>none().withHistory().withContributions())
             .build();
     }
 
+    /** @return the servers the connection's home handed it to, by name, comma-joined; null for none */
+    private static @Nullable String usedOnNames(@NonNull Row connection) {
+        List<String> names = LinkedServers.namesOf(connection.get(GitProviderModel.HELD_BY));
+        return names.isEmpty() ? null : String.join(", ", names);
+    }
+
+    /** @return the record's line naming the servers it is used on, null to keep the field's own help */
+    private static @Nullable Microcopy usedOnHelp(@Nullable Object record) {
+        String names = record instanceof Row connection ? usedOnNames(connection) : null;
+        return names == null ? null : HohenheimMicrocopy.GIT_PROVIDER.of("used_on").withArg("servers", names);
+    }
+
     /** @return the /manage twin: the providers the caller registered, through the delegated form */
     public static @NonNull PanelResource<Row> manage() {
-        FormSpec form = connectionForm().build();
+        FormSpec form = connectionForm(false).build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(GitProviderModel.NAME).build())
             .column(ColumnSpec.fromField(GitProviderModel.KIND).filterable().build())
@@ -86,8 +106,8 @@ public final class GitProviderParts {
         // only the ones the walk confirms manage on, so an unowned id reads as MISSING (zenit-cms 404s an out-of-scope
         // load) rather than forbidden. The contributed tabs only (the generic access matrix, which gates itself per
         // record).
-        return ManageTwin.reached(entry(ManageTwin.id("git_provider"), table, form, GitProviderParts::tenantWords),
-                TenantScopes.MANAGED_GIT_PROVIDERS, ResourceTabs.<Row>none().withContributions())
+        return ManageTwin.reached(entry(ManageTwin.id("git_provider"), table, form, GitProviderParts::tenantWords,
+                list -> list), TenantScopes.MANAGED_GIT_PROVIDERS, ResourceTabs.<Row>none().withContributions())
             .standsUnder(HohenheimSlugs.APPS)
             .writes(ResourceMutations.rows().create().update().delete(GitConnectionWrites.DELETE)
                 .beforeSave(GitConnectionWrites::generateKey)
@@ -114,11 +134,13 @@ public final class GitProviderParts {
      * kind clones with: a base URL and token (or GitHub App key) for an API kind, a private key for an SSH kind, each
      * shown only beside a kind that reads it.
      */
-    private static FormSpec.@NonNull Builder connectionForm() {
+    private static FormSpec.@NonNull Builder connectionForm(boolean operator) {
         String kind = GitProviderModel.KIND.getName();
         String[] tokenKinds = kindsCloning(false);
         return FormSpec.builder()
-            .add(GitProviderModel.NAME)
+            // An operator's form says on the record where its copies are used; a tenant's names no server.
+            .add(operator ? Plain.of(GitProviderModel.NAME).withHelp(GitProviderParts::usedOnHelp)
+                : Plain.of(GitProviderModel.NAME))
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(GitProviderModel.KIND))
             .add(GitProviderModel.BASE_URL)
             // The per-kind sub-form: the GitHub App identifiers appear on a GitHub provider, an SSH connection's
@@ -152,7 +174,8 @@ public final class GitProviderParts {
     /** The entry, list, reads, inline cell and connection test both twins share. */
     private static PanelResource.@NonNull Builder<Row> entry(@NonNull Identifier id, @NonNull TableSpec<Row> table,
                                                              @NonNull FormSpec form,
-                                                             @NonNull Function<ConnectionTest, CmsActionResult> words) {
+                                                             @NonNull Function<ConnectionTest, CmsActionResult> words,
+                                                             @NonNull UnaryOperator<ResourceList.Builder<Row>> list) {
         return PanelResource.builder(id, HohenheimSlugs.GIT_PROVIDERS, GitProviderOperations.PROVIDER)
             .label(HohenheimMicrocopy.GIT_PROVIDER.of("plural"))
             .recordLabel(HohenheimMicrocopy.GIT_PROVIDER.of("singular"))
@@ -162,8 +185,8 @@ public final class GitProviderParts {
             .navOrder(70)
             .reads(ResourceReads.rows())
             // Name and endpoint; the credentials are secret and never enter a search.
-            .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL)
-                .search(GitProviderModel.NAME, GitProviderModel.BASE_URL).build())
+            .list(list.apply(ResourceList.rows(table).chrome(ListChrome.MINIMAL)
+                .search(GitProviderModel.NAME, GitProviderModel.BASE_URL)).build())
             // The name only. BASE_URL is WHERE the stored access token gets sent, so retyping it in a cell redirects
             // a live secret to another host; KIND selects the AUTH SCHEME, so changing it re-interprets which stored
             // credential columns are read. Everything else on the record is secret.

@@ -16,9 +16,12 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.forms.common.edit.ProviderPick;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Derives the git source picker entries: {@link GitProviderRefField} becomes a
@@ -40,8 +43,11 @@ public final class GitPickerFormEntries {
     private static boolean register() {
         FieldFormEntryRegistry registry = FieldFormEntryRegistry.INSTANCE;
 
+        // The cluster's connections this server does not hold are offered by their code, the server's own and the
+        // copies it holds by their row: a picked code is brought here by the field's own coercion (GitConnectionPicks).
         registry.register(GitProviderRefField.class, field -> Select.of(field)
             .options(OptionSource.dynamic(GitPickerFormEntries::providerOptions))
+            .note(record -> GitConnectionPicks.SEAM.require().note(record))
             .build());
 
         registry.register(GitRepositoryField.class, field -> ProviderPick.of(field)
@@ -70,6 +76,7 @@ public final class GitPickerFormEntries {
      * class could answer honestly -- and offering every stored provider there would be
      * the exact widening the scope exists to prevent. Fails CLOSED.
      */
+    @SuppressWarnings({"unchecked", "rawtypes"})
     private static @NonNull List<FieldOption<Integer>> providerOptions(@NonNull EditContext ctx) {
         List<FieldOption<Integer>> options = new ArrayList<>();
         RecordSource<?> source = RecordSourceRegistry.INSTANCE.byId(GitProviderModel.MODEL_ID);
@@ -78,16 +85,25 @@ public final class GitPickerFormEntries {
         }
         List<Row> rows = source.buildQuery(null, null, null, SortOrder.ASC, null,
             ctx.accessContext()).all();
+        Set<Integer> held = new LinkedHashSet<>();
         for (Row provider : rows) {
             String name = provider.get(GitProviderModel.NAME);
             FieldOption<Integer> option = FieldOption.of(
                 provider.get(GitProviderModel.ID),
                 Microcopy.literal(name != null ? name : ""));
-            EnumField.EnumValue kind = GitProviderModel.KIND.getValues()
-                .get(provider.get(GitProviderModel.KIND));
-            Icon icon = kind != null ? kind.getIcon() : null;
-            options.add(icon != null ? option.withIcon(icon.name()) : option);
+            held.add(provider.get(GitProviderModel.ID));
+            options.add(withKindIcon(option, provider.get(GitProviderModel.KIND)));
+        }
+        for (FieldOption<Object> elsewhere : GitConnectionPicks.SEAM.require().elsewhere(ctx, held)) {
+            options.add((FieldOption) elsewhere);
         }
         return options;
+    }
+
+    /** @return the option drawn with the icon of the connection's kind, as stored ("hohenheim:github") */
+    public static <T> @NonNull FieldOption<T> withKindIcon(@NonNull FieldOption<T> option, @Nullable String kind) {
+        EnumField.EnumValue value = kind == null ? null : GitProviderModel.KIND.getValues().get(kind);
+        Icon icon = value != null ? value.getIcon() : null;
+        return icon != null ? option.withIcon(icon.name()) : option;
     }
 }

@@ -357,7 +357,13 @@ final class MovedSites {
     /** @return the row a carried wire stores here, with {@code keys} set over it, saved */
     static @NonNull Row stored(@NonNull Model model, @NonNull Schema schema, @NonNull Set<String> keptHere,
                                @NonNull Map<String, Object> wire, @NonNull Map<String, Object> keys) {
-        Row row = model.createEmptyRow();
+        return storedInto(model.createEmptyRow(), model, schema, keptHere, wire, keys);
+    }
+
+    /** @return {@code row}, new or stored here already, holding what the wire carries and {@code keys}, saved */
+    static @NonNull Row storedInto(@NonNull Row row, @NonNull Model model, @NonNull Schema schema,
+                                   @NonNull Set<String> keptHere, @NonNull Map<String, Object> wire,
+                                   @NonNull Map<String, Object> keys) {
         for (Map.Entry<String, Object> entry : wire.entrySet()) {
             Field<?, ?> field = schema.getField(entry.getKey());
             if (field == null || !field.storesOwnColumn() || keptHere.contains(field.getName())) {

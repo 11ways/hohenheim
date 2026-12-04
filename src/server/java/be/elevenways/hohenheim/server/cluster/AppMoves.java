@@ -365,6 +365,7 @@ public final class AppMoves {
                 CarriedDatabases.leaveBehind(app);
                 instances.destroy(appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(appId);
+                MovedConnections.passedOn(appId);
                 MovedConnections.dropUnused(MovedConnections.namedBy(app), appId);
                 Blast.log("MOVE:", name, "runs on", target, "now; it was taken out of service here. Its addresses:",
                     addresses == null ? "not repointed" : String.valueOf(addresses));
@@ -954,7 +955,9 @@ public final class AppMoves {
                 List<String> databasesKept = CarriedDatabases.leaveBehind(this.app);
                 this.instances.destroy(this.appId, UnfinishedDestroys.Policy.REQUESTED);
                 forgetCode(this.appId);
-                // A copy of another server's Git connection no app here builds from any more is not kept.
+                // The homes of its Git connections hear that the server it went to holds them now, and a copy of
+                // another server's connection no app here builds from any more is not kept.
+                MovedConnections.passedOn(this.appId);
                 MovedConnections.dropUnused(MovedConnections.namedBy(this.app), this.appId);
                 outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_source_trashed")
                     .withArg("code", this.code).withArg("server", LinkedServers.ownName()));

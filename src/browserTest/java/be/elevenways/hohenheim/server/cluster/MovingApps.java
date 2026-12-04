@@ -749,6 +749,32 @@ final class MovingApps {
     }
 
     /**
+     * Gives the connection the code names here a new SSH key and name, as this server's operator would.
+     *
+     * @return "git-key" and the sha256 of the new key
+     */
+    static @NonNull String gitRekey(@NonNull String code, @NonNull String name) {
+        AccessContext operator = TenantConduits.operator();
+        String key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + SecureTokens.randomToken(48)
+            + "\n-----END OPENSSH PRIVATE KEY-----\n";
+        ExecutionIdentity.run(ExecutionIdentity.caller(operator, CallerChannel.of(operator)), () -> {
+            Row connection = Models.get(GitProviderModel.class).findById(Integer.valueOf(Objects.requireNonNull(
+                RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code))));
+            connection.set(GitProviderModel.NAME, name);
+            connection.set(GitProviderModel.SSH_PRIVATE_KEY, key);
+            Models.get(GitProviderModel.class).save(connection);
+        });
+        return "git-key " + SecureTokens.sha256Hex(key);
+    }
+
+    /** Deletes the connection the code names here, as the system: "ok". */
+    static @NonNull String gitDelete(@NonNull String code) {
+        Models.get(GitProviderModel.class).find().where(GitProviderModel.ID.eq(Integer.valueOf(Objects.requireNonNull(
+            RecordCodes.keyOfCode(GitProviderModel.MODEL_ID, code))))).delete();
+        return "ok";
+    }
+
+    /**
      * Renames the connection the code names as this server's operator would.
      *
      * @return "git-rename ok", or "git-rename refused" and the refusal's words in English

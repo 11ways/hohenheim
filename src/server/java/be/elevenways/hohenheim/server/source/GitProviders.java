@@ -11,12 +11,14 @@ import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.source.GitProviderRefField;
 import be.elevenways.hohenheim.source.GitSourceSchema;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.validation.UrlPolicy;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -82,9 +84,34 @@ public final class GitProviders {
      * @throws Violations naming the refusal (undeclared kind, unusable or missing base URL)
      */
     public static @NonNull GitProviderClient clientFor(@NonNull Row provider) {
+        refuseDeletedAtHome(provider);
         GitProviderKind kind = requireKind(provider.get(GitProviderModel.KIND));
         return kind.clientFor(provider, validatedBaseUrl(kind,
             provider.get(GitProviderModel.BASE_URL)), SourceOwnership.providerGuard(provider));
+    }
+
+    /**
+     * @return the words saying a copy held here was deleted at its home, so nothing builds from it any more; null
+     *         for a connection that is not such a copy
+     */
+    public static @Nullable Microcopy deletedAtHome(@NonNull Row provider) {
+        if (!GitProviderModel.held(provider) || provider.get(GitProviderModel.HOME_DELETED_AT) == null) {
+            return null;
+        }
+        Object id = provider.get(GitProviderModel.ID);
+        String code = RecordCodes.codeUnjudged(GitProviderModel.MODEL_ID, String.valueOf(id));
+        return HohenheimMicrocopy.VIOLATIONS.of("git_connection_deleted_at_home")
+            .withArg("name", String.valueOf((Object) provider.get(GitProviderModel.NAME)))
+            .withArg("code", code == null ? String.valueOf(id) : code)
+            .withArg("server", String.valueOf((Object) provider.get(GitProviderModel.HOME_NAME)));
+    }
+
+    /** @throws Violations {@code git_connection_deleted_at_home} for a copy its home deleted */
+    private static void refuseDeletedAtHome(@NonNull Row provider) {
+        Microcopy deleted = deletedAtHome(provider);
+        if (deleted != null) {
+            throw Violations.ofField(GitSourceSchema.PROVIDER_ID, provider.get(GitProviderModel.ID), deleted);
+        }
     }
 
     /**
