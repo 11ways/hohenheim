@@ -2,8 +2,10 @@ package be.elevenways.hohenheim.test.database;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.hohenheim.model.DatabaseModel;
@@ -318,7 +320,7 @@ class ManagedDatabaseTest {
                     }
                 }))
                 .as("step 3: the refusal is loud and names the attribution failure")
-                .hasMessageContaining("not attributably ours");
+                .hasMessageContaining(MicrocopyText.say(HohenheimMicrocopy.VIOLATIONS.of("deploy_failed_name_held")));
 
             // 4. HOST state: the foreign container survives, unlabelled and unharmed.
             Map<String, Object> survivor = docker.inspectContainer(handle);

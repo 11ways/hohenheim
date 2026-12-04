@@ -6,13 +6,13 @@ import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.docker.HostService;
-import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -134,8 +134,9 @@ class HostRecordTest {
     }
 
     /**
-     * Removal refuses while stacks or live instances still reference the host, and a trashed
-     * instance is not an owner: it is detached so the removal works under enforced foreign keys.
+     * Removal refuses while stacks or live instances still reference the host, and a trashed GENERATED instance (a
+     * product tier's destroyed runtime) is history, no owner: it is detached so the removal works under enforced
+     * foreign keys. An app the trash keeps refuses until its Delete for good (HostRemovalAgreementTest).
      */
     @Test
     void removalRefusesWhileOwnedResourcesRemain() {
@@ -145,7 +146,9 @@ class HostRecordTest {
             int serverId = HostModel.canonicalHostId("edge-owned");
 
             // 1. A live instance on the host blocks removal, with counts in the refusal.
-            int instanceId = instanceRecord("holds-the-host", serverId);
+            int[] made = {0};
+            generated(() -> made[0] = instanceRecord("holds-the-host", serverId));
+            int instanceId = made[0];
             assertThat(catchThrowable(() -> servers.remove("edge-owned")))
                 .as("step 1: removal refuses while a live instance references the host")
                 .isInstanceOfSatisfying(Violations.class, violations ->
@@ -155,9 +158,8 @@ class HostRecordTest {
                 .as("step 1: the host row survives the refused delete").isNotNull();
 
             // 2. A stack on the host blocks removal too, even with no instances left.
-            Row instance = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
-            instance.set(InstanceModel.DELETED_AT, Now.instant());
-            Models.get(InstanceModel.class).save(instance);
+            generated(() -> InstanceModel.SOFT_DELETE.trash(StoredRows.byId(Models.get(InstanceModel.class),
+                instanceId)));
             Row stack = Models.get(StackModel.class).createEmptyRow();
             stack.set(StackModel.NAME, "edge-stack");
             stack.set(StackModel.HOST_ID, serverId);
@@ -180,6 +182,11 @@ class HostRecordTest {
             assertThat((Object) trashed.get(InstanceModel.HOST_ID))
                 .as("step 3: with its host pointer detached").isNull();
         });
+    }
+
+    /** Runs a write as a product tier's own generated work: its instance rows carry that tier's attribution. */
+    private static void generated(Runnable write) {
+        OwnedInstances.inScopeUnchecked("host-record-test", StackModel.MODEL_ID, 0, write);
     }
 
     /** A probe failure is a TYPED, STORED outcome that also blocks admission. */

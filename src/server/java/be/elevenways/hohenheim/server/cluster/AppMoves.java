@@ -967,9 +967,12 @@ public final class AppMoves {
                 outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of(replaced ? "move_server_leftover_replaced"
                     : "move_server_leftover_kept").withArg("server", target));
             }
-            Microcopy pool = landed.get("pool") instanceof String line ? StoredRefusalWords.read(line) : null;
-            if (pool != null) {
-                outcome.add(pool);
+            // The pool it landed on, and what failed there after it landed (a finding, never a failed landing).
+            for (String said : List.of("pool", "finding")) {
+                Microcopy line = landed.get(said) instanceof String text ? StoredRefusalWords.read(text) : null;
+                if (line != null) {
+                    outcome.add(line);
+                }
             }
             try {
                 for (String site : Tree.stringList(landed, "left_behind", "landed")) {

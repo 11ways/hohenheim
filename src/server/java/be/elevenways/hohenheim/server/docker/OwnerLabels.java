@@ -167,7 +167,7 @@ public final class OwnerLabels {
         Owner owner = parse(config instanceof Map<?, ?> c && c.get("Labels") instanceof Map<?, ?> l
             ? l : null);
         if (!matches(owner, model, recordId)) {
-            throw new IOException("REFUSED to remove container '" + containerName + "': it is not"
+            throw new NotOurs("REFUSED to remove container '" + containerName + "': it is not"
                 + " attributably ours (" + (owner != null
                     ? "owned by " + owner.model() + " #" + owner.id() + " of controller "
                         + (owner.controller() != null
@@ -181,6 +181,19 @@ public final class OwnerLabels {
         }
         docker.removeContainer(containerName, true);
         return true;
+    }
+
+    /**
+     * A same-named container the daemon does not attribute to the record that needs its name: left as it is.
+     *
+     * @author Jelle De Loecker
+     * @since  0.10.0
+     */
+    public static final class NotOurs extends IOException {
+
+        private NotOurs(@NonNull String message) {
+            super(message);
+        }
     }
 
     /**

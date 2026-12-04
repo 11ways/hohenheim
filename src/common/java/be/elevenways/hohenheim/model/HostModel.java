@@ -621,15 +621,17 @@ public class HostModel extends Model {
 
     /**
      * Refuse deleting any server that a stack, managed database, shared database engine,
-     * live instance or port claim still references, or that an in-flight cold migration is
-     * moving a workload ONTO, then detach the trashed instances that still name it; runs on
-     * EVERY delete path (service, admin resource, criteria delete) because it is a schema hook.
+     * live instance or port claim still references, that the trash still keeps an app or a
+     * database on ({@link #keptAmong}), or that an in-flight cold migration is moving a
+     * workload ONTO, then detach the trashed instances that still name it; runs on EVERY
+     * delete path (service, admin resource, criteria delete) because it is a schema hook.
      *
-     * AIDEV-NOTE: a TRASHED instance does not refuse the removal. It used to (trashed=N in
+     * AIDEV-NOTE: a TRASHED GENERATED instance does not refuse the removal. It used to (trashed=N in
      * server_in_use), which under enforced foreign keys made every host a destroyed workload
-     * ever ran on permanently unremovable: nothing purges a trashed row. Its server_id is
+     * ever ran on permanently unremovable: nothing purges such a row. Its server_id is
      * history, so it is cleared (InstanceModel.detachTrashed) once every live reference
-     * passed -- the admin resource's dead delete already counted live workloads only.
+     * passed. An app in the trash is no history since its Delete for good exists (InstancePurges): its folders and
+     * its kept databases are still on the host, so it refuses in words naming it until that delete frees the host.
      *
      * AIDEV-NOTE: the migration target is checked FIRST and by name. A workload mid-flight
      * is still attributed to its SOURCE host ({@code InstanceModel.HOST_ID} stays the data
@@ -651,6 +653,13 @@ public class HostModel extends Model {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("server_migration_target")
                     .withArg("name", String.valueOf((Object) doomed.get(NAME)))
                     .withArg("instance", String.valueOf((Object) migrating.get(InstanceModel.NAME))));
+            }
+            // What the trash keeps is said first: a kept database's engine still holds its port claims here.
+            List<String> kept = keptAmong(List.of(serverId)).get(serverId);
+            if (kept != null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("server_keeps_trash")
+                    .withArg("name", String.valueOf((Object) doomed.get(NAME)))
+                    .withArg("kept", String.join(", ", kept)));
             }
             References references = referencesOf(serverId);
             if (references.any()) {
@@ -735,6 +744,34 @@ public class HostModel extends Model {
             }
         }
         return byServer;
+    }
+
+    /**
+     * What the trash keeps on each asked host, by name: its apps in the trash, then the managed databases kept there
+     * with an app a move took away; a delete for good of each frees the host.
+     *
+     * AIDEV-NOTE: a trashed GENERATED instance is its owner's to answer for: a kept database's own engine is named by
+     * that database, and every other one (a destroyed release or engine) is history, detached at the host's removal.
+     *
+     * @return host id to the names kept there; a host keeping none is absent
+     * @since 0.10.0
+     */
+    public static @NonNull Map<Integer, List<String>> keptAmong(@NonNull Collection<Integer> serverIds) {
+        Map<Integer, List<String>> kept = new HashMap<>();
+        if (serverIds.isEmpty()) {
+            return kept;
+        }
+        for (Row app : Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+                .where(InstanceModel.HOST_ID.in(serverIds)).where(InstanceModel.GENERATED_BY.isNull()).all()) {
+            kept.computeIfAbsent(app.get(InstanceModel.HOST_ID), id -> new ArrayList<>())
+                .add(String.valueOf((Object) app.get(InstanceModel.NAME)));
+        }
+        for (Row database : Models.get(DatabaseModel.class).find().onlyTrashed().noCache()
+                .where(DatabaseModel.HOST_ID.in(serverIds)).all()) {
+            kept.computeIfAbsent(database.get(DatabaseModel.HOST_ID), id -> new ArrayList<>())
+                .add(String.valueOf((Object) database.get(DatabaseModel.NAME)));
+        }
+        return kept;
     }
 
     /**

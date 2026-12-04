@@ -1350,6 +1350,12 @@ public final class InstanceBackups {
                 }
                 return restored;
             } catch (RuntimeException failed) {
+                if (moved != null && arrivalEnded(newId)) {
+                    // Landed: its arrival ended in the landing's own transaction, so what failed after it is said as
+                    // a finding on the landed app (AppMoveReceiver), never taken back.
+                    LandingJournal.end(newId);
+                    throw failed;
+                }
                 // What it made but could not take back keeps the arrival under its code, settled later
                 // (abandonArrival): it never says nothing of the app is here while something could start.
                 if (abandonRestore(newId, failed) && moved != null) {
@@ -1358,6 +1364,12 @@ public final class InstanceBackups {
                 throw failed;
             }
         });
+    }
+
+    /** @return whether the record of a move's arrival here ended its arrival: its landing's transaction committed */
+    private static boolean arrivalEnded(int instanceId) {
+        Row arrival = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(instanceId)).first();
+        return arrival != null && arrival.get(InstanceModel.MOVE_FROM) == null;
     }
 
     /**

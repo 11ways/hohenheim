@@ -3,11 +3,14 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.FolderMoveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.i18n.PlantedNames;
 import be.elevenways.protoblast.common.i18n.LocaleContext;
@@ -451,6 +454,27 @@ public final class StorageAreas {
             // of apps" (rehearsal R18B P6).
             throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_in_use")
                 .withArg("area", area.words()).withArg("count", folders).withArg("owners", String.join(", ", holders)));
+        }
+        // Folders the trash keeps (an app in the trash, the engine of a database kept with one) name the area too: their
+        // delete for good frees it, never a cleared area that loses where their data is.
+        List<String> kept = new ArrayList<>();
+        if (!owners.isEmpty()) {
+            for (Row owner : Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+                    .where(InstanceModel.ID.in(owners))
+                    .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
+                int ownerId = owner.get(InstanceModel.ID);
+                if (owner.get(InstanceModel.GENERATED_BY) == null) {
+                    kept.add(String.valueOf((Object) owner.get(InstanceModel.NAME)));
+                } else if (DatabaseInstances.isKept(ownerId)) {
+                    Row database = StoredRows.byId(Models.get(DatabaseModel.class),
+                        (Integer) owner.get(InstanceModel.GENERATED_FOR_ID));
+                    kept.add(String.valueOf((Object) Objects.requireNonNull(database).get(DatabaseModel.NAME)));
+                }
+            }
+        }
+        if (!kept.isEmpty()) {
+            throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_keeps_trash")
+                .withArg("area", area.words()).withArg("kept", String.join(", ", kept)));
         }
         int moving = Models.get(FolderMoveModel.class).find().where(Criteria.or(
             FolderMoveModel.FROM_AREA_ID.eq(area.id()), FolderMoveModel.TO_AREA_ID.eq(area.id()))).all().size();

@@ -162,6 +162,14 @@ final class AppMoveReceiver {
     static volatile Consumer<Transfer> checkpointPast = transfer -> {
     };
 
+    /** Test seam: told of a transfer whose landing is ordered, before its lock is taken. */
+    static volatile Consumer<Transfer> checkpointLandOrder = transfer -> {
+    };
+
+    /** Test seam: told once a landing's transaction committed: from there on the app has landed. */
+    static volatile Consumer<Transfer> checkpointLanded = transfer -> {
+    };
+
 
     private AppMoveReceiver() {
     }
@@ -572,7 +580,13 @@ final class AppMoveReceiver {
         }
         Duration patience = body.map().get("patience_ms") instanceof Number millis && millis.longValue() > 0
             ? Duration.ofMillis(millis.longValue()) : null;
+        checkpointLandOrder.accept(transfer);
         synchronized (transfer) {
+            // A transfer an abort or a settle removed meanwhile ended: a landing ordered on it would run untracked.
+            if (!TRANSFERS.containsValue(transfer)) {
+                return new JsonResult<>(Map.of("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_server_transfer_ended").withArg("server", LinkedServers.ownName()))));
+            }
             if (transfer.landing) {
                 return refused(conduit, 409, "landing");
             }
@@ -635,7 +649,17 @@ final class AppMoveReceiver {
             }));
         } catch (IOException | RuntimeException failed) {
             Blast.log("CLUSTER: a move's landing failed -", HohenheimViolations.reasonOf(failed));
-            if (arrivalOf(transfer.ticket.code, transfer.ticket.source) != null) {
+            Row landed = landedOf(transfer.ticket.code, transfer.ticket.source);
+            if (landed != null) {
+                // Its landing's transaction committed: it IS landed, and what failed after it is a finding on the
+                // landed app, never a failed landing its source would start the app again for.
+                answer.put("landed", true);
+                answer.put("code", transfer.ticket.code);
+                answer.putAll(hostOf(landed.get(InstanceModel.HOST_ID)));
+                answer.put("finding", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_server_landed_finding").withArg("server", LinkedServers.ownName())
+                    .withArg("reason", HohenheimViolations.reasonOf(failed))));
+            } else if (arrivalOf(transfer.ticket.code, transfer.ticket.source) != null) {
                 // What it made here was not all taken back: said neither failed nor abandoned, so its source never
                 // starts the app beside it; the record stays arriving and the settle takes it back (settled).
                 Blast.log("MOVE: the landing that failed here left its record; it is taken back when its source"
@@ -707,25 +731,18 @@ final class AppMoveReceiver {
             FileTrees.deleteQuietly(transfer.folder);
         }
         TICKETS.values().removeIf(ticket -> ticket.code.equals(code) && ticket.source.equals(source));
-        String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
-        Row app = key == null ? null : Models.get(InstanceModel.class).find().noCache()
-            .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
-        if (app == null) {
+        Row landed = landedOf(code, source);
+        if (landed != null) {
+            Map<String, Object> answer = new LinkedHashMap<>();
+            answer.put("state", "landed");
+            answer.putAll(hostOf(landed.get(InstanceModel.HOST_ID)));
+            return answer;
+        }
+        Row arrival = arrivalOf(code, source);
+        if (arrival == null) {
             return Map.of("state", "none");
         }
-        if (app.get(InstanceModel.MOVE_FROM) == null) {
-            if (!source.equals(app.get(InstanceModel.MOVED_FROM))) {
-                return Map.of("state", "none");
-            }
-            Map<String, Object> landed = new LinkedHashMap<>();
-            landed.put("state", "landed");
-            landed.putAll(hostOf(app.get(InstanceModel.HOST_ID)));
-            return landed;
-        }
-        if (!source.equals(app.get(InstanceModel.MOVE_FROM))) {
-            return Map.of("state", "none");
-        }
-        int arrivalId = app.get(InstanceModel.ID);
+        int arrivalId = arrival.get(InstanceModel.ID);
         boolean removed = ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
             () -> abandonWithDatabases(arrivalId));
         return Map.of("state", removed ? "none" : "pending");
@@ -766,6 +783,15 @@ final class AppMoveReceiver {
         Row app = key == null ? null : Models.get(InstanceModel.class).find().noCache()
             .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
         return app != null && source.equals(app.get(InstanceModel.MOVE_FROM)) ? app : null;
+    }
+
+    /** @return the record here of the app {@code code} that landed from {@code source}, null for none */
+    private static @Nullable Row landedOf(@NonNull String code, @NonNull String source) {
+        String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
+        Row app = key == null ? null : Models.get(InstanceModel.class).find().noCache()
+            .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
+        return app != null && app.get(InstanceModel.MOVE_FROM) == null
+            && source.equals(app.get(InstanceModel.MOVED_FROM)) ? app : null;
     }
 
     /** {@link #land}'s body, as the person the master spoke for. */
@@ -832,14 +858,18 @@ final class AppMoveReceiver {
                             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                                 .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
                         });
+                        checkpointLanded.accept(transfer);
                         answer.put("landed", true);
                         answer.put("code", transfer.ticket.code);
                         answer.putAll(host);
                     });
             } catch (RuntimeException failed) {
                 // The app was taken back as the landing failed; the databases it landed with follow it, and the
-                // leftover's databases it set aside come back.
-                CarriedDatabases.takeBack(databases);
+                // leftover's databases it set aside come back. A landing whose transaction committed is landed: its
+                // databases stay with it (landOrdered says what failed after it).
+                if (landedOf(transfer.ticket.code, transfer.ticket.source) == null) {
+                    CarriedDatabases.takeBack(databases);
+                }
                 throw failed;
             }
             if (leftover != null) {

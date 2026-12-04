@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.HostProbe;
@@ -362,9 +363,10 @@ public final class DockerReconciler {
                     .where(StackModel.ID.eq(key)).first() != null;
             }
             if (InstanceModel.MODEL_ID.equals(model)) {
+                // The engine a database kept in the trash keeps is a trashed row whose stopped container stays.
                 return Models.get(InstanceModel.class).find()
                     .where(InstanceModel.ID.eq(key))
-                    .first() != null;
+                    .first() != null || DatabaseInstances.isKept(key);
             }
             // AIDEV-NOTE: a database link network is owned by its attachment row and an app link network by its link
             // row, and the answer is deliberate: liveness is the row's existence, NOT "the row exists and both

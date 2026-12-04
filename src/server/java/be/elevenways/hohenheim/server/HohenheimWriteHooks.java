@@ -220,8 +220,9 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // SoftDeleteBehaviour stamps -- there is no hard site delete outside tests.
         ChargedModel.SITES.install();
         // A managed database is one owner slot ON TOP of the instance slot its engine
-        // container spends; databases have no deleted_at, so the remove pairing is the one
-        // release lane (TenantDatabases.abandon's compensating delete included).
+        // container spends; one kept in the trash with a moved app releases both on its
+        // trash (its engine row follows it, DatabaseInstances), every other removal is a
+        // hard delete released by the remove pairing.
         ChargedModel.DATABASES.install();
         // Detaching a database from an INSTANCE revokes the workload's reachability at
         // the daemon in the same breath as the row delete; the instance tier has no

@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -53,6 +54,7 @@ import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.docker.DockerReconciler;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import org.junit.jupiter.api.Test;
@@ -272,11 +274,22 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
 
             // 11. The app moves to another server: the record it leaves in the trash takes "shop" into the trash with
             //     it, so the Databases list names it no more while its record is kept; taken out of the trash with the
-            //     app (its record naming no server it went to), the list names it again, active as it was.
+            //     app (its record naming no server it went to), the list names it again, active as it was. Its engine
+            //     goes into the trash and comes back with it: kept, it books no memory on its host, its stopped
+            //     container is no orphan to the reconciler and its start is refused in words; back, it books again.
             Model instances = Models.get(InstanceModel.class);
             int appId = app.get(InstanceModel.ID);
             int shopId = shop.get(DatabaseModel.ID);
             String shopRow = "data-row-key=\"" + shopId + "\"";
+            Row shopEngine = DatabaseInstances.owned(shopId);
+            int engineId = shopEngine.get(InstanceModel.ID);
+            int engineHost = HostModel.canonicalHostId((Integer) shopEngine.get(InstanceModel.HOST_ID));
+            long bookedBefore = InstanceCapacity.bookedMbOn(engineHost);
+            long engineBooked = InstanceCapacity.bookedOfInstance(engineId);
+            assertThat(engineBooked).as("step 11: the running engine books memory").isPositive();
+            // The app goes into the trash too, and releases its own booking where it books on the same host.
+            long appBooked = HostModel.canonicalHostId((Integer) app.get(InstanceModel.HOST_ID)) == engineHost
+                ? InstanceCapacity.bookedOfInstance(appId) : 0;
             instances.find().where(InstanceModel.ID.eq(appId)).assign(InstanceModel.MOVE_TO, PREFIX + "elsewhere")
                 .updateAll();
             InstanceModel.SOFT_DELETE.trash(instances.findById(appId));
@@ -286,6 +299,18 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
             assertThat(Models.get(DatabaseModel.class).find().onlyTrashed().noCache()
                     .where(DatabaseModel.ID.eq(shopId)).first())
                 .as("step 11: in the trash, with the app").isNotNull();
+            assertThat(DatabaseInstances.owned(shopId)).as("step 11: no live engine serves it").isNull();
+            assertThat(StoredRows.byId(instances, engineId).get(InstanceModel.DELETED_AT))
+                .as("step 11: its engine row is in the trash with it").isNotNull();
+            assertThat(InstanceCapacity.bookedMbOn(engineHost)).as("step 11: its engine books no memory")
+                .isEqualTo(bookedBefore - engineBooked - appBooked);
+            assertThat(new DockerReconciler.ModelRecords().liveById(InstanceModel.MODEL_ID, String.valueOf(engineId)))
+                .as("step 11: its stopped container is no orphan").isTrue();
+            Row kept = StoredRows.byId(Models.get(DatabaseModel.class), shopId);
+            Violations notStarted = catchThrowableOfType(() -> DatabaseInstances.start(EngineHost.dedicated(kept),
+                DeployTrigger.SYSTEM), Violations.class);
+            assertThat(notStarted.all().get(0).message().key()).as("step 11: its start is refused in words")
+                .isEqualTo("database_kept_not_powered");
             instances.find().withTrashed().where(InstanceModel.ID.eq(appId)).assign(InstanceModel.MOVE_TO, null)
                 .updateAll();
             InstanceModel.SOFT_DELETE.restore(StoredRows.byId(instances, appId));
@@ -293,6 +318,10 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .as("step 11: out of the trash with the app, the list names it again").contains(shopRow);
             assertThat((String) Models.get(DatabaseModel.class).findById(shopId).get(DatabaseModel.STATUS))
                 .as("step 11: active as it was").isEqualTo(DatabaseModel.STATUS_ACTIVE);
+            assertThat(DatabaseInstances.owned(shopId).get(InstanceModel.ID))
+                .as("step 11: its engine serves it again").isEqualTo(engineId);
+            assertThat(InstanceCapacity.bookedMbOn(engineHost)).as("step 11: and books its memory again")
+                .isEqualTo(bookedBefore);
         } finally {
             Models.get(DatabaseDumpModel.class).find().delete();
             for (int i = cleanup.size() - 1; i >= 0; i--) {

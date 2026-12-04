@@ -101,7 +101,9 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.Leases;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -228,6 +230,9 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .where(InstanceModel.HOST_ID.eq(hostId)).all()) {
                 removeInstance(instance);
             }
+            // The apps this journey left in the trash are deleted for good: the trash keeps the host until then.
+            HardDeletes.where(Models.get(InstanceModel.class), Criteria.and(InstanceModel.HOST_ID.eq(hostId),
+                InstanceModel.GENERATED_BY.isNull(), InstanceModel.SOFT_DELETE.isTrashed()));
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.HOST_ID.eq(hostId));
             Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.HOST_ID.eq(hostId)).delete();
             HardDeletes.byId(Models.get(HostModel.class), hostId);
@@ -1185,6 +1190,18 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                     .subjects(List.of(gameHost)).form(Map.of("area", FAST_AREA))));
                 assertThat(((Violations) inUse).all().getFirst().message().key())
                     .as("step 5l: an area holding a folder stays").isEqualTo("storage_area_in_use");
+                // The database is kept in the trash with an app a move took away: its engine's folder is kept with it,
+                // so the area stays, named by the database whose Delete for good frees it.
+                Model databases = Models.get(DatabaseModel.class);
+                DatabaseModel.SOFT_DELETE.trash(databases.findById(fastDatabase.get(DatabaseModel.ID)));
+                Violations keptThere = catchThrowableOfType(() -> OperationPipeline.invoke(OperationRequest.of(
+                        HostParts.UNREGISTER_AREA, CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
+                    .subjects(List.of(gameHost)).form(Map.of("area", FAST_AREA))), Violations.class);
+                assertThat(List.of(keptThere.all().getFirst().message().key(),
+                        String.valueOf(keptThere.all().getFirst().message().args().get("kept"))))
+                    .as("step 5l: an area holding a kept engine's folder stays, naming its database")
+                    .containsExactly("storage_area_keeps_trash", PREFIX + "fast-db");
+                DatabaseModel.SOFT_DELETE.restore(StoredRows.byId(databases, fastDatabase.get(DatabaseModel.ID)));
                 InstanceVolumes.destroyAll(fastEngine, PREFIX + "host");
                 removeInstance(Models.get(InstanceModel.class).findById(fastEngine));
                 HardDeletes.byId(Models.get(DatabaseModel.class), fastDatabase.get(DatabaseModel.ID));

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IsolationUnenforceable;
@@ -90,6 +91,9 @@ public enum DeployFailure {
 
     /** The daemon took an imported machine's file and could not make the machine from it; nothing of it stayed. */
     IMPORT_UNPACK_FAILED("deploy_failed_import", failure -> failure instanceof IncusMachineImport.UnpackFailed),
+
+    /** Something Hohenheim did not make holds the container name the workload needs; it was left as it is. */
+    NAME_HELD("deploy_failed_name_held", failure -> failure instanceof OwnerLabels.NotOurs),
 
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);

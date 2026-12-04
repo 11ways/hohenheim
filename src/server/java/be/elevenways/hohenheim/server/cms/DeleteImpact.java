@@ -307,20 +307,26 @@ public final class DeleteImpact {
         return reasons;
     }
 
-    /** @return per host: why it cannot go -- it is this machine, a migration is landing on it, or records name it */
+    /**
+     * @return per host: why it cannot go -- it is this machine, a migration is landing on it, the trash keeps an app or a
+     *         database there (said first: a kept engine still holds its port claims), or records name it
+     */
     static @NonNull List<@Nullable Microcopy> hostsInUse(@NonNull List<? extends Row> servers) {
         List<Integer> ids = idsOf(servers, HostModel.ID);
         Map<Integer, Row> migrations = HostModel.migrationsOnto(ids);
         Map<Integer, HostModel.References> references = HostModel.referencesAmong(ids);
+        Map<Integer, List<String>> kept = HostModel.keptAmong(ids);
         List<Microcopy> reasons = new ArrayList<>(servers.size());
         for (Row server : servers) {
             Integer id = server.get(HostModel.ID);
             Row migrating = id == null ? null : migrations.get(id);
             HostModel.References held = id == null ? HostModel.References.NONE
                 : references.getOrDefault(id, HostModel.References.NONE);
+            List<String> keeps = id == null ? null : kept.get(id);
             reasons.add(HostParts.local(server) ? HohenheimMicrocopy.SERVER.of("delete_local")
                 : migrating != null ? HohenheimMicrocopy.SERVER.of("delete_migrating")
                     .withArg("instance", String.valueOf((Object) migrating.get(InstanceModel.NAME)))
+                : keeps != null ? HohenheimMicrocopy.SERVER.of("delete_keeps_trash").withArg("kept", join(keeps))
                 : held.any() ? held.describe(HohenheimMicrocopy.SERVER.of("delete_in_use")) : null);
         }
         return reasons;

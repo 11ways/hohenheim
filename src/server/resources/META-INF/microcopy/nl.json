@@ -23660,5 +23660,12 @@
   "outage_family": {"text": "Geen antwoord over {$family}: {$reason}", "scope": "outside_check"},
   "unasked_not_public": {"text": "Kan van hieruit niet gevraagd worden: geen publiek adres", "scope": "outside_check"},
   "named_down_subject": {"text": "{$name} antwoordt niet meer", "scope": "outside_check"},
-  "named_again_subject": {"text": "{$name} antwoordt weer", "scope": "outside_check"}
+  "named_again_subject": {"text": "{$name} antwoordt weer", "scope": "outside_check"},
+  "server_keeps_trash": {"text": "Host {$name} houdt nog {$kept} in de prullenbak; Definitief verwijderen bij elk ervan maakt de host vrij. Er is niets gewijzigd.", "scope": "violations"},
+  "delete_keeps_trash": {"text": "De prullenbak houdt nog {$kept} op deze host. Definitief verwijderen bij elk ervan maakt hem vrij; tot dan noemen hun records deze host.", "scope": "server"},
+  "storage_area_keeps_trash": {"text": "{$area} houdt nog mappen die de prullenbak bewaart op deze server, van {$kept}; Definitief verwijderen bij elk ervan maakt het gebied vrij. Er is niets gewijzigd.", "scope": "violations"},
+  "database_kept_not_powered": {"text": "Database {$name} wordt in de prullenbak bewaard bij de app die verhuisde, dus haar server wordt hier nooit gestart. Er is niets gewijzigd.", "scope": "violations"},
+  "move_server_landed_finding": {"text": "Ze kwam aan op {$server}, maar wat na de aankomst daar volgde, mislukte: {$reason}. Ze draait op {$server}; kijk daar.", "scope": "instance_migrate"},
+  "move_server_transfer_ended": {"text": "{$server} had de overdracht van deze verhuis al beeindigd toen de aankomst besteld werd, dus daar is niets aangekomen.", "scope": "instance_migrate"},
+  "deploy_failed_name_held": {"text": "iets op haar host dat Hohenheim niet maakte, heeft de containernaam al die ze nodig heeft, en werd gelaten zoals het is; verwijder het daar als het restafval is", "scope": "violations"}
 }

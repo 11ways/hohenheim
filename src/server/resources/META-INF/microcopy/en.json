@@ -23660,5 +23660,12 @@
   "outage_family": {"text": "No answer over {$family}: {$reason}", "scope": "outside_check"},
   "unasked_not_public": {"text": "Cannot be asked from here: not a public address", "scope": "outside_check"},
   "named_down_subject": {"text": "{$name} stopped answering", "scope": "outside_check"},
-  "named_again_subject": {"text": "{$name} answers again", "scope": "outside_check"}
+  "named_again_subject": {"text": "{$name} answers again", "scope": "outside_check"},
+  "server_keeps_trash": {"text": "Host {$name} still keeps {$kept} in the trash; Delete for good on each frees the host. Nothing was changed.", "scope": "violations"},
+  "delete_keeps_trash": {"text": "The trash still keeps {$kept} on this host. Delete for good on each frees it; until then their records name this host.", "scope": "server"},
+  "storage_area_keeps_trash": {"text": "{$area} still holds folders the trash keeps on this server, of {$kept}; Delete for good on each frees the area. Nothing was changed.", "scope": "violations"},
+  "database_kept_not_powered": {"text": "Database {$name} is kept in the trash with the app that moved away, so its server is never started here. Nothing was changed.", "scope": "violations"},
+  "move_server_landed_finding": {"text": "It landed on {$server}, but what followed its landing there failed: {$reason}. It runs on {$server}; look there.", "scope": "instance_migrate"},
+  "move_server_transfer_ended": {"text": "{$server} had already ended the transfer of this move when its landing was ordered, so nothing landed there.", "scope": "instance_migrate"},
+  "deploy_failed_name_held": {"text": "something on its host that Hohenheim did not make already holds the container name it needs, and was left as it is; remove it there if it is debris", "scope": "violations"}
 }

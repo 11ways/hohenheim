@@ -3,11 +3,13 @@ package be.elevenways.hohenheim.test.host;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.server.cms.HostParts;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimCounts;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.time.Duration;
 
@@ -97,13 +100,45 @@ class HostRemovalAgreementTest {
                     Models.get(HostModel.class).delete((Object) hostId))))
                 .as("step 3: and the removal refuses it too").isEqualTo("server_in_use");
 
-            // 4. Released, the host is offered alive again and really goes.
+            // 4. Released, the trash still keeps an app and a database there: dead in words naming both, which their
+            //    Delete for good frees, and the removal refuses the same host in those words.
             PortLedger.releaseKey(PortLedger.claimKeyOf(hostId, "", 47811, "tcp"));
+            Row app = Models.get(InstanceModel.class).createEmptyRow();
+            app.set(InstanceModel.NAME, "agree-kept-app");
+            app.set(InstanceModel.KIND, "hohenheim:docker_container");
+            app.set(InstanceModel.SETTINGS, Map.of("image", "alpine", "command", "sleep 60"));
+            app.set(InstanceModel.HOST_ID, hostId);
+            Models.get(InstanceModel.class).save(app);
+            InstanceModel.SOFT_DELETE.trash(app);
+            Row database = Models.get(DatabaseModel.class).createEmptyRow();
+            database.set(DatabaseModel.NAME, "agree-kept-db");
+            database.set(DatabaseModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+            database.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED);
+            database.set(DatabaseModel.DB_NAME, "agreekept");
+            database.set(DatabaseModel.DB_USER, "agreekept");
+            database.set(DatabaseModel.DB_PASSWORD, "agree-kept-pw");
+            database.set(DatabaseModel.HOST_ID, hostId);
+            database.set(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+            Models.get(DatabaseModel.class).save(database);
+            DatabaseModel.SOFT_DELETE.trash(database);
+            Microcopy byTrash = deleteReason(host, operator);
+            assertThat(byTrash).as("step 4: a host the trash keeps things on is not deletable").isNotNull();
+            assertThat(byTrash.key()).as("step 4: in the trash's words").isEqualTo("delete_keeps_trash");
+            assertThat(byTrash.args().get("kept")).as("step 4: naming what is kept there")
+                .isEqualTo("agree-kept-app, agree-kept-db");
+            assertThat(violationKeyOf(catchThrowable(() ->
+                    Models.get(HostModel.class).delete((Object) hostId))))
+                .as("step 4: and the removal refuses it in those words").isEqualTo("server_keeps_trash");
+
+            // 5. Deleted for good, the host is offered alive again and really goes.
+            HardDeletes.byId(Models.get(InstanceModel.class), app.get(InstanceModel.ID));
+            DatabaseModel.SOFT_DELETE.forceDeleteWhere(Models.get(DatabaseModel.class),
+                DatabaseModel.ID.eq((Integer) database.get(DatabaseModel.ID)));
             assertThat(deleteReason(host, operator))
-                .as("step 4: with nothing left the delete is available again").isNull();
+                .as("step 5: with nothing left the delete is available again").isNull();
             Models.get(HostModel.class).delete((Object) hostId);
             assertThat(Models.get(HostModel.class).findById(hostId))
-                .as("step 4: and the removal the button promised goes through").isNull();
+                .as("step 5: and the removal the button promised goes through").isNull();
         });
     }
 

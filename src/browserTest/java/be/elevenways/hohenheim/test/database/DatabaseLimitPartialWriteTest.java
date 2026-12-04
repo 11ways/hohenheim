@@ -198,6 +198,8 @@ class DatabaseLimitPartialWriteTest extends HohenheimHttpTestBase {
         row.set(HostModel.PREFLIGHT_OK, true);
         servers.save(row);
         HostFixtures.acknowledgePosture(row);
+        // An engine keeps its data in a folder, which only a quota-capable volume root holds.
+        HostFixtures.giveVolumeQuota(row.get(HostModel.ID));
         HostPreflight.store(name, new HostPreflight.Report(
             List.of(new HostPreflight.Check("daemon", HostPreflight.STATUS_PASS, true, "ok")),
             Map.of("mem_total", memTotalBytes), true, Now.instant(), null));

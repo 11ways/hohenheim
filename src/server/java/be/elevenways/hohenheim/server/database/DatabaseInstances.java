@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -31,12 +32,15 @@ import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -92,9 +96,106 @@ public final class DatabaseInstances {
     private DatabaseInstances() {
     }
 
-    /** Install the shared owned-instance funnel (MODULES stage); idempotent. */
-    public static void install() {
+    private static boolean installed;
+
+    /** Install the shared owned-instance funnel and the kept engine's trash (MODULES stage); idempotent. */
+    public static synchronized void install() {
         OwnedInstances.install();
+        if (installed) {
+            return;
+        }
+        installed = true;
+        DatabaseModel.SCHEMA.addBeforeWriteHook(DatabaseInstances::engineFollowsItsDatabase);
+    }
+
+    /**
+     * Takes a dedicated database's engine instance into the trash with the database and back out of it with it, in the
+     * database's own write: the framework's trash releases the engine's instance slot and booked memory, its restore
+     * claims them again or refuses in words.
+     *
+     * AIDEV-NOTE: only the ROW goes to the trash. Its stopped container and its data folder stay on the host (a kept
+     * engine, {@link #keptBy}): the reconciler counts its container no orphan ({@link #isKept}), nothing starts it
+     * ({@link #poweredInstance} refuses in words), and a delete for good removes it ({@link #destroyFor}). This writes
+     * rows only, never the daemon, because it runs inside the database's (and its app's) transaction.
+     */
+    private static void engineFollowsItsDatabase(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || !row.isWritten(DatabaseModel.DELETED_AT)) {
+            return;
+        }
+        Row stored = StoredRows.of(Models.get(DatabaseModel.class), row);
+        boolean trashing = row.get(DatabaseModel.DELETED_AT.getName()) != null;
+        if (stored == null || DatabaseModel.isShared(stored)
+                || trashing == DatabaseModel.SOFT_DELETE.isTrashed(stored)) {
+            return;
+        }
+        EngineHost host = EngineHost.dedicated(stored);
+        Row engine = trashing ? ownedBy(host) : keptBy(host);
+        if (engine == null) {
+            return;
+        }
+        OwnedInstances.inScopeUnchecked(SOURCE, host.ownerModel(), host.ownerId(), () -> {
+            Row current = Objects.requireNonNull(StoredRows.byId(Models.get(InstanceModel.class),
+                (Integer) engine.get(InstanceModel.ID)), "the engine instance row");
+            if (trashing) {
+                InstanceModel.SOFT_DELETE.trash(current);
+            } else {
+                InstanceModel.SOFT_DELETE.restore(current);
+            }
+        });
+    }
+
+    /**
+     * The engine instance a dedicated database kept in the trash keeps beside it: the newest trashed one it owns on its
+     * server, trashed no earlier than the database itself.
+     *
+     * AIDEV-NOTE: an owner keeps the engine rows destroyed before (a move's old engine, a deleted copy) in the trash
+     * too; only the one trashed with the database is kept, which its trash time tells.
+     *
+     * @return null for a live or a shared database, or one whose engine was not kept
+     * @since 0.10.0
+     */
+    public static @Nullable Row keptBy(@NonNull EngineHost host) {
+        if (host.shared() || !DatabaseModel.MODEL_ID.equals(host.ownerModel())) {
+            return null;
+        }
+        Row database = StoredRows.byId(Models.get(DatabaseModel.class), host.ownerId());
+        Instant since = database == null ? null : DatabaseModel.SOFT_DELETE.trashedAt(database);
+        if (since == null) {
+            return null;
+        }
+        List<Row> kept = new ArrayList<>();
+        for (Row instance : Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+                .where(InstanceModel.GENERATED_FOR_MODEL.eq(host.ownerModel().toString()))
+                .where(InstanceModel.GENERATED_FOR_ID.eq(host.ownerId()))
+                .orderBy(InstanceModel.ID, SortOrder.DESC).all()) {
+            Instant trashed = InstanceModel.SOFT_DELETE.trashedAt(instance);
+            if (trashed != null && !trashed.isBefore(since)) {
+                kept.add(instance);
+            }
+        }
+        return onServer(kept, host.serverId());
+    }
+
+    /**
+     * @return whether a trashed instance is the engine a dedicated database kept in the trash keeps: its container is
+     *         no orphan while the database is kept
+     * @since 0.10.0
+     */
+    public static boolean isKept(int instanceId) {
+        Row instance = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
+        if (instance == null || !InstanceModel.SOFT_DELETE.isTrashed(instance)
+                || !DatabaseModel.MODEL_ID.toString().equals(instance.get(InstanceModel.GENERATED_FOR_MODEL))
+                || instance.get(InstanceModel.GENERATED_FOR_ID) == null) {
+            return false;
+        }
+        Row database = StoredRows.byId(Models.get(DatabaseModel.class),
+            (Integer) instance.get(InstanceModel.GENERATED_FOR_ID));
+        if (database == null || DatabaseModel.isShared(database)) {
+            return false;
+        }
+        Row kept = keptBy(EngineHost.dedicated(database));
+        return kept != null && Objects.equals(kept.get(InstanceModel.ID), instanceId);
     }
 
     // -- lookups --------------------------------------------------------------
@@ -569,6 +670,8 @@ public final class DatabaseInstances {
             throws IOException {
         String serverName = HostModel.nameOf(host.serverId());
         Row instance = ownedBy(host);
+        // A database kept in the trash keeps its engine's row there and its stopped container on the host.
+        Row kept = instance == null ? keptBy(host) : null;
         if (instance != null) {
             int instanceId = instance.get(InstanceModel.ID);
             beforeClaim.run();
@@ -591,15 +694,18 @@ public final class DatabaseInstances {
             } catch (Exception e) {
                 throw new IOException(e);
             }
+        } else if (kept != null) {
+            removeKeptContainer(kept);
         }
         if (!host.shared()) {
             // The pre-lowering container, if this database never re-deployed after the
             // lowering: removed only when the daemon still attributes it to this record.
             retireLegacyContainer(new HostService().clientFor(serverName), host.name(), host.ownerId());
         }
-        if (removeData && instance != null) {
+        Row engine = instance != null ? instance : kept;
+        if (removeData && engine != null) {
             // Its data folder, and a named volume no move carried yet, once the engine is verifiably gone.
-            Row stored = StoredRows.byId(Models.get(InstanceModel.class), instance.get(InstanceModel.ID));
+            Row stored = StoredRows.byId(Models.get(InstanceModel.class), engine.get(InstanceModel.ID));
             if (stored != null) {
                 try {
                     OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(),
@@ -613,7 +719,7 @@ public final class DatabaseInstances {
                 }
             }
         }
-        if (removeData && instance == null && !host.ephemeral()) {
+        if (removeData && engine == null && !host.ephemeral()) {
             // A pre-lowering database no adoption ever gave an engine instance keeps the named volume an older
             // Hohenheim made (dataVolume): it goes too, or a delete with data would leave the data behind unsaid.
             try {
@@ -624,6 +730,22 @@ public final class DatabaseInstances {
                 }
             }
         }
+    }
+
+    /**
+     * Removes the stopped container of a kept engine, which no instance funnel reaches as its row is in the trash: only
+     * when the daemon attributes it to that row, then its port claims, as a destroy releases them.
+     *
+     * @throws IOException when the container is not attributably that engine's or the daemon cannot be asked
+     */
+    private static void removeKeptContainer(@NonNull Row kept) throws IOException {
+        int instanceId = kept.get(InstanceModel.ID);
+        DockerClient docker = new HostService().clientFor(HostModel.nameOf(
+            HostModel.canonicalHostId((Integer) kept.get(InstanceModel.HOST_ID))));
+        OwnerLabels.removeIfOwnedBy(docker, ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId),
+            InstanceModel.MODEL_ID, instanceId);
+        PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, instanceId);
+        Blast.log("DB-RUNTIME: removed the kept engine container of instance", instanceId);
     }
 
     /** {@link #destroyFor(EngineHost, boolean)} for a DEDICATED database record. */
@@ -703,9 +825,17 @@ public final class DatabaseInstances {
             false);
     }
 
-    /** @throws IllegalStateException for a host record that owns no engine instance (its power is not offered) */
+    /**
+     * @throws Violations {@code database_kept_not_powered} for a database kept in the trash: its engine is never
+     *         started there
+     * @throws IllegalStateException for a host record that owns no engine instance (its power is not offered)
+     */
     private static int poweredInstance(@NonNull EngineHost host) {
         Row instance = ownedBy(host);
+        if (instance == null && keptBy(host) != null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_kept_not_powered")
+                .withArg("name", host.name()));
+        }
         if (instance == null) {
             throw new IllegalStateException(describe(host) + " owns no engine instance to power");
         }

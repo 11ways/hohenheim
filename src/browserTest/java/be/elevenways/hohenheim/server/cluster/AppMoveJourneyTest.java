@@ -963,7 +963,12 @@ class AppMoveJourneyTest {
          * Something that is not the app holds the handle its landing makes on the other server: the landing is
          * refused naming it, and its take-back removes only what it noted it made, never that holder.
          */
-        HANDLE_HELD(ROBBEDOES, false);
+        HANDLE_HELD(ROBBEDOES, false),
+        /**
+         * The transfer is ended there (its source's settle) just as its landing is ordered: the landing is refused in
+         * words, never run untracked.
+         */
+        LAND_AFTER_ENDED(ROBBEDOES, false);
 
         /** The server the move goes to. */
         final Server to;
@@ -1111,6 +1116,11 @@ class AppMoveJourneyTest {
                     // Its words name the handle, known once the landing chose it.
                     expected = null;
                 }
+                case LAND_AFTER_ENDED -> {
+                    AppMoveReceiver.checkpointLandOrder = transfer -> AppMoveReceiver.settled(code, tokenOf(KUIFJE));
+                    expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transfer_ended")
+                        .withArg("server", ROBBEDOES.name()));
+                }
                 default -> throw new IllegalStateException("an unknown failure " + failure);
             }
 
@@ -1146,6 +1156,8 @@ class AppMoveJourneyTest {
             FakeNativeDaemons.DURING_START.set(null);
             FakeNativeDaemons.DURING_IMAGE_BUILD.set(null);
             FakeNativeDaemons.IMAGES_UNPULLABLE.clear();
+            AppMoveReceiver.checkpointLandOrder = transfer -> {
+            };
             FakeNativeDaemons.BEFORE_LANDING.set(null);
             if (planted != null) {
                 Model instances = Models.get(InstanceModel.class);
@@ -1378,7 +1390,12 @@ class AppMoveJourneyTest {
         /** It passes the step it ends landed from as the patience ends: the master refuses the take-back. */
         LANDS_AS_PATIENCE_ENDS(true),
         /** It hangs and Kuifje stops meanwhile: its boot settle has the master take it back past the patience. */
-        SOURCE_RESTARTS_WHILE_IT_HANGS(false);
+        SOURCE_RESTARTS_WHILE_IT_HANGS(false),
+        /**
+         * Something fails on the master right after its landing's transaction committed: it is landed, never taken
+         * back, and Kuifje's run says what failed as a finding on the landed app.
+         */
+        FAILS_AFTER_LANDED(false);
 
         /** Whether the landing is held past the step it ends landed from, else at the app's start. */
         final boolean heldPast;
@@ -1438,6 +1455,11 @@ class AppMoveJourneyTest {
         } else {
             FakeNativeDaemons.DURING_START.set(hold);
         }
+        if (ending == Ending.FAILS_AFTER_LANDED) {
+            AppMoveReceiver.checkpointLanded = transfer -> {
+                throw new IllegalStateException("the record of its landing could not be noted");
+            };
+        }
         // Whether the master took the landing back, each time it was told to.
         LinkedBlockingQueue<Boolean> takenBack = new LinkedBlockingQueue<>();
         AppMoveReceiver.checkpointAbandon = takenBack::add;
@@ -1484,7 +1506,7 @@ class AppMoveJourneyTest {
                                 .isTrue();
                         }
                     }
-                    case LANDS, FAILS -> {
+                    case LANDS, FAILS, FAILS_AFTER_LANDED -> {
                         String starting = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
                             .of("move_server_landing_restoring").withArg("server", "Robbedoes")
                             .withArg("name", name));
@@ -1530,7 +1552,7 @@ class AppMoveJourneyTest {
             // 3. The landing ends as the row says, and the source acts on it within one ask.
             Duration oneAsk = AppMoves.ASK_INTERVAL.plusSeconds(3);
             switch (ending) {
-                case LANDS, LANDS_AS_PATIENCE_ENDS -> {
+                case LANDS, LANDS_AS_PATIENCE_ENDS, FAILS_AFTER_LANDED -> {
                     Row repointed = CommittedWrites.awaitValue(DnsRecordModel.MODEL_ID, Duration.ofSeconds(30), () -> {
                         Row now = Models.get(DnsRecordModel.class).find().noCache()
                             .where(DnsRecordModel.ID.eq(record)).first();
@@ -1546,6 +1568,13 @@ class AppMoveJourneyTest {
                         .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landed")
                             .withArg("code", code).withArg("server", "Robbedoes")))
                         .doesNotContain("asks Robbedoes again");
+                    if (ending == Ending.FAILS_AFTER_LANDED) {
+                        assertThat(run).as("step 3: what failed after the landing, as a finding")
+                            .contains("but what followed its landing there failed")
+                            .contains("the record of its landing could not be noted");
+                        assertThat(kuifje.ask("holds " + name)).as("step 3: no live record on Kuifje")
+                            .isEqualTo("holds none");
+                    }
                 }
                 case FAILS -> {
                     OperationRun refused = ended(runId);
@@ -1609,6 +1638,8 @@ class AppMoveJourneyTest {
         } finally {
             Now.setOffset(offset);
             AppMoveReceiver.checkpointAbandon = taken -> {
+            };
+            AppMoveReceiver.checkpointLanded = transfer -> {
             };
         }
     }

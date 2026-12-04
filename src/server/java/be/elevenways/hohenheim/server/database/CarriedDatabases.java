@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -466,27 +467,43 @@ public final class CarriedDatabases {
      * it), dumped with its fingerprint under its content lease, then, once the landing holds the dump, removed with
      * its data and attachments, which releases its record name, logical name and user to the arrival; an engine it
      * started for a dump that failed is stopped again.
+     *
+     * AIDEV-NOTE: a kept engine never starts in the trash (DatabaseInstances.poweredInstance), so a dedicated database
+     * of the leftover comes out of the trash with its engine first, claiming its room again or refused in words, and
+     * goes back into it when its dump fails.
      */
     private static void setAside(@NonNull DatabaseService service, @NonNull Row former, @Nullable String envPrefix,
                                  int owner, @NonNull Path folder, @NonNull String baseName,
                                  @NonNull Landing landing) throws IOException {
         int id = former.get(DatabaseModel.ID);
         boolean ran = true;
-        if (!DatabaseModel.isShared(former)) {
-            EngineHost own = EngineHost.dedicated(former);
-            ran = DatabaseInstances.liveStatus(own).running();
-            try {
-                DatabaseInstances.start(own, DeployTrigger.SYSTEM);
-            } catch (IOException | RuntimeException failed) {
-                throw failed;
-            } catch (Exception failed) {
-                throw new IOException("The engine of database '" + former.get(DatabaseModel.NAME)
-                    + "' the app left here did not start to be set aside: " + HohenheimViolations.reasonOf(failed),
-                    failed);
-            }
-        }
+        // Read before it leaves the trash, so nothing between its untrash and its guarded steps can fail.
         Map<String, Object> wire = wireOf(former, envPrefix);
         wire.remove("code");
+        boolean outOfTrash = !DatabaseModel.isShared(former) && DatabaseModel.SOFT_DELETE.isTrashed(former);
+        if (outOfTrash) {
+            keep(id, false);
+        }
+        try {
+            if (!DatabaseModel.isShared(former)) {
+                EngineHost own = EngineHost.dedicated(former);
+                ran = DatabaseInstances.liveStatus(own).running();
+                try {
+                    DatabaseInstances.start(own, DeployTrigger.SYSTEM);
+                } catch (IOException | RuntimeException failed) {
+                    throw failed;
+                } catch (Exception failed) {
+                    throw new IOException("The engine of database '" + former.get(DatabaseModel.NAME)
+                        + "' the app left here did not start to be set aside: " + HohenheimViolations.reasonOf(failed),
+                        failed);
+                }
+            }
+        } catch (IOException | RuntimeException failed) {
+            if (outOfTrash) {
+                keep(id, true);
+            }
+            throw failed;
+        }
         Path dump;
         try {
             dump = DatabaseContentLock.exclusive(id, InstanceOperationLock.Contention.QUEUE,
@@ -494,6 +511,9 @@ public final class CarriedDatabases {
         } catch (IOException | RuntimeException failed) {
             if (!ran) {
                 stopOwn(former, String.valueOf((Object) former.get(DatabaseModel.NAME)));
+            }
+            if (outOfTrash) {
+                keep(id, true);
             }
             throw failed;
         }
@@ -514,6 +534,25 @@ public final class CarriedDatabases {
     }
 
     /**
+     * Takes a database of the leftover into the trash or out of it, its own engine following it (DatabaseInstances), in
+     * one transaction; as the landing's own write, whose gates already ran.
+     */
+    private static void keep(int id, boolean trashed) {
+        DatabaseModel model = Models.get(DatabaseModel.class);
+        model.getResolvedDatasource().withTransaction(transaction -> TenantWrites.inAuthorizedOperation(() -> {
+            Row row = StoredRows.byId(model, id);
+            if (row == null || trashed == DatabaseModel.SOFT_DELETE.isTrashed(row)) {
+                return;
+            }
+            if (trashed) {
+                DatabaseModel.SOFT_DELETE.trash(row);
+            } else {
+                DatabaseModel.SOFT_DELETE.restore(row);
+            }
+        }));
+    }
+
+    /**
      * Lands a database set aside back for the leftover it was taken from, compared by fingerprint: its record, link,
      * logical name, user and password as they were, its own engine stopped again when it was, no code and in the trash
      * with the leftover, as the move away left it; what a give-back that fails made is removed again.
@@ -530,6 +569,13 @@ public final class CarriedDatabases {
                 link.set(InstanceDatabaseModel.DATABASE_ID, aside.id());
                 link.set(InstanceDatabaseModel.ENV_PREFIX, carried.envPrefix());
                 Models.get(InstanceDatabaseModel.class).save(link);
+            }
+            // Out of the trash to be set aside, it goes back there with the leftover, its engine stopped again.
+            if (!DatabaseModel.SOFT_DELETE.isTrashed(kept)) {
+                if (!carried.shared() && !aside.ran()) {
+                    stopOwn(kept, carried.name());
+                }
+                keep(aside.id(), true);
             }
             return;
         }
@@ -557,10 +603,7 @@ public final class CarriedDatabases {
         DatabaseModel.CODE.forget(model, model.getResolvedDatasource(), keys);
         // The leftover it comes back to is in the trash: the trash of its app took it along there, so it goes back too.
         for (Integer id : made) {
-            Row landed = model.findById(id);
-            if (landed != null) {
-                DatabaseModel.SOFT_DELETE.trash(landed);
-            }
+            keep(id, true);
         }
     }
 
