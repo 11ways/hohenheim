@@ -25,6 +25,7 @@ import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.migration.Migration;
+import be.elevenways.zenit.common.orm.migration.operation.DataOperation;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.cli.BuildInfoCommand;
@@ -38,9 +39,13 @@ import be.elevenways.zenit.server.cli.PurgeHistorySecretsCommand;
 import be.elevenways.zenit.server.cli.ReencryptSecretsCommand;
 import be.elevenways.zenit.server.cli.RetireEncryptionKeyCommand;
 import be.elevenways.zenit.server.cli.RotateEncryptionKeyCommand;
+import be.elevenways.zenit.server.orm.SqliteDatasource;
+import be.elevenways.zenit.server.orm.migration.MigrationChecksum;
 import be.elevenways.zenit.server.orm.backup.RecoveryArchive;
 import be.elevenways.zenit.server.orm.backup.SnapshotFormat;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.test.support.SchemaSnapshot;
+import be.elevenways.zenit.test.support.TestSqliteFiles;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -86,6 +91,13 @@ class OfflineCommandLaneTest {
     private static final String EMAIL = "locked-out-admin@hohenheim.local";
     private static final String FORGOTTEN = "the forgotten password";
     private static final String CHOSEN = "chosen offline password";
+
+    /** The open migration Starfleet and Daystrom applied an earlier body of (M023_KeptDatabases). */
+    private static final String EARLIER_BODY_VERSION = "2026_12_04_000004";
+
+    /** The checksum those installs recorded: M023's at hohenheim 4bea55d3, as that commit's migration pin names it. */
+    private static final String EARLIER_BODY_CHECKSUM =
+        "5f6b3f288bc66a4d867b7a955a0e32cfbeffd05e5e07de771d82d775c799f636";
 
     private static Datasource fixtureDatasource;
 
@@ -357,6 +369,41 @@ class OfflineCommandLaneTest {
             .as("step 5: neither the refusal nor the rehearsal opened the host's datasource")
             .isSameAs(registered);
         Files.deleteIfExists(copy);
+
+        // 6. A copy that ran an EARLIER body of the open migration takes today's: M023 as origin 4bea55d3 shipped it
+        //    (three blocks, the one Starfleet and Daystrom applied), built from today's operations and proven to BE
+        //    that body by its recorded checksum. Its drop of site_outages' site uniqueness and its optional site_id
+        //    already hold, so the rehearsal writes nothing for them; the disk pools' tables and the drives' pool
+        //    columns arrive; a closed outage row written since stays closed, as the replayed key step keys only an
+        //    open row without a key.
+        Migration open = own.stream().filter(migration -> migration.getVersion().equals(EARLIER_BODY_VERSION))
+            .findFirst().orElseThrow();
+        Path earlier = Files.createTempFile("hohenheim-earlier-body", ".db");
+        Files.delete(earlier);
+        InstallsAt.migrateWithEarlierBody(earlier, open, operation -> operation instanceof DataOperation data
+            && data.getDescription().equals("birth hohenheim:watched_thing generation"), EARLIER_BODY_CHECKSUM);
+        update(earlier, "INSERT INTO site_outages (open_key, ended_at) VALUES (NULL, '2026-12-04 20:43:00')");
+        List<String> outages = outageFacts(earlier);
+        assertThat(scalar(earlier, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'disk_pools'"))
+            .as("step 6: the earlier body has no disk pools").isZero();
+        List<String> rehearsed = new ArrayList<>();
+        InstallsAt.withIntegrityMode("fail", () -> assertThat(offline(new String[] {
+                RehearseMigrationsCommand.FLAG, earlier.toString()}, rehearsed::add))
+            .as("step 6: the rehearsal claims the run")
+            .isTrue());
+        assertThat(String.join("\n", rehearsed)).as("step 6: the copy reconciles, with no drift")
+            .contains("Rehearsal complete").contains("no schema drift");
+        assertThat(scalar(earlier, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN"
+            + " ('disk_pools', 'disk_pool_parts', 'disk_pool_journals')")).as("step 6: the pool tables").isEqualTo(3);
+        assertThat(scalar(earlier, "SELECT COUNT(*) FROM pragma_table_info('server_drives') WHERE name IN"
+            + " ('pool_allowed', 'pool_id', 'pool_role')")).as("step 6: the drives' pool columns").isEqualTo(3);
+        assertThat(outageFacts(earlier)).as("step 6: site_outages unchanged").isEqualTo(outages);
+        assertThat(scalar(earlier, "SELECT COUNT(*) FROM site_outages WHERE open_key IS NULL"))
+            .as("step 6: the closed row stays without a key").isEqualTo(1);
+        assertThat(scalar(earlier, "SELECT COUNT(*) FROM zenit_migrations WHERE version = '" + EARLIER_BODY_VERSION
+            + "' AND checksum = '" + MigrationChecksum.compute(open) + "'"))
+            .as("step 6: the ledger carries today's body").isEqualTo(1);
+        Files.deleteIfExists(earlier);
     }
 
     /**
@@ -550,6 +597,24 @@ class OfflineCommandLaneTest {
              ResultSet result = statement.executeQuery(sql)) {
             result.next();
             return result.getInt(1);
+        }
+    }
+
+    /** One statement straight onto a sqlite file, outside any pool. */
+    private static void update(Path file, String sql) throws Exception {
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate(sql);
+        }
+    }
+
+    /** @return the schema facts of site_outages in a sqlite file */
+    private static List<String> outageFacts(Path file) throws Exception {
+        SqliteDatasource datasource = new SqliteDatasource(TestSqliteFiles.url(file));
+        try {
+            return SchemaSnapshot.of(datasource, table -> table.equals("site_outages")).facts("site_outages");
+        } finally {
+            datasource.close();
         }
     }
 

@@ -123,7 +123,7 @@ public final class M023_KeptDatabases extends HohenheimMigration {
             table.unique("site_outages_open_key_unique", List.of("open_key"));
             table.addIndex("site_outages_ended_at_index", List.of("ended_at"));
         });
-        builder.data("give every outage row the key of the open inside reading it is", "1",
+        builder.resumableData("give every outage row the key of the open inside reading it is", "1",
             M023_KeptDatabases::keyOpenRows);
         StoredGenerations.birthStep(builder, WATCHED_THING);
         // The disk pools of a server, their parts and an operation's journal (lane px-pool, wave N2a, 2026-12-04).
@@ -222,15 +222,23 @@ public final class M023_KeptDatabases extends HohenheimMigration {
         builder.alterTable("managed_databases", table -> table.dropColumn("deleted_at"));
     }
 
-    /** Each existing outage row is the open inside reading of its site: its key says so. */
+    /**
+     * Each existing outage row is the open inside reading of its site: its key says so.
+     *
+     * AIDEV-NOTE: resumable, as a reconcile of an install that ran an earlier body replays it over the rows written
+     * since: only a row with a site, still open and without a key is one this step keys (every row on its first run,
+     * none the code writes, which keys every open row and clears the key of a closed one), so the body version stays.
+     */
     private static void keyOpenRows(@NonNull Datasource datasource) {
         Db.run(datasource, () -> {
             IntegerField id = IntegerField.builder().name("id").build();
             IntegerField siteId = IntegerField.builder().name("site_id").build();
             StringField openKey = StringField.builder().name("open_key").build();
+            DateTimeField endedAt = DateTimeField.builder().name("ended_at").build();
             DateTimeField updatedAt = DateTimeField.builder().name("updated_at").build();
-            FrozenModel outages = new FrozenModel("site_outages", id, siteId, openKey, updatedAt);
-            for (Row row : outages.find().where(openKey.isNull()).all()) {
+            FrozenModel outages = new FrozenModel("site_outages", id, siteId, openKey, endedAt, updatedAt);
+            for (Row row : outages.find().where(openKey.isNull()).and(endedAt.isNull()).and(siteId.isNotNull())
+                    .all()) {
                 outages.find().where(id.eq(row.get(id))).assign(openKey, "site:" + row.get(siteId))
                     .assign(updatedAt, Now.instant()).updateAll();
             }

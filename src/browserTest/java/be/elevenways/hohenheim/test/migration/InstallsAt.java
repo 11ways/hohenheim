@@ -1,16 +1,24 @@
 package be.elevenways.hohenheim.test.migration;
 
 import be.elevenways.hohenheim.migration.HohenheimMigration;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.migration.Migration;
+import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
+import be.elevenways.zenit.common.orm.migration.MigrationDirection;
 import be.elevenways.zenit.common.orm.migration.MigrationKey;
+import be.elevenways.zenit.common.orm.migration.MigrationState;
+import be.elevenways.zenit.common.orm.migration.operation.MigrationOperation;
 import be.elevenways.zenit.server.orm.SqliteDatasource;
+import be.elevenways.zenit.server.orm.migration.MigrationChecksum;
 import be.elevenways.zenit.server.orm.migration.MigrationRunner;
+import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.TestSqliteFiles;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -65,6 +73,49 @@ public final class InstallsAt {
             if (!above.isEmpty()) {
                 new MigrationRunner(datasource).rollback(above).requireSuccess();
             }
+        } finally {
+            datasource.close();
+        }
+    }
+
+    /**
+     * Migrate a new SQLite file at the path as an install that ran an EARLIER body of the open migration
+     * {@code open}, closing the datasource afterwards.
+     *
+     * AIDEV-NOTE: an open migration grows block by block at its end, so an earlier body is a prefix of today's
+     * operations: the stream is migrated below {@code open}, the prefix up to and including the first operation
+     * {@code lastKept} matches is applied as the executor applies a migration's (MigrationBuilder.applyTo's
+     * posture), and its ledger row carries the checksum that install recorded. The prefix's own digest must BE that
+     * checksum (the digest of its canonical text, MigrationChecksum's form for a body without a function default),
+     * so the database is exactly the one the earlier body left, never an approximation.
+     *
+     * @param recordedChecksum the checksum the earlier body's installs recorded, as its build's pin names it
+     * @throws IllegalStateException when the prefix is not that body
+     */
+    public static void migrateWithEarlierBody(@NonNull Path file, @NonNull Migration open,
+                                              @NonNull Predicate<MigrationOperation> lastKept,
+                                              @NonNull String recordedChecksum) {
+        MigrationBuilder body = new MigrationBuilder();
+        open.up(body);
+        List<MigrationOperation> kept = new ArrayList<>();
+        for (MigrationOperation operation : body.getOperations()) {
+            kept.add(operation);
+            if (lastKept.test(operation)) {
+                break;
+            }
+        }
+        String digest = SecureTokens.sha256Hex(MigrationChecksum.canonicalText(kept));
+        if (!digest.equals(recordedChecksum)) {
+            throw new IllegalStateException("The first " + kept.size() + " operations of " + MigrationKey.of(open)
+                + " digest to " + digest + ", not to the earlier body's " + recordedChecksum);
+        }
+        migrateBelow(file, open.getVersion());
+        SqliteDatasource datasource = new SqliteDatasource(TestSqliteFiles.url(file));
+        try {
+            Instant start = Now.instant();
+            datasource.withMigrationExecution(kept, () -> datasource.applyMigrationOperations(kept));
+            datasource.recordMigration(MigrationKey.of(open), open.getName(), MigrationDirection.UP, start,
+                Now.instant(), recordedChecksum, MigrationState.APPLIED);
         } finally {
             datasource.close();
         }
